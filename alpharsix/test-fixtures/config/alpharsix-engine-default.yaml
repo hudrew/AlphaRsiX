@@ -1,0 +1,158 @@
+# Multi-Timeframe Alpharsix Engine Default Configuration (v1.8)
+# Three-layer inheritance: global defaults -> profiles (4 InstrumentProfiles) -> symbolOverrides
+
+engineVersion: "1.0.0"
+brokerTimeZoneMode: US_DST_EET
+brokerFixedOffsetHours: 2
+brokerCustomZoneId: "Europe/Helsinki"
+dailyRolloverMode: NY_CLOSE
+marketGapResetSec: 300
+reopenGuardSec: 300
+newsBlackoutBeforeSec: 300
+newsBlackoutAfterSec: 300
+inSampleRatio: 0.6667
+
+micro:
+  warmupMinutes: 60
+  warmupM1Bars: 60
+  h1AtrFloorAlpha: 0.50
+  minDwellSec: 60
+  haltExitDebounceSec: 15
+  spreadRatioHaltEnter: 2.50
+  spreadRatioHaltExit: 1.80
+  maxSpreadExitFactor: 0.85
+
+  # BOCPD Normal-Inverse-Gamma conjugate hyperparameters
+  bocpdStepSec: 5
+  bocpdMu0: 0.0
+  bocpdKappa0: 0.1
+  bocpdAlpha0: 1.0
+  bocpdBeta0: 0.5
+  bocpdHazardLambda: 60.0
+  bocpdMaxRunLength: 120
+
+  # Entry thresholds (strict)
+  trendEnterAtrRatio: 1.50
+  trendEnterMicroRatio: 2.00
+  trendEnterBocpdProb: 0.65
+  trendEnterVolPct: 0.85
+  trendEnterEr30s: 0.52
+  trendEnterEr5m: 0.35
+  trendEnterTickZ: 1.00
+  trendEnterPullbackMax: 0.25
+  trendEnterPos15mUpper: 0.80
+  trendEnterPos15mLower: 0.20
+
+  chopEnterAtrRatio: 1.35
+  chopEnterMicroRatio: 1.80
+  chopEnterVolPct: 0.80
+  chopEnterEr30sMax: 0.24
+  chopEnterFlipRateMin: 0.58
+  chopEnterEr5mMax: 0.28
+  chopPos3mUpper: 0.75
+  chopPos3mLower: 0.25
+
+  rangeEnterAtrRatioMax: 0.75
+  rangeEnterVolPctMax: 0.20
+  rangeEnterMicroRatioMax: 0.85
+  rangeEnterEr5mMax: 0.30
+
+  # Hold thresholds (hysteresis wide exit)
+  trendHoldAtrRatio: 1.20
+  trendHoldMicroRatio: 1.40
+  trendHoldVolPct: 0.75
+  trendHoldEr30s: 0.36
+  trendHoldPullbackMax: 0.45
+
+  chopHoldAtrRatio: 1.15
+  chopHoldMicroRatio: 1.30
+  chopHoldEr30sMax: 0.34
+  chopHoldFlipRateMin: 0.50
+
+  rangeHoldAtrRatioMax: 0.90
+  rangeHoldVolPctMax: 0.25
+  rangeHoldEr5mMax: 0.38
+
+bar:
+  warmupBars: 20
+  minDwellBars: 1
+  intradayVolPctWindow: 100
+  macroVolPctWindow: 60
+  enableIntradayProvisionalUpdate: true
+
+  # HIGH_VOL_TREND entry (high-vol breakout OR strong bulldozer)
+  trendEnterAtrRatio: 1.25
+  trendEnterVolPct: 0.80
+  trendEnterEr10: 0.42
+  trendEnterChopMax: 45.0
+
+  bulldozerEnterAtrRatio: 1.00
+  bulldozerEnterEr10: 0.60
+  bulldozerEnterChopMax: 35.0
+
+  trendConfirmAdxStrong: 28.0
+  trendConfirmAdxAccel: 20.0
+  trendDonchianUpper: 0.80
+  trendDonchianLower: 0.20
+
+  # HIGH_VOL_TREND hold
+  trendHoldAtrRatio: 0.95
+  trendHoldVolPct: 0.65
+  trendHoldEr10: 0.30
+  trendHoldAdxMin: 18.0
+
+  # HIGH_VOL_CHOP entry & hold
+  chopEnterAtrRatio: 1.25
+  chopEnterVolPct: 0.80
+  chopEnterChopMin: 58.0
+  chopEnterEr10Max: 0.25
+  chopEnterWickRatioMin: 0.50
+  chopPos10Upper: 0.75
+  chopPos10Lower: 0.25
+
+  chopHoldAtrRatio: 1.05
+  chopHoldVolPct: 0.65
+  chopHoldChopMin: 50.0
+  chopHoldEr10Max: 0.34
+
+  # LOW_VOL_RANGE entry & hold
+  rangeEnterAtrRatioMax: 0.78
+  rangeEnterVolPctMax: 0.20
+  rangeEnterAdxMax: 18.0
+  rangeEnterEr10Max: 0.32
+
+  rangeHoldAtrRatioMax: 0.92
+  rangeHoldVolPctMax: 0.30
+  rangeHoldAdxMax: 22.0
+
+  # NORMAL_MOMENTUM directional threshold
+  normalDiDiffMin: 4.0
+
+# 4 InstrumentProfile light overrides (3-4 sensitivity knobs max, anti-overfitting)
+profiles:
+  HIGH_BETA_METAL:
+    h1AtrFloorAlpha: 0.55
+    trendEnterPullbackMax: 0.25
+    haltExitDebounceSec: 20
+    barChopEnterWickRatioMin: 0.48
+
+  HIGH_BETA_CROSS:
+    h1AtrFloorAlpha: 0.50
+    barChopEnterWickRatioMin: 0.45
+    barChopEnterChopMin: 56.0
+    microChopEnterFlipRateMin: 0.55
+
+  LIQUID_MAJOR:
+    h1AtrFloorAlpha: 0.45
+    barBulldozerEnterAtrRatio: 0.92
+    barBulldozerEnterEr10: 0.56
+    barTrendEnterVolPct: 0.75
+
+  MEAN_REVERTING_CROSS:
+    h1AtrFloorAlpha: 0.50
+    microTrendEnterAtrRatio: 1.65
+    barTrendEnterAtrRatio: 1.38
+    barRangeEnterAtrRatioMax: 0.82
+
+# Minimal single-symbol overrides (empty by default for Step 1 zero-override baseline)
+symbolOverrides: {}

@@ -1,0 +1,76 @@
+enabled: true
+ema:
+  fastPeriod: 9
+  midPeriod: 21
+  slowPeriod: 55
+  trendPeriod: 200
+macd:
+  fastPeriod: 12
+  slowPeriod: 26
+  signalPeriod: 9
+rsi:
+  period: 14
+  overbought: 70.0
+  oversold: 30.0
+  extremeOverbought: 80.0
+  extremeOversold: 20.0
+kdj:
+  period: 9
+  overbought: 80.0
+  oversold: 20.0
+  dsmooth: 3
+  ksmooth: 3
+boll:
+  period: 20
+  stdDevMultiplier: 2.0
+  squeezeWidthPct: 0.35
+volumeProfile:
+  lookbackBars: 120
+  binCount: 28
+  valueAreaRatio: 0.7
+  volumeSpikeRatio: 2.0
+keyLevels:
+  enabled: true
+  clusterAtrFraction: 0.22
+  sweepToleranceAtrFraction: 0.16
+  swingLookbackBars: 48
+  maxDisplayDistanceAtr: 6.0
+orderFlow:
+  enabled: true
+  bombVolumeRatio: 2.6
+  bombRangeAtrRatio: 1.65
+  bombMinBodyRatio: 0.45
+  absorptionWickRatio: 0.55
+  maxStoredAlerts: 2000
+alerts:
+  enabled: true
+  cooldownSec: 300
+  minSeverity: "INFO"
+  monitoredSymbols:
+  - "EURGBP"
+  monitoredTimeframes:
+  - "MICRO"
+  - "M5"
+  - "M15"
+  - "M30"
+  - "H1"
+  - "H4"
+  enableEmaCross: true
+  enableMacdCross: true
+  enableRsiExtreme: true
+  enableKdjCross: true
+  enableBollBreakout: true
+  enableBollSqueeze: true
+  enablePocBreakout: true
+  enableVolumeSpike: true
+  enableAlpharsixResonance: true
+  enableCapitalBomb: true
+  enableKeyLevelBreakout: true
+  enableLiquiditySweep: true
+  keyLevelMinStrength: 4
+  quietHoursEnabled: false
+  quietHoursStartBjt: 1
+  quietHoursEndBjt: 7
+  quietHoursAllowHigh: true
+  webhookEnabled: false
+  webhookUrl: ""

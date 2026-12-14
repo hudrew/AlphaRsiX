@@ -1,0 +1,10 @@
+{
+  "curves.parquet": "563d806423efbf0ead0e8470ccd5c56ed24ca1d213244303995cad21ff7cedac",
+  "features.parquet": "8fad53186a30fbdf2567b106a1a427ed347b361829c9a5dd8ca10a651e5af18a",
+  "folds.json": "9a095e5390bc0f50b7786edc5b236010d4b0d58be9278510a80f47d65a3696b4",
+  "groups.parquet": "59fdf468b087b64d79721f5001c51826cd1c51093278ac0554c0ad5f2aef5988",
+  "labels.parquet": "ba00bc27dccd600063bb8c68fdd7b0c4bcb74d95df11332a2f0136c8f509d4ff",
+  "ledger.parquet": "886204db3e624a3051edefcb7964f0e7f647f6914573c0ecb9fadbe01ebfc5a4",
+  "report.md": "ad81a0b37d20a1fa76ebe511dfb1e97666c4ad8e81d2e3edd7a51b4c3bfacd13",
+  "summary.json": "2a12579e459b0c516a582d79ad19a7b3aa965e72406630eed2ef8db3a1b8bfb4"
+}

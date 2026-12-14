@@ -1,0 +1,13 @@
+# Allow only build inputs. Runtime configuration and market data stay outside the context.
+**
+!alpharsix/pom.xml
+!alpharsix/lombok.config
+!alpharsix/*/pom.xml
+!alpharsix/*/src/**
+!alpharsix/test-fixtures/config/alpha-001.yaml
+!alpharsix/test-fixtures/config/xauusd-pilot.yaml
+!alpharsix/test-fixtures/config/instruments.yaml
+!alpharsix/test-fixtures/config/alpharsix-engine-default.yaml
+!alpharsix/test-fixtures/config/indicators-default.yaml
+.openviking/
+.openviking/**

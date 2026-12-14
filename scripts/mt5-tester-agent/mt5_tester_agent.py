@@ -1,0 +1,645 @@
+#!/usr/bin/env python3
+"""
+Windows / WSL2 Local MT5 Strategy Tester Agent (Zero External Dependencies — Python 3 stdlib only).
+
+Supports running natively on Windows Python 3 OR seamlessly inside WSL2 Python 3 via Windows Interop:
+  1. Auto-discovers installed MetaTrader 5 terminal64.exe, Data Folder, .ex5 Experts, and .set Presets.
+  2. Sends periodic heartbeats to market-alpharsix-web (http://127.0.0.1:8088) and polls queued backtest jobs.
+  3. Generates MT5 Strategy Tester .ini & .set files and launches `terminal64.exe /config:...` for
+     single runs, forward tests, and genetic/complete optimizations.
+  4. Uploads generated HTML/XML/JSON reports + .set back to the web portal for automatic archiving.
+  5. Auto-Watcher Mode: monitors MT5 report export directories and `MQL5/Files/alpharsix_bt_outbox/` so
+     backtests executed manually inside MT5 GUI are ALSO automatically archived in seconds!
+"""
+
+import argparse
+import base64
+import hashlib
+import json
+import math
+import os
+import platform
+import socket
+import subprocess
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Dict, List, Optional, Set, Tuple
+
+AGENT_VERSION = "1.2.0"
+
+MT5_PERIOD_MAP = {
+    "M1": "M1", "M5": "M5", "M10": "M10", "M15": "M15", "M30": "M30",
+    "H1": "H1", "H4": "H4", "D1": "D1", "W1": "W1", "MN1": "MN1",
+}
+
+
+def log(msg: str) -> None:
+    ts = time.strftime("%Y-%m-%d %H:%M:%S")
+    print(f"[{ts}] [MT5-Tester-Agent] {msg}", flush=True)
+
+
+def is_wsl() -> bool:
+    if os.name == "nt":
+        return False
+    try:
+        rel = platform.release().lower()
+        if "microsoft" in rel or "wsl" in rel:
+            return True
+        if Path("/proc/version").exists():
+            return "microsoft" in Path("/proc/version").read_text(errors="ignore").lower()
+    except Exception:
+        pass
+    return False
+
+
+def to_windows_path(p: Path) -> str:
+    if os.name == "nt":
+        return str(p)
+    if is_wsl():
+        try:
+            out = subprocess.check_output(["wslpath", "-w", str(p)], text=True).strip()
+            if out:
+                return out
+        except Exception:
+            pass
+    return str(p)
+
+
+def from_user_path(raw: str) -> Path:
+    s = raw.strip()
+    if is_wsl() and len(s) >= 2 and s[1] == ":":
+        try:
+            out = subprocess.check_output(["wslpath", "-u", s], text=True).strip()
+            if out:
+                return Path(out)
+        except Exception:
+            pass
+    return Path(s)
+
+
+def detect_windows_user_home_in_wsl() -> Optional[Path]:
+    # Try querying Windows USERPROFILE via cmd.exe, fallback to scanning /mnt/c/Users
+    try:
+        win_home = subprocess.check_output(
+            ["/mnt/c/Windows/System32/cmd.exe", "/c", "echo %USERPROFILE%"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=5,
+        ).strip()
+        if win_home and "%" not in win_home:
+            u = from_user_path(win_home)
+            if u.exists():
+                return u
+    except Exception:
+        pass
+
+    users_root = Path("/mnt/c/Users")
+    if users_root.exists():
+        skip = {"Public", "Default", "Default User", "All Users"}
+        for cand in users_root.iterdir():
+            try:
+                if cand.is_dir() and cand.name not in skip and (cand / "AppData" / "Roaming" / "MetaQuotes").exists():
+                    return cand
+            except OSError:
+                continue
+    return None
+
+
+def auto_detect_mt5_terminal() -> Optional[Path]:
+    roots: List[Path] = []
+    if os.name == "nt":
+        for env_key in ("PROGRAMFILES", "PROGRAMFILES(X86)"):
+            v = os.environ.get(env_key, "")
+            if v:
+                roots.append(Path(v))
+    elif is_wsl():
+        roots.extend([Path("/mnt/c/Program Files"), Path("/mnt/c/Program Files (x86)")])
+
+    candidates: List[Path] = []
+    for r in roots:
+        if not r.exists():
+            continue
+        direct = r / "MetaTrader 5" / "terminal64.exe"
+        if direct.exists():
+            return direct
+        try:
+            for child in r.iterdir():
+                if child.is_dir():
+                    exe = child / "terminal64.exe"
+                    if exe.exists():
+                        candidates.append(exe)
+        except Exception:
+            pass
+    return candidates[0] if candidates else None
+
+
+def auto_detect_mt5_data_dir() -> Optional[Path]:
+    bases: List[Path] = []
+    if os.name == "nt":
+        appdata = os.environ.get("APPDATA", "")
+        if appdata:
+            bases.append(Path(appdata) / "MetaQuotes" / "Terminal")
+    elif is_wsl():
+        wh = detect_windows_user_home_in_wsl()
+        if wh:
+            bases.append(wh / "AppData" / "Roaming" / "MetaQuotes" / "Terminal")
+        users_root = Path("/mnt/c/Users")
+        if users_root.exists():
+            for cand in users_root.iterdir():
+                try:
+                    mq = cand / "AppData" / "Roaming" / "MetaQuotes" / "Terminal"
+                    if mq.exists() and mq not in bases:
+                        bases.append(mq)
+                except OSError:
+                    continue
+
+    best: Optional[Tuple[float, Path]] = None
+    for base in bases:
+        if not base.exists():
+            continue
+        try:
+            for sub in base.iterdir():
+                if sub.is_dir() and (sub / "MQL5" / "Experts").exists():
+                    mtime = (sub / "MQL5" / "Experts").stat().st_mtime
+                    if best is None or mtime > best[0]:
+                        best = (mtime, sub)
+        except Exception:
+            pass
+    return best[1] if best else None
+
+
+def get_default_dropbox_dir() -> Path:
+    if os.name == "nt":
+        return Path.home() / "Documents" / "MT5-Backtest-AutoArchive"
+    if is_wsl():
+        wh = detect_windows_user_home_in_wsl()
+        if wh:
+            return wh / "Documents" / "MT5-Backtest-AutoArchive"
+    return Path.home() / "MT5-Backtest-AutoArchive"
+
+
+def get_windows_accessible_temp_dir(prefix: str) -> Path:
+    if is_wsl():
+        wh = detect_windows_user_home_in_wsl()
+        if wh:
+            base = wh / "AppData" / "Local" / "Temp"
+            base.mkdir(parents=True, exist_ok=True)
+            return Path(tempfile.mkdtemp(prefix=prefix, dir=str(base)))
+    return Path(tempfile.mkdtemp(prefix=prefix))
+
+
+def discover_mt5_assets(data_dir: Optional[Path]) -> Tuple[List[str], List[str]]:
+    experts: List[str] = []
+    presets: List[str] = []
+    if not data_dir or not data_dir.exists():
+        return experts, presets
+
+    exp_root = data_dir / "MQL5" / "Experts"
+    if exp_root.exists():
+        for p in sorted(exp_root.rglob("*.ex5")):
+            rel = str(p.relative_to(exp_root)).replace("/", "\\")
+            experts.append(rel)
+
+    preset_root = data_dir / "MQL5" / "Profiles" / "Tester"
+    if preset_root.exists():
+        for p in sorted(preset_root.rglob("*.set")):
+            rel = str(p.relative_to(preset_root)).replace("/", "\\")
+            presets.append(rel)
+    return experts[:200], presets[:200]
+
+
+class ApiClient:
+    def __init__(self, base_url: str, token: str = ""):
+        self.base_url = base_url.rstrip("/")
+        self.token = token.strip()
+
+    def post_json(self, path: str, payload: dict, timeout: int = 30) -> dict:
+        url = f"{self.base_url}{path}"
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        headers = {"Content-Type": "application/json; charset=utf-8"}
+        if self.token:
+            headers["X-MT5-Bridge-Token"] = self.token
+        req = urllib.request.Request(url, data=data, headers=headers, method="POST")
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            return json.loads(raw) if raw.strip() else {}
+
+
+def encode_file_b64(path: Path) -> str:
+    return base64.b64encode(path.read_bytes()).decode("ascii")
+
+
+def file_sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def format_mt5_date(iso_date: str) -> str:
+    return (iso_date or "").strip().replace("-", ".")
+
+
+class CurveUpload:
+    def __init__(self, path: Path, endpoint: str, agent_id: str):
+        self.path = path
+        self.endpoint = endpoint
+        self.agent_id = agent_id
+        self.offset = 0
+
+    def send_batch(self, api: ApiClient) -> int:
+        points = []
+        first_seq = 0
+        try:
+            stream = self.path.open("rb")
+        except FileNotFoundError:
+            return 0
+        with stream:
+            stream.seek(self.offset)
+            while len(points) < 1024:
+                line = stream.readline(256)
+                if not line.endswith(b"\n"):
+                    break
+                seq, stamp, balance, equity = line.decode("ascii").strip().split(",")
+                seq = int(seq)
+                if not points:
+                    first_seq = seq
+                money = (float(balance), float(equity))
+                if seq != first_seq + len(points) or not all(map(math.isfinite, money)):
+                    raise ValueError("Invalid Tester curve sample")
+                points.append([int(stamp), *money])
+                end_offset = stream.tell()
+        if not points:
+            return 0
+        ack = api.post_json(self.endpoint, {
+            "agentId": self.agent_id, "firstSeq": first_seq, "points": points,
+        }, timeout=4)
+        if ack.get("status") in ("CANCELLED", "FAILED", "COMPLETED", "PARSING"):
+            return 0
+        if int(ack.get("nextSeq", 0)) < first_seq + len(points) - 1:
+            raise ValueError("Tester curve batch was not acknowledged")
+        self.offset = end_offset
+        return len(points)
+
+
+def report_bundle(dirs: List[Path], basename: str, preset: Path, optimization: bool) -> List[dict]:
+    reports: Dict[str, Path] = {}
+    for directory in dirs:
+        for path in sorted(directory.glob(f"{basename}*")):
+            suffix = path.name[len(basename):].lower()
+            allowed = suffix in (".htm", ".html", ".xml", ".forward.htm", ".forward.html", ".forward.xml")
+            chart = suffix.startswith((".", "-", "_")) and path.suffix.lower() in (".png", ".gif", ".jpg")
+            if (allowed or chart) and path.is_file() and path.stat().st_size > 0:
+                reports.setdefault(suffix, path)
+    extensions = (".xml", ".htm", ".html") if optimization else (".htm", ".html", ".xml")
+    primary = next((reports.pop(ext) for ext in extensions if ext in reports), None)
+    if primary is None:
+        return []
+    files = [("REPORT", primary), ("SET", preset)]
+    files.extend(("FORWARD" if suffix.startswith(".forward.") and path.suffix.lower() in (".xml", ".htm", ".html")
+                  else "CHART", path) for suffix, path in reports.items()
+                 if suffix.startswith(".forward.") or path.suffix.lower() in (".png", ".gif", ".jpg"))
+    result = []
+    for kind, path in files:
+        data = path.read_bytes()
+        result.append({"kind": kind, "filename": path.name, "sha256": hashlib.sha256(data).hexdigest(),
+                       "base64": base64.b64encode(data).decode("ascii")})
+    return result
+
+
+def finish_upload(api: ApiClient, endpoint: str, payload: dict) -> dict:
+    while True:
+        try:
+            result = api.post_json(endpoint, payload, timeout=60)
+            if result.get("job", {}).get("status") != "PARSING":
+                return result
+        except urllib.error.HTTPError as exc:
+            if exc.code not in (502, 503, 504):
+                raise
+            log(f"Report upload retry: HTTP {exc.code}")
+        except (urllib.error.URLError, OSError) as exc:
+            log(f"Report upload retry: {exc}")
+        time.sleep(3)
+
+
+def run_mt5_backtest_job(
+    api: ApiClient,
+    job: dict,
+    set_content: str,
+    terminal_path: Optional[Path],
+    data_dir: Optional[Path],
+) -> None:
+    job_id = job["jobId"]
+    agent_id = job.get("agentId", "")
+    job_endpoint = f"/api/mt5/backtest/agent/jobs/{job_id}"
+    curve_upload = None
+    log(f"Starting job {job_id}: {job.get('eaPath')} | {job.get('symbol')} {job.get('timeframe')}")
+
+    if not terminal_path or not terminal_path.exists():
+        err = "未检测到本机 MT5 terminal64.exe，请通过 --mt5-exe 指定路径"
+        log(f"ERROR: {err}")
+        api.post_json(f"{job_endpoint}/progress", {"agentId": agent_id, "status": "FAILED", "error": err})
+        return
+
+    status = api.post_json(f"{job_endpoint}/progress", {
+        "agentId": agent_id,
+        "status": "RUNNING",
+        "progressPct": 15,
+        "log": f"正在生成 MT5 Strategy Tester 配置 ({terminal_path.name})..."
+    })
+    if status.get("status") == "CANCELLED":
+        return
+
+    work_dir = get_windows_accessible_temp_dir(prefix=f"mt5_bt_{job_id}_")
+    report_rel_name = f"mr_bt_{job_id}"
+    set_file_name = f"mr_bt_{job_id}.set"
+
+    tester_profiles_dir = (data_dir / "MQL5" / "Profiles" / "Tester") if data_dir else work_dir
+    tester_profiles_dir.mkdir(parents=True, exist_ok=True)
+    set_path = tester_profiles_dir / set_file_name
+    set_content = set_content or "; default parameters\n"
+    if job.get("liveCurve"):
+        if data_dir:
+            samples = data_dir.parent / "Common" / "Files" / f"{job_id}.curve.csv"
+            curve_upload = CurveUpload(samples, f"{job_endpoint}/curve", agent_id)
+            reserved = {"MrBacktestCurveJobId", "MrBacktestCurveSampleSec"}
+            lines = [line for line in set_content.splitlines() if line.partition("=")[0].strip() not in reserved]
+            lines.extend([f"MrBacktestCurveJobId={job_id}", f"MrBacktestCurveSampleSec={job.get('sampleIntervalSec', 60)}"])
+            set_content = "\r\n".join(lines) + "\r\n"
+        else:
+            log("MT5 data directory unavailable, running without live samples")
+    set_path.write_bytes(set_content.encode("utf-16"))
+
+    ea_path = str(job.get("eaPath") or job.get("eaName") or "").replace("/", "\\")
+    if ea_path.lower().startswith("experts\\"):
+        ea_path = ea_path[len("experts\\"):]
+
+    ini_lines = [
+        "[Tester]",
+        f"Expert={ea_path}",
+        f"ExpertParameters={set_file_name}",
+        f"Symbol={job.get('symbol', 'XAUUSD')}",
+        f"Period={MT5_PERIOD_MAP.get(str(job.get('timeframe', 'H1')).upper(), 'H1')}",
+        f"Model={int(job.get('model', 4))}",
+        f"ExecutionMode={int(job.get('executionMode', 0))}",
+        f"Optimization={int(job.get('optimization', 0))}",
+        f"OptimizationCriterion={int(job.get('optimizationCriterion', 6))}",
+        f"FromDate={format_mt5_date(job.get('fromDate', '2025.01.01'))}",
+        f"ToDate={format_mt5_date(job.get('toDate', '2025.12.31'))}",
+        f"ForwardMode={int(job.get('forwardMode', 0))}",
+    ]
+    if int(job.get("forwardMode", 0)) == 4 and job.get("forwardDate"):
+        ini_lines.append(f"ForwardDate={format_mt5_date(job.get('forwardDate'))}")
+    ini_lines.extend([
+        f"Deposit={job.get('deposit', 10000)}",
+        f"Currency={job.get('currency', 'USD')}",
+        f"Leverage={job.get('leverage', '1:100')}",
+        f"Spread={int(job.get('spread', 0))}",
+        f"Visual={1 if job.get('visual') else 0}",
+        f"Report={report_rel_name}",
+        "ReplaceReport=1",
+        "ShutdownTerminal=1",
+    ])
+    if curve_upload:
+        ini_lines.extend(["UseLocal=1", "UseRemote=0", "UseCloud=0"])
+    ini_path = work_dir / f"{job_id}.ini"
+    ini_path.write_text("\r\n".join(ini_lines) + "\r\n", encoding="utf-8")
+    win_ini_arg = to_windows_path(ini_path)
+
+    status = api.post_json(f"{job_endpoint}/progress", {
+        "agentId": agent_id,
+        "status": "RUNNING",
+        "progressPct": 30,
+        "log": f"已启动 MT5 Strategy Tester: {ea_path} ({job.get('symbol')} {job.get('timeframe')})"
+    })
+    if status.get("status") == "CANCELLED":
+        return
+
+    try:
+        proc = subprocess.Popen([str(terminal_path), f"/config:{win_ini_arg}"])
+        progress_due = 0.0
+        while proc.poll() is None:
+            now = time.monotonic()
+            if now >= progress_due:
+                progress_due = now + 4
+                try:
+                    state = api.post_json(f"{job_endpoint}/progress", {"agentId": agent_id, "status": "RUNNING"}, timeout=3)
+                    if state.get("status") == "CANCELLED":
+                        if proc.poll() is None:
+                            proc.terminate()
+                            try:
+                                proc.wait(timeout=8)
+                            except subprocess.TimeoutExpired:
+                                proc.kill()
+                                proc.wait()
+                        log(f"Job {job_id} cancelled.")
+                        return
+                except (urllib.error.URLError, TimeoutError, OSError) as exc:
+                    log(f"Job heartbeat warning: {exc}")
+            if curve_upload:
+                try:
+                    curve_upload.send_batch(api)
+                except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+                    log(f"Curve upload deferred: {exc}")
+            time.sleep(1.5)
+
+        if curve_upload and curve_upload.path.is_file():
+            while True:
+                try:
+                    if not curve_upload.send_batch(api):
+                        break
+                except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+                    if isinstance(exc, ValueError) or (
+                        isinstance(exc, urllib.error.HTTPError) and exc.code < 500
+                    ):
+                        log(f"Final curve batch skipped: {exc}")
+                        break
+                    log(f"Waiting to upload final curve samples: {exc}")
+                    time.sleep(3)
+
+        report_dirs = [data_dir, data_dir / "MQL5" / "Files" if data_dir else None,
+                       terminal_path.parent, work_dir]
+        search_dirs = [directory for directory in report_dirs if directory and directory.is_dir()]
+        files = report_bundle(search_dirs, report_rel_name, set_path, bool(job.get("optimization")))
+        if not files:
+            err = f"MT5 退出(code={proc.returncode})但未找到报告文件 {report_rel_name}.htm/.xml，请检查 EA 路径与历史数据是否完整"
+            log(f"ERROR: {err}")
+            api.post_json(f"{job_endpoint}/progress", {"agentId": agent_id, "status": "FAILED", "error": err})
+            return
+
+        log(f"Uploading {len(files)} original files for {job_id}...")
+        result = finish_upload(api, f"{job_endpoint}/report", {"agentId": agent_id, "files": files})
+        log(f"Job {job_id}: {result.get('job', {}).get('status', 'report submitted')}.")
+    except Exception as exc:
+        log(f"Job {job_id} failed: {exc}")
+        try:
+            api.post_json(f"{job_endpoint}/progress", {"agentId": agent_id, "status": "FAILED", "error": str(exc)})
+        except Exception:
+            pass
+
+
+class DirectoryAutoWatcher(threading.Thread):
+    """Watches report export folders & MQL5/Files/alpharsix_bt_outbox for new MT5 backtest reports."""
+
+    def __init__(self, api: ApiClient, watch_dirs: List[Path], interval_sec: float = 4.0):
+        super().__init__(daemon=True)
+        self.api = api
+        self.watch_dirs = watch_dirs
+        self.interval_sec = interval_sec
+        self.seen_hashes: Set[str] = set()
+        self.file_sizes: Dict[Path, Tuple[int, float]] = {}
+        self.enabled = True
+        self._stop_evt = threading.Event()
+        for d in watch_dirs:
+            if d.exists():
+                for p in self._iter_candidates(d):
+                    try:
+                        self.seen_hashes.add(file_sha256(p))
+                    except Exception:
+                        pass
+
+    def stop(self) -> None:
+        self._stop_evt.set()
+
+    def _iter_candidates(self, folder: Path) -> List[Path]:
+        out: List[Path] = []
+        for ext in ("*.htm", "*.html", "*.xml", "*.json"):
+            out.extend(folder.glob(ext))
+        return out
+
+    def run(self) -> None:
+        while not self._stop_evt.is_set():
+            if self.enabled:
+                for d in self.watch_dirs:
+                    if not d.exists():
+                        continue
+                    for p in self._iter_candidates(d):
+                        try:
+                            stat = p.stat()
+                            if stat.st_size < 120:
+                                continue
+                            prev = self.file_sizes.get(p)
+                            now = time.time()
+                            if prev is None or prev[0] != stat.st_size:
+                                self.file_sizes[p] = (stat.st_size, now)
+                                continue
+                            if (now - prev[1]) < 2.0:
+                                continue
+                            h = file_sha256(p)
+                            if h in self.seen_hashes:
+                                continue
+
+                            set_b64 = ""
+                            sibling_set = p.with_suffix(".set")
+                            if sibling_set.exists():
+                                set_b64 = encode_file_b64(sibling_set)
+
+                            source = "MQL5_HOOK" if p.suffix.lower() == ".json" else "WATCHER_AUTO"
+                            log(f"[Auto-Watcher] Detected new report: {p.name} ({source}), uploading...")
+                            resp = self.api.post_json("/api/mt5/backtest/archives/auto-ingest", {
+                                "reportFilename": p.name,
+                                "reportBase64": encode_file_b64(p),
+                                "setBase64": set_b64,
+                                "source": source,
+                                "notes": f"自动监听归档自 {to_windows_path(p)}",
+                            }, timeout=60)
+                            self.seen_hashes.add(h)
+                            log(f"[Auto-Watcher] Archived {p.name} -> {resp.get('archiveId', 'skipped')}")
+                        except Exception as exc:
+                            log(f"[Auto-Watcher] Upload failed for {p.name}: {exc}")
+            self._stop_evt.wait(self.interval_sec)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Windows/WSL2 Local MT5 Strategy Tester Agent")
+    parser.add_argument("--server", default=os.environ.get("MR_SERVER_URL", "http://127.0.0.1:8088"),
+                        help="Web portal URL (default: http://127.0.0.1:8088)")
+    parser.add_argument("--token", default=os.environ.get("MT5_BRIDGE_TOKEN", ""),
+                        help="Optional X-MT5-Bridge-Token")
+    parser.add_argument("--mt5-exe", default=os.environ.get("MT5_TERMINAL_EXE", ""),
+                        help="Path to MT5 terminal64.exe (auto-detected if omitted)")
+    parser.add_argument("--mt5-data-dir", default=os.environ.get("MT5_DATA_DIR", ""),
+                        help="Path to MT5 Data Directory (auto-detected if omitted)")
+    parser.add_argument("--watch-dir", action="append", default=[],
+                        help="Extra folder(s) to watch for manual MT5 GUI report exports (auto-archive)")
+    parser.add_argument("--agent-id", default=f"win-{socket.gethostname().lower()}",
+                        help="Unique Agent ID")
+    parser.add_argument("--poll-sec", type=float, default=3.0, help="Job poll interval in seconds")
+    args = parser.parse_args()
+
+    terminal_path = from_user_path(args.mt5_exe) if args.mt5_exe else auto_detect_mt5_terminal()
+    data_dir = from_user_path(args.mt5_data_dir) if args.mt5_data_dir else auto_detect_mt5_data_dir()
+
+    watch_dirs: List[Path] = [from_user_path(w) for w in args.watch_dir if w.strip()]
+    if data_dir and data_dir.exists():
+        mql_outbox = data_dir / "MQL5" / "Files" / "alpharsix_bt_outbox"
+        mql_outbox.mkdir(parents=True, exist_ok=True)
+        watch_dirs.append(mql_outbox)
+    default_dropbox = get_default_dropbox_dir()
+    default_dropbox.mkdir(parents=True, exist_ok=True)
+    if default_dropbox not in watch_dirs:
+        watch_dirs.append(default_dropbox)
+
+    mode_str = "WSL2->Windows Interop" if is_wsl() else f"{platform.system()} {platform.release()}"
+    log(f"Server URL      : {args.server}")
+    log(f"Agent ID        : {args.agent_id} ({mode_str})")
+    log(f"MT5 Terminal    : {to_windows_path(terminal_path) if terminal_path else '未自动发现'}")
+    log(f"MT5 Data Dir    : {to_windows_path(data_dir) if data_dir else '未自动发现'}")
+    log(f"Auto-Watch Dirs : {[to_windows_path(d) for d in watch_dirs]}")
+
+    api = ApiClient(args.server, args.token)
+    watcher = DirectoryAutoWatcher(api, watch_dirs)
+    watcher.start()
+
+    last_hb = 0.0
+    try:
+        while True:
+            now = time.time()
+            if now - last_hb >= 10.0:
+                experts, presets = discover_mt5_assets(data_dir)
+                try:
+                    ack = api.post_json("/api/mt5/backtest/agent/heartbeat", {
+                        "agentId": args.agent_id,
+                        "hostName": socket.gethostname(),
+                        "version": AGENT_VERSION,
+                        "mt5TerminalPath": to_windows_path(terminal_path) if terminal_path else "",
+                        "mt5DataDir": to_windows_path(data_dir) if data_dir else "",
+                        "watchDirs": [to_windows_path(d) for d in watch_dirs],
+                        "discoveredExperts": experts,
+                        "discoveredPresets": presets,
+                    })
+                    watcher.enabled = bool(ack.get("autoArchiveFromWatcher", True))
+                    last_hb = now
+                except Exception as exc:
+                    log(f"Heartbeat warning ({args.server}): {exc}")
+                    time.sleep(5.0)
+                    continue
+
+            try:
+                polled = api.post_json("/api/mt5/backtest/agent/poll", {"agentId": args.agent_id})
+                if polled.get("hasJob") and polled.get("job"):
+                    run_mt5_backtest_job(
+                        api,
+                        polled["job"],
+                        polled.get("setContent", ""),
+                        terminal_path,
+                        data_dir,
+                    )
+            except urllib.error.URLError as exc:
+                log(f"Poll connection error: {exc}")
+            except Exception as exc:
+                log(f"Poll error: {exc}")
+
+            time.sleep(max(1.5, args.poll_sec))
+    except KeyboardInterrupt:
+        log("Shutting down MT5 Tester Agent...")
+        watcher.stop()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,16 @@
+# Run only against a temporary, allow-listed copy made by verify.sh.
+services:
+  lab:
+    build:
+      context: .
+      dockerfile: alpharsix/Dockerfile
+    image: alpharsix-lab:${ALPHA_CHECK_TAG:?missing isolated tag}
+    network_mode: none
+    environment:
+      TZ: UTC
+  dashboard:
+    build: ./alpharsix-web
+    image: alpharsix-web:${ALPHA_CHECK_TAG:?missing isolated tag}
+    network_mode: none
+    environment:
+      TZ: UTC

@@ -1,0 +1,222 @@
+package com.quant.alpharsix.backtest.research;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
+import com.quant.alpharsix.backtest.loader.*;
+import com.quant.alpharsix.common.model.*;
+
+import com.quant.alpharsix.engine.detector.DefaultMultiTimeframeEngine;
+import com.quant.alpharsix.indicator.StreamingIndicatorEngine;
+import com.quant.alpharsix.indicator.config.IndicatorConfig;
+
+import java.io.*;
+import java.math.BigDecimal;
+import java.nio.file.*;
+import java.security.*;
+import java.util.*;
+
+import static com.quant.alpharsix.common.enums.Timeframe.*;
+
+/** Offline development replay. No service, outbound notifier, holdout or AI inputs. */
+public final class AlphaReplay {
+    static final ObjectMapper JSON = new ObjectMapper().enable(com.fasterxml.jackson.databind.SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS);
+    static final String DEFAULT_PLAN_FILE = "alpha-001.yaml";
+    static final String SYMBOL_PATTERN = "[A-Z0-9._-]{2,24}";
+    static final String CURRENCY_PATTERN = "[A-Z]{3,10}";
+
+    enum FeeModel {
+        PER_LOT,
+        BPS_OF_NOTIONAL
+    }
+
+    record Plan(List<String> symbols, String version, int hours, long delayMs, long maxAgeMs,
+                long gapMs, BigDecimal quantity, double barrierAtr, String fxSymbol,
+                int seed, int draws, int minimumBlocks, int minimumGroup, double minimumCoverage,
+                String accountCurrency, Map<String, String> fxPairs, String feeModel,
+                BigDecimal feeBps, String clock, String calendar, String instrumentType) {
+        Plan {
+            accountCurrency = (accountCurrency == null || accountCurrency.isBlank()) ? "USD" : accountCurrency;
+            fxPairs = fxPairs == null ? Map.of() : Collections.unmodifiableMap(new TreeMap<>(fxPairs));
+            feeModel = (feeModel == null || feeModel.isBlank()) ? FeeModel.PER_LOT.name() : feeModel;
+            feeBps = feeBps == null ? BigDecimal.ZERO : feeBps;
+            clock = (clock == null || clock.isBlank()) ? "US_DST_EET" : clock;
+            calendar = (calendar == null || calendar.isBlank()) ? "NY_17_V2" : calendar;
+            instrumentType = (instrumentType == null || instrumentType.isBlank()) ? "SPOT" : instrumentType;
+            fxSymbol = (fxSymbol == null || fxSymbol.isBlank()) ? null : fxSymbol;
+
+            if (symbols == null || symbols.isEmpty() || Set.copyOf(symbols).size() != symbols.size()
+                    || symbols.stream().anyMatch(s -> s == null || !s.matches(SYMBOL_PATTERN))
+                    || (fxSymbol != null && !fxSymbol.matches(SYMBOL_PATTERN))
+                    || !accountCurrency.matches(CURRENCY_PATTERN)
+                    || fxPairs.entrySet().stream().anyMatch(e -> e.getKey() == null || !e.getKey().matches(CURRENCY_PATTERN)
+                    || e.getValue() == null || !e.getValue().matches(SYMBOL_PATTERN))
+                    || version == null || version.isBlank()
+                    || hours < 1 || hours > 120 || delayMs < 0 || delayMs >= M5.durationMs()
+                    || maxAgeMs <= 0 || maxAgeMs >= M5.durationMs() || gapMs != M5.durationMs()
+                    || quantity == null || quantity.signum() <= 0 || barrierAtr <= 0 || draws < 100
+                    || feeBps.signum() < 0
+                    || minimumGroup < 2 || minimumBlocks < 2 || minimumCoverage < 0 || minimumCoverage > 1)
+                throw new IllegalArgumentException("Invalid ALPHA research plan");
+            symbols = List.copyOf(symbols);
+            FeeModel.valueOf(feeModel);
+            MarketRuleRegistry.requireClock(clock);
+            MarketRuleRegistry.requireCalendar(calendar);
+            MarketRuleRegistry.requireInstrumentType(instrumentType);
+        }
+
+        String universeScope() {
+            return symbols.size() == 1 ? "SINGLE_INSTRUMENT_PILOT" : "MULTI_SYMBOL_FAMILY";
+        }
+
+        FeeModel resolvedFeeModel() {
+            return FeeModel.valueOf(feeModel);
+        }
+
+        String resolveFxSymbol(String quoteCurrency) {
+            if (accountCurrency.equals(quoteCurrency)) return null;
+            String mapped = fxPairs.get(quoteCurrency);
+            if (mapped != null && !mapped.isBlank()) return mapped;
+            return fxSymbol;
+        }
+    }
+
+    static MessageDigest sha() {
+        try { return MessageDigest.getInstance("SHA-256"); }
+        catch (NoSuchAlgorithmException ex) { throw new AssertionError(ex); }
+    }
+
+    static String hash(Path path) throws IOException {
+        var digest = sha();
+        try (var in = new DigestInputStream(Files.newInputStream(path), digest)) {
+            in.transferTo(OutputStream.nullOutputStream());
+        }
+        return HexFormat.of().formatHex(digest.digest());
+    }
+
+    public static void main(String[] args) throws Exception {
+        String planArg = null;
+        List<String> positional = new ArrayList<>();
+        for (int i = 0; i < args.length; i++) {
+            String arg = args[i];
+            if ("--plan".equals(arg)) {
+                if (i + 1 >= args.length)
+                    throw new IllegalArgumentException("Missing value for --plan");
+                planArg = args[++i];
+            } else if (arg.startsWith("--plan=")) {
+                planArg = arg.substring("--plan=".length());
+            } else {
+                positional.add(arg);
+            }
+        }
+        if (positional.size() < 2 || positional.size() > 3)
+            throw new IllegalArgumentException("AlphaReplay [--plan FILE] CONFIG NEW_OUTPUT [TRAIN_DIRECTORY]");
+        var config = Path.of(positional.get(0));
+        var out = Path.of(positional.get(1));
+        var train = positional.size() == 3 ? Path.of(positional.get(2)) : null;
+        Path planPath = resolvePlanPath(config, planArg);
+        String planKey = planPath.getFileName().toString();
+
+        var yaml = new ObjectMapper(new YAMLFactory());
+        var plan = yaml.readValue(planPath.toFile(), Plan.class);
+        var calendarRule = MarketRuleRegistry.requireCalendar(plan.calendar());
+        var registry = InstrumentRegistry.loadYaml(config.resolve("instruments.yaml"));
+        var versions = new TreeMap<String, String>();
+        versions.put(planKey, hash(planPath));
+        for (String file : List.of("instruments.yaml", "alpharsix-engine-default.yaml"))
+            versions.put(file, hash(config.resolve(file)));
+        var sources = new TreeMap<String, Object>();
+        var specs = new TreeMap<String, InstrumentSpec>();
+        long trainStart = 0, trainEnd = 0;
+        Files.createDirectory(out);
+        for (String symbol : plan.symbols()) {
+            var registered = registry.require(symbol);
+            Path input = train == null ? null : train.resolve(symbol + ".csv");
+            String id = input == null ? "SYNTHETIC_DEMO" : "MT5_TRAIN";
+            String raw = input == null ? "generator-v1-" + plan.hours() : hash(input);
+            String specHash = versions.get("instruments.yaml");
+            ResearchPartition partition;
+            if (input == null) {
+                partition = new ResearchPartition("DEMO", id, Long.MIN_VALUE, Long.MAX_VALUE,
+                        "synthetic", plan.clock(), calendarRule.name(), plan.instrumentType(), raw, specHash);
+            } else {
+                var proofFile = train.resolve(symbol + ".json");
+                partition = ResearchPartition.training(JSON.readTree(proofFile.toFile()), symbol, raw, specHash);
+                if (!partition.clock().equals(plan.clock()) || !partition.calendar().equals(plan.calendar()))
+                    throw new IllegalArgumentException("Partition clock/calendar mismatch for " + symbol);
+                if (trainEnd != 0 && (partition.startMs() != trainStart || partition.endMs() != trainEnd))
+                    throw new IOException("Inconsistent training boundary " + symbol);
+                trainStart = partition.startMs();
+                trainEnd = partition.endMs();
+                versions.put(symbol + ".json", hash(proofFile));
+                id = partition.venue() + "/" + partition.source();
+            }
+            sources.put(symbol + "_proof", partition);
+            var binding = partition.bind(registered);
+            var catalog = new InstrumentCatalog(List.of(binding));
+            var spec = catalog.resolve(binding.key(), partition.startMs()).spec();
+            specs.put(symbol, spec);
+            var feed = input == null ? SyntheticTickFeed.defaultDemo(spec, plan.hours())
+                    : new Mt5CsvTickFeed(id, input, spec, MarketRuleRegistry.clockConverter(partition.clock()),
+                    (int) (plan.gapMs() / 1000L));
+            var cfg = EngineConfigLoader.loadYaml(config.resolve("alpharsix-engine-default.yaml"));
+            if (cfg.getMarketGapResetSec() * 1000L != plan.gapMs())
+                throw new IllegalArgumentException("Engine marketGapResetSec mismatch with plan gapMs");
+            cfg.setDailyRolloverMode(calendarRule.rolloverMode());
+            var engine = new DefaultMultiTimeframeEngine(spec, cfg);
+            var indicators = new StreamingIndicatorEngine(spec, IndicatorConfig.defaults(), List.of(), calendarRule.session());
+            var sampler = new AlphaSampler(engine, indicators, plan.version(), raw + "|" + specHash, id, plan.maxAgeMs());
+            if (input == null) SyntheticTickFeed.generateWarmupBars(spec).forEach(sampler::seed);
+            final long startMs = trainStart, endMs = trainEnd;
+            try (feed; var quotes = new DataOutputStream(new BufferedOutputStream(
+                    Files.newOutputStream(out.resolve(symbol + ".bin"))))) {
+                feed.streamTicks(t -> {
+                    if (!Double.isFinite(t.bid()) || !Double.isFinite(t.ask()) || t.bid() <= 0 || t.ask() < t.bid()
+                            || (input != null && (t.utcTimestampMs() < startMs || t.utcTimestampMs() >= endMs)))
+                        throw new IllegalArgumentException("Invalid training partition " + symbol);
+                    try {
+                        quotes.writeLong(t.utcTimestampMs());
+                        quotes.writeDouble(t.bid());
+                        quotes.writeDouble(t.ask());
+                    } catch (IOException ex) { throw new UncheckedIOException(ex); }
+                    sampler.onTick(t);
+                });
+            }
+            DataQualityStats stats = feed instanceof Mt5CsvTickFeed csv ? csv.dataQualityStats()
+                    : ((SyntheticTickFeed) feed).dataQualityStats();
+            if (input != null && (!hash(input).equals(raw) || stats.forwardFilledSides() != 0
+                    || stats.droppedInvalidPriceRows() != 0 || stats.droppedOutOfOrderRows() != 0
+                    || stats.validTicksEmitted() == 0 || stats.totalRowsRead() != stats.validTicksEmitted()))
+                throw new IOException("Quarantined " + symbol + " " + stats);
+            sources.put(symbol, stats);
+            JSON.writeValue(out.resolve(symbol + ".features.json").toFile(), sampler.samples());
+        }
+        AlphaSettlement.run(plan, specs, out);
+        var files = new TreeMap<String, String>();
+        try (var stream = Files.list(out)) {
+            for (var p : stream.toList()) files.put(p.getFileName().toString(), hash(p));
+        }
+        var manifest = new LinkedHashMap<String, Object>();
+        manifest.put("schema", 1);
+        manifest.put("plan_file", planKey);
+        manifest.put("universe_scope", plan.universeScope());
+        manifest.put("plan", plan);
+        manifest.put("classification", train == null ? "SYNTHETIC" : "TRAIN");
+        manifest.put("config", versions);
+        manifest.put("specs", specs);
+        manifest.put("session", calendarRule.name());
+        manifest.put("sources", sources);
+        manifest.put("files", files);
+        JSON.writeValue(out.resolve("manifest.json").toFile(), manifest);
+    }
+
+    private static Path resolvePlanPath(Path config, String planArg) {
+        if (planArg == null || planArg.isBlank()) {
+            return config.resolve(DEFAULT_PLAN_FILE);
+        }
+        Path candidate = Path.of(planArg);
+        if (candidate.isAbsolute() || Files.isRegularFile(candidate)) {
+            return candidate;
+        }
+        return config.resolve(planArg);
+    }
+}

@@ -1,0 +1,113 @@
+package com.quant.alpharsix.server;
+
+import com.quant.alpharsix.backtest.admin.Mt5BacktestService;
+import com.quant.alpharsix.backtest.admin.Mt5StrategyControlService;
+import com.quant.alpharsix.server.framework.config.AlpharsixServerProperties;
+import com.quant.alpharsix.server.framework.web.ApiAuthFilter;
+import com.quant.alpharsix.server.framework.web.TraceIdFilter;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.mock.web.MockHttpServletResponse;
+import tools.jackson.databind.json.JsonMapper;
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.util.Base64;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+class ApiAuthFilterTest {
+    private final AlpharsixServerProperties properties = new AlpharsixServerProperties();
+    private Mt5StrategyControlService control;
+    private Mt5BacktestService tester;
+    private ApiAuthFilter filter;
+
+    @BeforeEach
+    void createFixture(@TempDir Path temp) {
+        control = new Mt5StrategyControlService(temp.resolve("mt5-strategies.yaml"), temp, null);
+        tester = new Mt5BacktestService(temp.resolve("mt5-backtest.yaml"), temp, null, null);
+        filter = new ApiAuthFilter(properties, JsonMapper.builder().build(), control, tester);
+    }
+
+    @AfterEach
+    void closeFixture() {
+        tester.close();
+        control.close();
+    }
+
+    @Test
+    void localModeRequiresLoopbackAndRemoteModeRequiresDistinctConfiguredCredentials() throws Exception {
+        assertEquals(200, request(filter, "localhost", "127.0.0.1", "GET", "/api/mt5/overview", null, null, null));
+        assertEquals(403, request(filter, "dashboard.example", "127.0.0.1", "GET", "/internal/dashboard-auth", null, null, null));
+        assertEquals(403, request(filter, "localhost", "192.0.2.10", "GET", "/api/mt5/overview", null, null, null));
+
+        properties.setRemoteAccess(true);
+        properties.setApiToken("fixture-admin");
+        assertEquals(403, remote(filter, "GET", "/api/mt5/overview", "Bearer fixture-admin", null, null));
+        properties.setViewerToken("fixture-admin");
+        assertEquals(403, remote(filter, "GET", "/api/mt5/overview", "Bearer fixture-admin", null, null));
+        assertEquals(200, remote(filter, "GET", "/actuator/health", null, null, null));
+    }
+
+    @Test
+    void headerAuthenticationSeparatesViewerAndManagementIncludingSse() throws Exception {
+        enableRemote();
+        String viewer = basic("viewer:fixture-viewer");
+        assertEquals(204, remote(filter, "GET", "/internal/dashboard-auth", viewer, null, null));
+        assertEquals(200, remote(filter, "GET", "/api/stream/events", viewer, null, null));
+        assertEquals(401, remote(filter, "GET", "/api/stream/events", null, null, null));
+        assertEquals(403, remote(filter, "PUT", "/api/mt5/global", viewer, null, "same-origin"));
+        assertEquals(403, remote(filter, "GET", "/api/system/config-history/diff", viewer, null, null));
+        assertEquals(403, remote(filter, "PUT", "/api/mt5/global", basic("admin:fixture-admin"), null, "cross-site"));
+        assertEquals(200, remote(filter, "PUT", "/api/mt5/global", basic("admin:fixture-admin"), null, "same-origin"));
+    }
+
+    @Test
+    void bridgeRequiresItsOwnCredentialInRemoteMode() throws Exception {
+        enableRemote();
+        String heartbeat = "/api/mt5/bridge/heartbeat";
+        assertEquals(401, remote(filter, "POST", heartbeat, null, null, null));
+        control.updateGlobalSettings(Map.of("bridgeToken", "fixture-bridge"));
+        assertEquals(401, remote(filter, "POST", heartbeat, "Bearer fixture-admin", null, null));
+        assertEquals(200, remote(filter, "POST", heartbeat, null, "fixture-bridge", null));
+        assertEquals(401, remote(filter, "PUT", "/api/mt5/global", null, "fixture-bridge", null));
+        properties.setApiToken("fixture-bridge");
+        assertEquals(401, remote(filter, "POST", heartbeat, null, "fixture-bridge", null));
+        assertEquals(401, remote(filter, "PUT", "/api/mt5/global", "Bearer fixture-bridge", null, null));
+    }
+
+    private void enableRemote() {
+        properties.setRemoteAccess(true);
+        properties.setApiToken("fixture-admin");
+        properties.setViewerToken("fixture-viewer");
+    }
+
+    private int remote(ApiAuthFilter filter, String method, String path, String auth, String bridge, String site)
+            throws Exception {
+        return request(filter, "dashboard.example", "127.0.0.1", method, path, auth, bridge, site);
+    }
+
+    private static int request(ApiAuthFilter filter, String host, String peer, String method, String path,
+                               String auth, String bridge, String site) throws Exception {
+        var request = new MockHttpServletRequest(method, path);
+        request.setServletPath(path);
+        request.setServerName(host);
+        request.setRemoteAddr(peer);
+        if (auth != null) request.addHeader("Authorization", auth);
+        if (bridge != null) request.addHeader("X-MT5-Bridge-Token", bridge);
+        if (site != null) request.addHeader("Sec-Fetch-Site", site);
+        if ("/api/stream/events".equals(path)) request.addParameter("token", "fixture-admin");
+        var response = new MockHttpServletResponse();
+        new TraceIdFilter().doFilter(request, response,
+                (req, res) -> filter.doFilter(req, res, (authenticatedRequest, authenticatedResponse) -> {}));
+        return response.getStatus();
+    }
+
+    private static String basic(String value) {
+        return "Basic " + Base64.getEncoder().encodeToString(value.getBytes(StandardCharsets.UTF_8));
+    }
+}

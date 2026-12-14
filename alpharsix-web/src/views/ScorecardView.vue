@@ -1,0 +1,396 @@
+<template>
+  <div class="page-section">
+    <el-card shadow="never">
+      <div class="toolbar">
+        <div class="tool-grp">
+          <span class="lbl">评估品种</span>
+          <el-select v-model="store.selectedScoreSymbol" size="small" style="width: 120px" @change="loadMetrics">
+            <el-option v-for="s in store.activeSymbols" :key="s" :label="s" :value="s" />
+          </el-select>
+        </div>
+        <div class="tool-grp">
+          <span class="lbl">评估周期</span>
+          <el-select v-model="store.selectedScoreTf" size="small" style="width: 120px" @change="loadMetrics">
+            <el-option v-for="tf in TFS" :key="tf" :label="tfLabel(tf)" :value="tf" />
+          </el-select>
+        </div>
+        <el-button size="small" @click="store.openReport('active', store.selectedScoreSymbol)">查看该品种 Markdown 报告</el-button>
+        <el-tag
+          v-if="m"
+          size="default"
+          effect="dark"
+          :type="m.diagnosticOnly ? 'info' : (m.allGatesPassed ? 'success' : 'danger')"
+          style="margin-left: auto"
+        >
+          {{ m.diagnosticOnly ? `L3 宏观诊断 (n=${m.sampleCount})` : (m.allGatesPassed ? `研究指标通过 (n=${m.sampleCount})` : `研究指标待调优 (n=${m.sampleCount})`) }}
+        </el-tag>
+      </div>
+    </el-card>
+
+    <el-alert v-if="m" type="warning" :closable="false" show-icon title="实盘验收：未验证"
+      :description="productionEvidenceReason" />
+
+    <div v-if="m" class="kpi-grid">
+      <div class="kpi-box">
+        <div class="kpi-label">TREND / CHOP Precision</div>
+        <div class="kpi-val">{{ (m.trendPrecision * 100).toFixed(1) }}% / {{ (m.chopPrecision * 100).toFixed(1) }}%</div>
+        <div class="kpi-sub">反方向误报: {{ (m.trendOppFalseRate * 100).toFixed(1) }}% / {{ (m.chopOppFalseRate * 100).toFixed(1) }}%</div>
+      </div>
+      <div class="kpi-box">
+        <div class="kpi-label">前瞻方向分离度 Δ_TC</div>
+        <div class="kpi-val" :style="{ color: m.separation.deltaTcAtr > 0 ? 'var(--apple-green)' : 'var(--apple-red)' }">
+          {{ m.separation.deltaTcAtr >= 0 ? '+' : '' }}{{ m.separation.deltaTcAtr.toFixed(3) }} ATR
+        </div>
+        <div class="kpi-sub">Welch p = {{ m.separation.deltaTcPValue.toFixed(4) }} · Cohen d = {{ m.separation.deltaTcCohenD.toFixed(2) }}</div>
+      </div>
+      <div class="kpi-box">
+        <div class="kpi-label">识别滞后 &amp; 翻转平稳度</div>
+        <div class="kpi-val">{{ m.trendEpisodes.meanLag.toFixed(2) }} {{ store.selectedScoreTf === 'MICRO' ? 's' : 'bar' }}</div>
+        <div class="kpi-sub">P90: {{ m.trendEpisodes.p90Lag.toFixed(1) }} · 翻转率: {{ m.flipRate.toFixed(2) }}</div>
+      </div>
+      <div class="kpi-box">
+        <div class="kpi-label">常态滑点净期望 (Quant vs AI)</div>
+        <div class="kpi-val">
+          ${{ m.quantSignalProbe.fixedNormal.netExpectancyUsd.toFixed(2) }}
+          <span class="ai-sub-val">/ ${{ m.aiSignalProbe.fixedNormal.netExpectancyUsd.toFixed(2) }}</span>
+        </div>
+        <div class="kpi-sub">
+          Quant PF={{ m.quantSignalProbe.fixedNormal.profitFactor.toFixed(2) }} ({{ m.quantSignalProbe.fixedNormal.trades }}笔) ·
+          AI PF={{ m.aiSignalProbe.fixedNormal.profitFactor.toFixed(2) }}
+        </div>
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <el-card shadow="never">
+        <template #header><span class="card-hdr-title">5×5 形态混淆矩阵热力图 (ECharts OOS)</span></template>
+        <div ref="cmChartRef" style="width: 100%; height: 270px" />
+      </el-card>
+      <el-card shadow="never">
+        <template #header><span class="card-hdr-title">前瞻方向分离度 Δ_TC 与 H1 共振增益</span></template>
+        <div ref="sepChartRef" style="width: 100%; height: 270px" />
+      </el-card>
+    </div>
+
+    <div v-if="m" class="grid-2">
+      <el-card shadow="never">
+        <template #header><span class="card-hdr-title">三档滑点标准信号净期望 &amp; Quant vs Quant+AI A/B 对比</span></template>
+        <el-table :data="slippageRows" size="small" stripe>
+          <el-table-column prop="name" label="评估组 / 滑点档位" min-width="190" />
+          <el-table-column prop="trades" label="笔数" width="65" />
+          <el-table-column prop="winRate" label="胜率" width="75" />
+          <el-table-column prop="exp" label="净期望($/手)" width="105" />
+          <el-table-column prop="pf" label="PF" width="65" />
+        </el-table>
+      </el-card>
+
+      <el-card shadow="never">
+        <template #header><span class="card-hdr-title">UTC 四大盘口切片与验收红线清单</span></template>
+        <div ref="sessChartRef" style="width: 100%; height: 155px; margin-bottom: 10px" />
+        <div class="gate-list">
+          <div v-for="g in m.gates" :key="g.name" class="gate-row">
+            <div>
+              <el-tag :type="g.passed ? 'success' : 'danger'" size="small" effect="dark" style="margin-right: 6px">
+                {{ g.passed ? 'PASS' : 'FAIL' }}
+              </el-tag>
+              <b>{{ g.name }}</b>
+              <div class="gate-meta">实测: {{ g.actual }}</div>
+            </div>
+            <span class="gate-meta">标准: {{ g.threshold }}</span>
+          </div>
+        </div>
+      </el-card>
+    </div>
+
+    <!-- F4: CHRONOLOGICAL ROLLING WALK-FORWARD VALIDATION -->
+    <el-card shadow="never">
+      <template #header>
+        <div class="card-hdr" style="flex-wrap: wrap; gap: 8px">
+          <div style="display: flex; align-items: center; gap: 8px">
+            <span class="card-hdr-title">📈 滚动 Walk-Forward 时间一致性验证（F4 · 拒绝单次切分偶然过拟合）</span>
+            <el-tag
+              v-if="wfResult?.stabilityRating"
+              size="small"
+              effect="dark"
+              :type="wfResult.stabilityRating === 'HIGH_STABILITY' ? 'success' : (wfResult.stabilityRating === 'MODERATE' ? 'warning' : 'danger')"
+            >
+              {{ wfResult.stabilityRating }} (正 Δ_TC {{ wfResult.positiveDeltaTcFolds }}/{{ wfResult.foldsRequested }} 折)
+            </el-tag>
+          </div>
+          <div style="display: flex; align-items: center; gap: 8px">
+            <el-select v-model="wfFolds" size="small" style="width: 95px">
+              <el-option label="3 折" :value="3" />
+              <el-option label="4 折" :value="4" />
+              <el-option label="5 折" :value="5" />
+            </el-select>
+            <el-button size="small" type="primary" :loading="runningWf" @click="runWalkForward">
+              运行当前品种/周期 Walk-Forward
+            </el-button>
+          </div>
+        </div>
+      </template>
+
+      <div v-if="wfResult && (wfResult.folds || []).length > 0">
+        <div ref="wfChartRef" style="width: 100%; height: 220px; margin-bottom: 10px" />
+        <el-table :data="wfResult.folds" size="small" stripe>
+          <el-table-column prop="label" label="时间折" width="85" />
+          <el-table-column prop="sampleCount" label="样本数" width="85" align="center" />
+          <el-table-column label="TREND / CHOP Prec" width="155" align="right">
+            <template #default="{ row }"><span class="mono">{{ (row.trendPrecision * 100).toFixed(1) }}% / {{ (row.chopPrecision * 100).toFixed(1) }}%</span></template>
+          </el-table-column>
+          <el-table-column label="Δ_TC 分离度 (ATR)" width="145" align="right">
+            <template #default="{ row }">
+              <b class="mono" :style="{ color: row.deltaTcAtr > 0 ? 'var(--apple-green)' : 'var(--apple-red)' }">
+                {{ row.deltaTcAtr >= 0 ? '+' : '' }}{{ row.deltaTcAtr.toFixed(3) }}
+              </b>
+            </template>
+          </el-table-column>
+          <el-table-column label="常态净期望 ($/手)" width="140" align="right">
+            <template #default="{ row }"><span class="mono">${{ row.netExpectancyNormal.toFixed(2) }} (PF {{ row.profitFactor.toFixed(2) }})</span></template>
+          </el-table-column>
+          <el-table-column label="红线" width="90" align="center">
+            <template #default="{ row }">
+              <el-tag size="small" :type="row.allGatesPassed ? 'success' : 'warning'" effect="plain">{{ row.allGatesPassed ? '研究通过' : '待调优' }}</el-tag>
+            </template>
+          </el-table-column>
+        </el-table>
+      </div>
+      <el-empty v-else description="点击右上角「运行当前品种/周期 Walk-Forward」，将历史数据按时间切分为多折验证跨周期稳定性" />
+    </el-card>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue';
+import * as echarts from '@/utils/echarts';
+import { useAlpharsixStore } from '@/stores/alpharsixStore';
+import { useThemeStore } from '@/stores/themeStore';
+import { getChartPalette } from '@/styles/chartTheme';
+import { apiRequest, TFS, tfLabel, ALPHARSIX_CN } from '@/api/client';
+import { ElMessage } from 'element-plus';
+
+const store = useAlpharsixStore();
+const themeStore = useThemeStore();
+const m = ref<any>(null);
+const productionEvidenceReason = ref("");
+
+const cmChartRef = ref<HTMLElement | null>(null);
+const sepChartRef = ref<HTMLElement | null>(null);
+const sessChartRef = ref<HTMLElement | null>(null);
+const wfChartRef = ref<HTMLElement | null>(null);
+let cmChart: echarts.ECharts | null = null;
+let sepChart: echarts.ECharts | null = null;
+let sessChart: echarts.ECharts | null = null;
+let wfChart: echarts.ECharts | null = null;
+
+const wfFolds = ref(3);
+const runningWf = ref(false);
+const wfResult = ref<any>(null);
+
+const slippageRows = computed(() => {
+  if (!m.value) return [];
+  const q = m.value.quantSignalProbe;
+  const a = m.value.aiSignalProbe;
+  const b = m.value.baseline;
+  const row = (name: string, s: any) => ({
+    name,
+    trades: s.trades,
+    winRate: `${(s.winRate * 100).toFixed(1)}%`,
+    exp: `$${s.netExpectancyUsd.toFixed(2)}`,
+    pf: s.profitFactor.toFixed(2)
+  });
+  return [
+    row('Quant-Only · 零滑点 (固定视界)', q.fixedZero),
+    row('Quant-Only · 常态滑点 (固定视界)', q.fixedNormal),
+    row('Quant-Only · 恶劣滑点 (固定视界)', q.fixedStress),
+    row('Quant-Only · 对称 ±1.5 ATR 屏障', q.barrierNormal),
+    row('Quant + AI 融合 · 常态滑点 (A/B)', a.fixedNormal),
+    row('无条件全时段基线 (常态滑点)', b.unconditionalNormal),
+    row('静态活跃盘口基线 07-20 UTC', b.staticActiveSessionNormal)
+  ];
+});
+
+async function loadMetrics() {
+  if (!store.selectedScoreSymbol) return;
+  try {
+    const summary = await store.getSymbolMetrics(store.selectedScoreSymbol);
+    m.value = summary?.oos?.[store.selectedScoreTf] || null;
+    productionEvidenceReason.value = summary?.productionEvidence?.reason
+      || '旧报告没有真实 Tick 来源证明，仅用于研究。';
+    await nextTick();
+    renderCharts();
+  } catch {
+    m.value = null;
+  }
+}
+
+function renderCharts() {
+  if (!m.value) return;
+  const pal = getChartPalette(themeStore.isDark);
+  const tooltipStyle = {
+    backgroundColor: pal.tooltipBg,
+    borderColor: pal.tooltipBorder,
+    borderWidth: 1,
+    textStyle: { color: pal.tooltipText, fontSize: 12 },
+  };
+
+  // 1. 5x5 Confusion Matrix Heatmap
+  if (cmChartRef.value) {
+    if (!cmChart) cmChart = echarts.init(cmChartRef.value);
+    const labels = (m.value.confusionLabels || []).map((l: string) => ALPHARSIX_CN[l] || l);
+    const mat: number[][] = m.value.confusionMatrix || [];
+    const data: any[] = [];
+    let maxV = 1;
+    mat.forEach((row, r) => row.forEach((val, c) => {
+      if (val > maxV) maxV = val;
+      data.push([c, r, val]);
+    }));
+    cmChart.setOption({
+      animation: false,
+      backgroundColor: 'transparent',
+      tooltip: { position: 'top', ...tooltipStyle },
+      grid: { left: 74, right: 16, top: 14, bottom: 42 },
+      xAxis: { type: 'category', data: labels, axisLine: { lineStyle: { color: pal.axisLine } }, axisLabel: { color: pal.axisLabel, fontSize: 10.5 } },
+      yAxis: { type: 'category', data: labels, inverse: true, axisLine: { lineStyle: { color: pal.axisLine } }, axisLabel: { color: pal.axisLabel, fontSize: 10.5 } },
+      visualMap: { min: 0, max: maxV, show: false, inRange: { color: pal.heatmapRange } },
+      series: [{ type: 'heatmap', data, itemStyle: { borderRadius: 4, borderWidth: 2, borderColor: pal.dark ? '#1c1c1e' : '#ffffff' }, label: { show: true, color: pal.heatmapText, fontSize: 11, fontWeight: 600 } }]
+    }, true);
+  }
+
+  // 2. Delta_TC & MTF Separation Bar Chart
+  if (sepChartRef.value) {
+    if (!sepChart) sepChart = echarts.init(sepChartRef.value);
+    const sep = m.value.separation;
+    const vals = [
+      { value: sep.trendMeanFwdReturnAtr, itemStyle: { color: pal.up, borderRadius: [6, 6, 0, 0] } },
+      { value: sep.chopMeanFwdReturnAtr, itemStyle: { color: pal.accentOrange, borderRadius: [6, 6, 0, 0] } },
+      { value: sep.deltaTcAtr, itemStyle: { color: pal.accentBlue, borderRadius: [6, 6, 0, 0] } },
+      { value: sep.alignedWithH1ReturnAtr, itemStyle: { color: pal.accentPurple, borderRadius: [6, 6, 0, 0] } },
+      { value: sep.conflictWithH1ReturnAtr, itemStyle: { color: pal.accentGray, borderRadius: [6, 6, 0, 0] } }
+    ];
+    sepChart.setOption({
+      animation: false,
+      backgroundColor: 'transparent',
+      tooltip: { trigger: 'axis', ...tooltipStyle },
+      grid: { left: 48, right: 16, top: 26, bottom: 32 },
+      xAxis: { type: 'category', data: ['TREND延续', 'CHOP偏离', 'Δ_TC分离', 'H1顺风', 'H1逆风'], axisLine: { lineStyle: { color: pal.axisLine } }, axisLabel: { color: pal.axisLabel, fontSize: 11 } },
+      yAxis: { type: 'value', splitLine: { lineStyle: { color: pal.splitLine } }, axisLabel: { color: pal.axisLabel, fontSize: 10 } },
+      series: [{ type: 'bar', barWidth: 34, data: vals, label: { show: true, position: 'top', color: pal.tooltipText, fontSize: 11, formatter: (p: any) => Number(p.value).toFixed(2) } }]
+    }, true);
+  }
+
+  // 3. UTC 4 Sessions Bar Chart
+  if (sessChartRef.value) {
+    if (!sessChart) sessChart = echarts.init(sessChartRef.value);
+    const sess = m.value.quantSignalProbe.sessions || {};
+    const v = [
+      sess.ASIA_00_07?.netExpectancyUsd || 0,
+      sess.LONDON_07_12?.netExpectancyUsd || 0,
+      sess.OVERLAP_12_16?.netExpectancyUsd || 0,
+      sess.NY_PM_16_21?.netExpectancyUsd || 0
+    ];
+    sessChart.setOption({
+      animation: false,
+      backgroundColor: 'transparent',
+      tooltip: { trigger: 'axis', ...tooltipStyle },
+      grid: { left: 48, right: 16, top: 18, bottom: 26 },
+      xAxis: { type: 'category', data: ['亚盘 00-07', '欧盘 07-12', '欧美重叠', '美盘 16-21'], axisLine: { lineStyle: { color: pal.axisLine } }, axisLabel: { color: pal.axisLabel, fontSize: 11 } },
+      yAxis: { type: 'value', splitLine: { lineStyle: { color: pal.splitLine } }, axisLabel: { color: pal.axisLabel, fontSize: 10 } },
+      series: [{ type: 'bar', barWidth: 32, data: v.map((x) => ({ value: x, itemStyle: { color: x >= 0 ? pal.up : pal.down, borderRadius: x >= 0 ? [5, 5, 0, 0] : [0, 0, 5, 5] } })) }]
+    }, true);
+  }
+}
+
+async function runWalkForward() {
+  runningWf.value = true;
+  try {
+    wfResult.value = await apiRequest('/experiments/walk-forward', 'POST', {
+      symbol: store.selectedScoreSymbol,
+      timeframe: store.selectedScoreTf,
+      folds: wfFolds.value,
+      sourceMode: 'AUTO',
+      demoHours: 72
+    });
+    ElMessage.success(`Walk-Forward ${wfFolds.value} 折验证完成`);
+    await nextTick();
+    renderWfChart();
+  } catch (e: any) {
+    ElMessage.error(`Walk-Forward 失败: ${e.message}`);
+  } finally {
+    runningWf.value = false;
+  }
+}
+
+function renderWfChart() {
+  if (!wfChartRef.value || !wfResult.value || !(wfResult.value.folds || []).length) return;
+  if (!wfChart) wfChart = echarts.init(wfChartRef.value);
+  const pal = getChartPalette(themeStore.isDark);
+  const folds: any[] = wfResult.value.folds;
+  wfChart.setOption({
+    animation: false,
+    backgroundColor: 'transparent',
+    tooltip: { trigger: 'axis' },
+    legend: { top: 0, textStyle: { color: pal.axisLabel, fontSize: 11 } },
+    grid: { left: 48, right: 48, top: 30, bottom: 26 },
+    xAxis: { type: 'category', data: folds.map((f) => f.label), axisLabel: { color: pal.axisLabel } },
+    yAxis: [
+      { type: 'value', name: 'Δ_TC (ATR)', axisLabel: { color: pal.axisLabel }, splitLine: { lineStyle: { color: pal.splitLine } } },
+      { type: 'value', name: 'Prec %', max: 100, axisLabel: { color: pal.axisLabel }, splitLine: { show: false } }
+    ],
+    series: [
+      { name: 'Δ_TC (ATR)', type: 'bar', barWidth: 28, data: folds.map((f) => f.deltaTcAtr), itemStyle: { color: pal.accentBlue, borderRadius: [4, 4, 0, 0] } },
+      { name: 'TREND Prec %', type: 'line', yAxisIndex: 1, smooth: true, data: folds.map((f) => Number((f.trendPrecision * 100).toFixed(1))), lineStyle: { color: pal.up, width: 2 } }
+    ]
+  }, true);
+}
+
+const onResize = () => {
+  cmChart?.resize();
+  sepChart?.resize();
+  sessChart?.resize();
+  wfChart?.resize();
+};
+
+watch(() => store.manifest, () => loadMetrics());
+watch(() => themeStore.isDark, () => { renderCharts(); renderWfChart(); });
+onMounted(async () => {
+  window.addEventListener('resize', onResize);
+  loadMetrics();
+  try {
+    const saved = await apiRequest('/experiments/walk-forward');
+    if (saved && Array.isArray(saved.folds) && saved.folds.length > 0) {
+      wfResult.value = saved;
+      await nextTick();
+      renderWfChart();
+    }
+  } catch {}
+});
+onUnmounted(() => {
+  window.removeEventListener('resize', onResize);
+  cmChart?.dispose();
+  sepChart?.dispose();
+  sessChart?.dispose();
+  wfChart?.dispose();
+});
+</script>
+
+<style scoped>
+.toolbar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.tool-grp { display: flex; align-items: center; gap: 6px; }
+.lbl { font-size: 12px; color: var(--text-secondary); font-weight: 500; }
+.grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(460px, 1fr)); gap: 14px; }
+.gate-list { display: flex; flex-direction: column; gap: 6px; }
+.gate-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 9px 12px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-hairline);
+  border-radius: 10px;
+  font-size: 12px;
+  color: var(--text-primary);
+}
+.gate-meta { font-size: 11px; color: var(--text-tertiary); margin-top: 2px; }
+.ai-sub-val { font-size: 13px; color: var(--apple-purple); font-weight: 600; }
+</style>

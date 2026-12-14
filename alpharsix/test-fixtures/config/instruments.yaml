@@ -1,0 +1,171 @@
+# FX & Precious Metals Instrument Specification Registry
+# All thresholds & scales bind to pipSize (never to CSV rawTickSize).
+
+instruments:
+  - symbol: XAUUSD
+    assetClass: METAL
+    profile: HIGH_BETA_METAL
+    baseCurrency: XAU
+    quoteCurrency: USD
+    affectedNewsCurrencies: [USD]
+    pipSize: 0.10
+    contractSize: 100.0
+    quoteToUsdFallbackRate: 1.0
+    commissionPerLotUsd: 7.0
+    maxAbsoluteSpreadPips: 8.0
+    defaultSlippageNormalPips: 3.0
+    defaultSlippageStressPips: 6.0
+
+  - symbol: XAGUSD
+    assetClass: METAL
+    profile: HIGH_BETA_METAL
+    baseCurrency: XAG
+    quoteCurrency: USD
+    affectedNewsCurrencies: [USD]
+    pipSize: 0.01
+    contractSize: 5000.0
+    quoteToUsdFallbackRate: 1.0
+    commissionPerLotUsd: 7.0
+    maxAbsoluteSpreadPips: 6.0
+    defaultSlippageNormalPips: 2.0
+    defaultSlippageStressPips: 4.0
+
+  - symbol: EURUSD
+    assetClass: FX_MAJOR
+    profile: LIQUID_MAJOR
+    baseCurrency: EUR
+    quoteCurrency: USD
+    affectedNewsCurrencies: [EUR, USD]
+    pipSize: 0.0001
+    contractSize: 100000.0
+    quoteToUsdFallbackRate: 1.0
+    commissionPerLotUsd: 7.0
+    maxAbsoluteSpreadPips: 2.5
+    defaultSlippageNormalPips: 0.3
+    defaultSlippageStressPips: 0.6
+
+  - symbol: GBPUSD
+    assetClass: FX_MAJOR
+    profile: HIGH_BETA_CROSS
+    baseCurrency: GBP
+    quoteCurrency: USD
+    affectedNewsCurrencies: [GBP, USD]
+    pipSize: 0.0001
+    contractSize: 100000.0
+    quoteToUsdFallbackRate: 1.0
+    commissionPerLotUsd: 7.0
+    maxAbsoluteSpreadPips: 3.5
+    defaultSlippageNormalPips: 0.5
+    defaultSlippageStressPips: 1.0
+
+  - symbol: USDJPY
+    assetClass: FX_MAJOR
+    profile: LIQUID_MAJOR
+    baseCurrency: USD
+    quoteCurrency: JPY
+    affectedNewsCurrencies: [USD, JPY]
+    pipSize: 0.01
+    contractSize: 100000.0
+    quoteToUsdFallbackRate: 0.0067
+    commissionPerLotUsd: 7.0
+    maxAbsoluteSpreadPips: 3.0
+    defaultSlippageNormalPips: 0.4
+    defaultSlippageStressPips: 0.8
+
+  - symbol: AUDUSD
+    assetClass: FX_MAJOR
+    profile: LIQUID_MAJOR
+    baseCurrency: AUD
+    quoteCurrency: USD
+    affectedNewsCurrencies: [AUD, USD]
+    pipSize: 0.0001
+    contractSize: 100000.0
+    quoteToUsdFallbackRate: 1.0
+    commissionPerLotUsd: 7.0
+    maxAbsoluteSpreadPips: 3.0
+    defaultSlippageNormalPips: 0.4
+    defaultSlippageStressPips: 0.8
+
+  - symbol: USDCAD
+    assetClass: FX_MAJOR
+    profile: LIQUID_MAJOR
+    baseCurrency: USD
+    quoteCurrency: CAD
+    affectedNewsCurrencies: [USD, CAD]
+    pipSize: 0.0001
+    contractSize: 100000.0
+    quoteToUsdFallbackRate: 0.73
+    commissionPerLotUsd: 7.0
+    maxAbsoluteSpreadPips: 3.5
+    defaultSlippageNormalPips: 0.5
+    defaultSlippageStressPips: 1.0
+
+  - symbol: USDCHF
+    assetClass: FX_MAJOR
+    profile: LIQUID_MAJOR
+    baseCurrency: USD
+    quoteCurrency: CHF
+    affectedNewsCurrencies: [USD, CHF]
+    pipSize: 0.0001
+    contractSize: 100000.0
+    quoteToUsdFallbackRate: 1.13
+    commissionPerLotUsd: 7.0
+    maxAbsoluteSpreadPips: 3.5
+    defaultSlippageNormalPips: 0.5
+    defaultSlippageStressPips: 1.0
+
+  - symbol: NZDUSD
+    assetClass: FX_MAJOR
+    profile: LIQUID_MAJOR
+    baseCurrency: NZD
+    quoteCurrency: USD
+    affectedNewsCurrencies: [NZD, USD]
+    pipSize: 0.0001
+    contractSize: 100000.0
+    quoteToUsdFallbackRate: 1.0
+    commissionPerLotUsd: 7.0
+    maxAbsoluteSpreadPips: 3.5
+    defaultSlippageNormalPips: 0.5
+    defaultSlippageStressPips: 1.0
+
+  - symbol: EURJPY
+    assetClass: FX_CROSS
+    profile: HIGH_BETA_CROSS
+    baseCurrency: EUR
+    quoteCurrency: JPY
+    affectedNewsCurrencies: [EUR, JPY]
+    pipSize: 0.01
+    contractSize: 100000.0
+    quoteToUsdFallbackRate: 0.0067
+    commissionPerLotUsd: 7.0
+    maxAbsoluteSpreadPips: 4.0
+    defaultSlippageNormalPips: 0.6
+    defaultSlippageStressPips: 1.2
+
+  - symbol: GBPJPY
+    assetClass: FX_CROSS
+    profile: HIGH_BETA_CROSS
+    baseCurrency: GBP
+    quoteCurrency: JPY
+    affectedNewsCurrencies: [GBP, JPY]
+    pipSize: 0.01
+    contractSize: 100000.0
+    quoteToUsdFallbackRate: 0.0067
+    commissionPerLotUsd: 7.0
+    maxAbsoluteSpreadPips: 4.5
+    defaultSlippageNormalPips: 0.8
+    defaultSlippageStressPips: 1.6
+
+  - symbol: EURGBP
+    assetClass: FX_CROSS
+    profile: MEAN_REVERTING_CROSS
+    baseCurrency: EUR
+    quoteCurrency: GBP
+    affectedNewsCurrencies: [EUR, GBP]
+    pipSize: 0.0001
+    contractSize: 100000.0
+    quoteToUsdFallbackRate: 1.27
+    commissionPerLotUsd: 7.0
+    maxAbsoluteSpreadPips: 3.0
+    defaultSlippageNormalPips: 0.4
+    defaultSlippageStressPips: 0.8

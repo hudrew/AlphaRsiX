@@ -1,0 +1,10 @@
+target/
+.idea/
+*.iml
+*.log
+.env
+**/.history/
+config/*secrets*
+__pycache__/
+data/
+output/

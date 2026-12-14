@@ -1,0 +1,124 @@
+package com.quant.alpharsix.server.framework.web;
+
+import jakarta.annotation.PreDestroy;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.context.event.EventListener;
+import org.springframework.context.event.ContextClosedEvent;
+import org.springframework.http.MediaType;
+import org.springframework.stereotype.Component;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
+import tools.jackson.databind.json.JsonMapper;
+
+import java.io.IOException;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+
+@Slf4j
+@Component
+@RequiredArgsConstructor
+public class SseEventGateway {
+
+    private final JsonMapper jsonMapper;
+    private final Set<Client> clients = ConcurrentHashMap.newKeySet();
+    private final ExecutorService writers = Executors.newVirtualThreadPerTaskExecutor();
+    private long sequence;
+
+    public record PortalEvent(String type, Map<String, Object> payload) {}
+
+    private record Frame(long id, String event, String json) {}
+
+    public int activeClientCount() {
+        return clients.size();
+    }
+
+    public synchronized SseEmitter registerClient() throws IOException {
+        if (writers.isShutdown()) throw new IOException("SSE gateway is closing");
+        SseEmitter emitter = new SseEmitter(0L);
+        Client client = new Client(emitter);
+        emitter.onCompletion(() -> removeClient(client));
+        emitter.onTimeout(() -> removeClient(client));
+        emitter.onError(error -> removeClient(client));
+        emitter.send(SseEmitter.event().name("CONNECTED").data(jsonMapper.writeValueAsString(Map.of(
+                "type", "CONNECTED",
+                "utcMs", System.currentTimeMillis(),
+                "activeClients", clients.size() + 1)), MediaType.APPLICATION_JSON));
+        clients.add(client);
+        writers.submit(() -> writeFrames(client));
+        return emitter;
+    }
+
+    @EventListener
+    public synchronized void broadcast(PortalEvent event) {
+        if (clients.isEmpty()) return;
+        long id = ++sequence;
+        Frame frame;
+        try {
+            frame = new Frame(id, event.type(), jsonMapper.writeValueAsString(Map.of(
+                    "id", id, "type", event.type(), "utcMs", System.currentTimeMillis(), "payload", event.payload())));
+        } catch (RuntimeException ex) {
+            log.warn("Failed to serialize SSE event {}", event.type(), ex);
+            return;
+        }
+        for (Client client : clients) {
+            if (!client.frames.offer(frame)) {
+                removeClient(client);
+                writers.submit(client.emitter::complete);
+            }
+        }
+    }
+
+    private void writeFrames(Client client) {
+        try {
+            while (clients.contains(client)) {
+                Frame frame = client.frames.poll(20, TimeUnit.SECONDS);
+                if (!clients.contains(client)) break;
+                if (frame == null) {
+                    client.emitter.send(SseEmitter.event().comment("keepalive " + System.currentTimeMillis()));
+                } else {
+                    client.emitter.send(SseEmitter.event().id(Long.toString(frame.id())).name(frame.event())
+                            .data(frame.json(), MediaType.APPLICATION_JSON));
+                }
+            }
+        } catch (IOException | IllegalStateException ex) {
+            log.debug("SSE connection closed: {}", ex.getMessage());
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+        } finally {
+            clients.remove(client);
+            client.emitter.complete();
+        }
+    }
+
+    private void removeClient(Client client) {
+        if (clients.remove(client)) {
+            client.frames.clear();
+            client.frames.offer(new Frame(0, "", ""));
+        }
+    }
+
+    @PreDestroy
+    @EventListener(ContextClosedEvent.class)
+    synchronized void shutdown() {
+        var open = Set.copyOf(clients);
+        clients.clear();
+        for (Client client : open) {
+            client.emitter.complete();
+        }
+        writers.shutdownNow();
+    }
+
+    private static final class Client {
+        private final SseEmitter emitter;
+        private final ArrayBlockingQueue<Frame> frames = new ArrayBlockingQueue<>(64);
+
+        private Client(SseEmitter emitter) {
+            this.emitter = emitter;
+        }
+    }
+}

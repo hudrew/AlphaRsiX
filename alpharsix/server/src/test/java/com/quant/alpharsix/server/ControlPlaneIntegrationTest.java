@@ -1,0 +1,819 @@
+package com.quant.alpharsix.server;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.annotation.DirtiesContext;
+import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
+import tools.jackson.databind.JsonNode;
+import com.quant.alpharsix.backtest.admin.AdminEventBus;
+import tools.jackson.databind.json.JsonMapper;
+
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.io.IOException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.Base64;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.stream.Collectors;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
+        "alpharsix.server.live-sync-scheduler-enabled=false",
+        "alpharsix.server.api-token=integration-admin"
+})
+@DirtiesContext
+class ControlPlaneIntegrationTest {
+    private static final String BRIDGE_TOKEN = "integration-bridge";
+
+    @TempDir
+    static Path ROOT;
+
+    @LocalServerPort
+    int port;
+
+    @Autowired
+    JsonMapper mapper;
+
+    @Autowired
+    AdminEventBus eventBus;
+
+    @Autowired
+    @Qualifier("requestMappingHandlerMapping")
+    RequestMappingHandlerMapping mappings;
+
+    private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
+
+    @DynamicPropertySource
+    static void paths(DynamicPropertyRegistry properties) throws IOException {
+        Files.writeString(ROOT.resolve("schema.sql"), "CREATE TABLE t_engine_run (run_id VARCHAR(64) PRIMARY KEY);");
+        Files.writeString(ROOT.resolve("mt5-strategies.yaml"), """
+                bridgeToken: %s
+                strategies:
+                  - strategyId: xau-trend-1001
+                    magicNumber: 1001
+                    name: Test trend strategy
+                    symbol: XAUUSD
+                    desiredMode: ON
+                """.formatted(BRIDGE_TOKEN));
+        Files.writeString(ROOT.resolve("mt5-backtest.yaml"), "agentToken: " + BRIDGE_TOKEN + "\n");
+        properties.add("alpharsix.server.engine-config-path", () -> ROOT.resolve("alpharsix-engine-default.yaml").toString());
+        properties.add("alpharsix.server.instruments-path", () -> ROOT.resolve("instruments.yaml").toString());
+        properties.add("alpharsix.server.ai-config-path", () -> ROOT.resolve("ai-advisor-default.yaml").toString());
+        properties.add("alpharsix.server.tick-dir", () -> ROOT.resolve("ticks").toString());
+        properties.add("alpharsix.server.warmup-dir", () -> ROOT.resolve("warmup").toString());
+        properties.add("alpharsix.server.output-dir", () -> ROOT.resolve("output").toString());
+        properties.add("alpharsix.server.sql-schema-path", () -> ROOT.resolve("schema.sql").toString());
+    }
+
+    private URI uri(String path) {
+        return URI.create("http://127.0.0.1:" + port + path);
+    }
+
+    private HttpRequest.Builder request(String path) {
+        return HttpRequest.newBuilder(uri(path)).timeout(Duration.ofSeconds(20))
+                .header("Authorization", "Bearer integration-admin")
+                .header("X-MT5-Bridge-Token", BRIDGE_TOKEN);
+    }
+
+    private JsonNode json(HttpResponse<String> response) {
+        return mapper.readTree(response.body());
+    }
+
+    @Test
+    void registersEveryLegacyHttpMethodAndPath() throws IOException {
+        Set<String> actual = new TreeSet<>();
+        mappings.getHandlerMethods().forEach((mapping, handler) -> {
+            for (String path : mapping.getPatternValues()) {
+                if (path.startsWith("/api/")) {
+                    mapping.getMethodsCondition().getMethods().forEach(method -> actual.add(method + " " + path));
+                }
+            }
+        });
+        try (var input = getClass().getResourceAsStream("/legacy-api-routes.txt")) {
+            assertNotNull(input);
+            try (var lines = new BufferedReader(new InputStreamReader(input, StandardCharsets.UTF_8))) {
+                Set<String> expected = lines.lines().collect(Collectors.toCollection(TreeSet::new));
+                expected.addAll(Set.of("GET /api/research", "POST /api/research/tasks",
+                        "POST /api/research/tasks/{id}/{action:cancel|publish}", "POST /api/research/worker"));
+                assertEquals(expected, actual);
+            }
+        }
+    }
+
+    @Test
+    void researchDefaultsClosed() throws Exception {
+        var state = http.send(request("/api/research").GET().build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, state.statusCode());
+        assertTrue(json(state).path("disabled").asBoolean());
+        var claim = http.send(HttpRequest.newBuilder(uri("/api/research/worker"))
+                .header("X-Research-Key","x".repeat(32))
+                .POST(HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals(401, claim.statusCode());
+    }
+
+    @Test
+    void appliesTraceAndErrorsWithoutWrappingExternalClientsOrDocs() throws Exception {
+        var options = http.send(HttpRequest.newBuilder(uri("/api/tasks"))
+                .method("OPTIONS", HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals(204, options.statusCode(), options.body());
+
+        var denied = http.send(HttpRequest.newBuilder(uri("/api/tasks")).GET().build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals(401, denied.statusCode(), denied.body());
+        assertEquals(10101, json(denied).path("code").asInt());
+        assertEquals(denied.headers().firstValue("X-Trace-Id").orElseThrow(), json(denied).path("traceId").asText());
+
+        var ok = http.send(request("/api/instruments/").header("X-Trace-Id", "integration-trace").GET().build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, ok.statusCode(), ok.body());
+        assertTrue(json(ok).path("data").path("instruments").isArray(), ok.body());
+        assertEquals("integration-trace", json(ok).path("traceId").asText());
+        assertEquals(5, json(ok).size(), ok.body());
+
+        var invalid = http.send(request("/api/tasks").header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString("{\"symbols\":[\"\"]}")).build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals(400, invalid.statusCode(), invalid.body());
+        assertEquals(10002, json(invalid).path("code").asInt(), invalid.body());
+
+        var malformed = http.send(request("/api/config/engine").header("Content-Type", "application/json")
+                .PUT(HttpRequest.BodyPublishers.ofString("{")).build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals(400, malformed.statusCode(), malformed.body());
+        assertEquals(10004, json(malformed).path("code").asInt());
+
+        var bridgeDenied = http.send(HttpRequest.newBuilder(uri("/api/mt5/bridge/heartbeat"))
+                .header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString("{}"))
+                .build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals(401, bridgeDenied.statusCode(), bridgeDenied.body());
+        assertTrue(json(bridgeDenied).has("error"));
+        assertFalse(json(bridgeDenied).has("data"));
+
+        var agent = http.send(HttpRequest.newBuilder(uri("/api/mt5/backtest/agent/poll"))
+                .header("X-MT5-Bridge-Token", BRIDGE_TOKEN).POST(HttpRequest.BodyPublishers.noBody())
+                .build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, agent.statusCode(), agent.body());
+        assertFalse(json(agent).has("data"));
+
+        var methodNotAllowed = http.send(request("/api/tasks").DELETE().build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals(405, methodNotAllowed.statusCode(), methodNotAllowed.body());
+
+        var docs = http.send(request("/v3/api-docs").GET().build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, docs.statusCode(), docs.body());
+        assertTrue(json(docs).path("openapi").asText().startsWith("3.1"));
+        assertTrue(json(docs).path("paths").has("/api/mt5/bridge/heartbeat"));
+    }
+
+    @Test
+    void acceptsLegacyCsvUploadsAndMultipartFiles() throws Exception {
+        String csv = "timestamp,bid,ask\n2026-01-01 00:00:00,1.1,1.2\n";
+        var raw = http.send(request("/api/data/upload?filename=legacy.csv")
+                .header("Content-Type", "text/csv")
+                .POST(HttpRequest.BodyPublishers.ofString(csv)).build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, raw.statusCode(), raw.body());
+        assertEquals("legacy.csv", json(raw).path("data").path("fileName").asText());
+        assertEquals(csv, Files.readString(ROOT.resolve("ticks/legacy.csv")));
+
+        String multipart = "--upload-boundary\r\n"
+                + "Content-Disposition: form-data; name=\"file\"; filename=\"multipart.csv\"\r\n"
+                + "Content-Type: text/csv\r\n\r\n" + csv + "\r\n--upload-boundary--\r\n";
+        var upload = http.send(request("/api/data/upload?kind=warmup")
+                .header("Content-Type", "multipart/form-data; boundary=upload-boundary")
+                .POST(HttpRequest.BodyPublishers.ofString(multipart)).build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, upload.statusCode(), upload.body());
+        assertEquals("multipart.csv", json(upload).path("data").path("fileName").asText());
+        assertEquals(csv, Files.readString(ROOT.resolve("warmup/multipart.csv")));
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(25)
+    void streamsHandshakeAndDomainEvents() throws Exception {
+        var response = http.send(request("/api/stream/events").GET().build(), HttpResponse.BodyHandlers.ofInputStream());
+        assertEquals(200, response.statusCode());
+        try (var input = new BufferedReader(new InputStreamReader(response.body(), StandardCharsets.UTF_8))) {
+            assertEquals("event:CONNECTED", input.readLine());
+            String line;
+            while ((line = input.readLine()) != null && !line.isEmpty()) {
+                // Read the rest of the CONNECTED frame.
+            }
+            eventBus.publish("CONFIG_CHANGED", java.util.Map.of("configKey", "engine"));
+            assertTrue(input.readLine().startsWith("id:"));
+            assertEquals("event:CONFIG_CHANGED", input.readLine());
+            assertTrue(input.readLine().contains("configKey"));
+        }
+    }
+
+    private static final String SAMPLE_EN_HTML = """
+            <html><body>
+            <table>
+              <tr><td>Expert:</td><td>GoldBreakoutEA</td><td>Symbol:</td><td>XAUUSD (Gold vs US Dollar)</td></tr>
+              <tr><td>Period:</td><td>H1 (2025.01.01 - 2025.06.30)</td><td>Currency:</td><td>USD</td></tr>
+              <tr><td>Initial Deposit:</td><td>10 000.00</td><td>Total Net Profit:</td><td>1 850.50</td></tr>
+              <tr><td>Gross Profit:</td><td>4 250.50</td><td>Gross Loss:</td><td>-2 400.00</td></tr>
+              <tr><td>Profit Factor:</td><td>1.77</td><td>Expected Payoff:</td><td>37.01</td></tr>
+              <tr><td>Recovery Factor:</td><td>2.64</td><td>Sharpe Ratio:</td><td>1.68</td></tr>
+              <tr><td>Balance Drawdown Maximal:</td><td>700.00 (6.50%)</td><td>Equity Drawdown Maximal:</td><td>780.00 (7.20%)</td></tr>
+              <tr><td>Total Trades:</td><td>50</td><td>Profit Trades (% of total):</td><td>29 (58.00%)</td></tr>
+              <tr><td>Inputs:</td><td>InpLots=0.10</td></tr>
+              <tr><td>InpStopLossPts=320</td></tr>
+              <tr><td>InpTakeProfitPts=520</td></tr>
+              <tr><td colspan="13">Deals</td></tr>
+              <tr><th>Time</th><th>Deal</th><th>Symbol</th><th>Type</th><th>Direction</th><th>Volume</th><th>Price</th><th>Order</th><th>Commission</th><th>Swap</th><th>Profit</th><th>Balance</th><th>Comment</th></tr>
+              <tr><td>2025.01.05 08:00:00</td><td>1</td><td>XAUUSD</td><td>buy</td><td>in</td><td>0.10</td><td>2650.00</td><td>101</td><td>-0.70</td><td>0.00</td><td>0.00</td><td>9999.30</td><td>entry</td></tr>
+              <tr><td>2025.01.05 11:00:00</td><td>2</td><td>XAUUSD</td><td>sell</td><td>out</td><td>0.10</td><td>2668.00</td><td>101</td><td>-0.70</td><td>0.00</td><td>180.00</td><td>10178.60</td><td>tp</td></tr>
+              <tr><td>2025.01.06 14:00:00</td><td>3</td><td>XAUUSD</td><td>sell</td><td>in</td><td>0.10</td><td>2670.00</td><td>102</td><td>-0.70</td><td>0.00</td><td>0.00</td><td>10177.90</td><td>entry</td></tr>
+              <tr><td>2025.01.06 18:00:00</td><td>4</td><td>XAUUSD</td><td>buy</td><td>out</td><td>0.10</td><td>2682.00</td><td>102</td><td>-0.70</td><td>-1.00</td><td>-120.00</td><td>10056.20</td><td>sl</td></tr>
+            </table>
+            </body></html>
+            """;
+
+    @Test
+    void adminRestApisServeStatusInstrumentsConfigAndAsyncTask() throws Exception {
+        // 1. System status
+        HttpResponse<String> status = http.send(
+                request("/api/system/status").GET().build(),
+                HttpResponse.BodyHandlers.ofString()
+        );
+        assertEquals(200, status.statusCode(), status.body());
+        assertTrue(status.body().contains("\"status\":\"UP\""));
+
+        // 2. Instruments GET
+        HttpResponse<String> insts = http.send(
+                request("/api/instruments").GET().build(),
+                HttpResponse.BodyHandlers.ofString()
+        );
+        assertEquals(200, insts.statusCode(), insts.body());
+        assertTrue(insts.body().contains("XAUUSD"));
+
+        // 3. Complete a synthetic backtest without changing the active LIVE dataset.
+        Path activeData = ROOT.resolve("output/dashboard_data");
+        Files.createDirectories(activeData);
+        Path liveManifest = activeData.resolve("manifest.json");
+        Path livePayload = activeData.resolve("cross_symbol_analytics.json");
+        String liveManifestJson = "{\"runId\":\"live-integration-fixture\",\"sourceId\":\"LIVE\"}";
+        String livePayloadJson = "{\"symbols\":[]}";
+        Files.writeString(liveManifest, liveManifestJson);
+        Files.writeString(livePayload, livePayloadJson);
+        String submitBody = "{\"symbols\":[\"XAUUSD\"],\"sourceMode\":\"SYNTHETIC\",\"aiMode\":\"mock\",\"demoHours\":4,\"threads\":1,\"exportFeatures\":false}";
+        HttpResponse<String> submitted = http.send(
+                request("/api/tasks")
+                        .header("Content-Type", "application/json")
+                        .POST(HttpRequest.BodyPublishers.ofString(submitBody)).build(),
+                HttpResponse.BodyHandlers.ofString()
+        );
+        assertEquals(202, submitted.statusCode(), submitted.body());
+        assertTrue(submitted.body().contains("task_"));
+
+        // Poll until completed (max 15s)
+        String taskId = json(submitted).path("data").path("taskId").asText();
+        assertFalse(taskId.isBlank(), submitted.body());
+        String archivedRunId = null;
+        for (int i = 0; i < 60 && archivedRunId == null; i++) {
+            HttpResponse<String> list = http.send(
+                    request("/api/tasks").GET().build(),
+                    HttpResponse.BodyHandlers.ofString()
+            );
+            for (JsonNode task : json(list).path("data").path("tasks")) {
+                if (!taskId.equals(task.path("taskId").asText())) continue;
+                assertNotEquals("FAILED", task.path("status").asText(), task.toString());
+                if ("COMPLETED".equals(task.path("status").asText())) {
+                    archivedRunId = task.path("runId").asText();
+                }
+            }
+            if (archivedRunId == null) Thread.sleep(250);
+        }
+        assertNotNull(archivedRunId, "Submitted backtest task should finish with COMPLETED");
+        assertFalse(archivedRunId.isBlank());
+        assertEquals(liveManifestJson, Files.readString(liveManifest));
+        assertEquals(livePayloadJson, Files.readString(livePayload));
+        assertTrue(Files.isRegularFile(ROOT.resolve("output/runs").resolve(archivedRunId)
+                .resolve("dashboard_data/manifest.json")));
+        HttpResponse<String> report = http.send(
+                request("/api/runs/" + archivedRunId + "/report/summary").GET().build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, report.statusCode(), report.body());
+        assertTrue(Files.exists(ROOT.resolve("output").resolve("tasks_history.json")), "Task history must be persisted");
+
+        // 4. On-demand AI diagnosis API
+        String diagBody = "{\"symbol\":\"XAUUSD\",\"timeframe\":\"M15\",\"utcTimestampMs\":1767571200000,\"alpharsix\":\"HIGH_VOL_TREND\",\"direction\":\"BULLISH\",\"confidence\":0.62,\"closePrice\":2655.0,\"spreadPips\":1.8,\"atrRatio\":1.55,\"volPercentile\":0.82,\"efficiencyRatio\":0.58,\"rangePosition\":0.88,\"adx\":26.5,\"choppinessIndex\":38.0,\"extraScore\":0.22,\"executionHaltActive\":false,\"intradayAlignmentScore\":55,\"macroAlignmentScore\":45,\"overallAlignmentScore\":50}";
+        HttpResponse<String> diagResp = http.send(
+                request("/api/ai/diagnose")
+                        .header("Content-Type", "application/json")
+                        .POST(HttpRequest.BodyPublishers.ofString(diagBody)).build(),
+                HttpResponse.BodyHandlers.ofString()
+        );
+        assertEquals(200, diagResp.statusCode(), diagResp.body());
+        assertTrue(diagResp.body().contains("reasoningSummary"));
+
+        // 5. On-demand News Impact API
+        String newsBody = "{\"symbol\":\"XAUUSD\",\"currency\":\"USD\",\"importance\":\"HIGH\",\"eventName\":\"US Non-Farm Payrolls (NFP)\"}";
+        HttpResponse<String> newsResp = http.send(
+                request("/api/ai/news-impact")
+                        .header("Content-Type", "application/json")
+                        .POST(HttpRequest.BodyPublishers.ofString(newsBody)).build(),
+                HttpResponse.BodyHandlers.ofString()
+        );
+        assertEquals(200, newsResp.statusCode(), newsResp.body());
+        assertTrue(newsResp.body().contains("EXTREME"));
+
+        // 6. Alert config GET/PUT with monitoredSymbols persistence (must preserve indicator params)
+        String putAlertBody = "{\"alerts\":{\"enabled\":true,\"cooldownSec\":180,\"minSeverity\":\"MEDIUM\",\"monitoredSymbols\":[\"xauusd\",\"EURUSD\"],\"monitoredTimeframes\":[\"M15\",\"H1\"],\"enableEmaCross\":true,\"enableMacdCross\":false,\"enableRsiExtreme\":true,\"enableKdjCross\":true,\"enableBollBreakout\":true,\"enableBollSqueeze\":true,\"enablePocBreakout\":true,\"enableVolumeSpike\":true,\"enableAlpharsixResonance\":true,\"webhookEnabled\":false,\"webhookUrl\":\"\"}}";
+        HttpResponse<String> putAlertResp = http.send(
+                request("/api/alerts/config")
+                        .header("Content-Type", "application/json")
+                        .PUT(HttpRequest.BodyPublishers.ofString(putAlertBody)).build(),
+                HttpResponse.BodyHandlers.ofString()
+        );
+        assertEquals(200, putAlertResp.statusCode(), putAlertResp.body());
+        assertTrue(putAlertResp.body().contains("XAUUSD"));
+        assertTrue(putAlertResp.body().contains("EURUSD"));
+
+        HttpResponse<String> getAlertResp = http.send(
+                request("/api/alerts/config").GET().build(),
+                HttpResponse.BodyHandlers.ofString()
+        );
+        assertEquals(200, getAlertResp.statusCode(), getAlertResp.body());
+        assertTrue(getAlertResp.body().contains("XAUUSD"));
+        assertTrue(getAlertResp.body().contains("MEDIUM"));
+
+        // 7. Economic calendar CRUD + indicator linkage outlook APIs
+        HttpResponse<String> calList = http.send(
+                request("/api/calendar/events").GET().build(),
+                HttpResponse.BodyHandlers.ofString()
+        );
+        assertEquals(200, calList.statusCode(), calList.body());
+        assertTrue(calList.body().contains("NFP"));
+
+        String createEv = "{\"eventId\":\"CUSTOM_NFP_1\",\"eventUtcMs\":1799000000000,\"currency\":\"USD\",\"importance\":\"HIGH\",\"eventName\":\"Custom NFP Event\",\"forecast\":\"180K\",\"previous\":\"190K\",\"actual\":\"150K\",\"category\":\"NFP\",\"goldImpactMode\":\"INVERSE_USD\"}";
+        HttpResponse<String> createdEv = http.send(
+                request("/api/calendar/events")
+                        .header("Content-Type", "application/json")
+                        .POST(HttpRequest.BodyPublishers.ofString(createEv)).build(),
+                HttpResponse.BodyHandlers.ofString()
+        );
+        assertEquals(201, createdEv.statusCode(), createdEv.body());
+        assertTrue(createdEv.body().contains("BULLISH_GOLD"));
+
+        HttpResponse<String> outlookResp = http.send(
+                request("/api/calendar/outlook?symbol=XAUUSD&eventId=CUSTOM_NFP_1").GET().build(),
+                HttpResponse.BodyHandlers.ofString()
+        );
+        assertEquals(200, outlookResp.statusCode(), outlookResp.body());
+        assertTrue(outlookResp.body().contains("scenarios"));
+        assertTrue(outlookResp.body().contains("postEventVerdict"));
+
+        HttpResponse<String> delEv = http.send(
+                request("/api/calendar/events/CUSTOM_NFP_1").DELETE().build(),
+                HttpResponse.BodyHandlers.ofString()
+        );
+        assertEquals(200, delEv.statusCode(), delEv.body());
+        assertTrue(delEv.body().contains("\"deleted\":true"));
+
+        // 8. Quartz lightweight scheduler status, config persistence & invalid cron validation
+        assertTrue(status.body().contains("liveSyncScheduler"));
+        assertTrue(status.body().contains("Quartz 2.5.0"));
+
+        HttpResponse<String> schedStatus = http.send(
+                request("/api/scheduler/status").GET().build(),
+                HttpResponse.BodyHandlers.ofString()
+        );
+        assertEquals(200, schedStatus.statusCode(), schedStatus.body());
+        assertTrue(schedStatus.body().contains("\"state\":\"DISABLED\""));
+
+        String putSchedBody = "{\"enabled\":false,\"intervalSec\":60,\"cronExpression\":\"0 * * * * ?\",\"symbols\":[\"xauusd\",\"EURUSD\"],\"totalMinutes\":720,\"warmupCacheSec\":600,\"aiMode\":\"mock\",\"threads\":4}";
+        HttpResponse<String> putSchedResp = http.send(
+                request("/api/scheduler/config")
+                        .header("Content-Type", "application/json")
+                        .PUT(HttpRequest.BodyPublishers.ofString(putSchedBody)).build(),
+                HttpResponse.BodyHandlers.ofString()
+        );
+        assertEquals(200, putSchedResp.statusCode(), putSchedResp.body());
+        assertTrue(putSchedResp.body().contains("0 * * * * ?"));
+        assertTrue(Files.exists(ROOT.resolve("scheduler-default.yaml")));
+
+        String badCronBody = "{\"enabled\":false,\"intervalSec\":60,\"cronExpression\":\"INVALID_CRON\"}";
+        HttpResponse<String> badCronResp = http.send(
+                request("/api/scheduler/config")
+                        .header("Content-Type", "application/json")
+                        .PUT(HttpRequest.BodyPublishers.ofString(badCronBody)).build(),
+                HttpResponse.BodyHandlers.ofString()
+        );
+        assertEquals(400, badCronResp.statusCode(), badCronResp.body());
+
+        // 9. K-line Data Source Management, Auto-Switch Toggle, Real-time Switch & Health Check APIs
+        assertTrue(status.body().contains("activeKlineSource"));
+
+        HttpResponse<String> dsList = http.send(
+                request("/api/datasources").GET().build(),
+                HttpResponse.BodyHandlers.ofString()
+        );
+        assertEquals(200, dsList.statusCode(), dsList.body());
+        assertTrue(dsList.body().contains("yahoo-query1"));
+        assertTrue(dsList.body().contains("local-csv"));
+
+        // Toggle auto-switch OFF then ON
+        HttpResponse<String> autoOff = http.send(
+                request("/api/datasources/auto-switch")
+                        .header("Content-Type", "application/json")
+                        .POST(HttpRequest.BodyPublishers.ofString("{\"enabled\":false}")).build(),
+                HttpResponse.BodyHandlers.ofString()
+        );
+        assertEquals(200, autoOff.statusCode(), autoOff.body());
+        assertTrue(autoOff.body().contains("\"autoSwitchEnabled\":false"));
+        assertTrue(Files.exists(ROOT.resolve("kline-datasources.yaml")));
+
+        // Create a custom source, switch to local-csv, test local-csv, then delete custom source
+        String createDs = "{\"id\":\"test-custom\",\"name\":\"Test Custom\",\"type\":\"CUSTOM_HTTP\",\"enabled\":false,\"priority\":20,\"baseUrl\":\"http://127.0.0.1:9999/klines\",\"timeoutSec\":5}";
+        HttpResponse<String> createdDs = http.send(
+                request("/api/datasources")
+                        .header("Content-Type", "application/json")
+                        .POST(HttpRequest.BodyPublishers.ofString(createDs)).build(),
+                HttpResponse.BodyHandlers.ofString()
+        );
+        assertEquals(201, createdDs.statusCode(), createdDs.body());
+        assertTrue(createdDs.body().contains("test-custom"));
+
+        HttpResponse<String> switchResp = http.send(
+                request("/api/datasources/switch")
+                        .header("Content-Type", "application/json")
+                        .POST(HttpRequest.BodyPublishers.ofString("{\"sourceId\":\"local-csv\",\"triggerSync\":false}")).build(),
+                HttpResponse.BodyHandlers.ofString()
+        );
+        assertEquals(200, switchResp.statusCode(), switchResp.body());
+        assertTrue(switchResp.body().contains("\"activeSourceId\":\"local-csv\""));
+
+        HttpResponse<String> testLocal = http.send(
+                request("/api/datasources/local-csv/test")
+                        .POST(HttpRequest.BodyPublishers.noBody()).build(),
+                HttpResponse.BodyHandlers.ofString()
+        );
+        assertEquals(200, testLocal.statusCode(), testLocal.body());
+        assertTrue(testLocal.body().contains("\"sourceId\":\"local-csv\""));
+
+        HttpResponse<String> delDs = http.send(
+                request("/api/datasources/test-custom").DELETE().build(),
+                HttpResponse.BodyHandlers.ofString()
+        );
+        assertEquals(200, delDs.statusCode(), delDs.body());
+        assertFalse(delDs.body().contains("\"id\":\"test-custom\""));
+
+        // 10. AI Model Configuration Registry, Isolated Local Secret Store, Task Routing & Test API
+        HttpResponse<String> getAi = http.send(
+                request("/api/config/ai").GET().build(),
+                HttpResponse.BodyHandlers.ofString()
+        );
+        assertEquals(200, getAi.statusCode(), getAi.body());
+        assertTrue(getAi.body().contains("dashscope-qwen-plus"));
+        assertTrue(getAi.body().contains("modelStatuses"));
+        assertTrue(getAi.body().contains("presets"));
+
+        String putAiPayload = """
+                {
+                  "config": {
+                    "mode": "mock",
+                    "activeModelId": "dashscope-qwen-plus",
+                    "fallbackModelId": "ollama-qwen25",
+                    "promptVersion": "v1.8-masked",
+                    "timeoutMs": 2000,
+                    "grayZoneConfidenceMin": 0.45,
+                    "grayZoneConfidenceMax": 0.72,
+                    "triggerOnHighTimeframeClose": ["M15", "H1", "H4", "D1"],
+                    "triggerOnMacroConflict": true,
+                    "allowGrayZoneVeto": true,
+                    "taskRoutes": {
+                      "alpharsixReviewModelId": "",
+                      "newsImpactModelId": "",
+                      "sessionBriefingModelId": "custom-reasoner"
+                    },
+                    "models": [
+                      {
+                        "id": "dashscope-qwen-plus",
+                        "name": "Qwen Plus",
+                        "protocol": "DASHSCOPE",
+                        "vendor": "dashscope",
+                        "enabled": true,
+                        "modelName": "qwen-plus",
+                        "baseUrl": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+                        "apiKeyEnv": "DASHSCOPE_API_KEY",
+                        "temperature": 0.1,
+                        "maxTokens": 1024,
+                        "timeoutMs": 0,
+                        "maxRetries": 0,
+                        "responseFormat": "AUTO"
+                      },
+                      {
+                        "id": "custom-reasoner",
+                        "name": "DeepSeek Reasoner",
+                        "protocol": "OPENAI_COMPATIBLE",
+                        "vendor": "deepseek",
+                        "enabled": true,
+                        "modelName": "deepseek-reasoner",
+                        "baseUrl": "https://api.deepseek.com/v1",
+                        "apiKeyEnv": "DEEPSEEK_API_KEY",
+                        "temperature": 0.1,
+                        "maxTokens": 2048,
+                        "timeoutMs": 5000,
+                        "maxRetries": 0,
+                        "responseFormat": "JSON_OBJECT"
+                      },
+                      {
+                        "id": "ollama-qwen25",
+                        "name": "Ollama Local",
+                        "protocol": "OLLAMA",
+                        "vendor": "ollama",
+                        "enabled": true,
+                        "modelName": "qwen2.5:14b",
+                        "baseUrl": "http://127.0.0.1:11434",
+                        "baseUrlEnv": "OLLAMA_BASE_URL",
+                        "temperature": 0.1,
+                        "maxTokens": 1024,
+                        "timeoutMs": 0,
+                        "maxRetries": 0,
+                        "responseFormat": "AUTO"
+                      }
+                    ]
+                  },
+                  "secretUpdates": {
+                    "custom-reasoner": "sk-local-secret-demo-7788"
+                  }
+                }
+                """;
+        HttpResponse<String> putAi = http.send(
+                request("/api/config/ai")
+                        .header("Content-Type", "application/json")
+                        .PUT(HttpRequest.BodyPublishers.ofString(putAiPayload)).build(),
+                HttpResponse.BodyHandlers.ofString()
+        );
+        assertEquals(200, putAi.statusCode(), putAi.body());
+        assertTrue(putAi.body().contains("\"saved\":true"));
+        assertTrue(putAi.body().contains("LOCAL_SECRET"));
+        assertTrue(putAi.body().contains("sk-l****7788"));
+        assertFalse(putAi.body().contains("sk-local-secret-demo-7788"), "API response must NEVER expose plaintext key");
+
+        assertTrue(Files.exists(ROOT.resolve("ai-advisor-default.yaml")));
+        assertFalse(Files.readString(ROOT.resolve("ai-advisor-default.yaml")).contains("sk-local-secret-demo-7788"), "Shared YAML must NEVER contain plaintext key");
+        assertTrue(Files.exists(ROOT.resolve("ai-secrets.local.yaml")));
+
+        // Activate custom-reasoner as primary model
+        HttpResponse<String> actAi = http.send(
+                request("/api/ai/models/activate")
+                        .header("Content-Type", "application/json")
+                        .POST(HttpRequest.BodyPublishers.ofString("{\"modelId\":\"custom-reasoner\",\"target\":\"ACTIVE\"}")).build(),
+                HttpResponse.BodyHandlers.ofString()
+        );
+        assertEquals(200, actAi.statusCode(), actAi.body());
+        assertTrue(actAi.body().contains("\"activeModelId\":\"custom-reasoner\""));
+
+        // Test missing-key model returns structured failure without throwing 500
+        HttpResponse<String> testAi = http.send(
+                request("/api/ai/models/test")
+                        .header("Content-Type", "application/json")
+                        .POST(HttpRequest.BodyPublishers.ofString("{\"modelId\":\"dashscope-qwen-plus\"}")).build(),
+                HttpResponse.BodyHandlers.ofString()
+        );
+        assertEquals(200, testAi.statusCode(), testAi.body());
+        assertTrue(testAi.body().contains("\"modelId\":\"dashscope-qwen-plus\""));
+
+        // 11. Unified External Sources Hub APIs (overview, proxy, macro, calendar, webhooks, AI quick-switch)
+        HttpResponse<String> extOverview = http.send(
+                request("/api/external-sources/overview").GET().build(),
+                HttpResponse.BodyHandlers.ofString()
+        );
+        assertEquals(200, extOverview.statusCode(), extOverview.body());
+        assertTrue(extOverview.body().contains("\"kline\""));
+        assertTrue(extOverview.body().contains("\"macro\""));
+        assertTrue(extOverview.body().contains("\"calendar\""));
+        assertTrue(extOverview.body().contains("\"webhooks\""));
+        assertTrue(extOverview.body().contains("\"proxy\""));
+
+        HttpResponse<String> putProxy = http.send(
+                request("/api/external-sources/proxy")
+                        .header("Content-Type", "application/json")
+                        .PUT(HttpRequest.BodyPublishers.ofString("{\"mode\":\"DIRECT\",\"connectTimeoutSec\":6,\"noProxyHosts\":[\"localhost\",\"127.0.0.1\"]}")).build(),
+                HttpResponse.BodyHandlers.ofString()
+        );
+        assertEquals(200, putProxy.statusCode(), putProxy.body());
+        assertTrue(putProxy.body().contains("\"mode\":\"DIRECT\""));
+        assertTrue(Files.exists(ROOT.resolve("external-sources.yaml")));
+
+        HttpResponse<String> switchMacro = http.send(
+                request("/api/external-sources/macro/switch")
+                        .header("Content-Type", "application/json")
+                        .POST(HttpRequest.BodyPublishers.ofString("{\"sourceId\":\"yahoo-macro-q2\"}")).build(),
+                HttpResponse.BodyHandlers.ofString()
+        );
+        assertEquals(200, switchMacro.statusCode(), switchMacro.body());
+        assertTrue(switchMacro.body().contains("\"activeSourceId\":\"yahoo-macro-q2\""));
+
+        HttpResponse<String> aiQuickSw = http.send(
+                request("/api/external-sources/ai/switch")
+                        .header("Content-Type", "application/json")
+                        .POST(HttpRequest.BodyPublishers.ofString("{\"mode\":\"mock\",\"activeModelId\":\"dashscope-qwen-plus\"}")).build(),
+                HttpResponse.BodyHandlers.ofString()
+        );
+        assertEquals(200, aiQuickSw.statusCode(), aiQuickSw.body());
+        assertTrue(aiQuickSw.body().contains("\"activeModelId\":\"dashscope-qwen-plus\""));
+    }
+
+    @Test
+    void adminPortalMt5RestEndpointsWorkEndToEnd() throws Exception {
+        // 1. Overview
+        HttpResponse<String> ov = http.send(
+                request("/api/mt5/overview").GET().build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, ov.statusCode(), ov.body());
+        assertTrue(ov.body().contains("xau-trend-1001"));
+
+        // 2. Create new strategy mapping
+        String createBody = "{\"strategyId\":\"eurusd-test-3001\",\"name\":\"欧美测试EA\",\"magicNumber\":3001,\"symbol\":\"EURUSD\",\"desiredMode\":\"ON\",\"haltAutoPause\":true,\"alpharsixTimeframe\":\"M15\",\"allowedAlpharsixs\":[\"HIGH_VOL_TREND\"]}";
+        HttpResponse<String> created = http.send(
+                request("/api/mt5/strategies")
+                        .header("Content-Type", "application/json")
+                        .POST(HttpRequest.BodyPublishers.ofString(createBody)).build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertEquals(201, created.statusCode(), created.body());
+        assertTrue(created.body().contains("eurusd-test-3001"));
+
+        // 3. Bridge heartbeat POST
+        String hbBody = "{\"accountId\":\"DEMO_999\",\"login\":999,\"accountMode\":\"DEMO\",\"currency\":\"USD\",\"balance\":5000,\"equity\":5045,\"margin\":120,\"freeMargin\":4925,\"marginLevel\":4204.1,\"reportedModes\":{\"3001\":2},\"positions\":[{\"ticket\":777,\"magicNumber\":3001,\"symbol\":\"EURUSD\",\"side\":\"BUY\",\"volume\":0.1,\"openPrice\":1.0800,\"currentPrice\":1.0845,\"profit\":45.0,\"swap\":0,\"commission\":-0.7,\"pips\":45.0}]}";
+        HttpResponse<String> hbResp = http.send(
+                request("/api/mt5/bridge/heartbeat")
+                        .header("Content-Type", "application/json")
+                        .POST(HttpRequest.BodyPublishers.ofString(hbBody)).build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, hbResp.statusCode(), hbResp.body());
+        assertTrue(hbResp.body().contains("3001=1"), hbResp.body());
+        var v2 = http.send(request("/api/mt5/bridge/heartbeat")
+                .header("X-MT5-Control-Protocol", "2").header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(hbBody)).build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, v2.statusCode(), v2.body());
+        assertTrue(v2.body().startsWith("MR2|") && v2.body().endsWith("|END"), v2.body());
+
+        // 4. Switch strategy mode via REST
+        HttpResponse<String> swResp = http.send(
+                request("/api/mt5/strategies/eurusd-test-3001/mode")
+                        .header("Content-Type", "application/json")
+                        .PUT(HttpRequest.BodyPublishers.ofString("{\"desiredMode\":\"OFF\",\"reason\":\"rest test\"}")).build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, swResp.statusCode(), swResp.body());
+        assertTrue(swResp.body().contains("\"effectiveMode\":\"OFF\""));
+
+        // 5. MQL5 snippet & Audit log
+        HttpResponse<String> snipResp = http.send(
+                request("/api/mt5/mql5-snippet").GET().build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, snipResp.statusCode(), snipResp.body());
+        assertTrue(snipResp.body().contains("AlpharsixSwitchClient.mqh"));
+
+        HttpResponse<String> auditResp = http.send(
+                request("/api/mt5/audit").GET().build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, auditResp.statusCode(), auditResp.body());
+        assertTrue(auditResp.body().contains("STRATEGY_SWITCH"));
+
+        // 6. Toggle mock simulator on & off
+        HttpResponse<String> mockOn = http.send(
+                request("/api/mt5/mock")
+                        .header("Content-Type", "application/json")
+                        .POST(HttpRequest.BodyPublishers.ofString("{\"enabled\":true}")).build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, mockOn.statusCode(), mockOn.body());
+        assertTrue(mockOn.body().contains("DEMO_MOCK_88001"));
+
+        HttpResponse<String> mockOff = http.send(
+                request("/api/mt5/mock")
+                        .header("Content-Type", "application/json")
+                        .POST(HttpRequest.BodyPublishers.ofString("{\"enabled\":false}")).build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, mockOff.statusCode(), mockOff.body());
+        assertTrue(mockOff.body().contains("\"mockEnabled\":false"));
+        assertFalse(mockOff.body().contains("\"accountId\":\"DEMO_MOCK_88001\""));
+
+        // 7. Delete created strategy
+        HttpResponse<String> delResp = http.send(
+                request("/api/mt5/strategies/eurusd-test-3001")
+                        .DELETE().build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, delResp.statusCode(), delResp.body());
+        assertFalse(delResp.body().contains("eurusd-test-3001"));
+    }
+
+    @Test
+    void adminPortalRestApiHandlesMt5BacktestLifecycleAndShieldSync() throws Exception {
+        // 1. Agent heartbeat registers local MT5 experts
+        String hbJson = "{\"agentId\":\"win-dev\",\"hostName\":\"WIN-PC\",\"discoveredExperts\":[\"GoldEA.ex5\"]}";
+        HttpResponse<String> hbResp = http.send(
+                request("/api/mt5/backtest/agent/heartbeat")
+                        .header("Content-Type", "application/json")
+                        .POST(HttpRequest.BodyPublishers.ofString(hbJson))
+                        .build(),
+                HttpResponse.BodyHandlers.ofString()
+        );
+        assertEquals(200, hbResp.statusCode(), hbResp.body());
+        assertTrue(json(hbResp).path("ok").asBoolean());
+        assertFalse(json(hbResp).has("data"));
+
+        // 2. Manual upload via REST
+        String b64 = Base64.getEncoder().encodeToString(SAMPLE_EN_HTML.getBytes(StandardCharsets.UTF_8));
+        String impJson = "{\"name\":\"REST测试存档\",\"reportBase64\":\"" + b64 + "\",\"setContent\":\"InpStopLossPts=300\"}";
+        HttpResponse<String> impResp = http.send(
+                request("/api/mt5/backtest/archives/import")
+                        .header("Content-Type", "application/json")
+                        .POST(HttpRequest.BodyPublishers.ofString(impJson))
+                        .build(),
+                HttpResponse.BodyHandlers.ofString()
+        );
+        assertEquals(201, impResp.statusCode(), impResp.body());
+        String archiveId = json(impResp).path("data").path("archiveId").asText();
+        assertFalse(archiveId.isBlank(), impResp.body());
+        var zip = http.send(request("/api/mt5/backtest/archives/" + archiveId + "/export").GET().build(),
+                HttpResponse.BodyHandlers.ofByteArray());
+        assertEquals(200, zip.statusCode());
+        assertEquals("application/zip", zip.headers().firstValue("Content-Type").orElseThrow());
+        assertEquals((byte) 'P', zip.body()[0]);
+        assertEquals((byte) 'K', zip.body()[1]);
+
+        // 3. AI review via REST
+        HttpResponse<String> aiResp = http.send(
+                request("/api/mt5/backtest/archives/" + archiveId + "/ai-review")
+                        .header("Content-Type", "application/json")
+                        .POST(HttpRequest.BodyPublishers.ofString("{}"))
+                        .build(),
+                HttpResponse.BodyHandlers.ofString()
+        );
+        assertEquals(200, aiResp.statusCode(), aiResp.body());
+        assertTrue(aiResp.body().contains("overallGrade"));
+
+        // 4. Sync AI alpharsix shield recommendation to /mt5-trading default strategy xau-trend-1001
+        String syncJson = "{\"strategyId\":\"xau-trend-1001\",\"recommendedTimeframe\":\"H1\","
+                + "\"recommendedAllowedAlpharsixs\":[\"HIGH_VOL_TREND\",\"NORMAL_MOMENTUM\"],"
+                + "\"enableHaltAutoPause\":true,\"recommendedDailyLossUsd\":220,\"switchToAutoAlpharsix\":true}";
+        HttpResponse<String> syncResp = http.send(
+                request("/api/mt5/backtest/archives/" + archiveId + "/sync-alpharsix-shield")
+                        .header("Content-Type", "application/json")
+                        .POST(HttpRequest.BodyPublishers.ofString(syncJson))
+                        .build(),
+                HttpResponse.BodyHandlers.ofString()
+        );
+        assertEquals(200, syncResp.statusCode(), syncResp.body());
+        assertTrue(syncResp.body().contains("AUTO_ALPHARSIX"));
+    }
+
+    @Test
+    void validationCachingResilienceAndOpenApiWorkEndToEnd() throws Exception {
+        // 1. Bean Validation (@Valid) on typed record DTO returns ErrorCode.VALIDATION_FAILED (10002) + traceId
+        HttpResponse<String> invalidSwitch = http.send(
+                request("/api/datasources/switch")
+                        .header("Content-Type", "application/json")
+                        .POST(HttpRequest.BodyPublishers.ofString("{\"sourceId\":\"\"}")).build(),
+                HttpResponse.BodyHandlers.ofString()
+        );
+        assertEquals(400, invalidSwitch.statusCode(), invalidSwitch.body());
+        assertEquals(10002, json(invalidSwitch).path("code").asInt());
+        assertFalse(json(invalidSwitch).path("traceId").asText().isBlank());
+
+        HttpResponse<String> invalidDiag = http.send(
+                request("/api/ai/diagnose")
+                        .header("Content-Type", "application/json")
+                        .POST(HttpRequest.BodyPublishers.ofString("{\"symbol\":\"\",\"timeframe\":\"\"}")).build(),
+                HttpResponse.BodyHandlers.ofString()
+        );
+        assertEquals(400, invalidDiag.statusCode(), invalidDiag.body());
+        assertEquals(10002, json(invalidDiag).path("code").asInt());
+
+        // 2. Caffeine cache regions + cached SQL schema endpoint
+        HttpResponse<String> schema1 = http.send(request("/api/system/schema").GET().build(), HttpResponse.BodyHandlers.ofString());
+        HttpResponse<String> schema2 = http.send(request("/api/system/schema").GET().build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, schema1.statusCode());
+        assertEquals(200, schema2.statusCode());
+        assertEquals(json(schema1).path("data").path("sql").asText(), json(schema2).path("data").path("sql").asText());
+
+        HttpResponse<String> cachesResp = http.send(request("/actuator/caches").GET().build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, cachesResp.statusCode(), cachesResp.body());
+        assertTrue(cachesResp.body().contains("systemMetadata"));
+        assertTrue(cachesResp.body().contains("macroContext"));
+        assertTrue(cachesResp.body().contains("calendarEvents"));
+
+        // 3. Spring Boot Actuator health & SpringDoc OpenAPI 3.1 schema
+        HttpResponse<String> healthResp = http.send(request("/actuator/health").GET().build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, healthResp.statusCode(), healthResp.body());
+        assertTrue(healthResp.body().contains("\"status\":\"UP\""));
+
+        HttpResponse<String> openApiResp = http.send(request("/v3/api-docs").GET().build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, openApiResp.statusCode());
+        assertTrue(openApiResp.body().contains("Market Alpharsix Control Plane API"));
+        assertTrue(openApiResp.body().contains("SwitchDataSourceRequest"));
+    }
+}

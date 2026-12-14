@@ -1,0 +1,1670 @@
+<template>
+  <div class="chart-terminal" :class="{ fullscreen: isFullscreen, 'canvas-light': !themeStore.chartCanvasDark }">
+    <!-- 0. CROSS-ASSET MACRO WIND BAR -->
+    <MacroWindBar v-if="!isFullscreen" style="margin-bottom: 8px" />
+
+    <!-- 1. APPLE STOCKS PRO TOP TICKER BAR -->
+    <div class="terminal-shell">
+    <div class="ticker-bar">
+      <div class="ticker-left">
+        <el-select
+          v-model="store.selectedChartSymbol"
+          size="small"
+          class="sym-select"
+          style="width: 118px"
+          @change="onSymbolOrTfChange"
+        >
+          <el-option v-for="s in store.activeSymbols" :key="s" :label="s" :value="s" />
+        </el-select>
+
+        <div class="price-block mono">
+          <span class="big-price" :class="priceChange >= 0 ? 'up' : 'down'">
+            {{ latestBar ? formatP(latestBar.c) : '--' }}
+          </span>
+          <span class="pct-pill" :class="priceChange >= 0 ? 'up' : 'down'">
+            {{ priceChange >= 0 ? '+' : '' }}{{ priceChangePct.toFixed(2) }}%
+          </span>
+        </div>
+
+        <div class="ticker-stats mono">
+          <div class="stat-item">
+            <span class="st-lbl">区间最高</span>
+            <span class="st-val">{{ sessionHigh != null ? formatP(sessionHigh) : '--' }}</span>
+          </div>
+          <div class="stat-item">
+            <span class="st-lbl">区间最低</span>
+            <span class="st-val">{{ sessionLow != null ? formatP(sessionLow) : '--' }}</span>
+          </div>
+          <div class="stat-item">
+            <span class="st-lbl">筹码 POC</span>
+            <span class="st-val" :style="{ color: pal.accentGold }">{{ vpData ? formatP(vpData.pocPrice) : '--' }}</span>
+          </div>
+          <div class="stat-item">
+            <span class="st-lbl">RSI(14)</span>
+            <span class="st-val" :style="{ color: rsiColor(latestBar?.rsi) }">
+              {{ latestBar?.rsi != null ? latestBar.rsi.toFixed(1) : '--' }}
+            </span>
+          </div>
+          <div class="stat-item">
+            <span class="st-lbl">当前状态</span>
+            <span v-if="latestBar" class="st-badge" :class="`reg-tag-${latestBar.alpharsix}`">
+              {{ DIR_ICON[latestBar.dir] }} {{ ALPHARSIX_CN[latestBar.alpharsix] || latestBar.alpharsix }}
+            </span>
+            <span v-else class="st-val">--</span>
+          </div>
+          <div class="stat-item">
+            <span class="st-lbl">8周期共振</span>
+            <span class="st-val" :style="{ color: alignColor(liveSnap?.overallAlignmentScore) }">
+              {{ liveSnap ? (liveSnap.overallAlignmentScore > 0 ? `+${liveSnap.overallAlignmentScore}` : liveSnap.overallAlignmentScore) : '--' }}
+            </span>
+          </div>
+        </div>
+      </div>
+
+      <div class="ticker-right">
+        <el-button size="small" @click="multiTfModalRef?.open()">⊞ 多周期同屏</el-button>
+        <el-button v-if="store.apiOnline" size="small" @click="openNotesDrawer">
+          📝 复盘标注{{ chartNotes.length ? ` (${chartNotes.length})` : '' }}
+        </el-button>
+        <el-button v-if="store.apiOnline" size="small" :type="pickingAlertPrice ? 'primary' : 'default'"
+          :disabled="!latestBar" @click="pickingAlertPrice = !pickingAlertPrice">
+          {{ pickingAlertPrice ? '点击主图选择价格' : '设置价位预警' }}
+        </el-button>
+        <el-button
+          size="small"
+          class="apple-ai-btn"
+          :loading="diagnosing"
+          @click="runOnDemandDiagnose"
+        >
+          ✦ AI 诊断{{ pinnedBar ? ` (${formatBjtShort(pinnedBar.t)})` : '' }}
+        </el-button>
+        <button
+          class="ct-btn"
+          :title="themeStore.chartCanvasDark ? '切换 K 线画布为霜白浅色' : '恢复 K 线画布为深空黑'"
+          @click="themeStore.toggleChartCanvasDark()"
+        >
+          {{ themeStore.chartCanvasDark ? '🌙 深空黑' : '☀️ 霜白图' }}
+        </button>
+        <button class="ct-btn" title="导出当前 K 线复盘高清 PNG 图" @click="exportChartPng">
+          📷 导出PNG
+        </button>
+        <button class="ct-btn" @click="toggleFullscreen">
+          {{ isFullscreen ? '退出全屏' : '⛶ 全屏' }}
+        </button>
+      </div>
+    </div>
+
+    <!-- 2. TIMEFRAME, OVERLAY & SUB-CHART INDICATOR BAR (BINANCE / OKX STYLE) -->
+    <div class="tf-bar">
+      <div class="tf-tabs">
+        <button
+          v-for="tf in TFS"
+          :key="tf"
+          class="tf-tab"
+          :class="{ active: store.selectedChartTf === tf }"
+          @click="selectTf(tf)"
+        >
+          {{ tfLabel(tf) }}
+        </button>
+      </div>
+
+      <div v-if="store.selectedChartTf === 'MICRO' && microSlices.length > 1" class="sep-grp">
+        <el-select v-model="selectedSlice" size="small" style="width: 118px" @change="onSymbolOrTfChange">
+          <el-option v-for="sl in microSlices" :key="sl" :label="sl" :value="sl" />
+        </el-select>
+      </div>
+
+      <div class="divider-v" />
+
+      <!-- Main chart overlay toggles -->
+      <div class="toggle-grp">
+        <span class="grp-lbl">主图:</span>
+        <button class="pill-toggle" :class="{ on: showEma }" @click="toggleOverlay('ema')">EMA</button>
+        <button class="pill-toggle" :class="{ on: showBoll }" @click="toggleOverlay('boll')">BOLL</button>
+        <button class="pill-toggle" :class="{ on: showVwap }" @click="toggleOverlay('vwap')">VWAP</button>
+        <button class="pill-toggle" :class="{ on: showVpvr }" @click="toggleOverlay('vpvr')">VPVR筹码</button>
+        <button class="pill-toggle" :class="{ on: showKeyLevels }" @click="toggleOverlay('keyLevels')">关键位/扫损</button>
+        <button class="pill-toggle" :class="{ on: showBombs }" @click="toggleOverlay('bombs')">资金炸弹</button>
+        <button class="pill-toggle" :class="{ on: showBands }" @click="toggleOverlay('bands')">状态底色</button>
+        <button class="pill-toggle" :class="{ on: showSignals }" @click="toggleOverlay('signals')">信号</button>
+        <button class="pill-toggle" :class="{ on: showCalendar }" @click="toggleOverlay('calendar')">财经事件</button>
+        <button class="pill-toggle" :class="{ on: showRibbon }" @click="showRibbon = !showRibbon">高周期带</button>
+      </div>
+
+      <div class="divider-v" />
+
+      <!-- Sub-chart Binance/OKX mode tabs -->
+      <div class="toggle-grp">
+        <span class="grp-lbl">副图:</span>
+        <button
+          v-for="tab in SUB_TABS"
+          :key="tab.key"
+          class="pill-toggle sub"
+          :class="{ on: subMode === tab.key }"
+          @click="selectSubMode(tab.key)"
+        >
+          {{ tab.label }}
+        </button>
+      </div>
+
+      <!-- Zoom quick range presets -->
+      <div class="zoom-presets">
+        <button class="range-btn" @click="applyWindowCount(60)">60根</button>
+        <button class="range-btn" @click="applyWindowCount(120)">120根</button>
+        <button class="range-btn" @click="applyWindowCount(240)">240根</button>
+        <button class="range-btn" @click="applyWindowCount(0)">全部</button>
+        <button class="range-btn reset" title="双击图表也可复位" @click="resetView">复位</button>
+      </div>
+    </div>
+
+    <!-- On-Demand AI Diagnosis Result Banner -->
+    <div v-if="diagResult" class="diag-banner">
+      <div class="diag-top">
+        <div>
+          <el-tag :type="diagResult.vetoRecommended ? 'warning' : 'success'" size="small" style="margin-right: 8px">
+            {{ diagResult.vetoRecommended ? '灰区否决建议' : '认同量化判定' }}
+          </el-tag>
+          <b>{{ diagResult.symbol }} · {{ tfLabel(diagResult.timeframe) }}</b>
+          <span class="mono diag-meta">
+            {{ formatBjt(diagResult.utcTimestampMs) }} BJT · AI={{ ALPHARSIX_CN[diagResult.aiAlpharsix] || diagResult.aiAlpharsix }} ({{ DIR_ICON[diagResult.aiDirection] }} {{ Math.round(diagResult.aiConfidence * 100) }}%)
+          </span>
+        </div>
+        <el-button link size="small" @click="diagResult = null">关闭 ✕</el-button>
+      </div>
+      <div class="diag-reason">{{ diagResult.reasoningSummary }}</div>
+      <div class="diag-tags">
+        <span v-for="p in diagResult.keyPatterns" :key="p" class="diag-pattern-pill">{{ p }}</span>
+        <span class="mono diag-foot">
+          {{ diagResult.provider }}/{{ diagResult.model }} · {{ diagResult.fromCache ? 'SHA-256 缓存命中' : `${diagResult.latencyMs}ms` }}
+        </span>
+      </div>
+    </div>
+
+    <!-- 3. DEEP SPACE OLED / OPTIONAL LIGHT CHART CANVAS CONTAINER -->
+    <div class="canvas-shell" @dblclick="resetView">
+      <!-- DataZoom-Synchronized Higher-Timeframe Top Ribbon -->
+      <div v-if="showRibbon" class="ribbon-strip">
+        <div class="ribbon-rows">
+          <div v-for="htf in ['M15', 'H1', 'H4']" :key="htf" class="ribbon-row">
+            <span class="ribbon-tf mono">{{ htf }}</span>
+            <div class="ribbon-track">
+              <div
+                v-for="(seg, idx) in computeRibbonBlocks(htf)"
+                :key="idx"
+                class="ribbon-seg"
+                :style="{ left: seg.leftPct + '%', width: seg.widthPct + '%', background: pal.alpharsixSolid[seg.alpharsix] }"
+                :title="`${htf}: ${ALPHARSIX_CN[seg.alpharsix] || seg.alpharsix} (${DIR_CN[seg.direction] || seg.direction})`"
+              />
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Fixed Top-Left Live OHLC + Overlay HUD -->
+      <div v-if="displayBar" class="ohlc-hud mono" :style="{ top: showRibbon ? '48px' : '10px' }">
+        <div class="hud-line">
+          <span class="hud-time">{{ formatBjt(displayBar.t) }} BJT</span>
+          <span>开 <b :class="barDirClass(displayBar)">{{ formatP(displayBar.o) }}</b></span>
+          <span>高 <b :class="barDirClass(displayBar)">{{ formatP(displayBar.h) }}</b></span>
+          <span>低 <b :class="barDirClass(displayBar)">{{ formatP(displayBar.l) }}</b></span>
+          <span>收 <b :class="barDirClass(displayBar)">{{ formatP(displayBar.c) }}</b></span>
+          <span>涨跌 <b :class="barDirClass(displayBar)">{{ formatBarDelta(displayBar) }}</b></span>
+          <span>振幅 <b class="hud-dim">{{ formatBarAmp(displayBar) }}</b></span>
+          <span class="hud-reg" :style="{ color: pal.alpharsixSolid[displayBar.alpharsix] || pal.axisLabel }">
+            {{ DIR_ICON[displayBar.dir] }} {{ ALPHARSIX_CN[displayBar.alpharsix] || displayBar.alpharsix }} {{ Math.round(displayBar.conf * 100) }}%
+          </span>
+        </div>
+
+        <div class="hud-line sub-hud">
+          <template v-if="showEma">
+            <span :style="{ color: pal.accentGold }">EMA9: {{ formatOpt(displayBar.ema9) }}</span>
+            <span :style="{ color: pal.accentPurple }">EMA21: {{ formatOpt(displayBar.ema21) }}</span>
+            <span :style="{ color: pal.accentBlue }">EMA55: {{ formatOpt(displayBar.ema55) }}</span>
+            <span :style="{ color: pal.accentGray }">EMA200: {{ formatOpt(displayBar.ema200) }}</span>
+          </template>
+          <template v-if="showBoll">
+            <span class="hud-sep">|</span>
+            <span :style="{ color: pal.accentOrange }">BOLL UP: {{ formatOpt(displayBar.bollUp) }}</span>
+            <span :style="{ color: pal.accentGold }">MID: {{ formatOpt(displayBar.bollMid) }}</span>
+            <span :style="{ color: pal.accentOrange }">DN: {{ formatOpt(displayBar.bollLow) }}</span>
+          </template>
+          <template v-if="showVwap">
+            <span class="hud-sep">|</span>
+            <span :style="{ color: pal.accentTeal }">VWAP: {{ formatOpt(displayBar.vwap) }}</span>
+          </template>
+          <template v-if="showVpvr && vpData">
+            <span class="hud-sep">|</span>
+            <span :style="{ color: pal.accentGold }">POC: {{ formatP(vpData.pocPrice) }}</span>
+            <span :style="{ color: pal.accentGray }">VA: [{{ formatP(vpData.valPrice) }}, {{ formatP(vpData.vahPrice) }}]</span>
+          </template>
+          <template v-if="showKeyLevels && keyLevelsData?.bullBearPivot">
+            <span class="hud-sep">|</span>
+            <span :style="{ color: pal.accentPurple }">分水岭: {{ formatP(keyLevelsData.bullBearPivot) }}</span>
+          </template>
+          <template v-if="displayBar.bombDir && displayBar.bombDir !== 'NONE'">
+            <span class="hud-sep">|</span>
+            <span :style="{ color: displayBar.bombDir === 'BULLISH' ? pal.up : pal.down, fontWeight: 700 }">
+              ⚡{{ displayBar.bombReason }}
+            </span>
+          </template>
+          <span class="hud-hint">滚轮缩放 · 拖拽平移 · 双击复位 · 单击锁K线</span>
+        </div>
+      </div>
+
+      <!-- Sub-Chart Floating Label Strip -->
+      <div v-if="displayBar" class="sub-hud-bar mono">
+        <template v-if="subMode === 'MACD'">
+          <span class="sub-title">MACD(12,26,9)</span>
+          <span :style="{ color: pal.accentGold }">DIF: {{ formatDec(displayBar.macd, 5) }}</span>
+          <span :style="{ color: pal.accentPurple }">DEA: {{ formatDec(displayBar.macdSig, 5) }}</span>
+          <span :style="{ color: (displayBar.macdHist ?? 0) >= 0 ? pal.up : pal.down }">
+            HIST: {{ formatDec(displayBar.macdHist, 5) }}
+          </span>
+        </template>
+        <template v-else-if="subMode === 'RSI'">
+          <span class="sub-title">RSI(14)</span>
+          <span :style="{ color: rsiColor(displayBar.rsi) }">RSI14: {{ formatDec(displayBar.rsi, 2) }}</span>
+          <span :style="{ color: pal.down }">超买 &gt; 70</span>
+          <span :style="{ color: pal.up }">超卖 &lt; 30</span>
+        </template>
+        <template v-else-if="subMode === 'KDJ'">
+          <span class="sub-title">KDJ(9,3,3)</span>
+          <span :style="{ color: pal.accentGold }">K: {{ formatDec(displayBar.kdjK, 2) }}</span>
+          <span :style="{ color: pal.accentBlue }">D: {{ formatDec(displayBar.kdjD, 2) }}</span>
+          <span :style="{ color: pal.accentPurple }">J: {{ formatDec(displayBar.kdjJ, 2) }}</span>
+        </template>
+        <template v-else-if="subMode === 'VOL'">
+          <span class="sub-title">VOL 成交量</span>
+          <span :class="barDirClass(displayBar)">量: {{ formatDec(displayBar.vol, 1) }}</span>
+          <span :style="{ color: pal.accentGold }">量比: {{ formatDec(displayBar.volRatio, 2) }}x</span>
+        </template>
+        <template v-else-if="subMode === 'ORDERFLOW'">
+          <span class="sub-title">近似订单流 ({{ displayBar.ofMode || 'BAR_PROXY' }})</span>
+          <span :style="{ color: (displayBar.ofDelta ?? 0) >= 0 ? pal.up : pal.down }">
+            Delta: {{ formatDec(displayBar.ofDelta, 1) }}
+          </span>
+          <span :style="{ color: pal.accentGold }">日内 CVD: {{ formatDec(displayBar.ofCvd, 1) }}</span>
+          <span :style="{ color: pal.accentBlue }">买压比: {{ displayBar.ofBuyRatio != null ? (displayBar.ofBuyRatio * 100).toFixed(0) + '%' : '--' }}</span>
+        </template>
+        <template v-else>
+          <span class="sub-title">量化状态特征</span>
+          <span :style="{ color: pal.accentBlue }">R_ATR: {{ displayBar.atrRatio }}</span>
+          <span :style="{ color: pal.up }">ER: {{ displayBar.er }}</span>
+          <span :style="{ color: pal.accentGold }">ADX: {{ displayBar.adx ?? '--' }}</span>
+          <span :style="{ color: pal.accentOrange }">CHOP: {{ displayBar.chop ?? '--' }}</span>
+          <span :style="{ color: pal.accentPurple }">{{ store.selectedChartTf === 'MICRO' ? 'BOCPD' : 'Wick' }}: {{ displayBar.extra }}</span>
+        </template>
+      </div>
+
+      <!-- Unified Single-Instance Multi-Grid ECharts Canvas (Main + VPVR + Sub 100% Locked) -->
+      <div ref="chartRef" class="echarts-host" :style="{ height: chartHeight }" />
+    </div>
+    </div>
+    <CustomAlertDialog ref="customAlertDialog" />
+    <MultiTfSplitModal ref="multiTfModalRef" :symbol="store.selectedChartSymbol" @focus="selectTf" />
+
+    <!-- F7: CHART REVIEW NOTES DRAWER -->
+    <el-drawer v-model="notesDrawerOpen" :title="`📝 复盘标注 · ${store.selectedChartSymbol} ${tfLabel(store.selectedChartTf)}`" size="420px">
+      <div style="display: flex; flex-direction: column; gap: 10px">
+        <div class="mono" style="font-size: 12px; color: var(--text-secondary)">
+          锚定 K 线: {{ pinnedBar ? `${formatBjt(pinnedBar.t)} BJT · 价 ${formatP(pinnedBar.c)}` : (latestBar ? `最新 K 线 ${formatBjt(latestBar.t)} · 价 ${formatP(latestBar.c)}` : '--') }}
+        </div>
+        <div style="display: flex; gap: 8px">
+          <el-select v-model="newNoteTag" size="small" style="width: 130px">
+            <el-option label="突破确认" value="突破确认" />
+            <el-option label="扫损反转" value="扫损反转" />
+            <el-option label="假信号复盘" value="假信号复盘" />
+            <el-option label="资金炸弹" value="资金炸弹" />
+            <el-option label="复盘笔记" value="复盘笔记" />
+          </el-select>
+          <el-input v-model="newNoteContent" size="small" placeholder="输入复盘观察与结论..." @keyup.enter="submitChartNote" />
+          <el-button size="small" type="primary" :loading="savingNote" @click="submitChartNote">保存</el-button>
+        </div>
+
+        <el-empty v-if="!chartNotes.length" description="当前品种周期暂无复盘标注" />
+        <div v-else style="display: flex; flex-direction: column; gap: 8px; margin-top: 4px">
+          <div
+            v-for="n in chartNotes"
+            :key="n.id"
+            style="border: 1px solid var(--border-hairline); border-radius: 8px; padding: 8px 10px; background: var(--bg-subtle)"
+          >
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px">
+              <div style="display: flex; align-items: center; gap: 6px">
+                <el-tag size="small" effect="plain">{{ n.tag }}</el-tag>
+                <span class="mono" style="font-size: 11px; color: var(--text-secondary)">
+                  {{ formatBjt(n.barUtcMs) }} · {{ n.price }}
+                </span>
+              </div>
+              <el-button link type="danger" size="small" @click="deleteChartNote(n.id)">删除</el-button>
+            </div>
+            <div style="font-size: 12.5px; color: var(--text-primary); line-height: 1.5">{{ n.content }}</div>
+          </div>
+        </div>
+      </div>
+    </el-drawer>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue';
+import * as echarts from '@/utils/echarts';
+import { ElMessage } from 'element-plus';
+import { useAlpharsixStore } from '@/stores/alpharsixStore';
+import { useThemeStore } from '@/stores/themeStore';
+import { getChartPalette } from '@/styles/chartTheme';
+import { apiRequest, fetchDataJson, TFS, tfLabel, ALPHARSIX_CN, DIR_ICON, DIR_CN, formatBjt } from '@/api/client';
+import MacroWindBar from '@/components/MacroWindBar.vue';
+import CustomAlertDialog from '@/components/CustomAlertDialog.vue';
+import MultiTfSplitModal from '@/components/MultiTfSplitModal.vue';
+import { appendKeyLevelsOverlay } from '@/components/chart/keyLevelsOverlay';
+import { buildCapitalBombSeries, buildOrderFlowSubSeries } from '@/components/chart/orderFlowLayer';
+
+type SubMode = 'MACD' | 'RSI' | 'KDJ' | 'VOL' | 'ORDERFLOW' | 'ALPHARSIX';
+
+const SUB_TABS: { key: SubMode; label: string }[] = [
+  { key: 'MACD', label: 'MACD' },
+  { key: 'RSI', label: 'RSI' },
+  { key: 'KDJ', label: 'KDJ' },
+  { key: 'VOL', label: 'VOL' },
+  { key: 'ORDERFLOW', label: '订单流CVD' },
+  { key: 'ALPHARSIX', label: '量化特征' }
+];
+
+const store = useAlpharsixStore();
+const themeStore = useThemeStore();
+const chartRef = ref<HTMLElement | null>(null);
+const pal = computed(() => getChartPalette(themeStore.chartCanvasDark));
+const MONO_FONT = '"SF Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+const selectedSlice = ref('');
+const pickingAlertPrice = ref(false);
+const customAlertDialog = ref<InstanceType<typeof CustomAlertDialog> | null>(null);
+const multiTfModalRef = ref<InstanceType<typeof MultiTfSplitModal> | null>(null);
+const notesDrawerOpen = ref(false);
+const chartNotes = ref<any[]>([]);
+const newNoteTag = ref('复盘笔记');
+const newNoteContent = ref('');
+const savingNote = ref(false);
+
+async function loadChartNotes() {
+  if (!store.apiOnline || !store.selectedChartSymbol) return;
+  try {
+    const res = await apiRequest(
+      `/chart/notes?symbol=${encodeURIComponent(store.selectedChartSymbol)}&timeframe=${encodeURIComponent(store.selectedChartTf)}`
+    );
+    chartNotes.value = Array.isArray(res?.notes) ? res.notes : [];
+    renderUnifiedChart(true);
+  } catch {
+    chartNotes.value = [];
+  }
+}
+
+function exportChartPng() {
+  if (!chart) {
+    ElMessage.warning('当前无可导出的图表');
+    return;
+  }
+  try {
+    const dataUrl = chart.getDataURL({
+      type: 'png',
+      pixelRatio: 2,
+      backgroundColor: pal.value.canvasBg
+    });
+    const a = document.createElement('a');
+    a.href = dataUrl;
+    a.download = `${store.selectedChartSymbol}_${tfLabel(store.selectedChartTf)}_${new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-')}.png`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    ElMessage.success('高清复盘图表 PNG 已开始下载');
+  } catch (e: any) {
+    ElMessage.error(`导出失败: ${e.message}`);
+  }
+}
+
+function openNotesDrawer() {
+  notesDrawerOpen.value = true;
+  loadChartNotes();
+}
+
+async function submitChartNote() {
+  if (!newNoteContent.value.trim()) return;
+  savingNote.value = true;
+  try {
+    const anchor = pinnedBar.value || latestBar.value;
+    const res = await apiRequest('/chart/notes', 'POST', {
+      symbol: store.selectedChartSymbol,
+      timeframe: store.selectedChartTf,
+      barUtcMs: anchor?.t || Date.now(),
+      price: anchor?.c || 0,
+      tag: newNoteTag.value,
+      content: newNoteContent.value.trim()
+    });
+    chartNotes.value = Array.isArray(res?.notes) ? res.notes : chartNotes.value;
+    newNoteContent.value = '';
+    renderUnifiedChart(true);
+    ElMessage.success('复盘标注已保存并钉在主图 K 线上');
+  } catch (e: any) {
+    ElMessage.error(e.message || '保存失败');
+  } finally {
+    savingNote.value = false;
+  }
+}
+
+async function deleteChartNote(id: string) {
+  try {
+    await apiRequest(`/chart/notes/${encodeURIComponent(id)}`, 'DELETE');
+    chartNotes.value = chartNotes.value.filter((n) => n.id !== id);
+    renderUnifiedChart(true);
+  } catch (e: any) {
+    ElMessage.error(e.message || '删除失败');
+  }
+}
+
+// Binance / OKX overlay & sub-indicator toggles
+const DEFAULT_CANDLE_WINDOW = 60;
+const showEma = ref(true);
+const showBoll = ref(false);
+const showVwap = ref(false);
+const showVpvr = ref(true);
+const showKeyLevels = ref(true);
+const showBombs = ref(true);
+const showBands = ref(false);
+const showSignals = ref(true);
+const showCalendar = ref(true);
+const showRibbon = ref(true);
+
+const subMode = ref<SubMode>('MACD');
+const isFullscreen = ref(false);
+
+const payload = ref<any>(null);
+const zoomStartIdx = ref(0);
+const zoomEndIdx = ref(0);
+const hoverIdx = ref(-1);
+const selectedBarIdx = ref(-1);
+const diagnosing = ref(false);
+const diagResult = ref<any>(null);
+
+let chart: echarts.ECharts | null = null;
+let currentZoomRange: { startIdx: number; endIdx: number; pinnedToRight: boolean } | null = null;
+let lastLoadedKey = '';
+
+const bars = computed<any[]>(() => payload.value?.bars || []);
+const vpData = computed<any>(() => payload.value?.volumeProfile || null);
+const keyLevelsData = computed<any>(() => payload.value?.keyLevels || null);
+
+const priceDecimals = computed(() => {
+  const symMeta = (store.manifest?.symbols || []).find((s: any) => s.symbol === store.selectedChartSymbol);
+  if (symMeta?.pipSize != null) {
+    if (symMeta.pipSize >= 0.1) return 2;
+    if (symMeta.pipSize >= 0.01) return 3;
+    return 5;
+  }
+  const c = bars.value[bars.value.length - 1]?.c ?? 1;
+  return c > 50 ? 2 : 5;
+});
+
+const latestBar = computed(() => (bars.value.length ? bars.value[bars.value.length - 1] : null));
+const firstBar = computed(() => (bars.value.length ? bars.value[0] : null));
+
+const priceChange = computed(() => {
+  if (!latestBar.value || !firstBar.value) return 0;
+  return latestBar.value.c - firstBar.value.o;
+});
+
+const priceChangePct = computed(() => {
+  if (!latestBar.value || !firstBar.value || !firstBar.value.o) return 0;
+  return ((latestBar.value.c - firstBar.value.o) / firstBar.value.o) * 100;
+});
+
+const sessionHigh = computed(() => {
+  if (!bars.value.length) return null;
+  let hi = -Infinity;
+  for (const b of bars.value) if (b.h > hi) hi = b.h;
+  return hi;
+});
+
+const sessionLow = computed(() => {
+  if (!bars.value.length) return null;
+  let lo = Infinity;
+  for (const b of bars.value) if (b.l < lo) lo = b.l;
+  return lo;
+});
+
+const liveSnap = computed(() => store.matrixData?.latestBySymbol?.[store.selectedChartSymbol] || null);
+
+const microSlices = computed<string[]>(() => {
+  const m = (store.manifest?.symbols || []).find((s: any) => s.symbol === store.selectedChartSymbol);
+  return m?.microSlices || [];
+});
+
+const displayIdx = computed(() => {
+  if (!bars.value.length) return -1;
+  if (hoverIdx.value >= 0 && hoverIdx.value < bars.value.length) return hoverIdx.value;
+  if (selectedBarIdx.value >= 0 && selectedBarIdx.value < bars.value.length) return selectedBarIdx.value;
+  return bars.value.length - 1;
+});
+
+const displayBar = computed(() => (displayIdx.value >= 0 ? bars.value[displayIdx.value] : null));
+const pinnedBar = computed(() =>
+  selectedBarIdx.value >= 0 && selectedBarIdx.value < bars.value.length ? bars.value[selectedBarIdx.value] : null
+);
+
+const chartHeight = computed(() => (isFullscreen.value ? 'calc(100vh - 188px)' : 'calc(100vh - 245px)'));
+
+function formatP(v: number) {
+  return Number(v).toFixed(priceDecimals.value);
+}
+
+function formatOpt(v: number | null | undefined) {
+  return v == null || Number.isNaN(v) ? '--' : Number(v).toFixed(priceDecimals.value);
+}
+
+function formatDec(v: number | null | undefined, d: number) {
+  return v == null || Number.isNaN(v) ? '--' : Number(v).toFixed(d);
+}
+
+function formatBjtShort(ms: number) {
+  return formatBjt(ms).slice(6, 11);
+}
+
+function barDirClass(b: any) {
+  return b.c >= b.o ? 'up' : 'down';
+}
+
+function rsiColor(v: number | undefined) {
+  if (v == null) return pal.value.axisLabel;
+  if (v >= 70) return pal.value.down;
+  if (v <= 30) return pal.value.up;
+  return pal.value.accentBlue;
+}
+
+function formatBarDelta(b: any) {
+  const diff = b.c - b.o;
+  const pct = b.o ? (diff / b.o) * 100 : 0;
+  const sign = diff >= 0 ? '+' : '';
+  return `${sign}${diff.toFixed(priceDecimals.value)} (${sign}${pct.toFixed(2)}%)`;
+}
+
+function formatBarAmp(b: any) {
+  const amp = b.l ? ((b.h - b.l) / b.l) * 100 : 0;
+  return `${amp.toFixed(2)}%`;
+}
+
+function alignColor(v: number | undefined) {
+  if (v == null) return pal.value.axisLabel;
+  if (v >= 35) return pal.value.up;
+  if (v <= -35) return pal.value.down;
+  return pal.value.axisLabel;
+}
+
+function selectTf(tf: string) {
+  if (store.selectedChartTf === tf) return;
+  store.selectedChartTf = tf;
+  onSymbolOrTfChange();
+}
+
+function onSymbolOrTfChange() {
+  pickingAlertPrice.value = false;
+  currentZoomRange = null;
+  hoverIdx.value = -1;
+  diagResult.value = null;
+  loadChartData();
+  loadChartNotes();
+}
+
+function toggleOverlay(which: 'ema' | 'boll' | 'vwap' | 'vpvr' | 'keyLevels' | 'bombs' | 'bands' | 'signals' | 'calendar') {
+  if (which === 'ema') showEma.value = !showEma.value;
+  if (which === 'boll') showBoll.value = !showBoll.value;
+  if (which === 'vwap') showVwap.value = !showVwap.value;
+  if (which === 'vpvr') showVpvr.value = !showVpvr.value;
+  if (which === 'keyLevels') showKeyLevels.value = !showKeyLevels.value;
+  if (which === 'bombs') showBombs.value = !showBombs.value;
+  if (which === 'bands') showBands.value = !showBands.value;
+  if (which === 'signals') showSignals.value = !showSignals.value;
+  if (which === 'calendar') showCalendar.value = !showCalendar.value;
+  renderUnifiedChart(true);
+}
+
+function selectSubMode(mode: SubMode) {
+  subMode.value = mode;
+  renderUnifiedChart(true);
+}
+
+function toggleFullscreen() {
+  isFullscreen.value = !isFullscreen.value;
+  nextTick(() => chart?.resize());
+}
+
+function applyWindowCount(count: number) {
+  const n = bars.value.length;
+  if (!n || !chart) return;
+  const startIdx = count <= 0 || count >= n ? 0 : Math.max(0, n - count);
+  const endIdx = n - 1;
+  zoomStartIdx.value = startIdx;
+  zoomEndIdx.value = endIdx;
+  currentZoomRange = { startIdx, endIdx, pinnedToRight: true };
+  chart.dispatchAction({ type: 'dataZoom', startValue: startIdx, endValue: endIdx });
+}
+
+function resetView() {
+  applyWindowCount(DEFAULT_CANDLE_WINDOW);
+}
+
+async function loadChartData() {
+  if (!store.selectedChartSymbol) return;
+  if (store.selectedChartTf === 'MICRO') {
+    const slices = microSlices.value;
+    if (!slices.length) return;
+    if (!slices.includes(selectedSlice.value)) {
+      selectedSlice.value = slices[slices.length - 1];
+    }
+  }
+  await fetchAndRender();
+}
+
+async function fetchAndRender() {
+  const sym = store.selectedChartSymbol;
+  const tf = store.selectedChartTf;
+  if (!sym) return;
+  const key = `${sym}_${tf}_${tf === 'MICRO' ? selectedSlice.value : 'all'}`;
+  const isLiveUpdateSameView = key === lastLoadedKey && currentZoomRange != null;
+  lastLoadedKey = key;
+
+  const file = tf === 'MICRO'
+    ? `${sym}/MICRO_bars_${selectedSlice.value}.json`
+    : `${sym}/${tf}_bars_all.json`;
+  try {
+    const prevLen = bars.value.length;
+    payload.value = await fetchDataJson(file);
+    const n = bars.value.length;
+
+    if (isLiveUpdateSameView && currentZoomRange && n > 0) {
+      const span = Math.max(20, currentZoomRange.endIdx - currentZoomRange.startIdx);
+      if (currentZoomRange.pinnedToRight) {
+        zoomEndIdx.value = n - 1;
+        zoomStartIdx.value = Math.max(0, n - 1 - span);
+      } else {
+        zoomStartIdx.value = Math.min(currentZoomRange.startIdx, n - 1);
+        zoomEndIdx.value = Math.min(currentZoomRange.endIdx, n - 1);
+      }
+      if (selectedBarIdx.value < 0 || selectedBarIdx.value === prevLen - 1) {
+        selectedBarIdx.value = n - 1;
+      }
+    } else {
+      const defaultSpan = Math.min(n, DEFAULT_CANDLE_WINDOW);
+      zoomStartIdx.value = Math.max(0, n - defaultSpan);
+      zoomEndIdx.value = Math.max(0, n - 1);
+      selectedBarIdx.value = Math.max(0, n - 1);
+      currentZoomRange = { startIdx: zoomStartIdx.value, endIdx: zoomEndIdx.value, pinnedToRight: true };
+    }
+
+    await nextTick();
+    renderUnifiedChart(isLiveUpdateSameView);
+  } catch {
+    payload.value = null;
+  }
+}
+
+function computeRibbonBlocks(htf: string) {
+  const list = bars.value;
+  const segs = payload.value?.higherTfRibbon?.[htf] || [];
+  if (!list.length || !segs.length) return [];
+  const iStart = Math.max(0, Math.min(list.length - 1, zoomStartIdx.value));
+  const iEnd = Math.max(iStart, Math.min(list.length - 1, zoomEndIdx.value));
+  const tMin = list[iStart].t;
+  const tMax = Math.max(list[iEnd].ct || list[iEnd].t + 60000, tMin + 1);
+  return segs
+    .filter((s: any) => s.endUtcMs >= tMin && s.startUtcMs <= tMax)
+    .map((s: any) => {
+      const l = Math.max(0, ((s.startUtcMs - tMin) / (tMax - tMin)) * 100);
+      const r = Math.min(100, ((s.endUtcMs - tMin) / (tMax - tMin)) * 100);
+      return { ...s, leftPct: l, widthPct: Math.max(0.4, r - l) };
+    })
+    .filter((b: any) => b.widthPct > 0);
+}
+
+async function runOnDemandDiagnose() {
+  const list = bars.value;
+  if (!list.length) return;
+  const idx = selectedBarIdx.value >= 0 && selectedBarIdx.value < list.length
+    ? selectedBarIdx.value : list.length - 1;
+  const b = list[idx];
+  diagnosing.value = true;
+  try {
+    diagResult.value = await apiRequest('/ai/diagnose', 'POST', {
+      symbol: store.selectedChartSymbol,
+      timeframe: store.selectedChartTf,
+      utcTimestampMs: b.ct || b.t,
+      alpharsix: b.alpharsix,
+      direction: b.dir,
+      confidence: b.conf,
+      closePrice: b.c,
+      spreadPips: liveSnap.value?.spreadPips ?? 1.5,
+      atrRatio: b.atrRatio,
+      volPercentile: b.volPct,
+      efficiencyRatio: b.er,
+      rangePosition: b.pos,
+      adx: b.adx,
+      choppinessIndex: b.chop,
+      extraScore: b.extra,
+      executionHaltActive: !!b.halt,
+      intradayAlignmentScore: liveSnap.value?.intradayAlignmentScore ?? 0,
+      macroAlignmentScore: liveSnap.value?.macroAlignmentScore ?? 0,
+      overallAlignmentScore: liveSnap.value?.overallAlignmentScore ?? 0
+    });
+    ElMessage.success(`已完成 ${store.selectedChartSymbol} ${tfLabel(store.selectedChartTf)} (${formatBjt(b.t)} BJT) AI 诊断`);
+  } catch (e: any) {
+    ElMessage.error(`按需诊断失败: ${e.message}`);
+  } finally {
+    diagnosing.value = false;
+  }
+}
+
+function renderUnifiedChart(preserveZoom = false) {
+  if (!chartRef.value || !payload.value) return;
+  if (!chart) {
+    chart = echarts.init(chartRef.value, undefined, { renderer: 'canvas' });
+
+    chart.on('datazoom', (evt: any) => {
+      const n = bars.value.length;
+      if (!n) return;
+      const batch = evt.batch ? evt.batch[0] : evt;
+      let sIdx = zoomStartIdx.value;
+      let eIdx = zoomEndIdx.value;
+      if (batch.startValue != null && batch.endValue != null) {
+        sIdx = Math.max(0, Math.floor(batch.startValue));
+        eIdx = Math.min(n - 1, Math.ceil(batch.endValue));
+      } else if (batch.start != null && batch.end != null) {
+        sIdx = Math.max(0, Math.floor((batch.start / 100) * (n - 1)));
+        eIdx = Math.min(n - 1, Math.ceil((batch.end / 100) * (n - 1)));
+      }
+      zoomStartIdx.value = sIdx;
+      zoomEndIdx.value = eIdx;
+      currentZoomRange = { startIdx: sIdx, endIdx: eIdx, pinnedToRight: eIdx >= n - 2 };
+    });
+
+    chart.on('updateAxisPointer', (evt: any) => {
+      const axInfo = evt?.axesInfo?.[0];
+      if (axInfo && typeof axInfo.value === 'number') {
+        hoverIdx.value = axInfo.value;
+      }
+    });
+
+    chart.getZr().on('globalout', () => {
+      hoverIdx.value = -1;
+    });
+
+    chart.getZr().on('click', (event) => {
+      if (!pickingAlertPrice.value || !chart) return;
+      if (!chart.containPixel({ gridIndex: 0 }, [event.offsetX, event.offsetY])) return;
+      const price = Number(chart.convertFromPixel({ yAxisIndex: 0 }, event.offsetY));
+      if (!Number.isFinite(price) || price <= 0) return;
+      pickingAlertPrice.value = false;
+      customAlertDialog.value?.open({
+        symbol: store.selectedChartSymbol,
+        timeframe: store.selectedChartTf,
+        threshold: Number(price.toFixed(priceDecimals.value)),
+        conditionType: price >= latestBar.value?.c ? 'PRICE_ABOVE' : 'PRICE_BELOW'
+      });
+    });
+
+    chart.on('click', (params: any) => {
+      if (params && typeof params.dataIndex === 'number') {
+        selectedBarIdx.value = params.dataIndex;
+      }
+    });
+  }
+
+  const list = bars.value;
+  if (!list.length) {
+    chart.clear();
+    return;
+  }
+
+  const p = pal.value;
+  const isDarkCanvas = themeStore.chartCanvasDark;
+  const times = list.map((b) => formatBjt(b.t).slice(0, 11));
+  const ohlc = list.map((b) => [b.o, b.c, b.l, b.h]);
+  const last = list[list.length - 1];
+  const lastIsUp = last.c >= last.o;
+
+  // Alpharsix background bands
+  const markAreas: any[] = [];
+  if (showBands.value) {
+    let spanStart = 0;
+    for (let i = 1; i <= list.length; i++) {
+      if (i === list.length || list[i].alpharsix !== list[spanStart].alpharsix) {
+        const reg = list[spanStart].alpharsix;
+        markAreas.push([
+          { xAxis: spanStart, itemStyle: { color: p.alpharsixBands[reg] || 'transparent' } },
+          { xAxis: i - 1 }
+        ]);
+        spanStart = i;
+      }
+    }
+  }
+
+  // Transition & AI markers
+  const markPoints: any[] = [];
+  if (showSignals.value) {
+    for (let i = 1; i < list.length; i++) {
+      if (list[i].alpharsix !== list[i - 1].alpharsix && (list[i].alpharsix === 'HIGH_VOL_TREND' || list[i].alpharsix === 'HIGH_VOL_CHOP')) {
+        const isBull = list[i].dir === 'BULLISH';
+        const isBear = list[i].dir === 'BEARISH';
+        if (isBull || isBear) {
+          markPoints.push({
+            coord: [i, isBull ? list[i].l : list[i].h],
+            value: isBull ? '▲' : '▼',
+            symbol: 'pin',
+            symbolSize: 20,
+            symbolRotate: isBull ? 180 : 0,
+            itemStyle: { color: isBull ? p.up : p.accentOrange },
+            label: { fontSize: 9, color: '#000', fontWeight: 'bold' }
+          });
+        }
+      }
+    }
+    const aiNotes: any[] = payload.value.aiAssessments || [];
+    aiNotes.forEach((a) => {
+      let bestI = -1;
+      let bestDist = Infinity;
+      for (let i = 0; i < list.length; i++) {
+        const d = Math.abs(list[i].ct - a.utcTimestampMs);
+        if (d < bestDist) { bestDist = d; bestI = i; }
+      }
+      if (bestI >= 0) {
+        markPoints.push({
+          name: 'AI',
+          coord: [bestI, list[bestI].h],
+          value: a.vetoRecommended ? 'AI!' : 'AI',
+          symbol: 'diamond',
+          symbolSize: 13,
+          itemStyle: { color: a.vetoRecommended ? p.accentOrange : p.accentPurple },
+          label: { fontSize: 8, color: '#fff' }
+        });
+      }
+    });
+  }
+
+  // F7: User review notes pinned directly onto K-line bars
+  if (chartNotes.value.length > 0 && list.length > 0) {
+    for (const note of chartNotes.value) {
+      let bestI = -1;
+      let bestDist = Infinity;
+      for (let i = 0; i < list.length; i++) {
+        const d = Math.abs(list[i].t - (note.barUtcMs || 0));
+        if (d < bestDist) {
+          bestDist = d;
+          bestI = i;
+        }
+      }
+      if (bestI >= 0) {
+        const pinPrice = note.price > 0 ? note.price : list[bestI].h;
+        markPoints.push({
+          name: `📝 ${note.tag || '标注'}`,
+          coord: [bestI, pinPrice],
+          value: '📝',
+          symbol: 'pin',
+          symbolSize: 24,
+          itemStyle: { color: p.accentBlue },
+          label: { fontSize: 10, color: '#fff' },
+          tooltip: {
+            formatter: () => `<b>📝 ${note.tag || '复盘标注'}</b><br/>${note.content || ''}<br/><span style="opacity:.75">${formatBjt(note.barUtcMs)} BJT · ${pinPrice}</span>`
+          }
+        });
+      }
+    }
+  }
+
+  // Live price line + optional VPVR POC horizontal reference line
+  const mainMarkLines: any[] = [
+    {
+      yAxis: last.c,
+      lineStyle: { color: lastIsUp ? p.up : p.down, type: 'dashed', width: 1 },
+      label: {
+        show: true,
+        position: 'end',
+        formatter: () => formatP(last.c),
+        backgroundColor: lastIsUp ? p.up : p.down,
+        color: isDarkCanvas ? '#000000' : '#ffffff',
+        fontWeight: 'bold',
+        fontFamily: MONO_FONT,
+        fontSize: 11,
+        padding: [3, 6],
+        borderRadius: 4
+      }
+    }
+  ];
+
+  if (showVpvr.value && vpData.value && vpData.value.pocPrice) {
+    mainMarkLines.push({
+      yAxis: vpData.value.pocPrice,
+      lineStyle: { color: p.vpPoc, type: 'dotted', width: 1.2 },
+      label: {
+        show: true,
+        position: 'insideStartTop',
+        formatter: () => `POC ${formatP(vpData.value.pocPrice)}`,
+        color: p.accentGold,
+        backgroundColor: isDarkCanvas ? 'rgba(18, 18, 20, 0.80)' : 'rgba(255, 255, 255, 0.90)',
+        fontFamily: MONO_FONT,
+        fontSize: 10,
+        padding: [2, 5],
+        borderRadius: 4
+      }
+    });
+  }
+
+  // Key Levels Confluence Zones, Bull/Bear Pivot & Liquidity Sweep Zones
+  if (showKeyLevels.value && keyLevelsData.value) {
+    appendKeyLevelsOverlay(keyLevelsData.value, formatP, markAreas, mainMarkLines, isDarkCanvas);
+  }
+
+  // Economic Calendar vertical markers (NFP / CPI / FOMC / Major Events) within chart range
+  if (showCalendar.value && store.calendarEvents.length > 0 && list.length > 0) {
+    const tMin = list[0].t;
+    const tMax = list[list.length - 1].ct;
+    const sym = store.selectedChartSymbol;
+    const matchedEvents = store.calendarEvents.filter(
+      (ev: any) =>
+        Array.isArray(ev.affectedSymbols) &&
+        ev.affectedSymbols.includes(sym) &&
+        ev.eventUtcMs >= tMin &&
+        ev.eventUtcMs <= tMax
+    );
+    matchedEvents.slice(0, 24).forEach((ev: any) => {
+      let bestIdx = 0;
+      let bestDist = Infinity;
+      for (let i = 0; i < list.length; i++) {
+        const d = Math.abs(list[i].t - ev.eventUtcMs);
+        if (d < bestDist) {
+          bestDist = d;
+          bestIdx = i;
+        }
+      }
+      const isHigh = String(ev.importance).toUpperCase() === 'HIGH';
+      const shortTag = ev.category && ev.category !== 'OTHER' ? ev.category : (ev.eventName || '').slice(0, 8);
+      mainMarkLines.push({
+        xAxis: bestIdx,
+        lineStyle: {
+          color: isHigh ? p.calendarLine : p.accentBlue,
+          type: 'dashed',
+          width: isHigh ? 1.4 : 1
+        },
+        label: {
+          show: true,
+          position: 'insideEndTop',
+          formatter: () => `★ ${shortTag}${ev.actual ? ` (${ev.actual})` : ''}`,
+          color: '#ffffff',
+          backgroundColor: isHigh ? p.accentOrange : p.accentBlue,
+          fontFamily: MONO_FONT,
+          fontWeight: 'bold',
+          fontSize: 9.5,
+          padding: [2, 6],
+          borderRadius: 4
+        }
+      });
+    });
+  }
+
+  const series: any[] = [
+    {
+      name: store.selectedChartSymbol,
+      type: 'candlestick',
+      xAxisIndex: 0,
+      yAxisIndex: 0,
+      z: 5,
+      data: ohlc,
+      // Keep bodies separated and preserve individual wicks at any zoom level.
+      barWidth: '64%',
+      large: false,
+      itemStyle: {
+        color: p.up,
+        color0: p.down,
+        borderColor: p.up,
+        borderColor0: p.down,
+        borderColorDoji: isDarkCanvas ? '#c7c7cc' : '#515158',
+        borderWidth: 1.25
+      },
+      markArea: { silent: true, data: markAreas },
+      markPoint: { data: markPoints },
+      markLine: { symbol: ['none', 'none'], silent: true, animation: false, data: mainMarkLines }
+    }
+  ];
+
+  // Right-anchored VPVR Volume Profile horizontal bars
+  if (showVpvr.value && vpData.value?.bins?.length) {
+    const bins: any[] = vpData.value.bins;
+    const maxTot = Math.max(...bins.map((b) => b.total || 0), 1);
+    const vpSeriesData = bins.map((b) => [0, b.low, b.high, b.buy, b.sell, b.total]);
+    series.push({
+      name: 'VPVR',
+      type: 'custom',
+      xAxisIndex: 0,
+      yAxisIndex: 0,
+      z: 2,
+      silent: true,
+      clip: true,
+      renderItem: (params: any, api: any) => {
+        const pLow = api.value(1);
+        const pHigh = api.value(2);
+        const buyV = api.value(3);
+        const sellV = api.value(4);
+        const totV = api.value(5);
+        const yTop = api.coord([0, pHigh])[1];
+        const yBot = api.coord([0, pLow])[1];
+        const rectH = Math.max(1.5, Math.abs(yBot - yTop) - 1);
+        const coordSys = params.coordSys;
+        const maxBarW = coordSys.width * 0.18;
+        const totalW = (totV / maxTot) * maxBarW;
+        const buyW = totV > 0 ? totalW * (buyV / totV) : 0;
+        const sellW = Math.max(0, totalW - buyW);
+        const rightEdge = coordSys.x + coordSys.width;
+        return {
+          type: 'group',
+          children: [
+            {
+              type: 'rect',
+              shape: { x: rightEdge - totalW, y: Math.min(yTop, yBot), width: buyW, height: rectH },
+              style: { fill: isDarkCanvas ? 'rgba(48, 209, 88, 0.22)' : 'rgba(36, 161, 72, 0.18)' }
+            },
+            {
+              type: 'rect',
+              shape: { x: rightEdge - sellW, y: Math.min(yTop, yBot), width: sellW, height: rectH },
+              style: { fill: isDarkCanvas ? 'rgba(255, 69, 58, 0.22)' : 'rgba(224, 49, 38, 0.18)' }
+            }
+          ]
+        };
+      },
+      data: vpSeriesData
+    });
+  }
+
+  // Main Overlays: EMA 9 / 21 / 55 / 200
+  if (showEma.value) {
+    series.push(
+      { name: 'EMA9', type: 'line', xAxisIndex: 0, yAxisIndex: 0, z: 6, data: list.map((b) => b.ema9 ?? null), showSymbol: false, lineStyle: { width: 1.15, color: p.accentGold }, silent: true },
+      { name: 'EMA21', type: 'line', xAxisIndex: 0, yAxisIndex: 0, z: 6, data: list.map((b) => b.ema21 ?? null), showSymbol: false, lineStyle: { width: 1.15, color: p.accentPurple }, silent: true },
+      { name: 'EMA55', type: 'line', xAxisIndex: 0, yAxisIndex: 0, z: 6, data: list.map((b) => b.ema55 ?? null), showSymbol: false, lineStyle: { width: 1.1, color: p.accentBlue }, silent: true },
+      { name: 'EMA200', type: 'line', xAxisIndex: 0, yAxisIndex: 0, z: 6, data: list.map((b) => b.ema200 ?? null), showSymbol: false, lineStyle: { width: 1.1, color: p.accentGray, type: 'dashed' }, silent: true }
+    );
+  }
+
+  // Main Overlay: BOLL (20, 2)
+  if (showBoll.value) {
+    series.push(
+      { name: 'BOLL_UP', type: 'line', xAxisIndex: 0, yAxisIndex: 0, z: 4, data: list.map((b) => b.bollUp ?? null), showSymbol: false, lineStyle: { width: 1, color: p.accentOrange }, silent: true },
+      { name: 'BOLL_MID', type: 'line', xAxisIndex: 0, yAxisIndex: 0, z: 4, data: list.map((b) => b.bollMid ?? null), showSymbol: false, lineStyle: { width: 1, color: p.accentGold, type: 'dashed' }, silent: true },
+      { name: 'BOLL_LOW', type: 'line', xAxisIndex: 0, yAxisIndex: 0, z: 4, data: list.map((b) => b.bollLow ?? null), showSymbol: false, lineStyle: { width: 1, color: p.accentOrange }, silent: true }
+    );
+  }
+
+  // Main Overlay: Session VWAP
+  if (showVwap.value) {
+    series.push({
+      name: 'VWAP',
+      type: 'line',
+      xAxisIndex: 0,
+      yAxisIndex: 0,
+      z: 6,
+      data: list.map((b) => b.vwap ?? null),
+      showSymbol: false,
+      lineStyle: { width: 1.35, color: p.accentTeal },
+      silent: true
+    });
+  }
+
+  // Main Overlay: Capital Bomb Bubbles
+  if (showBombs.value) {
+    const bombSeries = buildCapitalBombSeries(list, isDarkCanvas);
+    if (bombSeries) {
+      series.push(bombSeries);
+    }
+  }
+
+  // Sub-chart series
+  let subYMin: number | undefined = undefined;
+  let subYMax: number | undefined = undefined;
+
+  if (subMode.value === 'MACD') {
+    series.push(
+      {
+        name: 'HIST',
+        type: 'bar',
+        xAxisIndex: 1,
+        yAxisIndex: 1,
+        barMaxWidth: 8,
+        data: list.map((b) => ({
+          value: b.macdHist ?? 0,
+          itemStyle: { color: (b.macdHist ?? 0) >= 0 ? p.upFade : p.downFade }
+        }))
+      },
+      { name: 'DIF', type: 'line', xAxisIndex: 1, yAxisIndex: 1, showSymbol: false, lineStyle: { width: 1.25, color: p.accentGold }, data: list.map((b) => b.macd ?? null) },
+      { name: 'DEA', type: 'line', xAxisIndex: 1, yAxisIndex: 1, showSymbol: false, lineStyle: { width: 1.25, color: p.accentPurple }, data: list.map((b) => b.macdSig ?? null) }
+    );
+  } else if (subMode.value === 'RSI') {
+    subYMin = 0;
+    subYMax = 100;
+    series.push({
+      name: 'RSI14',
+      type: 'line',
+      xAxisIndex: 1,
+      yAxisIndex: 1,
+      showSymbol: false,
+      lineStyle: { width: 1.4, color: p.accentBlue },
+      data: list.map((b) => b.rsi ?? null),
+      markLine: {
+        symbol: ['none', 'none'],
+        silent: true,
+        animation: false,
+        data: [
+          { yAxis: 70, lineStyle: { color: p.downFade, type: 'dashed' }, label: { show: false } },
+          { yAxis: 30, lineStyle: { color: p.upFade, type: 'dashed' }, label: { show: false } }
+        ]
+      }
+    });
+  } else if (subMode.value === 'KDJ') {
+    series.push(
+      {
+        name: 'K',
+        type: 'line',
+        xAxisIndex: 1,
+        yAxisIndex: 1,
+        showSymbol: false,
+        lineStyle: { width: 1.25, color: p.accentGold },
+        data: list.map((b) => b.kdjK ?? null),
+        markLine: {
+          symbol: ['none', 'none'],
+          silent: true,
+          animation: false,
+          data: [
+            { yAxis: 80, lineStyle: { color: p.downFade, type: 'dashed' }, label: { show: false } },
+            { yAxis: 20, lineStyle: { color: p.upFade, type: 'dashed' }, label: { show: false } }
+          ]
+        }
+      },
+      { name: 'D', type: 'line', xAxisIndex: 1, yAxisIndex: 1, showSymbol: false, lineStyle: { width: 1.25, color: p.accentBlue }, data: list.map((b) => b.kdjD ?? null) },
+      { name: 'J', type: 'line', xAxisIndex: 1, yAxisIndex: 1, showSymbol: false, lineStyle: { width: 1.2, color: p.accentPurple }, data: list.map((b) => b.kdjJ ?? null) }
+    );
+  } else if (subMode.value === 'VOL') {
+    series.push({
+      name: 'VOL',
+      type: 'bar',
+      xAxisIndex: 1,
+      yAxisIndex: 1,
+      barMaxWidth: 10,
+      data: list.map((b) => ({
+        value: b.vol ?? 0,
+        itemStyle: { color: b.c >= b.o ? p.upFade : p.downFade }
+      }))
+    });
+  } else if (subMode.value === 'ORDERFLOW') {
+    series.push(...buildOrderFlowSubSeries(list, isDarkCanvas));
+  } else {
+    series.push(
+      { name: 'R_ATR', type: 'line', xAxisIndex: 1, yAxisIndex: 1, showSymbol: false, lineStyle: { width: 1.3, color: p.accentBlue }, data: list.map((b) => b.atrRatio) },
+      { name: 'ER', type: 'line', xAxisIndex: 1, yAxisIndex: 1, showSymbol: false, lineStyle: { width: 1.3, color: p.up }, data: list.map((b) => b.er) },
+      { name: 'ADX/100', type: 'line', xAxisIndex: 1, yAxisIndex: 1, showSymbol: false, lineStyle: { width: 1.2, color: p.accentGold }, data: list.map((b) => (b.adx == null ? null : +(b.adx / 100).toFixed(3))) },
+      { name: 'CHOP/100', type: 'line', xAxisIndex: 1, yAxisIndex: 1, showSymbol: false, lineStyle: { width: 1.2, color: p.accentOrange }, data: list.map((b) => (b.chop == null ? null : +(b.chop / 100).toFixed(3))) }
+    );
+  }
+
+  const startVal = preserveZoom && currentZoomRange ? currentZoomRange.startIdx : zoomStartIdx.value;
+  const endVal = preserveZoom && currentZoomRange ? currentZoomRange.endIdx : zoomEndIdx.value;
+
+  chart.setOption({
+    animation: false,
+    backgroundColor: p.canvasBg,
+    tooltip: {
+      trigger: 'axis',
+      axisPointer: {
+        type: 'cross',
+        lineStyle: { color: p.axisPointerLine, width: 1, type: 'dashed' },
+        crossStyle: { color: p.axisPointerLine, width: 1, type: 'dashed' },
+        label: {
+          backgroundColor: p.axisPointerLabelBg,
+          borderColor: p.axisLine,
+          borderWidth: 1,
+          color: p.axisPointerLabelText,
+          fontFamily: MONO_FONT,
+          fontSize: 11
+        }
+      },
+      formatter: () => '',
+      backgroundColor: 'transparent',
+      borderWidth: 0,
+      extraCssText: 'box-shadow: none; pointer-events: none;'
+    },
+    axisPointer: { link: [{ xAxisIndex: 'all' }] },
+    grid: [
+      { left: 12, right: 76, top: 56, height: '59%', show: true, backgroundColor: p.canvasBg, borderWidth: 0 },
+      { left: 12, right: 76, top: '75%', height: '18%', show: true, backgroundColor: p.canvasBg, borderWidth: 0 }
+    ],
+    xAxis: [
+      {
+        type: 'category',
+        gridIndex: 0,
+        data: times,
+        boundaryGap: true,
+        axisLine: { lineStyle: { color: p.axisLine } },
+        axisTick: { show: false },
+        axisLabel: { show: false },
+        splitLine: { show: false }
+      },
+      {
+        type: 'category',
+        gridIndex: 1,
+        data: times,
+        boundaryGap: true,
+        axisLine: { lineStyle: { color: p.axisLine } },
+        axisTick: { lineStyle: { color: p.axisLine } },
+        axisLabel: { color: p.axisLabel, fontSize: 10.5, fontFamily: MONO_FONT },
+        splitLine: { show: true, lineStyle: { color: p.splitLine, type: 'dashed' } }
+      }
+    ],
+    yAxis: [
+      {
+        scale: true,
+        gridIndex: 0,
+        position: 'right',
+        axisLine: { show: true, lineStyle: { color: p.axisLine } },
+        axisTick: { show: false },
+        splitLine: { show: true, lineStyle: { color: p.splitLine, type: 'dashed' } },
+        axisLabel: {
+          color: p.axisLabel,
+          fontSize: 11,
+          fontFamily: MONO_FONT,
+          formatter: (val: number) => val.toFixed(priceDecimals.value)
+        }
+      },
+      {
+        scale: subYMin == null,
+        min: subYMin,
+        max: subYMax,
+        gridIndex: 1,
+        position: 'right',
+        splitNumber: 3,
+        axisLine: { show: true, lineStyle: { color: p.axisLine } },
+        axisTick: { show: false },
+        splitLine: { show: true, lineStyle: { color: p.splitLine, type: 'dashed' } },
+        axisLabel: {
+          color: p.axisLabel,
+          fontSize: 10,
+          fontFamily: MONO_FONT
+        }
+      }
+    ],
+    dataZoom: [
+      {
+        type: 'inside',
+        xAxisIndex: [0, 1],
+        startValue: startVal,
+        endValue: endVal,
+        zoomOnMouseWheel: true,
+        moveOnMouseMove: true,
+        moveOnMouseWheel: false,
+        preventDefaultMouseMove: true
+      },
+      {
+        type: 'slider',
+        xAxisIndex: [0, 1],
+        startValue: startVal,
+        endValue: endVal,
+        bottom: 4,
+        left: 12,
+        right: 76,
+        height: 18,
+        backgroundColor: p.dataZoomBg,
+        borderColor: p.dataZoomBorder,
+        fillerColor: p.dataZoomFiller,
+        handleStyle: { color: p.dataZoomHandle, borderColor: p.dataZoomHandle },
+        dataBackground: {
+          lineStyle: { color: p.axisLine, width: 1 },
+          areaStyle: { color: p.splitLine }
+        },
+        selectedDataBackground: {
+          lineStyle: { color: p.accentBlue, width: 1 },
+          areaStyle: { color: p.dataZoomFiller }
+        },
+        textStyle: { color: p.axisLabel, fontSize: 10 }
+      }
+    ],
+    series
+  }, true);
+}
+
+const onResize = () => {
+  chart?.resize();
+};
+
+const onKeyDown = (e: KeyboardEvent) => {
+  if (e.key === 'Escape' && isFullscreen.value) {
+    isFullscreen.value = false;
+    nextTick(() => chart?.resize());
+  }
+};
+
+watch(() => [store.datasetVersion, store.selectedChartSymbol, store.selectedChartTf], () => {
+  loadChartData();
+});
+
+watch(() => themeStore.chartCanvasDark, () => {
+  renderUnifiedChart(true);
+});
+
+onMounted(() => {
+  window.addEventListener('resize', onResize);
+  window.addEventListener('keydown', onKeyDown);
+  loadChartData();
+});
+
+onUnmounted(() => {
+  window.removeEventListener('resize', onResize);
+  window.removeEventListener('keydown', onKeyDown);
+  chart?.dispose();
+});
+</script>
+
+<style scoped>
+.chart-terminal {
+  --ct-bg: #08080a;
+  --ct-bar: #121214;
+  --ct-surface: rgba(255, 255, 255, 0.06);
+  --ct-surface-hover: rgba(255, 255, 255, 0.11);
+  --ct-border: rgba(255, 255, 255, 0.09);
+  --ct-text: #f5f5f7;
+  --ct-muted: #8e8e93;
+  --ct-dim: #d1d1d6;
+  --ct-up: #30d158;
+  --ct-down: #ff453a;
+  --ct-up-bg: rgba(48, 209, 88, 0.15);
+  --ct-down-bg: rgba(255, 69, 58, 0.15);
+  --ct-accent: #0a84ff;
+  --ct-accent-bg: rgba(10, 132, 255, 0.18);
+  --ct-accent-border: rgba(10, 132, 255, 0.42);
+  --ct-gold: #ffd60a;
+  --ct-gold-bg: rgba(255, 214, 10, 0.14);
+  --ct-gold-border: rgba(255, 214, 10, 0.38);
+  --ct-hud-bg: rgba(14, 14, 16, 0.68);
+  display: flex;
+  flex-direction: column;
+}
+
+.chart-terminal.canvas-light {
+  --ct-bg: #ffffff;
+  --ct-bar: #fbfbfd;
+  --ct-surface: rgba(0, 0, 0, 0.045);
+  --ct-surface-hover: rgba(0, 0, 0, 0.085);
+  --ct-border: rgba(0, 0, 0, 0.08);
+  --ct-text: #1d1d1f;
+  --ct-muted: #6e6e73;
+  --ct-dim: #3a3a3c;
+  --ct-up: #24a148;
+  --ct-down: #e03126;
+  --ct-up-bg: rgba(52, 199, 89, 0.14);
+  --ct-down-bg: rgba(255, 59, 48, 0.12);
+  --ct-accent: #007aff;
+  --ct-accent-bg: rgba(0, 122, 255, 0.12);
+  --ct-accent-border: rgba(0, 122, 255, 0.32);
+  --ct-gold: #b47b00;
+  --ct-gold-bg: rgba(255, 149, 0, 0.13);
+  --ct-gold-border: rgba(217, 119, 6, 0.34);
+  --ct-hud-bg: rgba(255, 255, 255, 0.78);
+}
+
+.terminal-shell {
+  display: flex;
+  flex-direction: column;
+  background: var(--ct-bg);
+  border: 1px solid var(--ct-border);
+  border-radius: 14px;
+  overflow: hidden;
+  box-shadow: var(--shadow-card);
+}
+
+.terminal-shell :deep(.el-select__wrapper) {
+  background: var(--ct-surface) !important;
+  box-shadow: 0 0 0 1px var(--ct-border) inset !important;
+  color: var(--ct-text) !important;
+}
+
+.terminal-shell :deep(.el-select__selected-item) {
+  color: var(--ct-text) !important;
+}
+
+.chart-terminal.fullscreen {
+  position: fixed;
+  inset: 0;
+  z-index: 2000;
+  background: var(--ct-bg);
+}
+
+.chart-terminal.fullscreen .terminal-shell {
+  border-radius: 0;
+  border: none;
+  height: 100%;
+}
+
+.ticker-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  background: var(--ct-bar);
+  border-bottom: 1px solid var(--ct-border);
+  flex-wrap: wrap;
+}
+.ticker-left { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.ticker-right { display: flex; align-items: center; gap: 7px; }
+
+.price-block { display: flex; align-items: baseline; gap: 8px; }
+.big-price { font-size: 21px; font-weight: 700; letter-spacing: -0.02em; }
+.pct-pill { font-size: 11.5px; font-weight: 600; padding: 2px 7px; border-radius: 6px; }
+.up { color: var(--ct-up); }
+.down { color: var(--ct-down); }
+.pct-pill.up { background: var(--ct-up-bg); }
+.pct-pill.down { background: var(--ct-down-bg); }
+
+.ticker-stats { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+.stat-item { display: flex; flex-direction: column; gap: 1px; }
+.st-lbl { font-size: 10.5px; color: var(--ct-muted); }
+.st-val { font-size: 12.5px; color: var(--ct-text); font-weight: 600; }
+.st-badge { font-size: 11px; padding: 1px 7px; border-radius: 6px; font-weight: 600; }
+
+.ct-btn {
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 7px;
+  background: var(--ct-surface);
+  border: 1px solid var(--ct-border);
+  color: var(--ct-dim);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+.ct-btn:hover {
+  background: var(--ct-surface-hover);
+  color: var(--ct-text);
+}
+
+.tf-bar {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 7px 14px;
+  background: var(--ct-bar);
+  border-bottom: 1px solid var(--ct-border);
+  flex-wrap: wrap;
+}
+.tf-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 9px;
+  background: var(--ct-surface);
+}
+.tf-tab {
+  background: transparent;
+  border: none;
+  color: var(--ct-muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 4px 8px;
+  border-radius: 7px;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+.tf-tab:hover { color: var(--ct-text); }
+.tf-tab.active {
+  color: #ffffff;
+  background: var(--ct-accent);
+  box-shadow: 0 1px 3px rgba(0, 122, 255, 0.30);
+}
+
+.divider-v { width: 1px; height: 16px; background: var(--ct-border); }
+.toggle-grp { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.grp-lbl { font-size: 11px; color: var(--ct-muted); font-weight: 500; }
+
+.pill-toggle {
+  background: var(--ct-surface);
+  border: 1px solid transparent;
+  color: var(--ct-muted);
+  font-size: 11px;
+  font-weight: 500;
+  padding: 3px 8px;
+  border-radius: 7px;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+.pill-toggle:hover { background: var(--ct-surface-hover); color: var(--ct-text); }
+.pill-toggle.on {
+  background: var(--ct-gold-bg);
+  border-color: var(--ct-gold-border);
+  color: var(--ct-gold);
+  font-weight: 600;
+}
+.pill-toggle.sub.on {
+  background: var(--ct-accent-bg);
+  border-color: var(--ct-accent-border);
+  color: var(--ct-accent);
+  font-weight: 600;
+}
+
+.zoom-presets { margin-left: auto; display: flex; align-items: center; gap: 4px; }
+.range-btn {
+  background: var(--ct-surface);
+  border: 1px solid var(--ct-border);
+  color: var(--ct-muted);
+  font-size: 11px;
+  padding: 3px 8px;
+  border-radius: 7px;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+.range-btn:hover { color: var(--ct-text); background: var(--ct-surface-hover); }
+.range-btn.reset { color: var(--ct-dim); }
+
+.diag-banner {
+  padding: 11px 14px;
+  background: var(--tint-purple);
+  border-bottom: 1px solid var(--tint-purple-border);
+  color: var(--ct-text);
+}
+.diag-top { display: flex; justify-content: space-between; align-items: center; }
+.diag-meta { margin-left: 8px; color: var(--ct-muted); font-size: 11.5px; }
+.diag-reason { margin-top: 6px; font-size: 12.5px; color: var(--ct-dim); line-height: 1.5; }
+.diag-tags { margin-top: 6px; display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.diag-pattern-pill {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: var(--tint-purple);
+  border: 1px solid var(--tint-purple-border);
+  color: var(--apple-purple);
+}
+.diag-foot { font-size: 11px; color: var(--ct-muted); margin-left: auto; }
+
+.canvas-shell {
+  position: relative;
+  background: var(--ct-bg);
+  width: 100%;
+}
+
+.ribbon-strip {
+  padding: 7px 76px 5px 12px;
+  background: var(--ct-bg);
+  border-bottom: 1px solid var(--ct-border);
+}
+.ribbon-rows { display: flex; flex-direction: column; gap: 3px; }
+.ribbon-row { display: flex; align-items: center; gap: 8px; }
+.ribbon-tf { width: 28px; font-size: 10.5px; color: var(--ct-muted); font-weight: 600; }
+.ribbon-track {
+  position: relative;
+  flex: 1;
+  height: 7px;
+  background: var(--ct-surface);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.ribbon-seg { position: absolute; top: 0; bottom: 0; opacity: 0.88; }
+
+.ohlc-hud {
+  position: absolute;
+  left: 14px;
+  right: 84px;
+  z-index: 10;
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.hud-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+  color: var(--ct-muted);
+  background: var(--ct-hud-bg);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  padding: 2px 8px;
+  border-radius: 6px;
+  width: fit-content;
+  max-width: 100%;
+}
+.hud-time { color: var(--ct-text); font-weight: 600; }
+.hud-dim { color: var(--ct-dim); }
+.hud-reg { font-weight: 700; }
+.sub-hud { font-size: 11px; }
+.hud-sep { color: var(--ct-border); }
+.hud-hint { margin-left: 8px; font-size: 10.5px; color: var(--ct-muted); opacity: 0.78; }
+
+.sub-hud-bar {
+  position: absolute;
+  left: 14px;
+  top: 72%;
+  z-index: 10;
+  pointer-events: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 11px;
+  color: var(--ct-muted);
+  background: var(--ct-hud-bg);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  padding: 2px 8px;
+  border-radius: 6px;
+}
+.sub-title { color: var(--ct-text); font-weight: 600; }
+
+.echarts-host {
+  width: 100%;
+  min-height: 520px;
+  background: var(--ct-bg);
+}
+</style>

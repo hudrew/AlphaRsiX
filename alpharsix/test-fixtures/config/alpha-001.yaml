@@ -1,0 +1,14 @@
+symbols: [XAUUSD, EURUSD, USDJPY, GBPJPY]
+version: alpha-001-dev-v1
+hours: 72
+delayMs: 250
+maxAgeMs: 5000
+gapMs: 300000
+quantity: 1
+barrierAtr: 1.5
+fxSymbol: USDJPY
+seed: 1729
+draws: 2000
+minimumBlocks: 20
+minimumGroup: 30
+minimumCoverage: 0.1

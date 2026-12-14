@@ -1,0 +1,395 @@
+/* ==========================================================================
+   Element Plus — Apple HIG Component Overrides
+   Clean macOS / iPadOS Pro look while preserving full enterprise density
+   ========================================================================== */
+
+/* Cards */
+.el-card {
+  background: var(--bg-card) !important;
+  border: 1px solid var(--border-hairline) !important;
+  border-radius: var(--radius-card) !important;
+  box-shadow: var(--shadow-card) !important;
+  color: var(--text-primary);
+  transition: background-color 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.el-card__header {
+  border-bottom: 1px solid var(--border-hairline) !important;
+  padding: 13px 18px !important;
+}
+
+.el-card__body {
+  padding: 16px 18px;
+}
+
+/* Tables — Crisp hairline rows, zero harsh grid lines */
+.el-table {
+  --el-table-bg-color: transparent;
+  --el-table-tr-bg-color: transparent;
+  --el-table-header-bg-color: var(--bg-subtle);
+  --el-table-row-hover-bg-color: var(--bg-hover);
+  --el-table-border-color: var(--border-hairline);
+  --el-table-text-color: var(--text-primary);
+  --el-table-header-text-color: var(--text-secondary);
+  background: transparent !important;
+  border-radius: 10px;
+}
+
+.el-table th.el-table__cell {
+  font-weight: 600;
+  font-size: 11.5px;
+  letter-spacing: 0.01em;
+  border-bottom: 1px solid var(--border-hairline) !important;
+}
+
+.el-table td.el-table__cell {
+  border-bottom: 1px solid var(--border-hairline) !important;
+  font-variant-numeric: tabular-nums;
+}
+
+.el-table--striped .el-table__body tr.el-table__row--striped td.el-table__cell {
+  background: var(--bg-subtle) !important;
+}
+
+.el-table__inner-wrapper::before {
+  background-color: var(--border-hairline) !important;
+}
+
+.el-table--border .el-table__cell {
+  border-right: 1px solid var(--border-hairline) !important;
+}
+
+/* Buttons — Apple tactile feel */
+.el-button {
+  border-radius: var(--radius-sm) !important;
+  font-weight: 500;
+  letter-spacing: -0.005em;
+  transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease, transform 0.1s ease, opacity 0.16s ease !important;
+}
+
+.el-button:active:not(.is-disabled) {
+  transform: scale(0.98);
+}
+
+.el-button--default:not(.is-text):not(.is-link) {
+  background: var(--bg-subtle);
+  border-color: var(--border-color);
+  color: var(--text-primary);
+}
+
+.el-button--default:not(.is-text):not(.is-link):hover {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.el-button--primary:not(.is-plain):not(.is-link):not(.is-text) {
+  background: var(--apple-blue);
+  border-color: transparent;
+  color: #ffffff;
+  box-shadow: 0 1px 2px rgba(0, 122, 255, 0.25);
+}
+
+.el-button--primary:not(.is-plain):not(.is-link):not(.is-text):hover {
+  filter: brightness(1.08);
+}
+
+/* Segmented Control style for el-radio-group */
+.el-radio-group {
+  display: inline-flex;
+  align-items: center;
+  padding: 2.5px;
+  background: var(--bg-segmented);
+  border-radius: 10px;
+  gap: 2px;
+  border: 0.5px solid var(--border-hairline);
+}
+
+.el-radio-button__inner {
+  background: transparent !important;
+  border: none !important;
+  border-radius: 7.5px !important;
+  color: var(--text-secondary) !important;
+  font-weight: 500 !important;
+  box-shadow: none !important;
+  padding: 5px 12px !important;
+  transition: all 0.18s cubic-bezier(0.25, 0.8, 0.25, 1) !important;
+}
+
+.el-radio-button__inner:hover {
+  color: var(--text-primary) !important;
+}
+
+.el-radio-button.is-active .el-radio-button__inner {
+  background: var(--bg-segmented-thumb) !important;
+  color: var(--text-primary) !important;
+  font-weight: 600 !important;
+  box-shadow: var(--shadow-segmented) !important;
+}
+
+/* Tags — Apple Tinted Pill Aesthetic (soft, high legibility in both modes) */
+.el-tag {
+  border-radius: 7px !important;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  border-width: 1px !important;
+}
+
+.el-tag--primary,
+.el-tag--primary.el-tag--dark {
+  background: var(--tint-blue) !important;
+  color: var(--apple-blue) !important;
+  border-color: var(--tint-blue-border) !important;
+}
+
+.el-tag--success,
+.el-tag--success.el-tag--dark {
+  background: var(--tint-green) !important;
+  color: var(--apple-green) !important;
+  border-color: var(--tint-green-border) !important;
+}
+
+.el-tag--warning,
+.el-tag--warning.el-tag--dark {
+  background: var(--tint-orange) !important;
+  color: var(--apple-orange) !important;
+  border-color: var(--tint-orange-border) !important;
+}
+
+.el-tag--danger,
+.el-tag--danger.el-tag--dark {
+  background: var(--tint-red) !important;
+  color: var(--apple-red) !important;
+  border-color: var(--tint-red-border) !important;
+}
+
+.el-tag--info,
+.el-tag--info.el-tag--dark {
+  background: var(--tint-gray) !important;
+  color: var(--text-secondary) !important;
+  border-color: var(--tint-gray-border) !important;
+}
+
+/* Inputs & Selects */
+.el-input__wrapper,
+.el-select__wrapper,
+.el-textarea__inner {
+  background: var(--bg-input) !important;
+  box-shadow: 0 0 0 1px var(--border-hairline) inset !important;
+  border-radius: var(--radius-sm) !important;
+  color: var(--text-primary) !important;
+  transition: box-shadow 0.16s ease, background-color 0.16s ease !important;
+}
+
+.el-input__wrapper:hover,
+.el-select__wrapper:hover,
+.el-textarea__inner:hover {
+  background: var(--bg-input-hover) !important;
+}
+
+.el-input__wrapper.is-focus,
+.el-select__wrapper.is-focused,
+.el-textarea__inner:focus {
+  box-shadow: 0 0 0 1px var(--border-focus) inset, 0 0 0 3px var(--tint-blue) !important;
+  background: var(--bg-card) !important;
+}
+
+/* Switch — iOS green toggle */
+.el-switch {
+  --el-switch-on-color: var(--apple-green);
+  --el-switch-off-color: var(--bg-input-hover);
+}
+
+/* Dialogs, Drawers & Popovers — Frosted Vibrancy */
+.el-dialog {
+  background: var(--bg-popover) !important;
+  backdrop-filter: var(--blur-vibrancy);
+  -webkit-backdrop-filter: var(--blur-vibrancy);
+  border: 1px solid var(--border-color) !important;
+  border-radius: 18px !important;
+  box-shadow: var(--shadow-popover) !important;
+  overflow: hidden;
+}
+
+.el-dialog__header {
+  border-bottom: 1px solid var(--border-hairline);
+  padding: 16px 20px 14px !important;
+  margin-right: 0 !important;
+}
+
+.el-dialog__title {
+  font-weight: 600 !important;
+  font-size: 15px !important;
+  color: var(--text-primary) !important;
+}
+
+.el-drawer {
+  background: var(--bg-popover) !important;
+  backdrop-filter: var(--blur-vibrancy);
+  -webkit-backdrop-filter: var(--blur-vibrancy);
+  border-left: 1px solid var(--border-color) !important;
+  box-shadow: var(--shadow-popover) !important;
+}
+
+.el-drawer__header {
+  border-bottom: 1px solid var(--border-hairline);
+  margin-bottom: 14px !important;
+  padding: 16px 20px 14px !important;
+  color: var(--text-primary) !important;
+  font-weight: 600;
+}
+
+.el-popper.is-light,
+.el-popper.is-dark,
+.el-popover.el-popper,
+.el-select__popper.el-popper,
+.el-dropdown__popper.el-popper {
+  background: var(--bg-popover) !important;
+  backdrop-filter: var(--blur-vibrancy);
+  -webkit-backdrop-filter: var(--blur-vibrancy);
+  border: 1px solid var(--border-color) !important;
+  border-radius: 13px !important;
+  box-shadow: var(--shadow-popover) !important;
+  color: var(--text-primary) !important;
+}
+
+.el-popper .el-popper__arrow::before {
+  background: var(--bg-elevated) !important;
+  border-color: var(--border-color) !important;
+}
+
+.el-select-dropdown__item {
+  border-radius: 7px;
+  margin: 2px 6px;
+  padding: 0 10px !important;
+  color: var(--text-primary);
+}
+
+.el-select-dropdown__item.is-hovering {
+  background: var(--bg-hover) !important;
+}
+
+.el-select-dropdown__item.is-selected {
+  color: var(--apple-blue) !important;
+  background: var(--tint-blue) !important;
+  font-weight: 600;
+}
+
+/* Tabs */
+.el-tabs__nav-wrap::after {
+  background-color: var(--border-hairline) !important;
+  height: 1px !important;
+}
+
+.el-tabs__item {
+  color: var(--text-secondary) !important;
+  font-weight: 500;
+}
+
+.el-tabs__item.is-active {
+  color: var(--apple-blue) !important;
+  font-weight: 600;
+}
+
+.el-tabs__active-bar {
+  background-color: var(--apple-blue) !important;
+  border-radius: 99px;
+}
+
+/* Alerts & Notifications */
+.el-alert {
+  border-radius: 11px !important;
+  border: 1px solid var(--border-hairline) !important;
+}
+
+.el-notification {
+  background: var(--bg-popover) !important;
+  backdrop-filter: var(--blur-vibrancy);
+  -webkit-backdrop-filter: var(--blur-vibrancy);
+  border: 1px solid var(--border-color) !important;
+  border-radius: 14px !important;
+  box-shadow: var(--shadow-popover) !important;
+}
+
+.el-message {
+  background: var(--bg-popover) !important;
+  backdrop-filter: var(--blur-vibrancy);
+  -webkit-backdrop-filter: var(--blur-vibrancy);
+  border: 1px solid var(--border-color) !important;
+  border-radius: 999px !important;
+  box-shadow: var(--shadow-popover) !important;
+  padding: 9px 16px !important;
+}
+
+/* Slider */
+.el-slider__runway {
+  background-color: var(--bg-input-hover) !important;
+  height: 4px !important;
+}
+
+.el-slider__bar {
+  background-color: var(--apple-blue) !important;
+  height: 4px !important;
+}
+
+.el-slider__button {
+  width: 14px !important;
+  height: 14px !important;
+  border: none !important;
+  background: #ffffff !important;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35), 0 0 0 0.5px rgba(0, 0, 0, 0.08) !important;
+}
+
+/* Descriptions & Collapse */
+.el-descriptions__body,
+.el-descriptions__table {
+  background: transparent !important;
+}
+
+.el-descriptions__label.el-descriptions__cell.is-bordered-label {
+  background: var(--bg-subtle) !important;
+  color: var(--text-secondary) !important;
+}
+
+.el-descriptions__content.el-descriptions__cell.is-bordered-content {
+  background: transparent !important;
+  color: var(--text-primary) !important;
+}
+
+.el-descriptions--small .el-descriptions__body .el-descriptions__table.is-bordered .el-descriptions__cell {
+  border-color: var(--border-hairline) !important;
+}
+
+/* Breadcrumb */
+.el-breadcrumb__inner {
+  color: var(--text-secondary) !important;
+  font-weight: 500 !important;
+}
+
+.el-breadcrumb__item:last-child .el-breadcrumb__inner {
+  color: var(--text-primary) !important;
+  font-weight: 600 !important;
+}
+
+.el-breadcrumb__separator {
+  color: var(--text-tertiary) !important;
+}
+
+/* macOS Thin Scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(142, 142, 147, 0.28);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(142, 142, 147, 0.48);
+}

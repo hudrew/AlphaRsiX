@@ -1,0 +1,209 @@
+/* ==========================================================================
+   Apple HIG Semantic Design Tokens (macOS Dark Graphite & Light Frost)
+   100% Offline System Font Stack — Zero External CDN
+   ========================================================================== */
+
+:root,
+html[data-theme="dark"] {
+  color-scheme: dark;
+
+  /* Core Surfaces — Deep Space Graphite */
+  --bg-canvas: #000000;
+  --bg-page: #000000;
+  --bg-sidebar: rgba(24, 24, 27, 0.78);
+  --bg-sidebar-solid: #161618;
+  --bg-toolbar: rgba(22, 22, 24, 0.76);
+  --bg-card: #1c1c1e;
+  --bg-card-2: #242426;
+  --bg-elevated: #2c2c2e;
+  --bg-popover: rgba(36, 36, 38, 0.88);
+  --bg-subtle: rgba(255, 255, 255, 0.05);
+  --bg-hover: rgba(255, 255, 255, 0.08);
+  --bg-active: rgba(10, 132, 255, 0.18);
+  --bg-code: #141416;
+  --bg-input: rgba(118, 118, 128, 0.24);
+  --bg-input-hover: rgba(118, 118, 128, 0.32);
+  --bg-segmented: rgba(118, 118, 128, 0.22);
+  --bg-segmented-thumb: #3a3a3c;
+
+  /* Hairline Separators & Borders */
+  --border-color: rgba(255, 255, 255, 0.09);
+  --border-hairline: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.15);
+  --border-focus: rgba(10, 132, 255, 0.65);
+
+  /* Text Hierarchy */
+  --text-primary: #f5f5f7;
+  --text-secondary: #a1a1a6;
+  --text-tertiary: #7c7c82;
+  --text-muted: #8e8e93;
+
+  /* Apple System Semantic Colors (Dark) */
+  --apple-blue: #0a84ff;
+  --apple-green: #30d158;
+  --apple-red: #ff453a;
+  --apple-orange: #ff9f0a;
+  --apple-yellow: #ffd60a;
+  --apple-purple: #bf5af2;
+  --apple-indigo: #5e5ce6;
+  --apple-teal: #64d2ff;
+  --apple-gray: #8e8e93;
+
+  /* Soft Tinted Fills */
+  --tint-blue: rgba(10, 132, 255, 0.16);
+  --tint-blue-border: rgba(10, 132, 255, 0.34);
+  --tint-green: rgba(48, 209, 88, 0.15);
+  --tint-green-border: rgba(48, 209, 88, 0.34);
+  --tint-red: rgba(255, 69, 58, 0.16);
+  --tint-red-border: rgba(255, 69, 58, 0.36);
+  --tint-orange: rgba(255, 159, 10, 0.15);
+  --tint-orange-border: rgba(255, 159, 10, 0.34);
+  --tint-yellow: rgba(255, 214, 10, 0.15);
+  --tint-yellow-border: rgba(255, 214, 10, 0.34);
+  --tint-purple: rgba(191, 90, 242, 0.16);
+  --tint-purple-border: rgba(191, 90, 242, 0.34);
+  --tint-teal: rgba(100, 210, 255, 0.15);
+  --tint-teal-border: rgba(100, 210, 255, 0.32);
+  --tint-gray: rgba(142, 142, 147, 0.18);
+  --tint-gray-border: rgba(142, 142, 147, 0.30);
+
+  /* Elevation & Vibrancy */
+  --shadow-card: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 1px 2px rgba(0, 0, 0, 0.45);
+  --shadow-popover: 0 14px 36px rgba(0, 0, 0, 0.62), 0 0 0 1px rgba(255, 255, 255, 0.09);
+  --shadow-segmented: 0 1px 4px rgba(0, 0, 0, 0.38), 0 0 0 0.5px rgba(255, 255, 255, 0.08);
+  --blur-vibrancy: saturate(180%) blur(20px);
+
+  /* Geometry */
+  --radius-card: 14px;
+  --radius-lg: 16px;
+  --radius-md: 10px;
+  --radius-sm: 8px;
+  --radius-pill: 999px;
+
+  /* Element Plus Dark Mapping */
+  --el-bg-color: #1c1c1e;
+  --el-bg-color-overlay: #242426;
+  --el-bg-color-page: #000000;
+  --el-text-color-primary: #f5f5f7;
+  --el-text-color-regular: #d1d1d6;
+  --el-text-color-secondary: #a1a1a6;
+  --el-text-color-placeholder: #6e6e73;
+  --el-border-color: rgba(255, 255, 255, 0.10);
+  --el-border-color-light: rgba(255, 255, 255, 0.08);
+  --el-border-color-lighter: rgba(255, 255, 255, 0.06);
+  --el-fill-color-blank: #1c1c1e;
+  --el-fill-color-light: #242426;
+  --el-fill-color: #2c2c2e;
+  --el-fill-color-darker: #3a3a3c;
+  --el-color-primary: #0a84ff;
+  --el-color-primary-light-3: #409cff;
+  --el-color-primary-light-5: #64b0ff;
+  --el-color-primary-light-7: rgba(10, 132, 255, 0.32);
+  --el-color-primary-light-8: rgba(10, 132, 255, 0.22);
+  --el-color-primary-light-9: rgba(10, 132, 255, 0.14);
+  --el-color-primary-dark-2: #0070e0;
+  --el-color-success: #30d158;
+  --el-color-warning: #ff9f0a;
+  --el-color-danger: #ff453a;
+  --el-color-info: #8e8e93;
+  --el-border-radius-base: 9px;
+  --el-border-radius-small: 7px;
+  --el-mask-color: rgba(0, 0, 0, 0.62);
+}
+
+html[data-theme="light"] {
+  color-scheme: light;
+
+  /* Core Surfaces — Pure Frost White */
+  --bg-canvas: #f5f5f7;
+  --bg-page: #f5f5f7;
+  --bg-sidebar: rgba(242, 242, 247, 0.80);
+  --bg-sidebar-solid: #f2f2f7;
+  --bg-toolbar: rgba(255, 255, 255, 0.78);
+  --bg-card: #ffffff;
+  --bg-card-2: #f5f5f7;
+  --bg-elevated: #ffffff;
+  --bg-popover: rgba(255, 255, 255, 0.90);
+  --bg-subtle: rgba(0, 0, 0, 0.035);
+  --bg-hover: rgba(0, 0, 0, 0.055);
+  --bg-active: rgba(0, 122, 255, 0.11);
+  --bg-code: #f2f2f7;
+  --bg-input: rgba(118, 118, 128, 0.10);
+  --bg-input-hover: rgba(118, 118, 128, 0.16);
+  --bg-segmented: rgba(118, 118, 128, 0.12);
+  --bg-segmented-thumb: #ffffff;
+
+  /* Hairline Separators & Borders */
+  --border-color: rgba(0, 0, 0, 0.075);
+  --border-hairline: rgba(0, 0, 0, 0.06);
+  --border-strong: rgba(0, 0, 0, 0.13);
+  --border-focus: rgba(0, 122, 255, 0.55);
+
+  /* Text Hierarchy */
+  --text-primary: #1d1d1f;
+  --text-secondary: #6e6e73;
+  --text-tertiary: #86868b;
+  --text-muted: #8e8e93;
+
+  /* Apple System Semantic Colors (Light — high contrast tuned) */
+  --apple-blue: #007aff;
+  --apple-green: #24a148;
+  --apple-red: #e03126;
+  --apple-orange: #d97706;
+  --apple-yellow: #b47b00;
+  --apple-purple: #9b3fd1;
+  --apple-indigo: #5856d6;
+  --apple-teal: #0088b8;
+  --apple-gray: #6e6e73;
+
+  /* Soft Tinted Fills */
+  --tint-blue: rgba(0, 122, 255, 0.11);
+  --tint-blue-border: rgba(0, 122, 255, 0.25);
+  --tint-green: rgba(52, 199, 89, 0.13);
+  --tint-green-border: rgba(36, 161, 72, 0.28);
+  --tint-red: rgba(255, 59, 48, 0.11);
+  --tint-red-border: rgba(224, 49, 38, 0.26);
+  --tint-orange: rgba(255, 149, 0, 0.13);
+  --tint-orange-border: rgba(217, 119, 6, 0.28);
+  --tint-yellow: rgba(255, 204, 0, 0.18);
+  --tint-yellow-border: rgba(180, 123, 0, 0.30);
+  --tint-purple: rgba(175, 82, 222, 0.12);
+  --tint-purple-border: rgba(155, 63, 209, 0.26);
+  --tint-teal: rgba(0, 136, 184, 0.11);
+  --tint-teal-border: rgba(0, 136, 184, 0.24);
+  --tint-gray: rgba(142, 142, 147, 0.13);
+  --tint-gray-border: rgba(110, 110, 115, 0.22);
+
+  /* Elevation & Vibrancy */
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.04), 0 4px 16px rgba(0, 0, 0, 0.03);
+  --shadow-popover: 0 10px 30px rgba(0, 0, 0, 0.12), 0 1px 3px rgba(0, 0, 0, 0.06);
+  --shadow-segmented: 0 1px 3px rgba(0, 0, 0, 0.10), 0 0.5px 1px rgba(0, 0, 0, 0.06);
+
+  /* Element Plus Light Mapping */
+  --el-bg-color: #ffffff;
+  --el-bg-color-overlay: #ffffff;
+  --el-bg-color-page: #f5f5f7;
+  --el-text-color-primary: #1d1d1f;
+  --el-text-color-regular: #3a3a3c;
+  --el-text-color-secondary: #6e6e73;
+  --el-text-color-placeholder: #8e8e93;
+  --el-border-color: rgba(0, 0, 0, 0.09);
+  --el-border-color-light: rgba(0, 0, 0, 0.07);
+  --el-border-color-lighter: rgba(0, 0, 0, 0.05);
+  --el-fill-color-blank: #ffffff;
+  --el-fill-color-light: #f5f5f7;
+  --el-fill-color: #f2f2f7;
+  --el-fill-color-darker: #e5e5ea;
+  --el-color-primary: #007aff;
+  --el-color-primary-light-3: #3395ff;
+  --el-color-primary-light-5: #66b0ff;
+  --el-color-primary-light-7: rgba(0, 122, 255, 0.24);
+  --el-color-primary-light-8: rgba(0, 122, 255, 0.16);
+  --el-color-primary-light-9: rgba(0, 122, 255, 0.10);
+  --el-color-primary-dark-2: #0062cc;
+  --el-color-success: #24a148;
+  --el-color-warning: #d97706;
+  --el-color-danger: #e03126;
+  --el-color-info: #6e6e73;
+  --el-mask-color: rgba(0, 0, 0, 0.30);
+}

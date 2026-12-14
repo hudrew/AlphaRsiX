@@ -1,0 +1,48 @@
+globalMode: "ON"
+heartbeatTimeoutSec: 12
+maxDailyLossUsd: 500.0
+maxDailyLossPct: 0.0
+autoPauseOnDailyLoss: true
+pauseOnStaleMarketData: true
+staleMarketDataSec: 300
+bridgeToken: ""
+mockEnabled: false
+strategies:
+- strategyId: "xau-trend-1001"
+  name: "黄金趋势突破 EA"
+  magicNumber: 1001
+  symbol: "XAUUSD"
+  accountId: ""
+  desiredMode: "ON"
+  haltAutoPause: true
+  alpharsixTimeframe: "H1"
+  allowedAlpharsixs:
+  - "HIGH_VOL_TREND"
+  - "NORMAL_MOMENTUM"
+  dailyLossLimitUsd: 250.0
+  notes: "顺势单边突破策略，HALT 黑窗期自动禁止开新仓"
+- strategyId: "xau-range-1002"
+  name: "黄金震荡回归 EA"
+  magicNumber: 1002
+  symbol: "XAUUSD"
+  accountId: ""
+  desiredMode: "PAUSE_NEW"
+  haltAutoPause: true
+  alpharsixTimeframe: "M15"
+  allowedAlpharsixs:
+  - "LOW_VOL_RANGE"
+  dailyLossLimitUsd: 150.0
+  notes: "震荡区间均值回归策略"
+- strategyId: "usdjpy-swing-2001"
+  name: "美日波段策略 EA"
+  magicNumber: 2001
+  symbol: "USDJPY"
+  accountId: ""
+  desiredMode: "ON"
+  haltAutoPause: true
+  alpharsixTimeframe: "H1"
+  allowedAlpharsixs:
+  - "HIGH_VOL_TREND"
+  - "NORMAL_MOMENTUM"
+  dailyLossLimitUsd: 200.0
+  notes: "主流直盘 H1 波段跟踪策略"

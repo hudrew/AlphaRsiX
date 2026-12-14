@@ -1,0 +1,151 @@
+@import './apple-tokens.css';
+@import './apple-element.css';
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Helvetica Neue", "Microsoft YaHei", sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+
+.mono {
+  font-family: "SF Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.tnum {
+  font-variant-numeric: tabular-nums;
+}
+
+.page-section {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+/* Apple Stocks / Fitness Bento KPI Grid */
+.kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(205px, 1fr));
+  gap: 12px;
+}
+
+.kpi-box {
+  background: var(--bg-card);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-card);
+  padding: 15px 18px;
+  transition: transform 0.18s ease, border-color 0.18s ease, background-color 0.2s ease;
+}
+
+.kpi-box:hover {
+  border-color: var(--border-strong);
+}
+
+.kpi-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  letter-spacing: -0.005em;
+}
+
+.kpi-val {
+  font-size: 23px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--text-primary);
+  margin-top: 6px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+}
+
+.kpi-sub {
+  font-size: 11.5px;
+  color: var(--text-tertiary);
+  margin-top: 5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.card-hdr {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.card-hdr-title {
+  font-size: 14.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--text-primary);
+}
+
+/* 5 Market Alpharsixs — Apple Tinted Pill Badges */
+.reg-tag-HIGH_VOL_TREND {
+  background: var(--tint-green);
+  color: var(--apple-green);
+  border: 1px solid var(--tint-green-border);
+}
+
+.reg-tag-HIGH_VOL_CHOP {
+  background: var(--tint-orange);
+  color: var(--apple-orange);
+  border: 1px solid var(--tint-orange-border);
+}
+
+.reg-tag-NORMAL_MOMENTUM {
+  background: var(--tint-blue);
+  color: var(--apple-blue);
+  border: 1px solid var(--tint-blue-border);
+}
+
+.reg-tag-LOW_VOL_RANGE {
+  background: var(--tint-gray);
+  color: var(--text-secondary);
+  border: 1px solid var(--tint-gray-border);
+}
+
+.reg-tag-HALT {
+  background: var(--tint-red);
+  color: var(--apple-red);
+  border: 1px solid var(--tint-red-border);
+}
+
+/* Apple Code / YAML Viewer Surface */
+.code-block {
+  background: var(--bg-code);
+  border: 1px solid var(--border-hairline);
+  border-radius: 12px;
+  padding: 14px 16px;
+  font-family: "SF Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  color: var(--text-primary);
+  overflow: auto;
+  white-space: pre-wrap;
+  line-height: 1.55;
+}
+
+/* Apple Intelligence subtle accent button utility */
+.apple-ai-btn {
+  background: var(--tint-purple) !important;
+  border: 1px solid var(--tint-purple-border) !important;
+  color: var(--apple-purple) !important;
+  font-weight: 600 !important;
+}
+
+.apple-ai-btn:hover {
+  filter: brightness(1.1);
+}

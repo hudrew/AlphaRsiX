@@ -1,0 +1,145 @@
+name: market-alpharsix-web
+
+services:
+  alpharsix-lab:
+    build:
+      context: .
+      dockerfile: alpharsix/Dockerfile
+      network: host
+      args:
+        HTTP_PROXY: "${HTTP_PROXY:-}"
+        HTTPS_PROXY: "${HTTPS_PROXY:-}"
+    image: market-alpharsix-web:1.0.0
+    profiles: ["backtest"]
+    environment:
+      TZ: UTC
+      JAVA_OPTS: "-Xms512m -Xmx1g -XX:+UseG1GC -Dfile.encoding=UTF-8 -Duser.timezone=UTC"
+      DASHSCOPE_API_KEY: "${DASHSCOPE_API_KEY:-}"
+      DEEPSEEK_API_KEY: "${DEEPSEEK_API_KEY:-}"
+      OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
+      ZHIPU_API_KEY: "${ZHIPU_API_KEY:-}"
+      MOONSHOT_API_KEY: "${MOONSHOT_API_KEY:-}"
+      OPENROUTER_API_KEY: "${OPENROUTER_API_KEY:-}"
+      OLLAMA_BASE_URL: "${OLLAMA_BASE_URL:-http://host.docker.internal:11434}"
+    volumes:
+      - ./config:/app/config:ro
+      - ${TICKS_DIR:-./data/ticks}:/data/ticks:ro
+      - ${WARMUP_BARS_DIR:-./data/warmup}:/data/warmup:ro
+      - ${OUTPUT_DIR:-./output}:/data/output:rw
+
+  alpharsix-admin:
+    build:
+      context: .
+      dockerfile: alpharsix/Dockerfile
+      network: host
+      args:
+        HTTP_PROXY: "${HTTP_PROXY:-}"
+        HTTPS_PROXY: "${HTTPS_PROXY:-}"
+    image: market-alpharsix-web:1.0.0
+    restart: unless-stopped
+    network_mode: host
+    entrypoint: ["sh", "-c", "exec java $$JAVA_OPTS -jar /app/alpharsix-server.jar"]
+    environment:
+      ALPHARSIX_TICK_DIR: /data/ticks
+      ALPHARSIX_WARMUP_DIR: /data/warmup
+      ALPHARSIX_OUTPUT_DIR: /data/output
+      ALPHARSIX_DB_ENABLED: "${ALPHARSIX_DB_ENABLED:-false}"
+      ALPHARSIX_DB_URL: "${ALPHARSIX_DB_URL:-}"
+      ALPHARSIX_DB_USER: "${ALPHARSIX_DB_USER:-}"
+      ALPHARSIX_DB_PASSWORD: "${ALPHARSIX_DB_PASSWORD:-}"
+      ALPHARSIX_REDIS_ENABLED: "${ALPHARSIX_REDIS_ENABLED:-false}"
+      ALPHARSIX_REDIS_HOST: "${ALPHARSIX_REDIS_HOST:-127.0.0.1}"
+      ALPHARSIX_REDIS_PORT: "${ALPHARSIX_REDIS_PORT:-6379}"
+      ALPHARSIX_REDIS_PASSWORD: "${ALPHARSIX_REDIS_PASSWORD:-}"
+      ALPHARSIX_REDIS_DB: "${ALPHARSIX_REDIS_DB:-0}"
+      ALPHARSIX_REDIS_KEY_PREFIX: "${ALPHARSIX_REDIS_KEY_PREFIX:-alpharsix:}"
+      ALPHARSIX_REDIS_TIMEOUT_MS: "${ALPHARSIX_REDIS_TIMEOUT_MS:-1500}"
+      ADMIN_API_TOKEN: "${ADMIN_API_TOKEN:-}"
+      VIEWER_API_TOKEN: "${VIEWER_API_TOKEN:-}"
+      ALPHARSIX_REMOTE_ACCESS: "${ALPHARSIX_REMOTE_ACCESS:-false}"
+      MT5_BRIDGE_TOKEN: "${MT5_BRIDGE_TOKEN:-}"
+      TZ: UTC
+      JAVA_OPTS: "-Xms256m -Xmx1g -XX:+UseZGC -Dfile.encoding=UTF-8 -Duser.timezone=UTC"
+      HTTP_PROXY: "${HTTP_PROXY:-}"
+      HTTPS_PROXY: "${HTTPS_PROXY:-}"
+      LIVE_SYNC_SCHEDULER_ENABLED: "${LIVE_SYNC_SCHEDULER_ENABLED:-true}"
+      DASHSCOPE_API_KEY: "${DASHSCOPE_API_KEY:-}"
+      DEEPSEEK_API_KEY: "${DEEPSEEK_API_KEY:-}"
+      OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
+      ZHIPU_API_KEY: "${ZHIPU_API_KEY:-}"
+      MOONSHOT_API_KEY: "${MOONSHOT_API_KEY:-}"
+      OPENROUTER_API_KEY: "${OPENROUTER_API_KEY:-}"
+      OLLAMA_BASE_URL: "${OLLAMA_BASE_URL:-http://127.0.0.1:11434}"
+    volumes:
+      - ./config:/app/config:rw
+      - ./alpharsix/server/src/main/resources/db/schema.sql:/app/sql/schema.sql:ro
+      - ${TICKS_DIR:-./data/ticks}:/data/ticks:rw
+      - ${WARMUP_BARS_DIR:-./data/warmup}:/data/warmup:rw
+      - ${OUTPUT_DIR:-./output}:/data/output:rw
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8089 && printf 'GET /actuator/health HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n' >&3 && grep -q '\"status\":\"UP\"' <&3"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  alpharsix-dashboard:
+    build:
+      context: ./alpharsix-web
+      dockerfile: Dockerfile
+      network: host
+      args:
+        HTTP_PROXY: "${HTTP_PROXY:-}"
+        HTTPS_PROXY: "${HTTPS_PROXY:-}"
+    image: market-alpharsix-dashboard:1.0.0
+    restart: unless-stopped
+    network_mode: host
+    depends_on:
+      alpharsix-admin:
+        condition: service_healthy
+    environment:
+      TZ: UTC
+    volumes:
+      - ${OUTPUT_DIR:-./output}/dashboard_data:/data:ro
+
+  postgres:
+    image: postgres:16-alpine
+    profiles: ["db"]
+    restart: unless-stopped
+    environment:
+      TZ: UTC
+      POSTGRES_DB: "${POSTGRES_DB:-market_alpharsix}"
+      POSTGRES_USER: "${POSTGRES_USER:-quant}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-quant_pass}"
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - ./alpharsix/server/src/main/resources/db/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+      - pg_data:/var/lib/postgresql/data
+
+  redis:
+    image: redis:7-alpine
+    profiles: ["redis"]
+    restart: unless-stopped
+    command: >
+      sh -c 'exec redis-server
+      --appendonly yes
+      --maxmemory 256mb
+      --maxmemory-policy allkeys-lru
+      $${REDIS_PASSWORD:+--requirepass "$$REDIS_PASSWORD"}'
+    environment:
+      TZ: UTC
+      REDIS_PASSWORD: "${ALPHARSIX_REDIS_PASSWORD:-}"
+    ports:
+      - "127.0.0.1:${ALPHARSIX_REDIS_PORT:-6379}:6379"
+    healthcheck:
+      test: ["CMD-SHELL", "if [ -n \"$$REDIS_PASSWORD\" ]; then redis-cli -a \"$$REDIS_PASSWORD\" ping; else redis-cli ping; fi | grep -q PONG"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    volumes:
+      - redis_data:/data
+
+volumes:
+  pg_data:
+  redis_data:

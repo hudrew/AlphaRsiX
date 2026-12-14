@@ -1,0 +1,295 @@
+<template>
+  <div class="page-section">
+    <!-- 1. CROSS-ASSET SAFE-HAVEN MACRO WIND BAR -->
+    <MacroWindBar />
+
+    <!-- 2. AUTOMATED 3-SESSION QUARTZ SCHEDULE CONTROL -->
+    <el-card shadow="never">
+      <template #header>
+        <div class="card-hdr" style="flex-wrap: wrap; gap: 8px">
+          <div style="display: flex; align-items: center; gap: 8px">
+            <span class="card-hdr-title">⏰ 三盘前瞻全自动定时生成与推送（Quartz Cron · 北京时间）</span>
+            <el-tag :type="briefSched.enabled ? 'success' : 'info'" size="small" effect="dark">
+              {{ briefSched.enabled ? '自动定时运行中' : '已关闭自动定时' }}
+            </el-tag>
+          </div>
+          <div style="display: flex; align-items: center; gap: 8px">
+            <el-button size="small" plain :loading="loadingSched" @click="loadSchedStatus">刷新状态</el-button>
+            <el-button size="small" type="primary" :loading="savingSched" @click="saveBriefSched">保存定时配置</el-button>
+          </div>
+        </div>
+      </template>
+
+      <div class="sched-grid">
+        <div class="sched-form">
+          <div class="sf-row">
+            <el-switch v-model="briefSched.enabled" active-text="开启三盘定时自动生成" />
+            <el-switch v-model="briefSched.pushWebhook" active-text="生成后自动推钉钉/飞书 Webhook" />
+          </div>
+          <div class="sf-inputs">
+            <div class="sf-field">
+              <label>自动生成品种</label>
+              <el-select v-model="briefSched.symbols" multiple collapse-tags size="small" style="width: 240px">
+                <el-option v-for="s in symbolOptions" :key="s" :label="s" :value="s" />
+              </el-select>
+            </div>
+            <div class="sf-field">
+              <label>亚盘 Cron (默认 08:30 BJT)</label>
+              <el-input v-model="briefSched.asiaCron" size="small" class="mono" style="width: 150px" />
+            </div>
+            <div class="sf-field">
+              <label>欧盘 Cron (默认 14:30 BJT)</label>
+              <el-input v-model="briefSched.londonCron" size="small" class="mono" style="width: 150px" />
+            </div>
+            <div class="sf-field">
+              <label>美盘 Cron (默认 20:00 BJT)</label>
+              <el-input v-model="briefSched.newYorkCron" size="small" class="mono" style="width: 150px" />
+            </div>
+          </div>
+        </div>
+
+        <div class="sched-next mono">
+          <div class="sn-item">
+            <span class="sn-lbl">下次亚盘触发</span>
+            <span class="sn-val">{{ formatIsoBjt(schedMeta?.nextAsiaFireUtcIso) }}</span>
+          </div>
+          <div class="sn-item">
+            <span class="sn-lbl">下次欧盘触发</span>
+            <span class="sn-val">{{ formatIsoBjt(schedMeta?.nextLondonFireUtcIso) }}</span>
+          </div>
+          <div class="sn-item">
+            <span class="sn-lbl">下次美盘触发</span>
+            <span class="sn-val">{{ formatIsoBjt(schedMeta?.nextNewYorkFireUtcIso) }}</span>
+          </div>
+          <div class="sn-item">
+            <span class="sn-lbl">自动执行统计</span>
+            <span class="sn-val">{{ schedMeta?.totalRuns ?? 0 }} 次 ({{ schedMeta?.lastStatus || 'IDLE' }})</span>
+          </div>
+        </div>
+      </div>
+    </el-card>
+
+    <!-- 3. AI / QUANT 3-SESSION BRIEFING WORKSPACE -->
+    <SessionBriefingPanel />
+
+    <!-- 4. MULTI-SYMBOL KEY LEVELS & LIQUIDITY SWEEP CONFLUENCE TABLE -->
+    <el-card shadow="never">
+      <template #header>
+        <div class="card-hdr">
+          <span class="card-hdr-title">🎯 全品种关键点位共振与止损扫损区一览（H1 主结构基准）</span>
+          <span class="hint-text">融合 Pivot / PDH-PDL / 心理整数关口 / VWAP / VPVR / EQH-EQL 等高扫损区</span>
+        </div>
+      </template>
+
+      <el-table :data="keyLevelRows" stripe size="small" empty-text="暂无关键点位快照，请先执行一次行情同步或回测刷新">
+        <el-table-column prop="symbol" label="品种" width="95">
+          <template #default="{ row }"><b class="mono">{{ row.symbol }}</b></template>
+        </el-table-column>
+        <el-table-column label="现价 / 分水岭" width="175">
+          <template #default="{ row }">
+            <div class="mono">
+              <span>{{ fmt(row.symbol, row.referencePrice) }}</span>
+              <span style="color: var(--text-tertiary)"> / </span>
+              <span style="color: var(--apple-purple)">{{ fmt(row.symbol, row.bullBearPivot) }}</span>
+            </div>
+          </template>
+        </el-table-column>
+        <el-table-column label="最近上方强阻力带" min-width="240">
+          <template #default="{ row }">
+            <div v-if="row.topResistance" class="mono">
+              <span style="color: var(--apple-red); font-weight: 700">{{ fmt(row.symbol, row.topResistance.centerPrice) }}</span>
+              <span style="color: var(--text-secondary); margin-left: 6px; font-size: 11.5px">{{ row.topResistance.summary }}</span>
+              <el-tag size="small" type="danger" effect="plain" style="margin-left: 6px">强度 {{ row.topResistance.strength }}</el-tag>
+            </div>
+            <span v-else class="hint-text">--</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="最近下方强支撑带" min-width="240">
+          <template #default="{ row }">
+            <div v-if="row.topSupport" class="mono">
+              <span style="color: var(--apple-green); font-weight: 700">{{ fmt(row.symbol, row.topSupport.centerPrice) }}</span>
+              <span style="color: var(--text-secondary); margin-left: 6px; font-size: 11.5px">{{ row.topSupport.summary }}</span>
+              <el-tag size="small" type="success" effect="plain" style="margin-left: 6px">强度 {{ row.topSupport.strength }}</el-tag>
+            </div>
+            <span v-else class="hint-text">--</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="高概率扫损位" min-width="190">
+          <template #default="{ row }">
+            <div v-if="row.sweeps.length" style="display: flex; gap: 4px; flex-wrap: wrap">
+              <el-tag
+                v-for="sw in row.sweeps.slice(0, 2)"
+                :key="sw.code + sw.price"
+                size="small"
+                :type="sw.role === 'SWEEP_HIGH' ? 'warning' : 'primary'"
+                effect="dark"
+                class="mono"
+              >
+                ⚡{{ sw.code.replace('SWEEP_', '') }} {{ fmt(row.symbol, sw.price) }}
+              </el-tag>
+            </div>
+            <span v-else class="hint-text">--</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="95" fixed="right">
+          <template #default="{ row }">
+            <el-button link type="primary" size="small" @click="jumpChart(row.symbol)">K线看位 →</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+    </el-card>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { ref, reactive, computed, onMounted } from 'vue';
+import { useRouter } from 'vue-router';
+import { ElMessage } from 'element-plus';
+import { useAlpharsixStore } from '@/stores/alpharsixStore';
+import { apiRequest, formatBjt } from '@/api/client';
+import MacroWindBar from '@/components/MacroWindBar.vue';
+import SessionBriefingPanel from '@/components/SessionBriefingPanel.vue';
+
+const router = useRouter();
+const store = useAlpharsixStore();
+
+const loadingSched = ref(false);
+const savingSched = ref(false);
+const schedMeta = ref<any>(null);
+
+const briefSched = reactive({
+  enabled: true,
+  pushWebhook: true,
+  timezone: 'Asia/Shanghai',
+  asiaCron: '0 30 8 * * ?',
+  londonCron: '0 30 14 * * ?',
+  newYorkCron: '0 0 20 * * ?',
+  symbols: ['XAUUSD'] as string[]
+});
+
+const symbolOptions = computed(() => {
+  const s = new Set<string>(['XAUUSD', 'EURUSD', 'USDJPY', 'GBPJPY']);
+  store.activeSymbols.forEach((x) => s.add(x));
+  store.instruments.forEach((i: any) => i?.symbol && s.add(i.symbol));
+  return Array.from(s);
+});
+
+const keyLevelRows = computed(() => {
+  const klMap: Record<string, any> = store.indicatorRadar?.keyLevelsBySymbol || {};
+  return Object.entries(klMap).map(([sym, kl]) => {
+    const zones: any[] = kl?.confluenceZones || [];
+    const refP = Number(kl?.referencePrice || 0);
+    const resists = zones
+      .filter((z) => z.role === 'RESISTANCE')
+      .sort((a, b) => Math.abs(a.centerPrice - refP) - Math.abs(b.centerPrice - refP));
+    const supports = zones
+      .filter((z) => z.role === 'SUPPORT')
+      .sort((a, b) => Math.abs(a.centerPrice - refP) - Math.abs(b.centerPrice - refP));
+    return {
+      symbol: sym,
+      referencePrice: refP,
+      bullBearPivot: Number(kl?.bullBearPivot || 0),
+      topResistance: resists[0] || null,
+      topSupport: supports[0] || null,
+      sweeps: kl?.sweepZones || []
+    };
+  });
+});
+
+function fmt(symbol: string, v: number) {
+  if (!Number.isFinite(v) || v <= 0) return '--';
+  const inst = store.instruments.find((i: any) => i.symbol === symbol);
+  const pip = inst?.pipSize;
+  const dec = pip != null ? (pip >= 0.05 ? 2 : pip >= 0.005 ? 3 : 5) : (v > 50 ? 2 : 5);
+  return v.toFixed(dec);
+}
+
+function formatIsoBjt(iso: string | null | undefined) {
+  if (!iso) return '未调度';
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) ? `${formatBjt(ms)} BJT` : iso;
+}
+
+function jumpChart(sym: string) {
+  store.selectedChartSymbol = sym;
+  store.selectedChartTf = 'H1';
+  router.push('/chart');
+}
+
+async function loadSchedStatus() {
+  loadingSched.value = true;
+  try {
+    const res = await apiRequest('/scheduler/status');
+    const bs = res?.sessionBriefing;
+    if (bs) {
+      schedMeta.value = bs;
+      briefSched.enabled = bs.enabled !== false;
+      briefSched.pushWebhook = bs.pushWebhook !== false;
+      briefSched.timezone = bs.timezone || 'Asia/Shanghai';
+      briefSched.asiaCron = bs.asiaCron || '0 30 8 * * ?';
+      briefSched.londonCron = bs.londonCron || '0 30 14 * * ?';
+      briefSched.newYorkCron = bs.newYorkCron || '0 0 20 * * ?';
+      briefSched.symbols = Array.isArray(bs.symbols) && bs.symbols.length ? [...bs.symbols] : ['XAUUSD'];
+    }
+  } catch {
+    // non-blocking
+  } finally {
+    loadingSched.value = false;
+  }
+}
+
+async function saveBriefSched() {
+  savingSched.value = true;
+  try {
+    const res = await apiRequest('/scheduler/config', 'PUT', {
+      sessionBriefing: {
+        enabled: briefSched.enabled,
+        pushWebhook: briefSched.pushWebhook,
+        timezone: briefSched.timezone,
+        asiaCron: briefSched.asiaCron.trim(),
+        londonCron: briefSched.londonCron.trim(),
+        newYorkCron: briefSched.newYorkCron.trim(),
+        symbols: briefSched.symbols.length ? briefSched.symbols : ['XAUUSD']
+      }
+    });
+    schedMeta.value = res?.sessionBriefing || schedMeta.value;
+    ElMessage.success('三盘前瞻定时调度配置已保存并热生效');
+  } catch (e: any) {
+    ElMessage.error(`保存定时配置失败: ${e.message}`);
+  } finally {
+    savingSched.value = false;
+  }
+}
+
+onMounted(loadSchedStatus);
+</script>
+
+<style scoped>
+.sched-grid {
+  display: grid;
+  grid-template-columns: 1.5fr 1fr;
+  gap: 14px;
+  align-items: center;
+}
+@media (max-width: 1100px) {
+  .sched-grid { grid-template-columns: 1fr; }
+}
+.sched-form { display: flex; flex-direction: column; gap: 10px; }
+.sf-row { display: flex; align-items: center; gap: 22px; flex-wrap: wrap; }
+.sf-inputs { display: flex; align-items: flex-end; gap: 10px; flex-wrap: wrap; }
+.sf-field { display: flex; flex-direction: column; gap: 4px; }
+.sf-field label { font-size: 11px; color: var(--text-secondary); }
+.sched-next {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-hairline);
+  border-radius: 11px;
+  padding: 11px 14px;
+}
+.sn-item { display: flex; flex-direction: column; gap: 2px; }
+.sn-lbl { font-size: 10.5px; color: var(--text-tertiary); }
+.sn-val { font-size: 12px; color: var(--apple-blue); font-weight: 600; }
+.hint-text { font-size: 12px; color: var(--text-tertiary); }
+</style>

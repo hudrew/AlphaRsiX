@@ -1,0 +1,27 @@
+autoArchiveEnabled: true
+autoArchiveFromAgentRuns: true
+autoArchiveFromWatcher: true
+autoArchiveMinTrades: 10
+autoArchiveMinProfitFactor: 0.0
+autoTriggerAiReview: false
+maxAutoArchivesRetained: 200
+curveSampleIntervalSec: 60
+curveTimeZoneMode: "US_DST_EET"
+curveFixedOffsetHours: 2
+curveZoneId: "Europe/Helsinki"
+autoArchiveRetentionDays: 180
+agentHeartbeatTimeoutSec: 30
+agentToken: ""
+defaults:
+  symbol: "XAUUSD"
+  timeframe: "H1"
+  model: 4
+  deposit: 10000.0
+  currency: "USD"
+  leverage: "1:100"
+  executionMode: 0
+  spread: 0
+  forwardMode: 0
+  optimization: 0
+  optimizationCriterion: 6
+  visual: false

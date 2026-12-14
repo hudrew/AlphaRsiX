@@ -1,0 +1,33 @@
+# Local secrets & environment files (NEVER commit)
+.env
+config/ai-secrets.local.yaml
+config/external-secrets.local.yaml
+config/*.local.yaml
+
+# Build & runtime outputs
+target/
+output/
+data/
+alpharsix-web/node_modules/
+alpharsix-web/dist/
+alpharsix-web/coverage/
+*.ex5
+
+# IDE & OS
+.idea/
+.vscode/
+*.iml
+*.log
+.DS_Store
+Thumbs.db
+
+# AlphaRsiX local research
+__pycache__/
+.venv/
+.pytest_cache/
+
+# Local runtime configuration history
+/config/.history/
+
+# Local AI memory / knowledge index
+.openviking/

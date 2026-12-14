@@ -1,0 +1,78 @@
+# AlphaRsiX P0 隔离实施与验收记录
+
+2026-12-13，Codex 实施及自审。当前目录无 Git 元数据，未产生提交。依据 [实施与验收方案](v3.0/04-AlphaRsiX-项目实施与验收方案.md)。本次允许在隔离环境实现并验证 P0c、P0d。**结论为合成开发链路通过，P0 整体仍未达到发布条件。** 未接入实盘、未外发通知、未更换运行实例及数据库、未公开发布。
+
+[运行指南](../alpharsix-research/README.md) · [合成报告](../alpharsix-research/evidence/demo/report.md) · [结果明细](../alpharsix-research/evidence/demo/summary.json) · [分折记录](../alpharsix-research/evidence/demo/folds.json) · [验收输出](../alpharsix-research/evidence/tests.txt)
+
+## 已验证的范围
+
+| 阶段 | 入口和证据 | 本轮结果 |
+|---|---|---|
+| P0a · B01～B03 | 六个 Maven 模块、旧 8 表、17 个页面、[旧 API 清单](../alpharsix/server/src/test/resources/legacy-api-routes.txt)、[OpenAPI 快照](../alpharsix/contracts/openapi.json)、独立 SDK 样例 | 首次隔离基线 98 项 JUnit 通过。兼容测试保留 150 个方法与路径组合，另精确检查 4 个研究接口。无 Spring、无外网、只用三个核心 JAR 的消费程序运行成功 |
+| P0b · D01～D04 | [研究参数](../alpharsix/test-fixtures/config/alpha-001.yaml)、[原始清单](../alpharsix-research/evidence/manifest.json)、[产物校验值](../alpharsix-research/evidence/demo/checksums.json) | 含新旧日切、规格时段、因子前缀、双向 8.40 金额夹具。独立 JVM 重跑后 Java 输出一致，Python 以原始报价重算各行并核对，报告、Parquet 和校验值全部相同。改动标签一个字节即拒绝，未留下可发布摘要 |
+| P0c · S01～S04 | [Flyway 增量](../alpharsix/server/src/main/resources/research)、[PostgreSQL 场景](../alpharsix-research/check_pg.py)、[执行器](../alpharsix-research/worker.py) | 空库 V1～V4 启动。100 次并发提交只建 1 个任务，同键异体拒绝。双执行器竞领、过期续租与回写、取消竞态、重复完成及发布、跨空间访问、撤权、两个空间重叠保留区申请均验证。本地投影重复消费无新增记录 |
+| P0d · W01、O01～O03 | [研究中心](../alpharsix-web/src/views/ResearchView.vue)、[隔离联调](../alpharsix-research/smoke.sh)、[恢复校验](../alpharsix-research/evidence/restore.sha256) | 显式审批的合成数据通过 Nginx、Spring、Python、PostgreSQL 走完提交、领取、复核、批准和读者查看。18 条 SPA 路由返回首页。Edge 无头浏览器以模拟响应检查研究页深浅主题、查看摘要、空态与失权清空。逻辑备份恢复后禁用队列、撤销凭据、废弃在途租约，再逐表比对四类记录摘要 |
+| 兼容回归 · S05 | 原 AI、提醒、MT5、Quartz、SSE、CLI 及下载测试 | 隔离 Compose 强制编译运行 104 项 Java 测试、17 项 Vitest，另有 5 项 Pytest。最终同源复跑复用构建缓存。既有测试通过仅证明已覆盖场景，尚未完成旧业务域的数据迁移 |
+
+### 兼容盘点
+
+原控制面仍通过 AlpharsixPortalContext 和任务历史文件管理旧批次，Quartz 及内存日志保持原入口。原挂载为配置、SQL、Tick、预热与输出，Nginx 数据目录为 dashboard_data。研究执行器只挂载单个独立的开发分区，未把分区放入静态目录。盘点时有 30 个历史批次目录、任务历史 2 条，仅统计规模，未复制历史业务内容。CLI 保留原 BacktestRunner，研究独立使用 AlphaReplay。SDK、CLI 和服务 1.0.0，Web 1.8.0，研究工程 0.1.0，研究文件 schema 1，Bridge 1.20，Tester Agent 1.2.0。参见 [镜像摘要](../alpharsix-research/evidence/images.txt)、[Java 包摘要](../alpharsix-research/evidence/java-packages.tsv)、[Web 依赖](../alpharsix-research/evidence/web-licenses.tsv)、[Python 依赖](../alpharsix-research/evidence/python-packages.tsv)。
+
+旧演示固定为 72 小时、Mock、单线程、UTC。各品种特征文件均有 6,134 条记录。XAUUSD、EURUSD、USDJPY、GBPJPY 时间线依次为 627、658、634、638 条。对比重构前后的 [8 份 CSV 摘要](../alpharsix-research/evidence/baseline.sha256)，逐字节一致。
+
+### ALPHA-001 开发判断
+
+样本为 2026-01-05 至 2026-01-08 UTC 左闭右开的合成行情，按交易日切换指标，按 UTC 日块统计。MTF-01 主视界 3 根 M5，REV-01 为连续对照。延迟 250 毫秒，报价最大等待 5 秒。常态、压力和零额外滑点均沿用 InstrumentSpec。种子 1729，预设抽样 2,000 次，开发演示下限为每组 30 条、20 个有效块。达到样本要求前不计算显著性。开发区默认值未作为真实盲测预登记。
+
+共 284 个首次切态事件，固定视界与屏障合计 568 条标签，三档成本共 1,704 行。每品种 A=71、C=2，仅 3 个日期块。B−C 点估计不支持独立结论。没有消费真实保留区。受管工作流里的“发布”只指测试空间内的聚合数据可见性。
+
+### 失败与修复记录
+
+1. 旧路由断言首次发现 4 个新映射。保留原集合，另列 4 条新映射做精确集合检查。新功能默认关闭和未认证拒绝均已补测。
+2. 首次受管演练中，计算子进程清理环境后无法从 PYTHONPATH 找到 PyArrow。任务进入 FAILED。改用容器标准 site-packages 只读挂载，换新空库完整复验。
+3. 增加 folds.json 时两次回放使用了不同版本的 Python 脚本，校验发现新增文件和校验值差异。verify.sh 现先复制受测脚本和锁文件再执行，两套完整输出复核一致。
+
+## 尚未达到的退出条件
+
+| 严重程度 | 证据与影响 | 剩余工作 |
+|---|---|---|
+| 阻断真实研究 · D02、D03、S04 | data/ticks 现有 EURUSD、USDJPY 各 10 行，XAUUSD、GBPJPY 各 7,210 行，无匹配的原始来源、许可或独立分区证明。ResearchPartition 只能校验声明和摘要。当前真实数据不满足统一训练、验证及末两个月保留要求 | 由授权来源提供连续双边报价、日历和可审计来源链，在独立存储中封存后再核对缺口、节假日、提前收市、融资及费用。补齐静态时段与简单动量对照、功效估计和真实验证员流程。未满足前保留区执行器持续禁用 |
+| 阻断上线 · S01～S05 | 研究库为独立增量，当前由测试脚本登记样例，任务回传聚合摘要。旧任务、通知、AI 缓存、配置与 MT5 归档仍走原入口 | 补齐受管数据、因子及制品全生命周期、服务端逐个文件核验、独立受限运行账户、Java 受管回放和显式复跑、原域脱敏 V1 回填与影子对账。不得重放旧控制许可或外部动作 |
+| 阻断生产及开源发布 · W01、O01～O03 | 已做隔离逻辑恢复与路由检查，未验证完整 WAL 恢复、容量、全部旧页的交互和实际设备保护。当前无 Git 历史可供扫描，项目许可证未选定 | 补齐混合负载和故障演练、RPO/RTO、全页面回归、隔离终端核验、镜像层和第三方再分发审查。仓库拆分、许可证确定及公开发布仍需独立决定 |
+
+
+---
+
+## 2026-12-14 增量验收：构建修复 + P0-1 研究链路泛化与 XAUUSD 单品种试点
+
+2026-12-14，Antigravity 实施及自审。依据 [04 实施与验收方案](v3.0/04-AlphaRsiX-项目实施与验收方案.md)（§1.3）与 [10 XAUUSD 单品种先行与多市场扩展实施方案](v3.0/10-AlphaRsiX-XAUUSD单品种先行与多市场扩展实施方案.md)。本次完成紧急构建修复、工作区清理、P0-1 研究链路去硬编码泛化（`1..N` 品种 + 按需 `fxPairs` + `FeeModel` + 声明式 `MarketRuleRegistry`）以及 L1/L2 快速验证入口。**结论：构建修复与 P0-1 合成隔离验收全部通过，旧 4 品种基线 100% 兼容；真实历史数据准入（P0-2）与正式盲测仍未执行，不构成实盘或 OOS 盈利结论。**
+
+### 执行环境与制品摘要
+
+* **环境**：WSL2 Ubuntu 24.04 + Docker Engine 29.10.0 + `maven:3.9-eclipse-temurin-25` + `node:24-alpine` + `postgres:16-alpine` + Python 3.12.3 + `uv 0.8.22`（全程 `TZ=UTC`）。
+* **隔离验证镜像摘要**：
+  * `alpharsix-lab:verify-2e00c4232763`：`sha256:6b4f3b0f3e7cd51241a3df5d114e9742153fe316d1e9632c642eccf36f26936e`
+  * `alpharsix-web:verify-2e00c4232763`：`sha256:3f435236f7c9195a12eab208f4a6b3b7d8ffa19fd1440eb41c6c8989f1be6b61`
+* **核心隔离检查**：`alpharsix/engine` 与 `alpharsix/indicator` 零改动、零黄金特化分支、仅依赖 `alpharsix-common`。
+
+### 验收明细（覆盖 B01/B03/D01/D03/D04 · AT01/AT03/AT06/AT08/AT10）
+
+| 验证项 | 执行命令 | 实测结果与证据 |
+|---|---|---|
+| 核心 SDK 隔离编译 | `bash alpharsix-research/check_sdk.sh` | **PASS**：`common`/`engine`/`indicator` 与 `AlphaSampler` 独立编译通过，8 周期 `M5 close=1.10005` |
+| L1 秒级研究环 | `UV_OFFLINE=1 bash alpharsix-research/verify_l1.sh` | **PASS**：`check_contracts.py`（6 模块、核心隔离、17+1 页面、150 旧路由）+ `17 passed in 0.47s`（覆盖单品种 XAUUSD 无 USDJPY、非 6 字母 `BTCUSDT`/`AU2606` + `BPS_OF_NOTIONAL`、`MISSING_FX` 拒绝、正反向 FX 折算） |
+| L2 增量 Java 环 | `ALPHA_OFFLINE=1 bash alpharsix-research/verify_l2.sh` | **PASS**：`check_sdk.sh` + 9 个核心/研究测试类全绿（含新增 `AlphaReplayGeneralizationTest` 6 项，验证 4 品种 `alpha-001.yaml` 的 `labels.json` 与 `ledger.json` SHA-256 与历史基线逐字节一致） |
+| XAUUSD 单品种试点双次复现 | `AlphaReplay --plan xauusd-pilot.yaml` → `research.py`（`P1`/`P2`） | **PASS**：无 `USDJPY.bin` 依赖；`manifest.json` 与 `summary.json` 均输出 `universe_scope=SINGLE_INSTRUMENT_PILOT`；`71` 样本（`A=71, B=48, C=2, D=21, B−C=87.7080`）、`426` 行台账；`P1`/`P2` 与 `reportP1`/`reportP2` `diff -qr` 零差异；Parquet、Report、Checksums 完整产出 |
+| 完整隔离回归套件 | `UV_OFFLINE=1 ALPHA_OFFLINE=1 bash alpharsix-research/verify.sh` | **PASS**：`110` 项 JUnit（原 104 + 新增 6）、`17` 项 Vitest、`17` 项 pytest 全绿；4 品种 A/B 逐字节一致；篡改 `labels.json` 拒绝；18 SPA 路由 + 受管任务闭环通过；PG 100 并发/租约/盲测隔离/备份恢复四表哈希完全一致；根 `docker-compose.yml` 校验通过 |
+
+### 本轮发现并同步修复的问题
+
+1. **`alpharsix/Dockerfile` 与 `verify.sh` 构建失效**：根目录已无 `pom.xml`，移除无效 `COPY pom.xml ./` 与 `cp pom.xml`，在 builder 阶段切换 `WORKDIR /build/alpharsix` 并更新 `.dockerignore`（纳入 `xauusd-pilot.yaml`、排除 `.openviking/`），删除根目录残留 `HTTP` 文件。
+2. **`alpharsix/server/pom.xml` Spring Boot 4.2 Starter 漂移**：工作区残留 `spring-boot-starter-aop` / `spring-boot-starter-web` 导致 Spring Boot 4.2.0 BOM 解析失败，已对齐恢复为 `spring-boot-starter-webmvc`、`spring-boot-starter-restclient`、`spring-boot-starter-aspectj`、`spring-boot-configuration-processor` 及 `spring-boot-starter-webmvc-test`。
+3. **`alpharsix-research/statistics_alpha.py` 边界缺陷**：修复 `continuous()` 在常量序列早返回缺失 `duplicate_cuts` 字段以及 `walk_forward()` 未判空 `r.get('group')` 引发的 `KeyError`。
+4. **`alpharsix-research/smoke_http.py` 协议解包**：兼容 `/api/system/schema` 经 `ApiResponseBodyAdvice` 包装的 `data` 字段（与 `ControlPlaneIntegrationTest` 口径一致）。
+
+### 剩余限制与回退说明
+
+* **剩余限制**：本次 `xauusd-pilot.yaml` 验证仍基于确定性合成行情，未导入真实合规 `XAUUSD` 双边报价，未触碰或开启保留区；`D03/D04` 真实交易日历、跨日融资/税费与正式双基线/功效门槛将在 P0-2 实施。
+* **回退方式**：保留默认计划 `alpha-001.yaml` 与原有 150 旧接口、8 张表及 `verify.sh` 入口不变；若需回退单品种试点，仅停用 `--plan xauusd-pilot.yaml` 即可回到旧 4 品种路径，零影响线上服务与 MT5 控制授权。

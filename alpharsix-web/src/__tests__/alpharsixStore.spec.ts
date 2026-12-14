@@ -1,0 +1,151 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createPinia, setActivePinia } from 'pinia';
+
+const { mockElNotification, mockElMessage, mockApiRequest, mockFetchDataJson } = vi.hoisted(() => ({
+  mockElNotification: vi.fn(),
+  mockElMessage: {
+    success: vi.fn(),
+    warning: vi.fn(),
+    error: vi.fn()
+  },
+  mockApiRequest: vi.fn(),
+  mockFetchDataJson: vi.fn()
+}));
+
+vi.mock('element-plus', () => ({
+  ElNotification: mockElNotification,
+  ElMessage: mockElMessage
+}));
+
+vi.mock('@/api/client', () => ({
+  apiRequest: mockApiRequest,
+  fetchDataJson: mockFetchDataJson
+}));
+
+import { useAlpharsixStore } from '@/stores/alpharsixStore';
+
+describe('stores/alpharsixStore', () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    vi.clearAllMocks();
+    setActivePinia(createPinia());
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('filters alerts by monitored symbols, timeframes, severity and custom alert bypass', () => {
+    const store = useAlpharsixStore();
+    store.alertConfig = {
+      enabled: true,
+      monitoredSymbols: ['XAUUSD', 'EURUSD'],
+      monitoredTimeframes: ['M15', 'H1'],
+      minSeverity: 'MEDIUM'
+    };
+
+    expect(store.isSymbolAlertEnabled('xauusd')).toBe(true);
+    expect(store.isSymbolAlertEnabled('USDJPY')).toBe(false);
+
+    store.liveAlerts = [
+      { alertId: 'a1', symbol: 'XAUUSD', timeframe: 'M15', severity: 'HIGH', category: 'ALPHARSIX' },
+      { alertId: 'a2', symbol: 'XAUUSD', timeframe: 'M15', severity: 'INFO', category: 'ALPHARSIX' },
+      { alertId: 'a3', symbol: 'USDJPY', timeframe: 'M15', severity: 'HIGH', category: 'ALPHARSIX' },
+      { alertId: 'a4', symbol: 'XAUUSD', timeframe: 'M5', severity: 'HIGH', category: 'ALPHARSIX' },
+      { alertId: 'a5', symbol: 'GBPJPY', timeframe: 'D1', severity: 'INFO', category: 'CUSTOM_ALERT' }
+    ];
+
+    expect(store.activeLiveAlerts.map((a) => a.alertId)).toEqual(['a1', 'a5']);
+
+    store.alertConfig = { enabled: false };
+    expect(store.isSymbolAlertEnabled('XAUUSD')).toBe(false);
+    expect(store.activeLiveAlerts.map((a) => a.alertId)).toEqual(['a5']);
+  });
+
+  it('bootstraps unread alerts silently, then deduplicates and notifies only on genuinely new alerts', async () => {
+    const store = useAlpharsixStore();
+    store.apiOnline = false;
+    store.alertSoundEnabled = false;
+    store.alertPopupEnabled = true;
+
+    const firstBatch = [
+      { alertId: 'a1', symbol: 'XAUUSD', timeframe: 'H1', severity: 'HIGH', title: '突破阻力', message: 'msg1' }
+    ];
+    const secondBatch = [
+      ...firstBatch,
+      { alertId: 'a2', symbol: 'XAUUSD', timeframe: 'H1', severity: 'HIGH', title: '扫损反转', message: 'msg2' }
+    ];
+
+    let call = 0;
+    mockFetchDataJson.mockImplementation(async (path: string) => {
+      if (path === 'manifest.json') {
+        return { runId: 'run-1', updatedAtUtcMs: 1700000000000, symbols: [{ symbol: 'XAUUSD' }] };
+      }
+      if (path === 'matrix_snapshots.json') return { snapshots: [] };
+      if (path === 'alerts_live.json') return { alerts: call === 0 ? firstBatch : secondBatch, alertStates: {} };
+      if (path === 'XAUUSD/ai_assessments.json') return [{ id: 'ai-1' }];
+      return null;
+    });
+
+    await store.refreshActiveDataset();
+    expect(store.unreadAlertCount).toBe(1);
+    expect(mockElNotification).not.toHaveBeenCalled();
+    expect(store.totalAiCount).toBe(1);
+    expect(store.datasetVersion).toBe(1);
+
+    store.markAlertsRead();
+    expect(store.unreadAlertCount).toBe(0);
+
+    call = 1;
+    await store.refreshActiveDataset();
+    expect(store.unreadAlertCount).toBe(1);
+    expect(mockElNotification).toHaveBeenCalledTimes(1);
+    expect(mockElNotification).toHaveBeenCalledWith(
+      expect.objectContaining({ title: '扫损反转', type: 'warning' })
+    );
+  });
+
+  it('computes task, MT5 account and imminent gold calendar summaries accurately', () => {
+    const store = useAlpharsixStore();
+    const now = Date.now();
+
+    store.tasks = [
+      { id: 't1', status: 'RUNNING' },
+      { id: 't2', status: 'QUEUED' },
+      { id: 't3', status: 'COMPLETED' }
+    ];
+    expect(store.runningTaskCount).toBe(2);
+
+    store.mt5Overview = {
+      activeAccount: {
+        accountId: 'acc-1',
+        online: true,
+        openPositionsCount: 3,
+        floatingPnl: 245.5
+      }
+    };
+    expect(store.mt5Online).toBe(true);
+    expect(store.mt5OpenPositionsCount).toBe(3);
+    expect(store.mt5FloatingPnl).toBe(245.5);
+
+    store.calendarEvents = [
+      { eventId: 'e1', eventName: 'CPI', importance: 'MEDIUM', affectedSymbols: ['XAUUSD'], eventUtcMs: now + 3600_000 },
+      { eventId: 'e2', eventName: 'NFP', importance: 'HIGH', affectedSymbols: ['XAUUSD'], eventUtcMs: now + 7200_000 },
+      { eventId: 'e3', eventName: 'BOJ', importance: 'HIGH', affectedSymbols: ['USDJPY'], eventUtcMs: now + 1800_000 }
+    ];
+    expect(store.imminent24hGoldCount).toBe(1);
+    expect(store.nextMajorGoldEvent?.eventId).toBe('e2');
+  });
+
+  it('caches per-symbol metrics summary after first fetch', async () => {
+    const store = useAlpharsixStore();
+    mockFetchDataJson.mockResolvedValue({ symbol: 'XAUUSD', accuracy: 0.78 });
+
+    const first = await store.getSymbolMetrics('XAUUSD');
+    const second = await store.getSymbolMetrics('XAUUSD');
+
+    expect(first).toEqual({ symbol: 'XAUUSD', accuracy: 0.78 });
+    expect(second).toBe(first);
+    expect(mockFetchDataJson).toHaveBeenCalledTimes(1);
+  });
+});

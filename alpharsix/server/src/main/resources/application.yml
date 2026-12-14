@@ -1,0 +1,120 @@
+server:
+  address: ${ALPHARSIX_BIND_HOST:127.0.0.1}
+  port: ${ALPHARSIX_PORT:8089}
+  forward-headers-strategy: none
+  shutdown: graceful
+  compression:
+    enabled: true
+    min-response-size: 2048
+    mime-types: application/json,application/xml,text/html,text/plain,text/css,application/javascript
+
+spring:
+  application:
+    name: alpharsix-server
+  threads:
+    virtual:
+      enabled: true
+  lifecycle:
+    timeout-per-shutdown-phase: 20s
+  servlet:
+    multipart:
+      max-file-size: 128MB
+      max-request-size: 128MB
+  jackson:
+    deserialization:
+      fail-on-null-for-primitives: false
+  quartz:
+    scheduler-name: alpharsix-control-plane
+    job-store-type: memory
+    wait-for-jobs-to-complete-on-shutdown: true
+    properties:
+      org.quartz.threadPool.threadCount: 4
+      org.quartz.scheduler.skipUpdateCheck: true
+  cache:
+    type: caffeine
+    caffeine:
+      spec: maximumSize=2000,expireAfterWrite=5m
+
+alpharsix:
+  server:
+    engine-config-path: ${ALPHARSIX_ENGINE_CONFIG:config/alpharsix-engine-default.yaml}
+    instruments-path: ${ALPHARSIX_INSTRUMENTS_CONFIG:config/instruments.yaml}
+    ai-config-path: ${ALPHARSIX_AI_CONFIG:config/ai-advisor-default.yaml}
+    tick-dir: ${ALPHARSIX_TICK_DIR:data/ticks}
+    warmup-dir: ${ALPHARSIX_WARMUP_DIR:data/warmup}
+    output-dir: ${ALPHARSIX_OUTPUT_DIR:output}
+    sql-schema-path: ${ALPHARSIX_SQL_SCHEMA:sql/schema.sql}
+    api-token: ${ADMIN_API_TOKEN:}
+    viewer-token: ${VIEWER_API_TOKEN:}
+    remote-access: ${ALPHARSIX_REMOTE_ACCESS:false}
+    live-sync-scheduler-enabled: ${LIVE_SYNC_SCHEDULER_ENABLED:}
+    job-pool-size: 2
+    database:
+      enabled: ${ALPHARSIX_DB_ENABLED:false}
+      url: ${ALPHARSIX_DB_URL:}
+      username: ${ALPHARSIX_DB_USER:}
+      password: ${ALPHARSIX_DB_PASSWORD:}
+    redis:
+      enabled: ${ALPHARSIX_REDIS_ENABLED:false}
+      host: ${ALPHARSIX_REDIS_HOST:127.0.0.1}
+      port: ${ALPHARSIX_REDIS_PORT:6379}
+      password: ${ALPHARSIX_REDIS_PASSWORD:}
+      database: ${ALPHARSIX_REDIS_DB:0}
+      key-prefix: ${ALPHARSIX_REDIS_KEY_PREFIX:alpharsix:}
+      timeout-ms: ${ALPHARSIX_REDIS_TIMEOUT_MS:1500}
+      ssl: ${ALPHARSIX_REDIS_SSL:false}
+
+management:
+  health:
+    redis:
+      enabled: ${ALPHARSIX_REDIS_ENABLED:false}
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus,caches
+  endpoint:
+    health:
+      show-details: never
+      show-components: never
+  metrics:
+    tags:
+      application: ${spring.application.name}
+
+springdoc:
+  api-docs:
+    version: openapi_3_1
+    path: /v3/api-docs
+  swagger-ui:
+    path: /swagger-ui.html
+    operationsSorter: method
+    tagsSorter: alpha
+
+resilience4j:
+  retry:
+    configs:
+      default:
+        maxAttempts: 3
+        waitDuration: 500ms
+    instances:
+      externalMarketApi:
+        baseConfig: default
+      webhookNotify:
+        maxAttempts: 2
+        waitDuration: 300ms
+  circuitbreaker:
+    configs:
+      default:
+        slidingWindowSize: 10
+        failureRateThreshold: 60
+        waitDurationInOpenState: 30s
+    instances:
+      externalMarketApi:
+        baseConfig: default
+      aiAdvisor:
+        slidingWindowSize: 10
+        failureRateThreshold: 70
+        waitDurationInOpenState: 20s
+
+logging:
+  pattern:
+    console: "%d{yyyy-MM-dd HH:mm:ss.SSS} [%thread] %-5level [%X{traceId:-}] %logger{36} - %msg%n"

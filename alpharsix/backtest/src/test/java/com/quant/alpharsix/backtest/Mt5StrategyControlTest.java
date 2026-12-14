@@ -1,0 +1,204 @@
+package com.quant.alpharsix.backtest;
+
+import com.quant.alpharsix.backtest.admin.AdminEventBus;
+import com.quant.alpharsix.backtest.admin.Mt5StrategyControlService;
+import com.quant.alpharsix.common.enums.MarketDirection;
+import com.quant.alpharsix.common.enums.MarketAlpharsix;
+import com.quant.alpharsix.common.enums.StrategyBias;
+import com.quant.alpharsix.common.enums.Timeframe;
+import com.quant.alpharsix.common.model.MultiTimeframeSnapshot;
+import com.quant.alpharsix.common.model.TimeframeAlpharsixState;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.EnumMap;
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class Mt5StrategyControlTest {
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void strategySwitchSyncHaltGuardAndDailyLossWorkEndToEnd(@TempDir Path tempDir) throws Exception {
+        Path yamlPath = tempDir.resolve("mt5-strategies.yaml");
+        Path outDir = Files.createDirectories(tempDir.resolve("output"));
+
+        try (AdminEventBus bus = new AdminEventBus();
+             Mt5StrategyControlService svc = new Mt5StrategyControlService(yamlPath, outDir, bus)) {
+
+            assertTrue(Files.exists(yamlPath), "Default mt5-strategies.yaml should be created");
+
+            // 1. First heartbeat before MT5 reports actual modes -> effective modes returned, status UNBOUND
+            Mt5StrategyControlService.HeartbeatPayload hb = new Mt5StrategyControlService.HeartbeatPayload();
+            hb.setAccountId("DEMO_12345");
+            hb.setLogin(12345L);
+            hb.setAccountMode("DEMO");
+            hb.setCurrency("USD");
+            hb.setBalance(10000.0);
+            hb.setEquity(10120.0);
+            hb.setMargin(300.0);
+            hb.setFreeMargin(9820.0);
+            hb.setMarginLevel(3373.3);
+            Mt5StrategyControlService.PositionSnapshot pos = new Mt5StrategyControlService.PositionSnapshot();
+            pos.setTicket(5001L);
+            pos.setMagicNumber(1001L);
+            pos.setSymbol("XAUUSD");
+            pos.setSide("BUY");
+            pos.setVolume(0.20);
+            pos.setOpenPrice(2650.0);
+            pos.setCurrentPrice(2656.0);
+            pos.setProfit(120.0);
+            pos.setSwap(-1.5);
+            pos.setCommission(-1.4);
+            pos.setOpenTimeUtcMs(System.currentTimeMillis() - 600_000L);
+            hb.setPositions(List.of(pos));
+
+            Map<String, Object> resp1 = svc.processHeartbeat(hb);
+            assertEquals(true, resp1.get("ok"));
+            Map<String, Integer> eff1 = (Map<String, Integer>) resp1.get("effectiveModes");
+            assertEquals(1, eff1.get("1001"), "First contact must not authorize new positions");
+            assertEquals(1, eff1.get("1002"), "Magic 1002 default PAUSE_NEW -> code 1");
+            assertTrue(String.valueOf(resp1.get("effectiveModesCsv")).contains("1001=1"));
+            acknowledge(hb, resp1);
+            Map<String, Object> pending = svc.processHeartbeat(hb);
+            svc.updateGlobalSettings(Map.of("globalMode", "ON"));
+
+            // 2. Switch Magic 1001 to PAUSE_NEW, report old actual=2 -> SYNCING, then actual=1 -> SYNCED
+            acknowledge(hb, pending);
+            Map<String, Object> opened = svc.processHeartbeat(hb);
+            assertEquals(2, ((Map<?, ?>) opened.get("effectiveModes")).get("1001"));
+            svc.updateStrategyMode("xau-trend-1001", "PAUSE_NEW", "unit test pause");
+            acknowledge(hb, opened);
+            Map<String, Object> paused = svc.processHeartbeat(hb);
+            Map<String, Object> ovSyncing = svc.getOverview("DEMO_12345");
+            Map<String, Object> row1001Syncing = findStrategyRow(ovSyncing, 1001L);
+            assertEquals("PAUSE_NEW", row1001Syncing.get("effectiveMode"));
+            assertEquals("SYNCING", row1001Syncing.get("syncStatus"));
+
+            acknowledge(hb, paused);
+            Map<String, Object> confirmed = svc.processHeartbeat(hb);
+            Map<String, Object> ovSynced = svc.getOverview("DEMO_12345");
+            Map<String, Object> row1001Synced = findStrategyRow(ovSynced, 1001L);
+            assertEquals("SYNCED", row1001Synced.get("syncStatus"));
+
+            // 3. Switch Magic 1001 back to ON, then inject HALT snapshot via StrategyRouter SPI -> auto PAUSE_NEW
+            svc.updateStrategyMode("xau-trend-1001", "ON", "re-enable");
+            svc.onMultiTimeframeUpdate(buildSnapshot("XAUUSD", MarketAlpharsix.HALT, MarketAlpharsix.HIGH_VOL_TREND, true), List.of());
+            acknowledge(hb, confirmed);
+            Map<String, Object> respHalt = svc.processHeartbeat(hb);
+            Map<String, Integer> effHalt = (Map<String, Integer>) respHalt.get("effectiveModes");
+            assertEquals(1, effHalt.get("1001"), "HALT auto-pause must cap ON to PAUSE_NEW (1)");
+
+            // Clear HALT -> AUTO_ALPHARSIX matches H1 HIGH_VOL_TREND -> ON (2), rejects LOW_VOL_RANGE -> PAUSE_NEW (1)
+            svc.updateStrategyMode("xau-trend-1001", "AUTO_ALPHARSIX", "auto test");
+            svc.onMultiTimeframeUpdate(buildSnapshot("XAUUSD", MarketAlpharsix.NORMAL_MOMENTUM, MarketAlpharsix.HIGH_VOL_TREND, false), List.of());
+            acknowledge(hb, respHalt);
+            Map<String, Object> autoOn = svc.processHeartbeat(hb);
+            Map<String, Integer> effAutoOn = (Map<String, Integer>) autoOn.get("effectiveModes");
+            assertEquals(2, effAutoOn.get("1001"));
+
+            svc.onMultiTimeframeUpdate(buildSnapshot("XAUUSD", MarketAlpharsix.LOW_VOL_RANGE, MarketAlpharsix.LOW_VOL_RANGE, false), List.of());
+            acknowledge(hb, autoOn);
+            Map<String, Object> autoPause = svc.processHeartbeat(hb);
+            Map<String, Integer> effAutoPause = (Map<String, Integer>) autoPause.get("effectiveModes");
+            assertEquals(1, effAutoPause.get("1001"));
+
+            // 4. Daily loss limit guard: exceed -500 USD -> automatic PAUSE_NEW on all ON strategies
+            svc.updateStrategyMode("xau-trend-1001", "ON", "enable for daily loss check");
+            pos.setProfit(-620.0);
+            acknowledge(hb, autoPause);
+            Map<String, Integer> effLoss = (Map<String, Integer>) svc.processHeartbeat(hb).get("effectiveModes");
+            assertEquals(1, effLoss.get("1001"), "Daily loss breach must cap ON to PAUSE_NEW");
+            assertEquals(1, effLoss.get("2001"), "Daily loss breach must cap all ON strategies to PAUSE_NEW");
+        }
+    }
+
+    @Test
+    void lostOrIncompleteConfirmationRequiresAnotherOnlineAuthorization(@TempDir Path tempDir) throws Exception {
+        try (AdminEventBus bus = new AdminEventBus();
+             Mt5StrategyControlService svc = new Mt5StrategyControlService(tempDir.resolve("mt5-strategies.yaml"), tempDir, bus)) {
+            var hb = new Mt5StrategyControlService.HeartbeatPayload();
+            hb.setAccountId("DEMO_FIXTURE");
+            var first = svc.processHeartbeat(hb);
+            acknowledge(hb, first);
+            var confirmed = svc.processHeartbeat(hb);
+            svc.updateGlobalSettings(Map.of("globalMode", "ON"));
+            acknowledge(hb, confirmed);
+            var opened = svc.processHeartbeat(hb);
+            assertEquals(2, opened.get("globalModeCode"));
+
+            // A matching command id and global mode do not confirm a truncated strategy table.
+            acknowledge(hb, opened);
+            hb.setReportedModes(Map.of("1001", 2));
+            var recovered = svc.processHeartbeat(hb);
+            assertEquals(1, recovered.get("globalModeCode"));
+            assertNotEquals("SYNCED", findStrategyRow(svc.getOverview("DEMO_FIXTURE"), 1001).get("syncStatus"));
+            svc.updateGlobalSettings(Map.of("globalMode", "ON"));
+            acknowledge(hb, recovered);
+            assertEquals(1, svc.processHeartbeat(hb).get("globalModeCode"));
+        }
+    }
+
+    @Test
+    void expiredHeartbeatCannotReplayAnOpening(@TempDir Path tempDir) throws Exception {
+        try (AdminEventBus bus = new AdminEventBus();
+             Mt5StrategyControlService svc = new Mt5StrategyControlService(tempDir.resolve("mt5-strategies.yaml"), tempDir, bus)) {
+            svc.updateGlobalSettings(Map.of("heartbeatTimeoutSec", 4));
+            var hb = new Mt5StrategyControlService.HeartbeatPayload();
+            hb.setAccountId("DEMO_TIMEOUT_FIXTURE");
+            acknowledge(hb, svc.processHeartbeat(hb));
+            var paused = svc.processHeartbeat(hb);
+            svc.updateGlobalSettings(Map.of("globalMode", "ON"));
+            acknowledge(hb, paused);
+            var opening = svc.processHeartbeat(hb);
+            assertEquals(2, opening.get("globalModeCode"));
+
+            Thread.sleep(4100);
+            assertEquals("OFFLINE", findStrategyRow(svc.getOverview("DEMO_TIMEOUT_FIXTURE"), 1001).get("syncStatus"));
+            svc.updateStrategyMode("xau-range-1002", "ON", "offline fixture");
+            svc.updateGlobalSettings(Map.of("globalMode", "ON"));
+            acknowledge(hb, opening);
+            assertEquals(1, svc.processHeartbeat(hb).get("globalModeCode"));
+            assertNotEquals("SYNCED", findStrategyRow(svc.getOverview("DEMO_TIMEOUT_FIXTURE"), 1001).get("syncStatus"));
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    static void acknowledge(Mt5StrategyControlService.HeartbeatPayload hb, Map<String, Object> response) {
+        hb.setControlAck((Long) response.get("controlId"));
+        hb.setReportedGlobalMode(response.get("globalModeCode"));
+        hb.setReportedModes((Map<String, Object>) response.get("effectiveModes"));
+    }
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> findStrategyRow(Map<String, Object> overview, long magic) {
+        List<Map<String, Object>> rows = (List<Map<String, Object>>) overview.get("strategies");
+        for (Map<String, Object> r : rows) {
+            if (((Number) r.get("magicNumber")).longValue() == magic) {
+                return r;
+            }
+        }
+        fail("Strategy magic " + magic + " not found");
+        return Map.of();
+    }
+
+    private static MultiTimeframeSnapshot buildSnapshot(
+            String symbol, MarketAlpharsix microAlpharsix, MarketAlpharsix h1Alpharsix, boolean haltActive
+    ) {
+        Map<Timeframe, TimeframeAlpharsixState> map = new EnumMap<>(Timeframe.class);
+        long now = System.currentTimeMillis();
+        map.put(Timeframe.MICRO, new TimeframeAlpharsixState(
+                Timeframe.MICRO, microAlpharsix, MarketDirection.BULLISH, StrategyBias.TREND_FOLLOWING,
+                0.85, true, true, now, 1.2, 0.7, 0.6, 0.8, 28.0, 38.0, 0.2, "TEST"));
+        map.put(Timeframe.H1, new TimeframeAlpharsixState(
+                Timeframe.H1, h1Alpharsix, MarketDirection.BULLISH, StrategyBias.TREND_FOLLOWING,
+                0.88, true, true, now, 1.3, 0.75, 0.65, 0.82, 31.0, 35.0, 0.25, "TEST"));
+        return new MultiTimeframeSnapshot(
+                symbol, now, 2660.0, 1.5, haltActive, haltActive ? "NEWS_HALT" : "",
+                map, 60, 70, 65, 66, "TEST"
+        );
+    }
+}
