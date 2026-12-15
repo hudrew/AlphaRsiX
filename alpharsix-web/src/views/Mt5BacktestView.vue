@@ -1104,7 +1104,7 @@ void OnTesterDeinit()
 <script setup lang="ts">
 import { ref, reactive, computed, watch, onMounted } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
-import { apiRequest, downloadApiFile, formatBjt, formatUtc, ALPHARSIX_CN } from '@/api/client';
+import { apiRequest, downloadApiFile, downloadTextFile, formatBjt, formatUtc, ALPHARSIX_CN } from '@/api/client';
 import { useAlpharsixStore } from '@/stores/alpharsixStore';
 import Mt5BacktestReportCharts from '@/components/mt5-backtest/Mt5BacktestReportCharts.vue';
 import Mt5BacktestCompareChart from '@/components/mt5-backtest/Mt5BacktestCompareChart.vue';
@@ -1301,16 +1301,6 @@ async function onUploadSetFileForRunner(ev: Event) {
   } finally {
     input.value = '';
   }
-}
-
-function downloadTextFile(filename: string, content: string) {
-  const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  a.click();
-  URL.revokeObjectURL(url);
 }
 
 function downloadRunnerSet() {

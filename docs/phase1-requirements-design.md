@@ -43,7 +43,7 @@
 
 ### 1.4 第一阶段范围（In Scope & Out of Scope）
 * **In Scope**：
-  1. **MT5 多品种 Tick CSV 流式回放、免费公网行情准实时同步与全周期实时 K 线聚合器**（单次 Tick 扫描同步产出 `M1/M5/M10/M15/M30/H1/H4/D1` 严格因果 K 线，支持可选导入更长历史 `H1/H4/D1` K 线预热，并提供内置 `FreeYahooMarketSyncer` 与 `scripts/sync_recent_klines.py` 实现免 API Key 准实时拉取与 8 周期热刷新）。
+  1. **MT5 多品种 Tick CSV 流式回放、免费公网行情准实时同步与全周期实时 K 线聚合器**（单次 Tick 扫描同步产出 `M1/M5/M10/M15/M30/H1/H4/D1` 严格因果 K 线，支持可选导入更长历史 `H1/H4/D1` K 线预热，并提供内置 K 线多源管理与 `scripts/sync_recent_klines.py` 实现免 API Key 准实时拉取与 8 周期热刷新）。
   2. **双引擎协同识别核心（`alpharsix-engine`）**：`MicroAlpharsixDetector`（L1 微观）+ `BarAlpharsixDetector`（L2/L3 通用 7 周期 K 线结构）+ `DefaultMultiTimeframeEngine`（全周期统一聚合与多周期共振评分）。
   3. **纯 Java 25 流式技术指标与实时提醒引擎（`alpharsix-indicator`）**：全 8 周期严格因果计算 `EMA(9/21/55/200)`、`MACD(12,26,9)`、`Wilder RSI(14)`、`KDJ(9,3,3)`、`BOLL(20,2σ)`、纽约日切会话 `VWAP`、量比、滚动 `VPVR` 筹码分布（`POC/VAH/VAL`）、**智能关键点位矩阵与扫损区（`KeyLevelCalculator`：Pivot/PDH/PDL/EQH/EQL/通用 `pipSize` 心理关口聚类）** 及 **双模自适应近似订单流（`OrderFlowTracker`：Delta/日内 CVD/资金炸弹）**，联动 `MarketAlpharsix` 上下文评估 **11 类实时提醒规则**（含严格因果前置关键位突破与流动性扫损反转、`HALT` 强制静默与冷却去重）并经 `AlertNotifier` SPI 推送（站内抽屉 / 提示音 / 桌面通知 / 钉钉飞书企微 / Telegram / SMTP 邮件 Webhook），辅以自定义预警（`CustomAlertService`）与规则历史胜率评估（`AlertQualityEvaluator`）。
   4. **AI 认知辅助研判模块（`alpharsix-ai`）与宏观/三盘前瞻服务**：基于 Spring AI Alibaba 2.1.0.1 + LangChain4j 实现灰区切态复核、高周期收盘结构诊断、财经新闻语义冲击评估、前端点击 K 线按需诊断、零 OOS 泄露 IS 实证 RAG 原型构建（`EmpiricalRagBuilder`）、灰区否决归因审计（`AiAttributionAnalyzer`）以及**亚/欧/美三盘 AI 前瞻作战计划（`SessionBriefingService`）**，辅以独立 TTL 降级缓存的**跨资产宏观避险风向监控（`MacroFactorService`：DXY/US10Y/VIX/WTI）**与日历历史冲击振幅参考（`CalendarImpactBaseline`）。
@@ -58,7 +58,7 @@
 ```mermaid
 flowchart LR
     subgraph Input["1. 多品种输入与准实时同步"]
-        CSV["MT5 多品种 Tick CSV\n或 FreeYahooMarketSyncer 准实时拉取"]
+        CSV["MT5 多品种 Tick CSV\n或 K 线数据源准实时拉取"]
         HIST["可选历史 Bar 种子 CSV\n(用于 H1/H4/D1 预热与长周期验证)"]
         CFG["YAML 配置中心\n(品种 / 引擎 / 指标提醒 / AI)"]
         NEWS["财经日历 CSV\n(按品种关联币种过滤)"]
@@ -280,7 +280,7 @@ market-alpharsix-web/
 │       ├── admin/                           # AdminEventBus（领域事件）, Mt5StrategyControlService (实现 StrategyRouter SPI), ConfigHistoryService, CustomAlertService, ChartNotesService, RunComparisonService, SessionBriefingService, InMemoryLogBufferAppender
 │       ├── datasource/                      # ExternalDataSourceHub, KlineDataSourceManager, KlineDataSourceAdapters, OutboundHttpClientFactory
 │       ├── scheduler/                       # LiveMarketSyncScheduler (Quartz 2.5.0), LiveMarketSyncJob, DataSourceHealthCheckJob, SessionBriefingJob, SchedulerConfig
-│       ├── loader/                          # Mt5CsvTickFeed, SyntheticTickFeed, FreeYahooMarketSyncer, HistoricalBarCsvReader, BrokerTimeConverter, NewsCalendarCsvReader, EconomicCalendarService, CalendarImpactBaseline, MacroFactorService, DataFileInspector, InstrumentRegistry, EngineConfigLoader, IndicatorConfigLoader, WebhookAlertNotifier, SimpleSmtpClient
+│       ├── loader/                          # Mt5CsvTickFeed, SyntheticTickFeed, HistoricalBarCsvReader, BrokerTimeConverter, NewsCalendarCsvReader, EconomicCalendarService, CalendarImpactBaseline, MacroFactorService, DataFileInspector, InstrumentRegistry, EngineConfigLoader, IndicatorConfigLoader, WebhookAlertNotifier, SimpleSmtpClient
 │       ├── labeler/                         # CompactEvalSeries (原始类型SoA零装箱缓冲), MicroGroundTruthLabeler, BarGroundTruthLabeler
 │       ├── signal/                          # ForwardSeparationAnalyzer, HaltToxicityAnalyzer, StandardHorizonSignalProbe, UnconditionalBaseline, PnlConverter
 │       ├── metrics/                         # ConfusionMatrix, EpisodeLagAnalyzer, FlipRateAnalyzer, SessionSlicer, StatSignificanceCalc, AcceptanceEvaluator, AlertQualityEvaluator, CrossSymbolAnalyticsCalculator, EmpiricalRagBuilder, AiAttributionAnalyzer
@@ -601,7 +601,7 @@ public record AlertSignal(
 * **脏数据与乱序治理**：流式逐行读取；空 `BID/ASK` 沿用上笔有效值；丢弃 `bid<=0 / ask<=0 / ask<bid` 与时间戳倒退行；允许同毫秒多条 Tick；策略尺度与 `rawTickSize` 彻底解耦；回测输出 `DataQualityStats`。
 * **经纪商时区与夏令时对齐**：通过 `BrokerTimeConverter` 将服务器时间精准转换为 `utcTimestampMs`（默认 `US_DST_EET`，支持 `EU_DST_EET` / `UTC` / `FIXED_OFFSET` / `CUSTOM_ZONE_ID`）。
 * **可选长周期预热种子（`--warmup-bars-dir`）**：针对 `H1`、`H4`、`D1` 需要 20 根历史 Bar 才能结束冷启动的特点，支持在回放首笔 Tick 之前注入早于起始日期的历史 K 线 CSV（严格检查 `bar.closeTimeUtcMs <= firstTickUtcMs`，杜绝未来函数）；若未提供，则由 Tick 流自然聚合满 20 根 Bar 后自动解除对应周期的预热状态。
-* **免费公网准实时行情同步（零 API Key）**：内置 Java 25 `FreeYahooMarketSyncer`（经 `POST /api/live/sync` 一键触发，支持 `HTTP_PROXY`/`HTTPS_PROXY` 环境变量）与独立 Python 同步脚本 `scripts/sync_recent_klines.py`（支持 `--loop-sec` 定时轮询与 `--trigger-api` 自动触发 `/api/live/refresh`）。面向内置 12 品种并发拉取近 12 小时 1m K 线（合成标准 `US_DST_EET` MT5 Tick CSV，确保 `MICRO~M30` 全部预热完成）及严格早于首笔 Tick 的 `H1/H4/D1` 预热种子（带缓存周期避免高频重复拉取），并通过原子替换写入 `/data/ticks` 与 `/data/warmup`。
+* **免费公网准实时行情同步（零 API Key）**。`POST /api/live/sync` 通过 `KlineDataSourceManager` 调用配置的 K 线数据源（含 Yahoo Finance），并刷新全周期状态。独立脚本 `scripts/sync_recent_klines.py` 支持 `--loop-sec` 轮询与 `--trigger-api` 自动触发 `/api/live/refresh`。同步拉取所选品种的 1m K 线（默认窗口 12 小时），合成标准 `US_DST_EET` MT5 Tick CSV，并生成严格早于首笔 Tick 的 `H1/H4/D1` 预热种子。种子带缓存周期，文件通过原子替换写入 `/data/ticks` 与 `/data/warmup`。
 
 ### 4.2 全周期严格因果 K 线聚合规则（`MultiTimeframeBarAggregator`）
 * 所有 K 线统一基于 `mid` 价构建 OHLC，休市无 Tick 的空时间桶**跳过不补空 Bar**。
@@ -902,7 +902,7 @@ global defaults（全局默认阈值）
    * **`builder` 阶段**：基于 `maven:3.9-eclipse-temurin-25` 编译多模块代码、执行全套 JUnit 6（JUnit Jupiter）单测与 JaCoCo 覆盖率统计（含全周期前缀不变性测试）并打包可执行 JAR。
    * **`runtime` 阶段**：基于 `eclipse-temurin:25-jre` 精简运行时镜像，以非 root 用户运行，内置强制环境变量 `TZ=UTC` 与 `JAVA_OPTS="-Xms512m -Xmx1g -XX:+UseG1GC -Dfile.encoding=UTF-8 -Duser.timezone=UTC"`。二期上线实盘服务时复用同一基础镜像，仅切换入口启动参数即可。
 2. **`docker-compose.yml` 编排服务**：
-   * **`alpharsix-admin`**（常驻后台管理 API，通过 `/app/alpharsix-server.jar` 启动，复用 `market-alpharsix-web:1.0.0` 镜像，`network_mode: host` 仅绑 `127.0.0.1:8089`，支持透传 `HTTP_PROXY`/`HTTPS_PROXY` 供 `FreeYahooMarketSyncer` 访问外网）：提供 `/api/*` 任务提交、原子批次切换、品种/引擎/AI/指标配置 CRUD、数据扫描、`/api/live/sync` 准实时行情同步刷新、`/api/alerts/*` 提醒与 Webhook 测试以及按需 AI 诊断/新闻冲击接口。
+   * **`alpharsix-admin`**（常驻后台管理 API，通过 `/app/alpharsix-server.jar` 启动，复用 `market-alpharsix-web:1.0.0` 镜像，`network_mode: host` 仅绑 `127.0.0.1:8089`，支持透传 `HTTP_PROXY`/`HTTPS_PROXY` 供外部行情数据源访问公网）提供 `/api/*` 任务提交、原子批次切换、品种/引擎/AI/指标配置 CRUD、数据扫描、`/api/live/sync` 准实时行情同步刷新、`/api/alerts/*` 提醒与 Webhook 测试以及按需 AI 诊断/新闻冲击接口。
    * **`alpharsix-dashboard`**（常驻服务，多阶段构建 `node:24-alpine` → `nginx:alpine`，`network_mode: host` 暴露 `http://localhost:8088`）：托管离线 Vue 3 + Element Plus + ECharts 5 **17 模块**后台管理系统，映射 `./output/dashboard_data` 至 `/data` 并通过 `/api/` 及无缓冲 `/api/stream/events` SSE 反向代理至 `127.0.0.1:8089`。
    * **`alpharsix-lab`**（`profiles: ["backtest"]`）：执行离线多品种全周期 CLI 回测与批量参数网格实验，支持 `--db-url` 可选落库至 PostgreSQL 8 张表。
    * **`postgres`**（`profiles: ["db"]`，`postgres:16-alpine`）：按需启用，首次启动自动加载 `alpharsix/server/src/main/resources/db/schema.sql` 初始化 8 张核心表（含 `t_ai_assessment`）。

@@ -79,10 +79,9 @@ public final class Mt5StrategyControlService implements StrategyRouter, AutoClos
     public static final String REDIS_EQUITY_CURVES_KEY = "mt5:equity_curves";
     private static final Duration EQUITY_CURVES_TTL = Duration.ofHours(48);
 
-    private static final ObjectMapper JSON = new ObjectMapper().enable(SerializationFeature.INDENT_OUTPUT);
-    private static final ObjectMapper COMPACT_JSON = new ObjectMapper();
-    private static final ObjectMapper YAML = new ObjectMapper(
-            new YAMLFactory().disable(YAMLGenerator.Feature.WRITE_DOC_START_MARKER));
+    private static final ObjectMapper JSON = com.quant.alpharsix.ai.util.JsonYamlMappers.prettyJson();
+    private static final ObjectMapper COMPACT_JSON = com.quant.alpharsix.ai.util.JsonYamlMappers.json();
+    private static final ObjectMapper YAML = com.quant.alpharsix.ai.util.JsonYamlMappers.yaml();
 
     private final Path configYamlPath;
     private final Path auditJsonlPath;
@@ -1351,22 +1350,23 @@ public final class Mt5StrategyControlService implements StrategyRouter, AutoClos
     }
 
     private void writeYamlAtomic(Path path, Mt5StrategiesConfig cfg) throws IOException {
-        if (path.getParent() != null) {
-            Files.createDirectories(path.getParent());
-        }
-        Path tmp = path.resolveSibling(path.getFileName() + ".tmp");
-        YAML.writeValue(tmp.toFile(), cfg);
-        Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        com.quant.alpharsix.ai.util.JsonYamlMappers.writeYamlAtomic(path, cfg);
     }
 
     private void loadAuditHistory() {
         if (!Files.exists(auditJsonlPath)) return;
-        try {
-            List<String> lines = Files.readAllLines(auditJsonlPath, StandardCharsets.UTF_8);
-            int start = Math.max(0, lines.size() - MAX_AUDIT_ENTRIES);
-            for (int i = start; i < lines.size(); i++) {
-                String line = lines.get(i).trim();
-                if (line.isEmpty()) continue;
+        try (var reader = Files.newBufferedReader(auditJsonlPath, StandardCharsets.UTF_8)) {
+            ArrayDeque<String> tail = new ArrayDeque<>(MAX_AUDIT_ENTRIES);
+            String raw;
+            while ((raw = reader.readLine()) != null) {
+                String trimmed = raw.trim();
+                if (trimmed.isEmpty()) continue;
+                if (tail.size() >= MAX_AUDIT_ENTRIES) {
+                    tail.pollFirst();
+                }
+                tail.addLast(trimmed);
+            }
+            for (String line : tail) {
                 try {
                     AuditEntry e = COMPACT_JSON.readValue(line, AuditEntry.class);
                     auditLog.addFirst(e);

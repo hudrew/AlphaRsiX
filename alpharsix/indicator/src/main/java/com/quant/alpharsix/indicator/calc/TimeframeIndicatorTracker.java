@@ -9,6 +9,7 @@ import com.quant.alpharsix.common.model.VolumeProfileSnapshot;
 import com.quant.alpharsix.indicator.config.IndicatorConfig;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 /**
@@ -79,6 +80,8 @@ public final class TimeframeIndicatorTracker {
     private final double[] vpLow;
     private final double[] vpClose;
     private final double[] vpVol;
+    private final double[] vpBuyVolScratch;
+    private final double[] vpSellVolScratch;
     private int vpHead = 0;
     private int vpSize = 0;
 
@@ -116,6 +119,9 @@ public final class TimeframeIndicatorTracker {
         this.vpLow = new double[vpCap];
         this.vpClose = new double[vpCap];
         this.vpVol = new double[vpCap];
+        int vpBins = Math.max(1, cfg.getVolumeProfile().getBinCount());
+        this.vpBuyVolScratch = new double[vpBins];
+        this.vpSellVolScratch = new double[vpBins];
     }
 
     public IndicatorSnapshot onClosedBar(Bar bar) {
@@ -304,8 +310,10 @@ public final class TimeframeIndicatorTracker {
 
         int bins = cfg.getVolumeProfile().getBinCount();
         double step = (maxP - minP) / bins;
-        double[] buyVol = new double[bins];
-        double[] sellVol = new double[bins];
+        double[] buyVol = vpBuyVolScratch.length == bins ? vpBuyVolScratch : new double[bins];
+        double[] sellVol = vpSellVolScratch.length == bins ? vpSellVolScratch : new double[bins];
+        Arrays.fill(buyVol, 0.0);
+        Arrays.fill(sellVol, 0.0);
         double totalVol = 0.0;
 
         for (int i = 0; i < vpSize; i++) {

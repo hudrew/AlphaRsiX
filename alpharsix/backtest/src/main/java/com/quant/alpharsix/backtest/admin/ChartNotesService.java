@@ -20,7 +20,7 @@ import java.util.UUID;
  */
 public final class ChartNotesService {
     private static final int MAX_NOTES = 1000;
-    private static final ObjectMapper JSON = new ObjectMapper().enable(SerializationFeature.INDENT_OUTPUT);
+    private static final ObjectMapper JSON = com.quant.alpharsix.ai.util.JsonYamlMappers.prettyJson();
 
     private final Path notesPath;
     private final Object lock = new Object();

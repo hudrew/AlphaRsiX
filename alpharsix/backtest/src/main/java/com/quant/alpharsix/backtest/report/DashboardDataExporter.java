@@ -50,7 +50,10 @@ import java.util.TreeMap;
  */
 public final class DashboardDataExporter {
     private static final DateTimeFormatter UTC_DATE_FMT =
-            DateTimeFormatter.ofPattern("yyyy-MM-dd").withZone(ZoneOffset.UTC);
+            com.quant.alpharsix.common.util.UtcFormatters.UTC_DAY;
+    private static final ObjectMapper EXPORT_MAPPER =
+            com.quant.alpharsix.ai.util.JsonYamlMappers.json().copy()
+                    .configure(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS, false);
 
     private DashboardDataExporter() {}
 
@@ -61,8 +64,7 @@ public final class DashboardDataExporter {
             String aiMode
     ) throws IOException {
         Files.createDirectories(dashboardDataDir);
-        ObjectMapper mapper = new ObjectMapper();
-        mapper.configure(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS, false);
+        ObjectMapper mapper = EXPORT_MAPPER;
 
         List<Map<String, Object>> symbolManifestList = new ArrayList<>();
         Map<Long, Map<String, Object>> alignedTimeline = new TreeMap<>();

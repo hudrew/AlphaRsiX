@@ -28,13 +28,31 @@ for module in ['common','engine','indicator']:
               if d.findtext('{*}scope')!='test']
     assert actual == ([] if module=='common' else [('com.quant.alpharsix','alpharsix-common')]), actual
     for file in (java/module/'src/main').rglob('*.java'):
-        text = file.read_text()
+        text = file.read_text(encoding='utf-8')
         assert not re.search(r'import (org.springframework|com.quant.alpharsix.(ai|backtest|server)|java.sql|java.net)\.', text), file
-sampler = (java/'backtest/src/main/java/com/quant/alpharsix/backtest/research/AlphaSampler.java').read_text()
+# Enforce centralized JsonYamlMappers / JsonYamlUtils across extensions, backtest, and server
+for module in ['extensions','backtest','server']:
+    for file in (java/module/'src/main').rglob('*.java'):
+        if file.name == 'JsonYamlMappers.java':
+            continue
+        text = file.read_text(encoding='utf-8')
+        assert 'new ObjectMapper(' not in text, f'Scattered ObjectMapper in {file}; reuse JsonYamlMappers / JsonYamlUtils'
+sampler = (java/'backtest/src/main/java/com/quant/alpharsix/backtest/research/AlphaSampler.java').read_text(encoding='utf-8')
 assert not re.search(r'AlphaReplay|AlphaSettlement|BaseTableExporter|\.labeler\.|\.metrics\.', sampler)
-wide_sampler = (java/'backtest/src/main/java/com/quant/alpharsix/backtest/research/BaseFeatureSampler.java').read_text()
+wide_sampler = (java/'backtest/src/main/java/com/quant/alpharsix/backtest/research/BaseFeatureSampler.java').read_text(encoding='utf-8')
 assert not re.search(r'AlphaReplay|AlphaSettlement|BaseTableExporter|\.labeler\.|\.metrics\.', wide_sampler)
-routes = set(re.findall(r"path: '([a-z0-9-]+)', name:",Path('alpharsix-web/src/router/index.ts').read_text()))
+router_text = Path('alpharsix-web/src/router/index.ts').read_text(encoding='utf-8')
+routes = set(re.findall(r"path: '([a-z0-9-]+)', name:", router_text))
 assert routes == set('dashboard mt5-trading mt5-backtest intel matrix chart indicators calendar alerts scorecard tasks data external-sources instruments engine-config ai-center system research'.split())
-assert len(Path('alpharsix/server/src/test/resources/legacy-api-routes.txt').read_text().splitlines())==150
-print('PASS: six Maven modules, core isolation, sampler boundary, 17+1 pages, 150 legacy routes')
+# Enforce frontend AGENTS.md §4.2 / §6 hygiene rules
+web_src = Path('alpharsix-web/src')
+for view_file in (web_src/'views').glob('*.vue'):
+    assert view_file.name in router_text, f'Unrouted view in src/views/: {view_file.name}'
+for src_file in list(web_src.rglob('*.ts')) + list(web_src.rglob('*.vue')):
+    text = src_file.read_text(encoding='utf-8')
+    if src_file.name != 'client.ts':
+        assert "fetch('/api/" not in text and 'fetch(`/api/' not in text, f'Bare /api fetch in {src_file}; use apiRequest'
+    if src_file.name != 'echarts.ts':
+        assert "from 'echarts'" not in text and 'from "echarts"' not in text, f'Full echarts import in {src_file}; use @/utils/echarts'
+assert len(Path('alpharsix/server/src/test/resources/legacy-api-routes.txt').read_text(encoding='utf-8').splitlines())==150
+print('PASS: six Maven modules, core isolation, sampler boundary, 17+1 pages, 150 legacy routes, hygiene contracts')

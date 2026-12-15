@@ -2,8 +2,8 @@ package com.quant.alpharsix.ai.config;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
-import com.fasterxml.jackson.dataformat.yaml.YAMLGenerator;
+import com.quant.alpharsix.ai.util.JsonYamlMappers;
+import com.quant.alpharsix.common.util.AtomicFileUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -11,7 +11,6 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.PosixFilePermission;
 import java.util.EnumSet;
 import java.util.LinkedHashMap;
@@ -26,8 +25,7 @@ public final class AiSecretStore {
     private static final Logger log = LoggerFactory.getLogger(AiSecretStore.class);
     public static final String DEFAULT_FILENAME = "ai-secrets.local.yaml";
 
-    private static final ObjectMapper YAML_MAPPER = new ObjectMapper(
-            new YAMLFactory().disable(YAMLGenerator.Feature.WRITE_DOC_START_MARKER));
+    private static final ObjectMapper YAML_MAPPER = JsonYamlMappers.yaml();
 
     private AiSecretStore() {}
 
@@ -81,22 +79,20 @@ public final class AiSecretStore {
             Files.deleteIfExists(secretPath);
             return;
         }
-        Path parent = secretPath.getParent();
-        if (parent != null) {
-            Files.createDirectories(parent);
-        }
         SecretFile file = new SecretFile();
         file.setSecrets(cleaned);
         String yaml = "# Local AI API keys managed by Alpharsix Admin Portal (DO NOT COMMIT)\n"
                 + YAML_MAPPER.writeValueAsString(file);
-        Path tmp = (parent != null ? parent : Path.of("."))
-                .resolve("." + secretPath.getFileName() + ".tmp_" + System.nanoTime());
-        Files.writeString(tmp, yaml, StandardCharsets.UTF_8);
-        restrictPermissionsQuietly(tmp);
+        Path parent = secretPath.getParent();
+        Path dir = parent != null ? parent : Path.of(".");
+        Files.createDirectories(dir);
+        Path tmp = Files.createTempFile(dir, "." + secretPath.getFileName() + ".", ".tmp");
         try {
-            Files.move(tmp, secretPath, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-        } catch (IOException ex) {
-            Files.move(tmp, secretPath, StandardCopyOption.REPLACE_EXISTING);
+            Files.writeString(tmp, yaml, StandardCharsets.UTF_8);
+            restrictPermissionsQuietly(tmp);
+            AtomicFileUtils.moveAtomic(tmp, secretPath);
+        } finally {
+            Files.deleteIfExists(tmp);
         }
         restrictPermissionsQuietly(secretPath);
     }

@@ -1,8 +1,10 @@
 package com.quant.alpharsix.ai.cache;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.quant.alpharsix.ai.util.JsonYamlMappers;
 import com.quant.alpharsix.common.model.AiAlpharsixAssessment;
 import com.quant.alpharsix.common.spi.HotStateStore;
+import com.quant.alpharsix.common.util.CryptoHashUtils;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.Metrics;
 import org.slf4j.Logger;
@@ -15,10 +17,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
-import java.util.HexFormat;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
@@ -41,7 +40,7 @@ public final class DeterministicAiResponseCache {
 
     private final Path cacheFile;
     private final HotStateStore explicitStore;
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JsonYamlMappers.json();
     private final Map<String, AiAlpharsixAssessment> memoryCache = new ConcurrentHashMap<>();
 
     public DeterministicAiResponseCache(Path cacheFile) {
@@ -67,14 +66,8 @@ public final class DeterministicAiResponseCache {
     }
 
     public static String sha256Key(String provider, String model, String promptVersion, String maskedInput) {
-        try {
-            MessageDigest md = MessageDigest.getInstance("SHA-256");
-            String payload = provider + "|" + model + "|" + promptVersion + "|" + maskedInput;
-            byte[] digest = md.digest(payload.getBytes(StandardCharsets.UTF_8));
-            return HexFormat.of().formatHex(digest);
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException("SHA-256 unavailable", e);
-        }
+        String payload = provider + "|" + model + "|" + promptVersion + "|" + maskedInput;
+        return CryptoHashUtils.sha256Hex(payload);
     }
 
     public Optional<AiAlpharsixAssessment> get(String inputHash) {

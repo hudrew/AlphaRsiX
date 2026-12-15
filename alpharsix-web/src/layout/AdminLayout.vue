@@ -578,6 +578,7 @@ onMounted(() => {
 });
 onUnmounted(() => {
   if (clockTimer) clearInterval(clockTimer);
+  store.dispose();
 });
 
 function onSwitchRun(runId: string) {

@@ -34,7 +34,7 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 public final class Mt5LocalQuoteStore {
     private static final Logger log = LoggerFactory.getLogger(Mt5LocalQuoteStore.class);
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = com.quant.alpharsix.ai.util.JsonYamlMappers.json();
 
     private static final int MAX_M1_BARS = 2400;
     private static final int MAX_H1_BARS = 400;

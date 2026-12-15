@@ -95,10 +95,21 @@ export const useAlpharsixStore = defineStore('alpharsix', () => {
 
   let pollTimer: number | null = null;
   let liveTimer: number | null = null;
+  let sharedAudioCtx: AudioContext | null = null;
   let hadRunningTasks = false;
   let lastManifestStamp = '';
   let alertsBootstrapped = false;
+  const MAX_SEEN_ALERTS = 500;
   const seenAlertIds = new Set<string>();
+
+  function rememberAlertId(id: string) {
+    if (!id) return;
+    if (seenAlertIds.size >= MAX_SEEN_ALERTS) {
+      const oldest = seenAlertIds.values().next().value;
+      if (oldest !== undefined) seenAlertIds.delete(oldest);
+    }
+    seenAlertIds.add(id);
+  }
 
   const activeSymbols = computed<string[]>(() =>
     (manifest.value?.symbols || []).map((s: any) => s.symbol)
@@ -176,7 +187,13 @@ export const useAlpharsixStore = defineStore('alpharsix', () => {
     try {
       const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
       if (!AudioCtx) return;
-      const ctx = new AudioCtx();
+      if (!sharedAudioCtx || sharedAudioCtx.state === 'closed') {
+        sharedAudioCtx = new AudioCtx();
+      }
+      const ctx = sharedAudioCtx;
+      if (ctx.state === 'suspended') {
+        void ctx.resume().catch(() => {});
+      }
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       osc.type = 'sine';
@@ -216,7 +233,7 @@ export const useAlpharsixStore = defineStore('alpharsix', () => {
     liveAlerts.value = alerts;
     const matched = alerts.filter((a) => isAlertMatchedByConfig(a));
     if (!alertsBootstrapped) {
-      alerts.forEach((a) => seenAlertIds.add(a.alertId));
+      alerts.forEach((a) => rememberAlertId(a.alertId));
       unreadAlertCount.value = Math.min(matched.length, 99);
       alertsBootstrapped = true;
       return;
@@ -224,7 +241,7 @@ export const useAlpharsixStore = defineStore('alpharsix', () => {
     const fresh: any[] = [];
     for (const a of alerts) {
       if (a?.alertId && !seenAlertIds.has(a.alertId)) {
-        seenAlertIds.add(a.alertId);
+        rememberAlertId(a.alertId);
         if (isAlertMatchedByConfig(a)) {
           fresh.push(a);
         }
@@ -780,6 +797,26 @@ export const useAlpharsixStore = defineStore('alpharsix', () => {
     hadRunningTasks = true;
   }
 
+  function dispose() {
+    if (pollTimer !== null) {
+      window.clearInterval(pollTimer);
+      pollTimer = null;
+    }
+    if (liveTimer !== null) {
+      window.clearInterval(liveTimer);
+      liveTimer = null;
+    }
+    if (sseSource) {
+      try { sseSource.close(); } catch {}
+      sseSource = null;
+      sseConnected.value = false;
+    }
+    if (sharedAudioCtx && sharedAudioCtx.state !== 'closed') {
+      void sharedAudioCtx.close().catch(() => {});
+      sharedAudioCtx = null;
+    }
+  }
+
   return {
     apiOnline,
     sysStatus,
@@ -868,6 +905,7 @@ export const useAlpharsixStore = defineStore('alpharsix', () => {
     activateRun,
     openReport,
     getSymbolMetrics,
-    markTasksSubmitted
+    markTasksSubmitted,
+    dispose
   };
 });

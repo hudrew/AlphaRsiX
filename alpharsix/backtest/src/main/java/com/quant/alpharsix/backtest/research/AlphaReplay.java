@@ -20,7 +20,7 @@ import static com.quant.alpharsix.common.enums.Timeframe.*;
 
 /** Offline development replay. No service, outbound notifier, holdout or AI inputs. */
 public final class AlphaReplay {
-    static final ObjectMapper JSON = new ObjectMapper().enable(com.fasterxml.jackson.databind.SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS);
+    static final ObjectMapper JSON = com.quant.alpharsix.ai.util.JsonYamlMappers.orderedJson();
     static final String DEFAULT_PLAN_FILE = "alpha-001.yaml";
     static final String SYMBOL_PATTERN = "[A-Z0-9._-]{2,24}";
     static final String CURRENCY_PATTERN = "[A-Z]{3,10}";
@@ -145,16 +145,11 @@ public final class AlphaReplay {
     }
 
     static MessageDigest sha() {
-        try { return MessageDigest.getInstance("SHA-256"); }
-        catch (NoSuchAlgorithmException ex) { throw new AssertionError(ex); }
+        return com.quant.alpharsix.common.util.CryptoHashUtils.newSha256();
     }
 
     static String hash(Path path) throws IOException {
-        var digest = sha();
-        try (var in = new DigestInputStream(Files.newInputStream(path), digest)) {
-            in.transferTo(OutputStream.nullOutputStream());
-        }
-        return HexFormat.of().formatHex(digest.digest());
+        return com.quant.alpharsix.common.util.CryptoHashUtils.sha256Hex(path);
     }
 
     public static void main(String[] args) throws Exception {
@@ -180,8 +175,7 @@ public final class AlphaReplay {
         Path planPath = resolvePlanPath(config, planArg);
         String planKey = planPath.getFileName().toString();
 
-        var yaml = new ObjectMapper(new YAMLFactory());
-        var plan = yaml.readValue(planPath.toFile(), Plan.class);
+        var plan = com.quant.alpharsix.ai.util.JsonYamlMappers.yaml().readValue(planPath.toFile(), Plan.class);
         var calendarRule = MarketRuleRegistry.requireCalendar(plan.calendar());
         var registry = InstrumentRegistry.loadYaml(config.resolve("instruments.yaml"));
         var versions = new TreeMap<String, String>();

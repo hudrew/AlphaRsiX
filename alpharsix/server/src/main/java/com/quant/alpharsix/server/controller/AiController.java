@@ -207,9 +207,14 @@ public class AiController {
             }
         }
         if (tasks.isEmpty()) {
-            InstrumentSpec xau = reg.require("XAUUSD");
+            InstrumentSpec fallbackSpec = reg.find("XAUUSD");
+            if (fallbackSpec == null) {
+                fallbackSpec = reg.all().stream().findFirst()
+                        .orElseThrow(() -> new IllegalStateException("InstrumentRegistry is empty"));
+            }
+            InstrumentSpec specForDemo = fallbackSpec;
             tasks.add(new BatchExperimentRunner.SymbolTask(
-                    xau, () -> SyntheticTickFeed.defaultDemo(xau, 48), SyntheticTickFeed.generateWarmupBars(xau), List.of()
+                    specForDemo, () -> SyntheticTickFeed.defaultDemo(specForDemo, 48), SyntheticTickFeed.generateWarmupBars(specForDemo), List.of()
             ));
         }
         IndicatorConfig disabledInd = IndicatorConfig.defaults();

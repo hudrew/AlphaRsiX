@@ -63,14 +63,19 @@ public final class KeyLevelCalculator {
 
     // Rolling TR median buffer (robust ATR estimate, resistant to single spike)
     private final double[] trBuf = new double[ATR_WIN];
+    private final double[] trScratch = new double[ATR_WIN];
     private int trHead = 0;
     private int trSize = 0;
     private double prevClose = Double.NaN;
 
-    // Rolling bar high/low ring buffer for causal swing & EQH/EQL sweep detection
+    // Rolling bar high/low ring buffer & zero-boxing scratch arrays for causal swing / EQH / EQL sweep detection
     private final int swingCap;
     private final double[] winHigh;
     private final double[] winLow;
+    private final double[] scratchHigh;
+    private final double[] scratchLow;
+    private final double[] pivotHighBuf;
+    private final double[] pivotLowBuf;
     private int winHead = 0;
     private int winSize = 0;
 
@@ -89,6 +94,10 @@ public final class KeyLevelCalculator {
         this.swingCap = this.cfg.getSwingLookbackBars();
         this.winHigh = new double[swingCap];
         this.winLow = new double[swingCap];
+        this.scratchHigh = new double[swingCap];
+        this.scratchLow = new double[swingCap];
+        this.pivotHighBuf = new double[swingCap];
+        this.pivotLowBuf = new double[swingCap];
     }
 
     public KeyLevelsSnapshot onClosedBar(Bar bar, IndicatorSnapshot ind) {
@@ -306,54 +315,53 @@ public final class KeyLevelCalculator {
         if (winSize < 9) {
             return;
         }
-        // Reconstruct chronological order from ring buffer
-        double[] highs = new double[winSize];
-        double[] lows = new double[winSize];
+        // Reconstruct chronological order into pre-allocated primitive scratch buffers (zero boxing)
         int start = (winHead - winSize + swingCap) % swingCap;
         for (int i = 0; i < winSize; i++) {
             int idx = (start + i) % swingCap;
-            highs[i] = winHigh[idx];
-            lows[i] = winLow[idx];
+            scratchHigh[i] = winHigh[idx];
+            scratchLow[i] = winLow[idx];
         }
 
-        List<Double> pivotHighs = new ArrayList<>();
-        List<Double> pivotLows = new ArrayList<>();
+        int pivotHighCount = 0;
+        int pivotLowCount = 0;
         // Strict causal 2-bar left/right confirmation inside historical window (last index is winSize-3)
         for (int i = 2; i <= winSize - 3; i++) {
-            double hi = highs[i];
-            if (hi >= highs[i - 1] && hi >= highs[i - 2] && hi > highs[i + 1] && hi >= highs[i + 2]) {
-                pivotHighs.add(hi);
+            double hi = scratchHigh[i];
+            if (hi >= scratchHigh[i - 1] && hi >= scratchHigh[i - 2] && hi > scratchHigh[i + 1] && hi >= scratchHigh[i + 2]) {
+                pivotHighBuf[pivotHighCount++] = hi;
             }
-            double lo = lows[i];
-            if (lo <= lows[i - 1] && lo <= lows[i - 2] && lo < lows[i + 1] && lo <= lows[i + 2]) {
-                pivotLows.add(lo);
+            double lo = scratchLow[i];
+            if (lo <= scratchLow[i - 1] && lo <= scratchLow[i - 2] && lo < scratchLow[i + 1] && lo <= scratchLow[i + 2]) {
+                pivotLowBuf[pivotLowCount++] = lo;
             }
         }
 
         double sweepTol = Math.max(atrEst * cfg.getSweepToleranceAtrFraction(), spec.pipSize() * 1.5);
-        double eqh = findBestEqualCluster(pivotHighs, sweepTol, true);
+        double eqh = findBestEqualCluster(pivotHighBuf, pivotHighCount, sweepTol, true);
         if (Double.isFinite(eqh)) {
             addIfNear(sweeps, "SWEEP_EQH", "等高点空头止损聚集区 (EQH)", "LIQUIDITY_SWEEP", eqh, "SWEEP_HIGH", 35, refPrice, maxDist);
             addIfNear(raw, "EQH", "等高点扫损区 EQH", "LIQUIDITY_SWEEP", eqh, roleRel(eqh, refPrice), 28, refPrice, maxDist);
         }
-        double eql = findBestEqualCluster(pivotLows, sweepTol, false);
+        double eql = findBestEqualCluster(pivotLowBuf, pivotLowCount, sweepTol, false);
         if (Double.isFinite(eql)) {
             addIfNear(sweeps, "SWEEP_EQL", "等低点多头止损聚集区 (EQL)", "LIQUIDITY_SWEEP", eql, "SWEEP_LOW", 35, refPrice, maxDist);
             addIfNear(raw, "EQL", "等低点扫损区 EQL", "LIQUIDITY_SWEEP", eql, roleRel(eql, refPrice), 28, refPrice, maxDist);
         }
     }
 
-    private static double findBestEqualCluster(List<Double> pivots, double tol, boolean pickHighest) {
-        if (pivots.size() < 2) {
+    private static double findBestEqualCluster(double[] pivots, int count, double tol, boolean pickHighest) {
+        if (count < 2) {
             return Double.NaN;
         }
         double bestPrice = Double.NaN;
         int bestCount = 1;
-        for (int i = 0; i < pivots.size(); i++) {
-            double p = pivots.get(i);
+        for (int i = 0; i < count; i++) {
+            double p = pivots[i];
             int cnt = 0;
             double sum = 0.0;
-            for (double q : pivots) {
+            for (int j = 0; j < count; j++) {
+                double q = pivots[j];
                 if (Math.abs(q - p) <= tol) {
                     cnt++;
                     sum += q;
@@ -489,13 +497,13 @@ public final class KeyLevelCalculator {
         return price >= refPrice ? "RESISTANCE" : "SUPPORT";
     }
 
-    private static double medianOfBuffer(double[] buf, int size) {
+    private double medianOfBuffer(double[] buf, int size) {
         if (size <= 0) {
             return 1e-6;
         }
-        double[] copy = Arrays.copyOf(buf, size);
-        Arrays.sort(copy);
+        System.arraycopy(buf, 0, trScratch, 0, size);
+        Arrays.sort(trScratch, 0, size);
         int mid = size / 2;
-        return (size % 2 == 1) ? copy[mid] : 0.5 * (copy[mid - 1] + copy[mid]);
+        return (size % 2 == 1) ? trScratch[mid] : 0.5 * (trScratch[mid - 1] + trScratch[mid]);
     }
 }

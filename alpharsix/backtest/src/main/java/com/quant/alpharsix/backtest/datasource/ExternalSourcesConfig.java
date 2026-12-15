@@ -32,8 +32,7 @@ import java.util.Set;
  */
 @JsonIgnoreProperties(ignoreUnknown = true)
 public final class ExternalSourcesConfig {
-    private static final ObjectMapper YAML_MAPPER = new ObjectMapper(
-            new YAMLFactory().disable(YAMLGenerator.Feature.WRITE_DOC_START_MARKER));
+    private static final ObjectMapper YAML_MAPPER = com.quant.alpharsix.ai.util.JsonYamlMappers.yaml();
 
     public static final Set<String> PROXY_MODES = Set.of("ENV", "CUSTOM", "DIRECT");
     public static final Set<String> PROXY_POLICIES = Set.of("AUTO", "DIRECT", "PROXY");
@@ -158,13 +157,7 @@ public final class ExternalSourcesConfig {
     }
 
     private static void writeAtomic(Path path, String content) throws IOException {
-        Path tmp = path.getParent().resolve("." + path.getFileName() + ".tmp_" + System.nanoTime());
-        Files.writeString(tmp, content, StandardCharsets.UTF_8);
-        try {
-            Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-        } catch (IOException ex) {
-            Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING);
-        }
+        com.quant.alpharsix.common.util.AtomicFileUtils.writeStringAtomic(path, content);
     }
 
     public void validateAndNormalize() {

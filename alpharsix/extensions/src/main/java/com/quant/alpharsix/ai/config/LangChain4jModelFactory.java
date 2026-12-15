@@ -34,7 +34,7 @@ import java.util.Set;
  */
 public final class LangChain4jModelFactory {
     private static final Logger log = LoggerFactory.getLogger(LangChain4jModelFactory.class);
-    private static final ObjectMapper JSON_MAPPER = new ObjectMapper();
+    private static final ObjectMapper JSON_MAPPER = com.quant.alpharsix.ai.util.JsonYamlMappers.json();
 
     private LangChain4jModelFactory() {}
 

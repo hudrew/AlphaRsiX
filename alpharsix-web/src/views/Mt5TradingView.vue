@@ -555,10 +555,13 @@
 
         <el-form-item label="AUTO_ALPHARSIX 允许开新仓的行情状态">
           <el-checkbox-group v-model="strategyForm.allowedAlpharsixs">
-            <el-checkbox value="HIGH_VOL_TREND">单边爆发 (HIGH_VOL_TREND)</el-checkbox>
-            <el-checkbox value="NORMAL_MOMENTUM">常规动量 (NORMAL_MOMENTUM)</el-checkbox>
-            <el-checkbox value="LOW_VOL_RANGE">低波盘整 (LOW_VOL_RANGE)</el-checkbox>
-            <el-checkbox value="HIGH_VOL_CHOP">高波洗盘 (HIGH_VOL_CHOP)</el-checkbox>
+            <el-checkbox
+              v-for="code in ['HIGH_VOL_TREND', 'NORMAL_MOMENTUM', 'LOW_VOL_RANGE', 'HIGH_VOL_CHOP']"
+              :key="code"
+              :value="code"
+            >
+              {{ ALPHARSIX_CN[code] }} ({{ code }})
+            </el-checkbox>
           </el-checkbox-group>
         </el-form-item>
 

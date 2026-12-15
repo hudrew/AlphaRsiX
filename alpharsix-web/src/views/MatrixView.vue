@@ -43,11 +43,7 @@
         </template>
 
         <div class="legend-row">
-          <span class="lg reg-tag-HIGH_VOL_TREND">单边爆发</span>
-          <span class="lg reg-tag-HIGH_VOL_CHOP">高波洗盘</span>
-          <span class="lg reg-tag-NORMAL_MOMENTUM">常规动量</span>
-          <span class="lg reg-tag-LOW_VOL_RANGE">低波盘整</span>
-          <span class="lg reg-tag-HALT">执行熔断</span>
+          <span v-for="(label, code) in ALPHARSIX_CN" :key="code" class="lg" :class="`reg-tag-${code}`">{{ label }}</span>
         </div>
       </div>
     </el-card>

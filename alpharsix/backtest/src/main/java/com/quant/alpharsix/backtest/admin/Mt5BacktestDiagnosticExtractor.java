@@ -31,7 +31,7 @@ import java.util.TreeMap;
  * </ul>
  */
 public final class Mt5BacktestDiagnosticExtractor {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = com.quant.alpharsix.ai.util.JsonYamlMappers.json();
     private static final DateTimeFormatter YM_FMT = DateTimeFormatter.ofPattern("yyyy-MM");
 
     private Mt5BacktestDiagnosticExtractor() {}

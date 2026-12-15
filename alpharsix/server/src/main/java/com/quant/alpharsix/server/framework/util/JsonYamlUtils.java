@@ -2,9 +2,7 @@ package com.quant.alpharsix.server.framework.util;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
-import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
-import com.fasterxml.jackson.dataformat.yaml.YAMLGenerator;
+import com.quant.alpharsix.ai.util.JsonYamlMappers;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -16,9 +14,8 @@ import java.util.Map;
  */
 public final class JsonYamlUtils {
 
-    private static final ObjectMapper JSON = new ObjectMapper().enable(SerializationFeature.INDENT_OUTPUT);
-    private static final ObjectMapper YAML = new ObjectMapper(
-            new YAMLFactory().disable(YAMLGenerator.Feature.WRITE_DOC_START_MARKER));
+    private static final ObjectMapper JSON = JsonYamlMappers.prettyJson();
+    private static final ObjectMapper YAML = JsonYamlMappers.yaml();
 
     private JsonYamlUtils() {}
 

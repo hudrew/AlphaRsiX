@@ -24,7 +24,7 @@
           <el-table-column label="状态" prop="state" width="134" />
           <el-table-column label="尝试" prop="lease_epoch" width="70" />
           <el-table-column label="提交时间（UTC）" min-width="180">
-            <template #default="{ row }">{{ new Date(row.created_at).toISOString().slice(0,19).replace('T',' ') }}</template>
+            <template #default="{ row }">{{ formatUtc(row.created_at) }}</template>
           </el-table-column>
           <el-table-column label="复核" width="200">
             <template #default="{ row }">
@@ -54,8 +54,9 @@
   </div>
 </template>
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue';
-import { apiRequest } from '@/api/client';
+import { computed, onUnmounted, ref } from 'vue';
+import { apiRequest, formatUtc } from '@/api/client';
+import { usePolling } from '@/composables/usePolling';
 
 type Summary = { classification: string; samples: number; results: Record<string, Record<string, number | null>> };
 type Status = { disabled?: boolean; manage?: boolean; pending?: number; experiments?: string[];
@@ -89,20 +90,15 @@ async function refresh(action?: unknown) {
 }
 function submit() {
   const id = experiment.value;
-  return refresh(async () => {
-    const res = await fetch('/api/research/tasks', {
-      method: 'POST', credentials: 'same-origin', headers: { 'Content-Type':'application/json', 'Idempotency-Key':id },
-      body: JSON.stringify({experiment:id})
-    });
-    if (!res.ok) throw new Error('提交失败，请检查研究授权和队列状态。');
-  });
+  return refresh(() =>
+    apiRequest('/research/tasks', 'POST', { experiment: id }, { 'Idempotency-Key': id })
+  );
 }
 function change(id:string, action:'publish'|'cancel') {
   return refresh(() => apiRequest('/research/tasks/'+id+'/'+action,'POST'));
 }
-let timer: number;
-onMounted(() => { refresh(); timer = window.setInterval(() => refresh(), 15000); });
-onUnmounted(() => { generation++; window.clearInterval(timer); });
+usePolling(() => refresh(), 15000);
+onUnmounted(() => { generation++; });
 </script>
 <style scoped>
 .actions { display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin:16px 0; }

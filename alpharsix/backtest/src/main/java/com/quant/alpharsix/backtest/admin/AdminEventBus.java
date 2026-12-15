@@ -25,7 +25,7 @@ public final class AdminEventBus implements AutoCloseable {
     private static final int MAX_RECENT_EVENTS = 60;
     public static final String REDIS_EVENTS_KEY = "events:recent";
     private static final Duration EVENTS_TTL = Duration.ofHours(24);
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = com.quant.alpharsix.ai.util.JsonYamlMappers.json();
 
     private final Set<BiConsumer<String, Map<String, Object>>> publishListeners = new CopyOnWriteArraySet<>();
     private final Deque<Map<String, Object>> recentEvents = new ArrayDeque<>();

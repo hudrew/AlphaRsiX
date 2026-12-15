@@ -1,7 +1,7 @@
 <template>
   <div v-if="total" class="curve-status">
     <span>{{ total.toLocaleString() }} 个采样点 · {{ currency }}</span>
-    <span v-if="lastSampleAt">最后收到 {{ new Date(lastSampleAt).toLocaleString() }}</span>
+    <span v-if="lastSampleAt">最后收到 {{ formatBjt(lastSampleAt) }} BJT</span>
   </div>
   <el-alert v-if="error" :title="error" type="warning" :closable="false" show-icon />
   <el-empty v-if="!total" :description="emptyText" />
@@ -10,8 +10,8 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
-import { apiRequest } from '@/api/client';
-import * as echarts from '@/utils/echarts';
+import { apiRequest, formatBjt } from '@/api/client';
+import { useECharts } from '@/composables/useECharts';
 import { useThemeStore } from '@/stores/themeStore';
 import { DARK_CHART_PALETTE, LIGHT_CHART_PALETTE } from '@/styles/chartTheme';
 
@@ -35,12 +35,36 @@ const emptyText = computed(() => !enabled.value || terminalStates.includes(statu
   ? '此任务没有实时净值采样'
   : '等待 MT5 采样。请确认 EA 已接入回测曲线组件。');
 
-let chart: echarts.ECharts | undefined;
-let observer: ResizeObserver | undefined;
 let timer: number | undefined;
 let disposed = false;
 let cursor = 0;
 let samples: Sample[] = [];
+
+const { render } = useECharts(chartElement, {
+  onRender(chart) {
+    if (!samples.length || disposed) return;
+    const palette = theme.resolvedTheme === 'light' ? LIGHT_CHART_PALETTE : DARK_CHART_PALETTE;
+    chart.setOption({
+      useUTC: true,
+      animation: false,
+      tooltip: { trigger: 'axis', backgroundColor: palette.tooltipBg, borderColor: palette.tooltipBorder,
+        textStyle: { color: palette.tooltipText } },
+      legend: { textStyle: { color: palette.axisLabel } },
+      grid: { left: 74, right: 22, top: 36, bottom: 64 },
+      xAxis: { type: 'time', name: 'MT5 模拟时间（UTC）', nameLocation: 'middle', nameGap: 35,
+        nameTextStyle: { color: palette.axisLabel }, axisLabel: { color: palette.axisLabel } },
+      yAxis: { type: 'value', scale: true, axisLabel: { color: palette.axisLabel },
+        splitLine: { lineStyle: { color: palette.splitLine } } },
+      dataZoom: [{ type: 'inside' }],
+      series: [
+        { name: '余额', type: 'line', showSymbol: false, color: '#4f8df5',
+          data: samples.map(point => [point.simulatedTimeUtcMs, point.balance]) },
+        { name: '净值', type: 'line', showSymbol: false, color: '#21a87b',
+          data: samples.map(point => [point.simulatedTimeUtcMs, point.equity]) },
+      ],
+    });
+  }
+});
 
 function appendSamples(points: Sample[]) {
   samples.push(...points);
@@ -56,35 +80,6 @@ function appendSamples(points: Sample[]) {
   }
   reduced.push(samples[samples.length - 1]);
   samples = reduced;
-}
-
-function render() {
-  if (!chartElement.value || !samples.length || disposed) return;
-  if (!chart) {
-    chart = echarts.init(chartElement.value);
-    observer = new ResizeObserver(() => chart?.resize());
-    observer.observe(chartElement.value);
-  }
-  const palette = theme.resolvedTheme === 'light' ? LIGHT_CHART_PALETTE : DARK_CHART_PALETTE;
-  chart.setOption({
-    useUTC: true,
-    animation: false,
-    tooltip: { trigger: 'axis', backgroundColor: palette.tooltipBg, borderColor: palette.tooltipBorder,
-      textStyle: { color: palette.tooltipText } },
-    legend: { textStyle: { color: palette.axisLabel } },
-    grid: { left: 74, right: 22, top: 36, bottom: 64 },
-    xAxis: { type: 'time', name: 'MT5 模拟时间（UTC）', nameLocation: 'middle', nameGap: 35,
-      nameTextStyle: { color: palette.axisLabel }, axisLabel: { color: palette.axisLabel } },
-    yAxis: { type: 'value', scale: true, axisLabel: { color: palette.axisLabel },
-      splitLine: { lineStyle: { color: palette.splitLine } } },
-    dataZoom: [{ type: 'inside' }],
-    series: [
-      { name: '余额', type: 'line', showSymbol: false, color: '#4f8df5',
-        data: samples.map(point => [point.simulatedTimeUtcMs, point.balance]) },
-      { name: '净值', type: 'line', showSymbol: false, color: '#21a87b',
-        data: samples.map(point => [point.simulatedTimeUtcMs, point.equity]) },
-    ],
-  });
 }
 
 async function poll() {
@@ -116,13 +111,19 @@ async function poll() {
   }
 }
 
-watch(() => theme.resolvedTheme, render);
+watch(() => props.jobId, () => {
+  window.clearTimeout(timer);
+  cursor = 0;
+  samples = [];
+  total.value = 0;
+  lastSampleAt.value = 0;
+  error.value = '';
+  void poll();
+});
 onMounted(poll);
 onUnmounted(() => {
   disposed = true;
   window.clearTimeout(timer);
-  observer?.disconnect();
-  chart?.dispose();
 });
 </script>
 

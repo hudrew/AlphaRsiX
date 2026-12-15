@@ -24,13 +24,20 @@ export const ALPHARSIX_CN: Record<string, string> = {
   HALT: '执行熔断'
 };
 
-export async function apiRequest<T = any>(path: string, method = 'GET', body?: any): Promise<T> {
-  const headers = new Headers();
+export async function apiRequest<T = any>(
+  path: string,
+  method = 'GET',
+  body?: any,
+  extraHeaders?: Record<string, string>
+): Promise<T> {
+  const headers = new Headers(extraHeaders);
   const opts: RequestInit = { method, headers, credentials: 'same-origin' };
   if (body instanceof Blob || body instanceof FormData) {
     opts.body = body;
   } else if (body !== undefined) {
-    headers.set('Content-Type', 'application/json');
+    if (!headers.has('Content-Type')) {
+      headers.set('Content-Type', 'application/json');
+    }
     opts.body = JSON.stringify(body);
   }
   return readApiResponse<T>(await fetch(`/api${path}`, opts));
@@ -80,9 +87,21 @@ export function formatBytes(bytes: number): string {
   return `${v.toFixed(idx === 0 ? 0 : 1)} ${units[idx]}`;
 }
 
-export function formatUtc(ms: number): string {
-  if (!ms) return '--';
-  return new Date(ms).toISOString().replace('T', ' ').slice(0, 19);
+export function downloadTextFile(filename: string, content: string, mimeType = 'text/plain;charset=utf-8'): void {
+  const blob = new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
+}
+
+export function formatUtc(msOrIso: number | string | null | undefined): string {
+  if (!msOrIso) return '--';
+  const dt = new Date(msOrIso);
+  if (Number.isNaN(dt.getTime())) return '--';
+  return dt.toISOString().replace('T', ' ').slice(0, 19);
 }
 
 export function formatBjt(ms: number): string {

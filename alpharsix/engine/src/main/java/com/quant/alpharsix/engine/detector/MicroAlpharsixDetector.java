@@ -19,6 +19,8 @@ import com.quant.alpharsix.engine.feature.TickRateZScoreCalc;
 import com.quant.alpharsix.engine.feature.VolatilityRatioCalc;
 import com.quant.alpharsix.engine.fsm.MicroAlpharsixStateMachine;
 
+import java.util.function.DoubleConsumer;
+
 /**
  * L1 Micro Alpharsix Detector (S30 ~ M5) driven strictly causally by every NormalizedTick.
  */
@@ -37,6 +39,8 @@ public final class MicroAlpharsixDetector {
 
     private TimeframeAlpharsixState currentState;
     private MicroFeatureSnapshot latestFeatures;
+    private double currentNormReturnScale = 1e-6;
+    private final DoubleConsumer bocpdUpdater;
 
     public MicroAlpharsixDetector(InstrumentSpec spec, MicroAlpharsixConfig cfg) {
         this(spec, cfg, new MicroAlpharsixStateMachine(cfg));
@@ -59,6 +63,7 @@ public final class MicroAlpharsixDetector {
                 cfg.getBocpdHazardLambda(),
                 cfg.getBocpdMaxRunLength()
         );
+        this.bocpdUpdater = logRet -> this.bocpd.update(logRet / this.currentNormReturnScale);
         this.classifier = classifier;
         this.currentState = new TimeframeAlpharsixState(
                 Timeframe.MICRO,
@@ -120,9 +125,9 @@ public final class MicroAlpharsixDetector {
         double atrBase = volCalc.computeAtrBase(h1Atr20, h1WarmedUp);
         double midRef = Math.max(tick.mid(), spec.priceEpsilon());
         // 5s ATR-normalized log-return scale: atrBase / (mid * sqrt(12)) since 12 x 5s = 1m
-        double normReturnScale = Math.max((atrBase / midRef) / Math.sqrt(12.0), 1e-6);
+        this.currentNormReturnScale = Math.max((atrBase / midRef) / Math.sqrt(12.0), 1e-6);
 
-        sampler.onTick(ts, tick.mid(), tick.spreadPrice(), logRet -> bocpd.update(logRet / normReturnScale));
+        sampler.onTick(ts, tick.mid(), tick.spreadPrice(), bocpdUpdater);
 
         double liveAtr5 = volCalc.computeLiveAtrM1_5(provisionalM1Tr);
         double atrRatio = liveAtr5 / atrBase;

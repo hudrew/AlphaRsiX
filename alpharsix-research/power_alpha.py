@@ -201,7 +201,7 @@ def estimate_power(by_symbol, delta_bp, horizon_days_list=(60, 90, 120), all_day
 
 def load_groups_from_report(report_dir):
     report_path = Path(report_dir)
-    summary = json.loads((report_path / 'summary.json').read_text())
+    summary = json.loads((report_path / 'summary.json').read_text(encoding='utf-8'))
     table = pq.read_table(report_path / 'groups.parquet').to_pylist()
     # Map sample_id -> symbol via curves.parquet (which stores symbol alongside sample_id)
     curves = pq.read_table(report_path / 'curves.parquet').to_pylist()
@@ -241,7 +241,7 @@ def main():
     )
     rendered = json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True) + '\n'
     if args.out:
-        Path(args.out).write_text(rendered)
+        Path(args.out).write_text(rendered, encoding='utf-8')
     else:
         print(rendered)
 

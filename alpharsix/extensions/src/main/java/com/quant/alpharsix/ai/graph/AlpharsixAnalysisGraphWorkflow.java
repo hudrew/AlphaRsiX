@@ -45,6 +45,8 @@ public final class AlpharsixAnalysisGraphWorkflow {
     private static final String K_RAG_CONT_WIN = "ragContWin";
     private static final String K_MACRO_RISK = "macroRisk";
     private static final String K_MASKED_PROMPT = "maskedPrompt";
+    private static final String K_TOOL_MAP = "toolMap";
+    private static final String K_MACRO_FLAG = "macroFlag";
     private static final String K_OUTPUT = "structuredOutput";
 
     private final HistoricalPatternMemoryStore ragStore;
@@ -79,6 +81,8 @@ public final class AlpharsixAnalysisGraphWorkflow {
                 strategies.put(K_RAG_CONT_WIN, new ReplaceStrategy());
                 strategies.put(K_MACRO_RISK, new ReplaceStrategy());
                 strategies.put(K_MASKED_PROMPT, new ReplaceStrategy());
+                strategies.put(K_TOOL_MAP, new ReplaceStrategy());
+                strategies.put(K_MACRO_FLAG, new ReplaceStrategy());
                 strategies.put(K_OUTPUT, new ReplaceStrategy());
                 return strategies;
             };
@@ -101,7 +105,6 @@ public final class AlpharsixAnalysisGraphWorkflow {
                 String macroFlag = snap.executionHaltActive()
                         ? "EXECUTION_HALT_ACTIVE(" + snap.haltReason() + ")"
                         : "NO_ACTIVE_HALT";
-                featureTools.setThreadContext(toolMap, macroFlag);
 
                 boolean macroAligned = target != null && target.direction().sign() != 0
                         && Integer.signum(snap.macroAlignmentScore()) == target.direction().sign();
@@ -115,11 +118,20 @@ public final class AlpharsixAnalysisGraphWorkflow {
                         target != null ? target.direction() : "NA",
                         macroAligned, macroConflict, snap.overallAlignmentScore());
 
-                return Map.of(K_STRUCT_SUMMARY, structSummary);
+                return Map.of(
+                        K_STRUCT_SUMMARY, structSummary,
+                        K_TOOL_MAP, Map.copyOf(toolMap),
+                        K_MACRO_FLAG, macroFlag
+                );
             }));
 
-            // Node 2: RAG similar historical pattern lookup
+            // Node 2: RAG similar historical pattern lookup (reuses precomputed values when provided)
             graph.addNode("ragSimilarityNode", node_async(state -> {
+                if (state.value(K_RAG_SUMMARY).isPresent()
+                        && state.value(K_RAG_TOP_LABEL).isPresent()
+                        && state.value(K_RAG_CONT_WIN).isPresent()) {
+                    return Map.of();
+                }
                 MultiTimeframeSnapshot snap = (MultiTimeframeSnapshot) state.value(K_SNAPSHOT).orElseThrow();
                 Timeframe targetTf = (Timeframe) state.value(K_TARGET_TF).orElseThrow();
                 TimeframeAlpharsixState target = snap.states().get(targetTf);
@@ -135,15 +147,17 @@ public final class AlpharsixAnalysisGraphWorkflow {
                 );
             }));
 
-            // Node 3: Macro & Execution Risk Guardrail node
+            // Node 3: Macro & Execution Risk Guardrail node (reuses precomputed masked prompt when provided)
             graph.addNode("macroRiskNode", node_async(state -> {
                 MultiTimeframeSnapshot snap = (MultiTimeframeSnapshot) state.value(K_SNAPSHOT).orElseThrow();
                 Timeframe targetTf = (Timeframe) state.value(K_TARGET_TF).orElseThrow();
-                @SuppressWarnings("unchecked")
-                List<Bar> bars = (List<Bar>) state.value(K_RECENT_BARS).orElse(List.of());
-                String ragSummary = state.value(K_RAG_SUMMARY, String.class).orElse("");
-
-                String maskedPrompt = TemporalPromptMasker.buildMaskedAlpharsixPrompt(snap, targetTf, bars, ragSummary);
+                String maskedPrompt = state.value(K_MASKED_PROMPT, String.class).orElse("");
+                if (maskedPrompt.isEmpty()) {
+                    @SuppressWarnings("unchecked")
+                    List<Bar> bars = (List<Bar>) state.value(K_RECENT_BARS).orElse(List.of());
+                    String ragSummary = state.value(K_RAG_SUMMARY, String.class).orElse("");
+                    maskedPrompt = TemporalPromptMasker.buildMaskedAlpharsixPrompt(snap, targetTf, bars, ragSummary);
+                }
                 String risk = snap.executionHaltActive()
                         ? "HALT_LOCKED:" + snap.haltReason()
                         : "NORMAL_RISK";
@@ -164,7 +178,15 @@ public final class AlpharsixAnalysisGraphWorkflow {
 
                 AlpharsixStructuredAiService.StructuredAlpharsixOutput output;
                 if (liveAiService != null) {
-                    output = liveAiService.reviewAlpharsix(maskedPrompt);
+                    @SuppressWarnings("unchecked")
+                    Map<String, String> toolMap = (Map<String, String>) state.value(K_TOOL_MAP).orElse(Map.of());
+                    String macroFlag = state.value(K_MACRO_FLAG, String.class).orElse("NO_ACTIVE_HALT");
+                    featureTools.setThreadContext(toolMap, macroFlag);
+                    try {
+                        output = liveAiService.reviewAlpharsix(maskedPrompt);
+                    } finally {
+                        featureTools.clearThreadContext();
+                    }
                 } else {
                     output = deterministicCognitiveReview(snap, targetTf, quant, topLabel, ragContWin);
                 }
@@ -188,21 +210,37 @@ public final class AlpharsixAnalysisGraphWorkflow {
             Timeframe targetTimeframe,
             List<Bar> recentBars
     ) {
+        return execute(snapshot, targetTimeframe, recentBars, null, null, null, null);
+    }
+
+    public AlpharsixStructuredAiService.StructuredAlpharsixOutput execute(
+            MultiTimeframeSnapshot snapshot,
+            Timeframe targetTimeframe,
+            List<Bar> recentBars,
+            String precomputedRagSummary,
+            String precomputedTopLabel,
+            Double precomputedContWin,
+            String precomputedMaskedPrompt
+    ) {
         Map<String, Object> inputs = new HashMap<>();
         inputs.put(K_SNAPSHOT, snapshot);
         inputs.put(K_TARGET_TF, targetTimeframe);
         inputs.put(K_RECENT_BARS, recentBars == null ? List.of() : recentBars);
-
-        try {
-            Optional<OverAllState> finalState = compiledGraph.invoke(inputs);
-            if (finalState.isEmpty()) {
-                throw new IllegalStateException("StateGraph workflow returned empty state");
-            }
-            return (AlpharsixStructuredAiService.StructuredAlpharsixOutput) finalState.get().value(K_OUTPUT)
-                    .orElseThrow(() -> new IllegalStateException("Missing structuredOutput in StateGraph result"));
-        } finally {
-            featureTools.clearThreadContext();
+        if (precomputedRagSummary != null && precomputedTopLabel != null && precomputedContWin != null) {
+            inputs.put(K_RAG_SUMMARY, precomputedRagSummary);
+            inputs.put(K_RAG_TOP_LABEL, precomputedTopLabel);
+            inputs.put(K_RAG_CONT_WIN, precomputedContWin);
         }
+        if (precomputedMaskedPrompt != null && !precomputedMaskedPrompt.isEmpty()) {
+            inputs.put(K_MASKED_PROMPT, precomputedMaskedPrompt);
+        }
+
+        Optional<OverAllState> finalState = compiledGraph.invoke(inputs);
+        if (finalState.isEmpty()) {
+            throw new IllegalStateException("StateGraph workflow returned empty state");
+        }
+        return (AlpharsixStructuredAiService.StructuredAlpharsixOutput) finalState.get().value(K_OUTPUT)
+                .orElseThrow(() -> new IllegalStateException("Missing structuredOutput in StateGraph result"));
     }
 
     /**

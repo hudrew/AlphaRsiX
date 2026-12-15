@@ -24,7 +24,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
  */
 public final class HistoricalPatternMemoryStore {
 
-    private static final ObjectMapper JSON = new ObjectMapper().enable(SerializationFeature.INDENT_OUTPUT);
+    private static final ObjectMapper JSON = com.quant.alpharsix.ai.util.JsonYamlMappers.prettyJson();
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record PatternArchetype(
@@ -116,16 +116,7 @@ public final class HistoricalPatternMemoryStore {
 
     public static void saveEmpiricalToJson(Path path, List<PatternArchetype> list) throws IOException {
         if (path == null) return;
-        if (path.getParent() != null) {
-            Files.createDirectories(path.getParent());
-        }
-        Path tmp = path.getParent().resolve("." + path.getFileName() + ".tmp_" + System.nanoTime());
-        Files.writeString(tmp, JSON.writeValueAsString(list == null ? List.of() : list), StandardCharsets.UTF_8);
-        try {
-            Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-        } catch (IOException ex) {
-            Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING);
-        }
+        com.quant.alpharsix.ai.util.JsonYamlMappers.writePrettyJsonAtomic(path, list == null ? List.of() : list);
     }
 
     public List<RagMatch> findTopSimilar(TimeframeAlpharsixState state, int topK) {

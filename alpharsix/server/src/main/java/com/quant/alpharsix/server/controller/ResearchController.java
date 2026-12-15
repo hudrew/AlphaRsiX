@@ -2,6 +2,8 @@ package com.quant.alpharsix.server.controller;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.quant.alpharsix.common.util.CryptoHashUtils;
+import com.quant.alpharsix.server.framework.util.JsonYamlUtils;
 import com.quant.alpharsix.server.framework.web.RawResponse;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.beans.factory.ObjectProvider;
@@ -10,8 +12,6 @@ import org.springframework.http.*;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.web.bind.annotation.*;
 
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
 import java.util.*;
 
 /** Database credentials stay server-side. Single SQL statements own the complete state transition. */
@@ -21,7 +21,7 @@ import java.util.*;
 public class ResearchController {
     private final boolean enabled;
     private final ObjectProvider<JdbcClient> db;
-    private final ObjectMapper json = new ObjectMapper();
+    private final ObjectMapper json = JsonYamlUtils.jsonMapper();
 
     public ResearchController(@Value("${alpharsix.research.enabled:false}") boolean enabled,
                               ObjectProvider<JdbcClient> db) {
@@ -62,8 +62,7 @@ public class ResearchController {
         if (!enabled || db.getIfAvailable()==null) return reply(503,Map.of("error","研究库未启用"));
         String key = (String)request.getAttribute("research.key");
         if (key == null || key.isBlank()) return reply(403,Map.of("error","需要研究授权"));
-        String fingerprint = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
-                .digest(key.getBytes(StandardCharsets.UTF_8)));
+        String fingerprint = CryptoHashUtils.sha256Hex(key);
         String payload = json.writeValueAsString(body);
         if (payload.length()>65536) return reply(413,Map.of("error","摘要过大"));
         String response = db.getObject().sql("select ah.request(?,?,cast(? as jsonb))::text")

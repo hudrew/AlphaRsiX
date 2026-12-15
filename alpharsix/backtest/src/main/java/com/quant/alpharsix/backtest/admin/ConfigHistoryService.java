@@ -155,16 +155,7 @@ public final class ConfigHistoryService {
             // Snapshot current before overwriting so rollback itself is 100% reversible
             String safetyBackup = snapshotBeforeWrite(key, "pre_rollback");
             byte[] restoreBytes = Files.readAllBytes(snapPath);
-            if (targetPath.getParent() != null) {
-                Files.createDirectories(targetPath.getParent());
-            }
-            Path tmp = targetPath.getParent().resolve("." + targetPath.getFileName() + ".rollback_" + System.nanoTime());
-            Files.write(tmp, restoreBytes);
-            try {
-                Files.move(tmp, targetPath, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-            } catch (IOException ex) {
-                Files.move(tmp, targetPath, StandardCopyOption.REPLACE_EXISTING);
-            }
+            com.quant.alpharsix.common.util.AtomicFileUtils.writeBytesAtomic(targetPath, restoreBytes);
             log.info("Rolled back config [{}] ({}) to snapshot {} (pre-rollback backup: {})",
                     key, targetPath.getFileName(), snapshotId, safetyBackup);
             Map<String, Object> res = new LinkedHashMap<>();
@@ -207,11 +198,6 @@ public final class ConfigHistoryService {
     }
 
     private static String sha256Short(byte[] data) {
-        try {
-            MessageDigest md = MessageDigest.getInstance("SHA-256");
-            return HexFormat.of().formatHex(md.digest(data)).substring(0, 8);
-        } catch (Exception ex) {
-            return "00000000";
-        }
+        return com.quant.alpharsix.common.util.CryptoHashUtils.sha256Hex(data).substring(0, 8);
     }
 }

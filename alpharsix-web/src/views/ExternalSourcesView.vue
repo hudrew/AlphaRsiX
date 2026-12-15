@@ -102,7 +102,7 @@
     <el-tabs v-model="activeTab" type="border-card" class="hub-tabs">
       <!-- TAB 1: K-LINE DATA SOURCES -->
       <el-tab-pane label="K 线行情数据源" name="kline">
-        <DataSourcesView />
+        <KlineSourcesTab />
       </el-tab-pane>
 
       <!-- TAB 2: MACRO FACTOR SOURCES -->
@@ -649,7 +649,8 @@ import { useRoute, useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { apiRequest, formatBjt } from '@/api/client';
 import { useAlpharsixStore } from '@/stores/alpharsixStore';
-import DataSourcesView from '@/views/DataSourcesView.vue';
+import KlineSourcesTab from '@/components/external-sources/KlineSourcesTab.vue';
+import { healthDotClass as dotClass, healthTagType, healthLabel as healthText } from '@/utils/healthStatus';
 
 const route = useRoute();
 const router = useRouter();
@@ -1023,36 +1024,6 @@ async function runProxyTest() {
       ? ElMessage.success(`网络连通正常 · ${res.latencyMs}ms (${res.effectiveProxy})`)
       : ElMessage.warning(`网络探测异常: ${res.message}`);
   } catch (e: any) { ElMessage.error(e.message); } finally { testingProxy.value = false; }
-}
-
-function dotClass(status?: string) {
-  switch (String(status || '').toUpperCase()) {
-    case 'HEALTHY': return 'dot-HEALTHY';
-    case 'DEGRADED':
-    case 'STALE': return 'dot-DEGRADED';
-    case 'UNHEALTHY': return 'dot-UNHEALTHY';
-    case 'DISABLED': return 'dot-DISABLED';
-    default: return 'dot-UNKNOWN';
-  }
-}
-function healthTagType(status?: string) {
-  switch (String(status || '').toUpperCase()) {
-    case 'HEALTHY': return 'success';
-    case 'DEGRADED':
-    case 'STALE': return 'warning';
-    case 'UNHEALTHY': return 'danger';
-    default: return 'info';
-  }
-}
-function healthText(status?: string) {
-  switch (String(status || '').toUpperCase()) {
-    case 'HEALTHY': return '健康正常';
-    case 'DEGRADED': return '偶发异常';
-    case 'STALE': return '数据陈旧';
-    case 'UNHEALTHY': return '故障不可用';
-    case 'DISABLED': return '已禁用';
-    default: return '待探测';
-  }
 }
 
 onMounted(loadOverview);

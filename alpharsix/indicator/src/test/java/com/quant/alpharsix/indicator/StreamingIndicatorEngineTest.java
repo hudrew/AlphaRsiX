@@ -293,4 +293,27 @@ class StreamingIndicatorEngineTest {
         assertTrue(engine.emittedAlerts().stream().anyMatch(a -> "KEY_LEVEL_BREAK_UP".equals(a.alertType())),
                 "Expected KEY_LEVEL_BREAK_UP after closing strongly above confluence resistance zone");
     }
+
+    @Test
+    void enforcesCausalWarmupSeedingBounds() {
+        IndicatorConfig cfg = IndicatorConfig.defaults();
+        StreamingIndicatorEngine engine = new StreamingIndicatorEngine(xauSpec(), cfg);
+
+        // Unclosed warmup bar must be rejected
+        Bar unclosed = new Bar("TEST", "XAUUSD", Timeframe.M5, 1_700_000_000_000L, 1_700_000_300_000L,
+                2500.0, 2502.0, 2499.0, 2501.0, 50L, false);
+        assertThrows(IllegalArgumentException.class, () -> engine.seedHistoricalBar(unclosed));
+
+        // Valid warmup bar at idx=5, then live bar earlier at idx=2 -> causal violation
+        engine.seedHistoricalBar(bar(Timeframe.M5, 5, 2500.0, 2502.0, 2499.0, 2501.0, 50L));
+        assertThrows(IllegalArgumentException.class, () -> engine.onClosedBar(
+                bar(Timeframe.M5, 2, 2501.0, 2503.0, 2500.0, 2502.0, 60L),
+                MarketAlpharsix.NORMAL_MOMENTUM, MarketDirection.BULLISH));
+
+        // Valid live bar at idx=6 succeeds, subsequent seedHistoricalBar must be rejected
+        engine.onClosedBar(bar(Timeframe.M5, 6, 2501.0, 2503.0, 2500.0, 2502.0, 60L),
+                MarketAlpharsix.NORMAL_MOMENTUM, MarketDirection.BULLISH);
+        assertThrows(IllegalStateException.class, () -> engine.seedHistoricalBar(
+                bar(Timeframe.M5, 7, 2502.0, 2504.0, 2501.0, 2503.0, 60L)));
+    }
 }

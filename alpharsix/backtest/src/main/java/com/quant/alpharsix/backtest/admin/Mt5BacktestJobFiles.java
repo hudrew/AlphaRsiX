@@ -1,7 +1,10 @@
 package com.quant.alpharsix.backtest.admin;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.quant.alpharsix.ai.util.JsonYamlMappers;
 import com.quant.alpharsix.backtest.loader.BrokerTimeConverter;
+import com.quant.alpharsix.common.util.AtomicFileUtils;
+import com.quant.alpharsix.common.util.CryptoHashUtils;
 
 import java.io.IOException;
 import java.io.RandomAccessFile;
@@ -9,15 +12,11 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashSet;
-import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -26,7 +25,7 @@ import java.util.zip.ZipOutputStream;
 
 /** Original Tester artifacts and sampled equity are scoped to a job, including deduplicated archives. */
 final class Mt5BacktestJobFiles {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JsonYamlMappers.json();
     private static final int POINT_BYTES = Long.BYTES + 2 * Double.BYTES;
     private static final int MAX_POINTS = 1_000_000;
     private static final int MAX_FILE_BYTES = 12 * 1024 * 1024;
@@ -106,22 +105,11 @@ final class Mt5BacktestJobFiles {
     }
 
     private static String sha256(byte[] bytes) {
-        try {
-            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
-        } catch (NoSuchAlgorithmException ex) {
-            throw new IllegalStateException(ex);
-        }
+        return CryptoHashUtils.sha256Hex(bytes);
     }
 
     private static void writeAtomic(Path path, byte[] contents) throws IOException {
-        Files.createDirectories(path.getParent());
-        Path temp = Files.createTempFile(path.getParent(), "writing-", ".tmp");
-        try {
-            Files.write(temp, contents);
-            Files.move(temp, path, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-        } finally {
-            Files.deleteIfExists(temp);
-        }
+        AtomicFileUtils.writeBytesAtomic(path, contents);
     }
 
     synchronized long appendCurve(String jobId, long firstSeq, List<?> points, BrokerTimeConverter converter)

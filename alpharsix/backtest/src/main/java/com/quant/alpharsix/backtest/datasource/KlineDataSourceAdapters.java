@@ -38,7 +38,7 @@ import java.util.stream.Stream;
  * - LOCAL_CSV     (offline fallback reusing /data/ticks & /data/warmup)
  */
 public final class KlineDataSourceAdapters {
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = com.quant.alpharsix.ai.util.JsonYamlMappers.json();
     private static final DateTimeFormatter SPACE_DT_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
     private static final DateTimeFormatter SPACE_HM_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
     private static final ZoneId BJT_ZONE = ZoneId.of("Asia/Shanghai");

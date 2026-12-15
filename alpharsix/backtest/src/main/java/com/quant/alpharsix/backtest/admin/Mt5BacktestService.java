@@ -56,9 +56,8 @@ import java.util.zip.ZipOutputStream;
  */
 public final class Mt5BacktestService implements AutoCloseable {
     private static final Logger log = LoggerFactory.getLogger(Mt5BacktestService.class);
-    private static final ObjectMapper JSON = new ObjectMapper().enable(SerializationFeature.INDENT_OUTPUT);
-    private static final ObjectMapper YAML = new ObjectMapper(
-            new YAMLFactory().disable(YAMLGenerator.Feature.WRITE_DOC_START_MARKER));
+    private static final ObjectMapper JSON = com.quant.alpharsix.ai.util.JsonYamlMappers.prettyJson();
+    private static final ObjectMapper YAML = com.quant.alpharsix.ai.util.JsonYamlMappers.yaml();
     private static final int MAX_JOBS_RETAINED = 120;
 
     private final Path configYamlPath;

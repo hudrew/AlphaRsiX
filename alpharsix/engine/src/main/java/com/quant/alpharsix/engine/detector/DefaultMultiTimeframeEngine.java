@@ -159,44 +159,10 @@ public final class DefaultMultiTimeframeEngine implements MultiTimeframeAlpharsi
         TimeframeAlpharsixState microState = microDetector.currentState();
         states.put(Timeframe.MICRO, microState);
         for (Timeframe tf : Timeframe.BAR_DETECTOR_TIMEFRAMES) {
-            BarAlpharsixDetector bd = barDetectors.get(tf);
-            states.put(tf, bd.currentState());
+            states.put(tf, barDetectors.get(tf).currentState());
         }
-
-        boolean executionHaltActive = microState.alpharsix() == MarketAlpharsix.HALT;
-        String haltReason = executionHaltActive ? microState.reasonCode() : null;
-
-        int microAlign = weightedAlignment(
-                states.get(Timeframe.MICRO), 0.45,
-                states.get(Timeframe.M5), 0.35,
-                states.get(Timeframe.M10), 0.20
-        );
-        int intradayAlign = weightedAlignment(
-                states.get(Timeframe.M15), 0.30,
-                states.get(Timeframe.M30), 0.30,
-                states.get(Timeframe.H1), 0.40
-        );
-        int macroAlign = weightedAlignment(
-                states.get(Timeframe.H4), 0.55,
-                states.get(Timeframe.D1), 0.45
-        );
-        int overallAlign = (int) Math.round(0.25 * microAlign + 0.40 * intradayAlign + 0.35 * macroAlign);
-        String badge = buildSummaryBadge(executionHaltActive, microState, microAlign, intradayAlign, macroAlign);
-
-        return new MultiTimeframeSnapshot(
-                spec.symbol(),
-                lastTickUtcMs == Long.MIN_VALUE ? 0L : lastTickUtcMs,
-                latestMid,
-                latestSpreadPips,
-                executionHaltActive,
-                haltReason,
-                states,
-                microAlign,
-                intradayAlign,
-                macroAlign,
-                overallAlign,
-                badge
-        );
+        long nowMs = lastTickUtcMs == Long.MIN_VALUE ? 0L : lastTickUtcMs;
+        return assembleSnapshot(states, microState, nowMs);
     }
 
     /**
@@ -212,11 +178,30 @@ public final class DefaultMultiTimeframeEngine implements MultiTimeframeAlpharsi
             Bar prov = aggregator.currentProvisionalBar(tf, latestSourceId);
             states.put(tf, bd.previewProvisional(prov, nowMs));
         }
+        return assembleSnapshot(states, microState, nowMs);
+    }
+
+    private MultiTimeframeSnapshot assembleSnapshot(
+            Map<Timeframe, TimeframeAlpharsixState> states,
+            TimeframeAlpharsixState microState,
+            long nowMs
+    ) {
         boolean executionHaltActive = microState.alpharsix() == MarketAlpharsix.HALT;
         String haltReason = executionHaltActive ? microState.reasonCode() : null;
-        int microAlign = weightedAlignment(states.get(Timeframe.MICRO), 0.45, states.get(Timeframe.M5), 0.35, states.get(Timeframe.M10), 0.20);
-        int intradayAlign = weightedAlignment(states.get(Timeframe.M15), 0.30, states.get(Timeframe.M30), 0.30, states.get(Timeframe.H1), 0.40);
-        int macroAlign = weightedAlignment(states.get(Timeframe.H4), 0.55, states.get(Timeframe.D1), 0.45);
+        int microAlign = weightedAlignment(
+                states.get(Timeframe.MICRO), 0.45,
+                states.get(Timeframe.M5), 0.35,
+                states.get(Timeframe.M10), 0.20
+        );
+        int intradayAlign = weightedAlignment(
+                states.get(Timeframe.M15), 0.30,
+                states.get(Timeframe.M30), 0.30,
+                states.get(Timeframe.H1), 0.40
+        );
+        int macroAlign = weightedAlignment(
+                states.get(Timeframe.H4), 0.55,
+                states.get(Timeframe.D1), 0.45
+        );
         int overallAlign = (int) Math.round(0.25 * microAlign + 0.40 * intradayAlign + 0.35 * macroAlign);
         String badge = buildSummaryBadge(executionHaltActive, microState, microAlign, intradayAlign, macroAlign);
 

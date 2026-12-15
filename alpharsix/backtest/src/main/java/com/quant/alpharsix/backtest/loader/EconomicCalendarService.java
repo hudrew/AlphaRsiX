@@ -6,6 +6,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.quant.alpharsix.backtest.datasource.ExternalSourcesConfig;
 import com.quant.alpharsix.backtest.datasource.Mt5LocalQuoteStore;
 import com.quant.alpharsix.backtest.datasource.OutboundHttpClientFactory;
+import com.quant.alpharsix.common.enums.AssetClass;
+import com.quant.alpharsix.common.enums.MarketDirection;
 import com.quant.alpharsix.common.model.InstrumentSpec;
 
 import java.io.BufferedReader;
@@ -48,7 +50,7 @@ import java.util.regex.Pattern;
  * - Computes strictly causal Indicator x Calendar pre-event outlook (linking live indicators_radar.json & matrix_snapshots.json)
  */
 public final class EconomicCalendarService {
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = com.quant.alpharsix.ai.util.JsonYamlMappers.json();
     private static final ZoneId NY_ZONE = ZoneId.of("America/New_York");
     private static final DateTimeFormatter UTC_DAY_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd").withZone(ZoneOffset.UTC);
     private static final Pattern NUMBER_PATTERN = Pattern.compile("[-+]?\\d+(?:[.,]\\d+)?");
@@ -368,10 +370,14 @@ public final class EconomicCalendarService {
             InstrumentRegistry registry,
             long nowUtcMs
     ) throws IOException {
-        String symbol = (rawSymbol == null || rawSymbol.isBlank()) ? "XAUUSD" : rawSymbol.trim().toUpperCase(Locale.ROOT);
-        InstrumentSpec spec = registry.find(symbol);
+        String symbol = (rawSymbol == null || rawSymbol.isBlank()) ? "" : rawSymbol.trim().toUpperCase(Locale.ROOT);
+        InstrumentSpec spec = symbol.isEmpty() ? null : registry.find(symbol);
         if (spec == null) {
-            spec = registry.require("XAUUSD");
+            spec = registry.find("XAUUSD");
+            if (spec == null) {
+                spec = registry.all().stream().findFirst()
+                        .orElseThrow(() -> new IllegalStateException("InstrumentRegistry is empty"));
+            }
             symbol = spec.symbol();
         }
 
@@ -496,10 +502,10 @@ public final class EconomicCalendarService {
         keyLevels.put("priceVsPocPct", (poc > 0 && livePrice > 0) ? Math.round(((livePrice - poc) / poc) * 10000.0) / 100.0 : 0.0);
 
         List<Map<String, Object>> scenarios = buildScenarios(
-                symbol, targetEvent, techScore, techBias, squeezeTfs, overboughtTfs, oversoldTfs,
-                livePrice, poc, vah, val, spec.pipSize());
+                spec, targetEvent, techScore, techBias, squeezeTfs, overboughtTfs, oversoldTfs,
+                livePrice, poc, vah, val);
 
-        Map<String, Object> postEventVerdict = buildPostEventVerdict(symbol, targetEvent, techBias);
+        Map<String, Object> postEventVerdict = buildPostEventVerdict(spec, targetEvent, techBias);
 
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("symbol", symbol);
@@ -527,7 +533,7 @@ public final class EconomicCalendarService {
     }
 
     private List<Map<String, Object>> buildScenarios(
-            String symbol,
+            InstrumentSpec spec,
             CalendarItem ev,
             int techScore,
             String techBias,
@@ -537,27 +543,15 @@ public final class EconomicCalendarService {
             double livePrice,
             double poc,
             double vah,
-            double val,
-            double pipSize
+            double val
     ) {
+        String symbol = spec.symbol();
+        String assetLabel = spec.assetClass() == AssetClass.METAL ? "贵金属 (" + symbol + ")" : symbol;
+        double pipSize = spec.pipSize();
         int decimals = pipSize >= 0.05 ? 2 : (pipSize >= 0.005 ? 3 : 5);
         String evName = ev != null ? ev.eventName() : "即将公布的核心宏观数据";
-        String mode = ev != null ? ev.goldImpactMode() : "INVERSE_USD";
-        boolean isGold = symbol.startsWith("XAU") || symbol.startsWith("XAG");
-        String assetLabel = isGold ? "黄金 (" + symbol + ")" : symbol;
-
-        String bullTrigger;
-        String bearTrigger;
-        if ("DIRECT_GOLD".equals(mode)) {
-            bullTrigger = "实值高于预期 / 避险情绪升温 → 利多" + assetLabel;
-            bearTrigger = "实值低于预期 / 风险情绪缓和 → 利空" + assetLabel;
-        } else if ("NEUTRAL_VOLATILITY".equals(mode)) {
-            bullTrigger = "措辞偏鸽派 / 降息预期强化 → 利多" + assetLabel;
-            bearTrigger = "措辞偏鹰派 / 利率高位预期强化 → 利空" + assetLabel;
-        } else {
-            bullTrigger = "实值低于预期 → 美元/美债收益率走弱 → 利多" + assetLabel;
-            bearTrigger = "实值高于预期 → 美元/美债收益率走强 → 利空" + assetLabel;
-        }
+        String bullTrigger = scenarioTrigger(spec, ev, MarketDirection.BULLISH);
+        String bearTrigger = scenarioTrigger(spec, ev, MarketDirection.BEARISH);
 
         // Scenario 1: Bullish catalyst
         String bullTag;
@@ -621,7 +615,7 @@ public final class EconomicCalendarService {
         List<Map<String, Object>> list = new ArrayList<>();
         list.add(Map.of(
                 "key", "BULLISH_CATALYST",
-                "title", "情景 A · 数据利多" + (isGold ? "黄金" : symbol),
+                "title", "情景 A · 利多" + symbol,
                 "trigger", bullTrigger,
                 "verdictTag", bullTag,
                 "tone", "bull",
@@ -629,7 +623,7 @@ public final class EconomicCalendarService {
         ));
         list.add(Map.of(
                 "key", "BEARISH_CATALYST",
-                "title", "情景 B · 数据利空" + (isGold ? "黄金" : symbol),
+                "title", "情景 B · 利空" + symbol,
                 "trigger", bearTrigger,
                 "verdictTag", bearTag,
                 "tone", "bear",
@@ -646,18 +640,48 @@ public final class EconomicCalendarService {
         return list;
     }
 
-    private Map<String, Object> buildPostEventVerdict(String symbol, CalendarItem ev, String techBias) {
+    private static String scenarioTrigger(InstrumentSpec spec, CalendarItem event, MarketDirection direction) {
+        int relation = goldDirectionMultiplier(spec, event);
+        if (relation == 0) {
+            return direction == MarketDirection.BULLISH ? "价格向上突破当前结构" : "价格向下跌破当前结构";
+        }
+        boolean sameAsGold = direction.sign() == relation;
+        String signal = switch (event.goldImpactMode()) {
+            case "NEUTRAL_VOLATILITY" -> sameAsGold ? "措辞偏鸽派" : "措辞偏鹰派";
+            case "DIRECT_GOLD" -> sameAsGold ? "实值高于预期" : "实值低于预期";
+            default -> sameAsGold ? "实值低于预期" : "实值高于预期";
+        };
+        return event.currency() + " 事件" + signal + " → "
+                + (direction == MarketDirection.BULLISH ? "利多 " : "利空 ") + spec.symbol();
+    }
+
+    // The legacy gold catalyst convention treats a stronger event currency as bearish gold.
+    private static int goldDirectionMultiplier(InstrumentSpec spec, CalendarItem event) {
+        if (event == null) return 0;
+        String currency = event.currency();
+        if (currency.equalsIgnoreCase(spec.baseCurrency())) return -1;
+        if (currency.equalsIgnoreCase(spec.quoteCurrency())) return 1;
+        return spec.assetClass() == AssetClass.METAL && ("ALL".equals(currency) || "GEO".equals(currency)) ? 1 : 0;
+    }
+
+    private Map<String, Object> buildPostEventVerdict(InstrumentSpec spec, CalendarItem ev, String techBias) {
         if (ev == null || ev.actual() == null || ev.actual().isBlank() || "PENDING".equals(ev.surpriseDirection())) {
             return Map.of("published", false, "summary", "该事件尚未公布实值，当前处于事件前指标联动预判阶段。");
         }
+        String symbol = spec.symbol();
         String surprise = ev.surpriseDirection();
-        boolean aligned = ("BULLISH_GOLD".equals(surprise) && "BULLISH".equals(techBias))
-                || ("BEARISH_GOLD".equals(surprise) && "BEARISH".equals(techBias));
-        String dirCn = "BULLISH_GOLD".equals(surprise) ? "利多黄金" : ("BEARISH_GOLD".equals(surprise) ? "利空黄金" : "中性");
+        int goldDirection = switch (surprise) {
+            case "BULLISH_GOLD" -> 1;
+            case "BEARISH_GOLD" -> -1;
+            default -> 0;
+        };
+        var symbolBias = MarketDirection.fromSign(goldDirection * goldDirectionMultiplier(spec, ev));
+        boolean aligned = symbolBias != MarketDirection.NEUTRAL && symbolBias.name().equals(techBias);
+        String dirCn = (symbolBias == MarketDirection.BULLISH ? "利多 " : "利空 ") + symbol;
         String summary;
-        if ("NEUTRAL".equals(surprise)) {
-            summary = String.format(Locale.ROOT, "实值(%s)基本符合预期(%s)，基本面方向中性，主导权回归当前技术结构(%s)。",
-                    ev.actual(), ev.forecast(), techBias);
+        if (symbolBias == MarketDirection.NEUTRAL) {
+            summary = String.format(Locale.ROOT, "实值(%s) vs 预期(%s)，该事件对 %s 无明确方向，当前技术结构为 %s。",
+                    ev.actual(), ev.forecast(), symbol, techBias);
         } else if (aligned) {
             summary = String.format(Locale.ROOT, "【基本面 × 技术面共振】实值(%s) vs 预期(%s) 判定为「%s」，与当前 %s 技术面(%s) 同向共振，趋势延续概率高。",
                     ev.actual(), ev.forecast(), dirCn, symbol, techBias);
@@ -668,6 +692,7 @@ public final class EconomicCalendarService {
         Map<String, Object> map = new LinkedHashMap<>();
         map.put("published", true);
         map.put("surpriseDirection", surprise);
+        map.put("symbolSurpriseBias", symbolBias.name());
         map.put("alignedWithTechnical", aligned);
         map.put("summary", summary);
         return map;

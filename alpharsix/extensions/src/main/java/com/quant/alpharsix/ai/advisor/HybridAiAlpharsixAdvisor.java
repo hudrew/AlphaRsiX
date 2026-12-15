@@ -150,10 +150,13 @@ public final class HybridAiAlpharsixAdvisor implements AiAlpharsixAdvisor, AutoC
                 ? "mock-deterministic-v1.8"
                 : primaryOpt.map(AiAdvisorConfig.ModelProfile::getModelName).orElse(config.effectiveModelName(AiTaskType.ALPHARSIX_REVIEW));
 
-        // Build deterministic masked prompt fingerprint BEFORE any AI call
+        // Build deterministic masked prompt fingerprint BEFORE any AI call (reused inside StateGraph)
         List<HistoricalPatternMemoryStore.RagMatch> ragMatches = ragStore.findTopSimilar(quant, 2);
+        String ragSummary = ragStore.formatRagSummary(ragMatches);
+        String ragTopLabel = ragMatches.isEmpty() ? "常规结构形态" : ragMatches.get(0).archetype().labelCn();
+        double ragContWin = ragMatches.isEmpty() ? 0.50 : ragMatches.get(0).archetype().continuationWinRate();
         String maskedInput = TemporalPromptMasker.buildMaskedAlpharsixPrompt(
-                snapshot, targetTimeframe, recentBars, ragStore.formatRagSummary(ragMatches));
+                snapshot, targetTimeframe, recentBars, ragSummary);
         String inputHash = DeterministicAiResponseCache.sha256Key(
                 effectiveProvider, effectiveModel, config.getPromptVersion(), maskedInput);
 
@@ -191,7 +194,8 @@ public final class HybridAiAlpharsixAdvisor implements AiAlpharsixAdvisor, AutoC
         Exception primaryFailure = null;
 
         Future<AlpharsixStructuredAiService.StructuredAlpharsixOutput> future =
-                inferenceExecutor.submit(() -> primaryWorkflow.execute(snapshot, targetTimeframe, recentBars));
+                inferenceExecutor.submit(() -> primaryWorkflow.execute(
+                        snapshot, targetTimeframe, recentBars, ragSummary, ragTopLabel, ragContWin, maskedInput));
         try {
             out = future.get(Math.max(100L, primaryTimeoutMs), TimeUnit.MILLISECONDS);
         } catch (Exception ex) {
@@ -206,15 +210,14 @@ public final class HybridAiAlpharsixAdvisor implements AiAlpharsixAdvisor, AutoC
                     config.resolveFallbackModel(primaryOpt.map(AiAdvisorConfig.ModelProfile::getId).orElse(""));
             if (fallbackOpt.isPresent()) {
                 AiAdvisorConfig.ModelProfile fb = fallbackOpt.get();
-                long fbBudgetMs = Math.max(400L, fb.effectiveTimeoutMs(config.getTimeoutMs()) - Math.min(elapsedMs, 500L));
-                Optional<AlpharsixStructuredAiService> fbService = resolveLiveService(fb, fbBudgetMs);
-                if (fbService.isPresent()) {
-                    AlpharsixAnalysisGraphWorkflow fbWorkflow = workflowCache.computeIfAbsent(
-                            "fb:" + fb.getId() + ":" + fbBudgetMs,
-                            k -> new AlpharsixAnalysisGraphWorkflow(ragStore, featureTools, fbService.get(), config.isAllowGrayZoneVeto())
-                    );
+                long fbConfiguredTimeoutMs = fb.effectiveTimeoutMs(config.getTimeoutMs());
+                long fbBudgetMs = Math.max(400L, fbConfiguredTimeoutMs - Math.min(elapsedMs, 500L));
+                // Key cache by profile configured timeout (never by per-call fbBudgetMs) to prevent unbounded leaks
+                AlpharsixAnalysisGraphWorkflow fbWorkflow = resolveWorkflow(fb, fbConfiguredTimeoutMs);
+                if (fbWorkflow != mockWorkflow) {
                     Future<AlpharsixStructuredAiService.StructuredAlpharsixOutput> fbFuture =
-                            inferenceExecutor.submit(() -> fbWorkflow.execute(snapshot, targetTimeframe, recentBars));
+                            inferenceExecutor.submit(() -> fbWorkflow.execute(
+                                    snapshot, targetTimeframe, recentBars, ragSummary, ragTopLabel, ragContWin, maskedInput));
                     try {
                         out = fbFuture.get(fbBudgetMs, TimeUnit.MILLISECONDS);
                         usedProvider = fb.getVendor() + ":" + fb.getId() + "(fallback)";

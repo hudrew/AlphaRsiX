@@ -33,8 +33,7 @@ public class AiAdvisorConfig {
     public static final Set<String> SUPPORTED_PROTOCOLS = Set.of("OPENAI_COMPATIBLE", "DASHSCOPE", "OLLAMA");
     public static final Set<String> SUPPORTED_RESPONSE_FORMATS = Set.of("AUTO", "JSON_SCHEMA", "JSON_OBJECT", "TEXT");
 
-    private static final ObjectMapper YAML_MAPPER = new ObjectMapper(
-            new YAMLFactory().disable(YAMLGenerator.Feature.WRITE_DOC_START_MARKER));
+    private static final ObjectMapper YAML_MAPPER = com.quant.alpharsix.ai.util.JsonYamlMappers.yaml();
 
     private String mode = "mock"; // off | mock | cache-only | live
     private String provider = "dashscope"; // Legacy field kept synced with active model vendor
@@ -97,21 +96,10 @@ public class AiAdvisorConfig {
             throw new IllegalArgumentException("AI config cannot be null");
         }
         config.ensureNormalized();
-        Path parent = path.getParent();
-        if (parent != null) {
-            Files.createDirectories(parent);
-        }
         String yaml = "# AI Cognitive Advisor Configuration (alpharsix-ai: Spring AI Alibaba 2.0 + LangChain4j)\n"
                 + "# Local direct-entered API keys are stored separately in ai-secrets.local.yaml (gitignored).\n"
                 + YAML_MAPPER.writeValueAsString(config);
-        Path tmp = (parent != null ? parent : Path.of("."))
-                .resolve("." + path.getFileName() + ".tmp_" + System.nanoTime());
-        Files.writeString(tmp, yaml, StandardCharsets.UTF_8);
-        try {
-            Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-        } catch (IOException ex) {
-            Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING);
-        }
+        com.quant.alpharsix.common.util.AtomicFileUtils.writeStringAtomic(path, yaml);
     }
 
     public static List<ModelProfile> builtInDefaultModels() {

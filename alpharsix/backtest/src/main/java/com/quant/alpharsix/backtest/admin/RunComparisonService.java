@@ -48,7 +48,7 @@ import java.util.TreeMap;
  * 3. Chronological K-Fold Rolling Walk-Forward Validation
  */
 public final class RunComparisonService {
-    private static final ObjectMapper JSON = new ObjectMapper().enable(SerializationFeature.INDENT_OUTPUT);
+    private static final ObjectMapper JSON = com.quant.alpharsix.ai.util.JsonYamlMappers.prettyJson();
     private static final int MAX_GRID_CELLS = 25;
 
     public static final List<Map<String, Object>> TUNABLE_PARAMS = List.of(

@@ -34,7 +34,7 @@ import java.util.function.Supplier;
  */
 public final class MacroFactorService {
     private static final Logger log = LoggerFactory.getLogger(MacroFactorService.class);
-    private static final ObjectMapper MAPPER = new ObjectMapper().enable(SerializationFeature.INDENT_OUTPUT);
+    private static final ObjectMapper MAPPER = com.quant.alpharsix.ai.util.JsonYamlMappers.prettyJson();
     private static final long DEFAULT_TTL_MS = 180_000L;
 
     private record FactorDef(String code, String name, String yahooSymbol, String unit, int decimals) {}

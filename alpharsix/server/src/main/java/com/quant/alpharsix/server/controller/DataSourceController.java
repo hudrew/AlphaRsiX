@@ -46,9 +46,7 @@ public class DataSourceController {
     @Operation(summary = "查询 K 线多源配置与健康状态")
     @GetMapping("/api/datasources")
     public Object getDataSources() {
-        Map<String, Object> state = new LinkedHashMap<>(ctx.getKlineDataSourceManager().getFullState());
-        state.put("healthCheckScheduler", ctx.getLiveSyncScheduler().getHealthCheckStatus());
-        return state;
+        return withHealthScheduler(ctx.getKlineDataSourceManager().getFullState());
     }
 
     @Operation(summary = "更新 K 线数据源故障切换与探活策略")
@@ -77,9 +75,7 @@ public class DataSourceController {
     @PostMapping("/api/datasources/auto-switch")
     @AuditLog(module = "DATASOURCE", action = "toggleDataSourceAutoSwitch")
     public Object toggleDataSourceAutoSwitch(@Valid @RequestBody ControlPlaneDtos.ToggleEnabledRequest req) throws IOException {
-        Map<String, Object> state = new LinkedHashMap<>(ctx.getKlineDataSourceManager().setAutoSwitchEnabled(req.enabled()));
-        state.put("healthCheckScheduler", ctx.getLiveSyncScheduler().getHealthCheckStatus());
-        return state;
+        return withHealthScheduler(ctx.getKlineDataSourceManager().setAutoSwitchEnabled(req.enabled()));
     }
 
     @Operation(summary = "手动实时切换当前活跃 K 线数据源")
@@ -128,9 +124,7 @@ public class DataSourceController {
     public Object healthCheckAllDataSources(@RequestBody(required = false) ControlPlaneDtos.HealthCheckRequest req) {
         boolean allowAutoSwitch = req == null || !Boolean.FALSE.equals(req.allowAutoSwitch());
         Map<String, Object> report = new LinkedHashMap<>(ctx.getKlineDataSourceManager().checkAllSourcesHealth(allowAutoSwitch));
-        Map<String, Object> state = new LinkedHashMap<>(ctx.getKlineDataSourceManager().getFullState());
-        state.put("healthCheckScheduler", ctx.getLiveSyncScheduler().getHealthCheckStatus());
-        report.put("state", state);
+        report.put("state", withHealthScheduler(ctx.getKlineDataSourceManager().getFullState()));
         return report;
     }
 
@@ -144,9 +138,7 @@ public class DataSourceController {
             throw new IllegalArgumentException("数据源 ID 已存在: " + entry.getId());
         }
         ctx.snapshotConfigBeforeWrite("datasources", "create_ds");
-        Map<String, Object> state = new LinkedHashMap<>(ctx.getKlineDataSourceManager().upsertSource(entry, false));
-        state.put("healthCheckScheduler", ctx.getLiveSyncScheduler().getHealthCheckStatus());
-        return state;
+        return withHealthScheduler(ctx.getKlineDataSourceManager().upsertSource(entry, false));
     }
 
     @Operation(summary = "测试单个 K 线数据源连通性（Resilience4j 保护）")
@@ -161,15 +153,12 @@ public class DataSourceController {
     @AuditLog(module = "DATASOURCE", action = "updateDataSource")
     public Object updateDataSource(@PathVariable String sourceId, @RequestBody String rawBody) throws IOException {
         String safeId = SafePathUtils.sanitizeSegment(sourceId);
-        String body = rawBody;
-        Map<String, Object> req = jsonMapper.readValue(body, new TypeReference<>() {});
+        Map<String, Object> req = JsonYamlUtils.readJsonMap(rawBody);
         boolean clearApiKey = Boolean.TRUE.equals(req.get("clearApiKey"));
         KlineDataSourceConfig.SourceEntry entry = jsonMapper.convertValue(req, KlineDataSourceConfig.SourceEntry.class);
         entry.setId(safeId);
         ctx.snapshotConfigBeforeWrite("datasources", "update_ds");
-        Map<String, Object> state = new LinkedHashMap<>(ctx.getKlineDataSourceManager().upsertSource(entry, clearApiKey));
-        state.put("healthCheckScheduler", ctx.getLiveSyncScheduler().getHealthCheckStatus());
-        return state;
+        return withHealthScheduler(ctx.getKlineDataSourceManager().upsertSource(entry, clearApiKey));
     }
 
     @DeleteMapping("/api/datasources/{sourceId}")
@@ -177,9 +166,7 @@ public class DataSourceController {
     public Object deleteDataSource(@PathVariable String sourceId) throws IOException {
         String safeId = SafePathUtils.sanitizeSegment(sourceId);
         ctx.snapshotConfigBeforeWrite("datasources", "delete_ds");
-        Map<String, Object> state = new LinkedHashMap<>(ctx.getKlineDataSourceManager().deleteSource(safeId));
-        state.put("healthCheckScheduler", ctx.getLiveSyncScheduler().getHealthCheckStatus());
-        return state;
+        return withHealthScheduler(ctx.getKlineDataSourceManager().deleteSource(safeId));
     }
 
     @GetMapping({"/api/external-sources", "/api/external-sources/overview"})
@@ -437,7 +424,14 @@ public class DataSourceController {
         }
         aiCfg.ensureNormalized();
         AiAdvisorConfig.saveYamlAtomic(ctx.getAiConfigPath(), aiCfg);
+        ctx.publishEvent("CONFIG_CHANGED", Map.of("configKey", "ai"));
         return ctx.getExternalDataSourceHub().buildOverview(ctx.getKlineDataSourceManager(), klineSched, ctx.loadAiConfigSafe());
+    }
+
+    private Map<String, Object> withHealthScheduler(Map<String, Object> base) {
+        Map<String, Object> state = new LinkedHashMap<>(base);
+        state.put("healthCheckScheduler", ctx.getLiveSyncScheduler().getHealthCheckStatus());
+        return state;
     }
 
     @PostMapping("/api/external-sources/ai/models/{id}/test")

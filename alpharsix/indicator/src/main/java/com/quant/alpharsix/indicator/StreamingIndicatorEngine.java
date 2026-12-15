@@ -1,5 +1,6 @@
 package com.quant.alpharsix.indicator;
 
+import com.quant.alpharsix.common.enums.AssetClass;
 import com.quant.alpharsix.common.model.TradingSession;
 import com.quant.alpharsix.common.enums.MarketDirection;
 import com.quant.alpharsix.common.enums.MarketAlpharsix;
@@ -38,6 +39,8 @@ public final class StreamingIndicatorEngine {
     private final List<AlertNotifier> notifiers;
     private final Deque<AlertSignal> emittedAlerts = new ArrayDeque<>();
     private final int maxStoredAlerts;
+    private boolean liveBarSeen = false;
+    private long maxSeededCloseUtcMs = Long.MIN_VALUE;
 
     public StreamingIndicatorEngine(InstrumentSpec spec, IndicatorConfig config) {
         this(spec, config, List.of());
@@ -53,7 +56,7 @@ public final class StreamingIndicatorEngine {
         this.alertEvaluator = new AlertRuleEvaluator(this.config);
         this.notifiers = notifiers != null ? List.copyOf(notifiers) : List.of();
         this.maxStoredAlerts = this.config.getOrderFlow().getMaxStoredAlerts();
-        boolean hasExchangeVol = spec.assetClass().name().contains("METAL");
+        boolean hasExchangeVol = spec.assetClass() == AssetClass.METAL;
         for (Timeframe tf : Timeframe.PUBLIC_TIMEFRAMES) {
             trackers.put(tf, new TimeframeIndicatorTracker(
                     spec.symbol(), tf, spec.priceEpsilon(), this.config, hasExchangeVol, session
@@ -67,8 +70,21 @@ public final class StreamingIndicatorEngine {
 
     /**
      * Seed historical warmup bar (updates indicator state without emitting historical alerts).
+     * Enforces strict causal ordering: only closed bars seeded before any live bar arrives.
      */
     public void seedHistoricalBar(Bar bar) {
+        if (bar == null) {
+            return;
+        }
+        if (!bar.closed()) {
+            throw new IllegalArgumentException("Historical warmup bar must be closed: " + bar);
+        }
+        if (liveBarSeen) {
+            throw new IllegalStateException("Cannot seed historical warmup bar after live bars have been processed");
+        }
+        if (bar.closeTimeUtcMs() > maxSeededCloseUtcMs) {
+            maxSeededCloseUtcMs = bar.closeTimeUtcMs();
+        }
         Timeframe publicTf = toPublicTimeframe(bar.timeframe());
         TimeframeIndicatorTracker tracker = trackers.get(publicTf);
         if (tracker != null) {
@@ -88,6 +104,13 @@ public final class StreamingIndicatorEngine {
      * Strictly causal update on every closed bar; evaluates alert rules against the concurrent MarketAlpharsix context.
      */
     public IndicatorSnapshot onClosedBar(Bar bar, MarketAlpharsix alpharsixContext, MarketDirection alpharsixDir) {
+        if (!liveBarSeen) {
+            if (maxSeededCloseUtcMs != Long.MIN_VALUE && bar.closeTimeUtcMs() < maxSeededCloseUtcMs) {
+                throw new IllegalArgumentException("Causal violation: seeded historical bar closeTimeUtcMs ("
+                        + maxSeededCloseUtcMs + ") exceeds first live bar closeTimeUtcMs (" + bar.closeTimeUtcMs() + ")");
+            }
+            liveBarSeen = true;
+        }
         Timeframe publicTf = toPublicTimeframe(bar.timeframe());
         TimeframeIndicatorTracker tracker = trackers.get(publicTf);
         if (tracker == null) {

@@ -30,7 +30,7 @@ import java.util.Optional;
  */
 public final class Mt5BacktestAiService {
     private static final Logger log = LoggerFactory.getLogger(Mt5BacktestAiService.class);
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = com.quant.alpharsix.ai.util.JsonYamlMappers.json();
     public static final String PROMPT_VERSION = "mt5-bt-review-v1.0";
     private static final long MIN_BACKTEST_AI_TIMEOUT_MS = 45_000L;
 
@@ -128,13 +128,7 @@ public final class Mt5BacktestAiService {
     private Mt5BacktestAiService() {}
 
     public static String sha256(String input) {
-        try {
-            MessageDigest md = MessageDigest.getInstance("SHA-256");
-            byte[] hash = md.digest((input == null ? "" : input).getBytes(StandardCharsets.UTF_8));
-            return HexFormat.of().formatHex(hash);
-        } catch (Exception ex) {
-            return Integer.toHexString(input == null ? 0 : input.hashCode());
-        }
+        return com.quant.alpharsix.common.util.CryptoHashUtils.sha256Hex(input);
     }
 
     /**

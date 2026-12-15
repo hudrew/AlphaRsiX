@@ -12,7 +12,7 @@
 
     <artifactId>alpharsix-common</artifactId>
     <name>AlphaRsiX Common Contracts</name>
-    <description>Zero-dependency data models, enums, and 5 pluggable SPI contracts</description>
+    <description>Zero-dependency data models, enums, SPI contracts (6 core + 2 base), and pure-JDK utilities</description>
 
     <dependencies>
         <dependency>

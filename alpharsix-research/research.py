@@ -8,14 +8,15 @@ import re
 import struct
 import sys
 from contextlib import ExitStack, contextmanager
-from decimal import Decimal as D, getcontext
+from decimal import Decimal as D, localcontext
 from pathlib import Path
 
 import pyarrow as pa
 import pyarrow.parquet as pq
+from io_utils import read_json_utf8, sha256_file as digest, write_json_utf8 as write
 from statistics_alpha import analyze, walk_forward
 
-getcontext().prec = 80
+DECIMAL_PREC = 80
 PRICE = D('1e-18')
 M5_MS = 300_000
 SYMBOL_RE = re.compile(r'^[A-Z0-9._-]{2,24}$')
@@ -30,11 +31,6 @@ def require(ok, reason):
         raise ValueError(reason)
 
 
-def digest(file):
-    with file.open('rb') as src:
-        return hashlib.file_digest(src, 'sha256').hexdigest()
-
-
 def unique(rows, *columns):
     out = {}
     for row in rows:
@@ -42,10 +38,6 @@ def unique(rows, *columns):
         require(key not in out, f'duplicate {key}')
         out[key] = row
     return out
-
-
-def write(path, value):
-    path.write_text(json.dumps(value, ensure_ascii=False, allow_nan=False, sort_keys=True, indent=2)+'\n')
 
 
 def _nth_sunday(year, month, n):
@@ -170,9 +162,11 @@ class Quotes:
         mid = D(str((bid+ask)/2))
         if mid <= 0:
             return None
-        if fx_spec is not None and fx_spec.get('baseCurrency') == ccy and fx_spec.get('quoteCurrency') == account_ccy:
-            return mid.quantize(PRICE)
-        return (D(1)/mid).quantize(PRICE)
+        with localcontext() as ctx:
+            ctx.prec = DECIMAL_PREC
+            if fx_spec is not None and fx_spec.get('baseCurrency') == ccy and fx_spec.get('quoteCurrency') == account_ccy:
+                return mid.quantize(PRICE)
+            return (D(1)/mid).quantize(PRICE)
 
 
 @contextmanager
@@ -199,6 +193,12 @@ def resolve_fx_spec(spec, plan, specs, account_ccy):
 
 
 def costs(spec, scenario, plan, direction, entry, exit_px, f0, f1, rollover_days=0):
+    with localcontext() as ctx:
+        ctx.prec = DECIMAL_PREC
+        return _costs_impl(spec, scenario, plan, direction, entry, exit_px, f0, f1, rollover_days=rollover_days)
+
+
+def _costs_impl(spec, scenario, plan, direction, entry, exit_px, f0, f1, rollover_days=0):
     fee_model = plan.get('feeModel') or 'PER_LOT'
     require(fee_model in SUPPORTED_FEE_MODELS, f'unsupported feeModel: {fee_model}')
     qty, multiplier = D(str(plan['quantity'])), D(str(spec['contractSize']))
@@ -369,7 +369,7 @@ def parquet(path, rows):
 
 
 def run(root, dest):
-    manifest = json.loads((root/'manifest.json').read_text())
+    manifest = read_json_utf8(root/'manifest.json')
     require(manifest['schema']==1 and manifest['classification'] in ['SYNTHETIC','TRAIN'], 'unauthorized split')
     p = manifest['plan']
     symbols = p['symbols']
@@ -391,7 +391,7 @@ def run(root, dest):
         if fx_sym is not None:
             require((root/(fx_sym+'.bin')).is_file(), f'MISSING_FX: missing quote file {fx_sym}.bin')
         fx_bindings[symbol] = (fx_sym, fx_spec)
-    raw_labels, raw_ledger = (json.loads((root/file).read_text()) for file in ('labels.json','ledger.json'))
+    raw_labels, raw_ledger = (read_json_utf8(root/file) for file in ('labels.json','ledger.json'))
     labels = unique(raw_labels,'sample_id','horizon','method','label_version')
     ledger = unique(raw_ledger,'sample_id','horizon','method','scenario','cost_version')
     rows, excluded, features = {}, {}, []
@@ -401,7 +401,7 @@ def run(root, dest):
             if fx_sym is not None and fx_sym not in fx_handles:
                 fx_handles[fx_sym] = stack.enter_context(quotes(root/(fx_sym+'.bin')))
         for symbol in symbols:
-            samples = json.loads((root/(symbol+'.features.json')).read_text())
+            samples = read_json_utf8(root/(symbol+'.features.json'))
             rows[symbol], excluded[symbol] = [], []
             last = 0
             fx_sym, fx_spec = fx_bindings[symbol]
@@ -446,7 +446,7 @@ def run(root, dest):
         mom_str = '-' if mom_cov is None else f"{mom_cov*100:.1f}%"
         sess_str = '-' if sess_cov is None else f"{sess_cov*100:.1f}%"
         lines.append(f"|{symbol}|{counts}|{delta}|{mom_str}|{sess_str}|{v['conclusion']}|{v['excluded']}|")
-    (dest/'report.md').write_text('\n'.join(lines)+'\n')
+    (dest/'report.md').write_text('\n'.join(lines)+'\n', encoding='utf-8')
     for file in names:
         require(digest(root/file)==manifest['files'][file], 'input changed: '+file)
     write(dest/'checksums.json',{f.name:digest(f) for f in dest.iterdir()})

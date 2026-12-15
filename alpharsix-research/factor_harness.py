@@ -8,14 +8,15 @@ import argparse
 import ast
 from collections import defaultdict
 import datetime as dt
-import hashlib
 import json
 import math
 from pathlib import Path
+from statistics import correlation
 import time
 
 import pyarrow as pa
 import pyarrow.parquet as pq
+from io_utils import sha256_file as _sha256_file, sha256_text as _sha256_text, write_json_utf8 as _write_json
 from statistics_alpha import analyze, continuous, ranks, walk_forward
 
 ALLOWED_CLASSIFICATIONS = {'SYNTHETIC', 'TRAIN'}
@@ -32,19 +33,6 @@ IMMUTABLE_IDENTITY_KEYS = {
     'bar_open_ms', 'bar_close_ms', 'signal_available_ms', 'max_input_available_ms',
     'decision_seq', 'h1_close_ms',
 }
-
-
-def _sha256_file(path: Path) -> str:
-    with path.open('rb') as src:
-        return hashlib.file_digest(src, 'sha256').hexdigest()
-
-
-def _sha256_text(text: str) -> str:
-    return hashlib.sha256(text.encode('utf-8')).hexdigest()
-
-
-def _write_json(path: Path, value):
-    path.write_text(json.dumps(value, ensure_ascii=False, allow_nan=False, sort_keys=True, indent=2) + '\n')
 
 
 def _read_jsonl(path: Path):
@@ -272,27 +260,39 @@ def causal_perturbation_check(factor_fn, feature_rows, num_cutpoints=3):
     return dict(passed=True, cutpoints_checked=cutpoints_checked, reason='')
 
 
-def append_trial_log(trials_log_path: Path, entry: dict):
+def append_trial_log(trials_log_path: Path, entry: dict) -> dict:
     """Append-only unalterable trial ledger (09 §4.1). Computes cumulative trial count N & Bonferroni penalty."""
     trials_log_path = Path(trials_log_path)
     trials_log_path.parent.mkdir(parents=True, exist_ok=True)
-    existing = 0
-    if trials_log_path.is_file():
-        with trials_log_path.open('r', encoding='utf-8') as f:
+    with trials_log_path.open('a+', encoding='utf-8') as f:
+        try:
+            import fcntl
+            fcntl.flock(f.fileno(), fcntl.LOCK_EX)
+        except ImportError:
+            pass
+        try:
+            f.seek(0)
             existing = sum(1 for line in f if line.strip())
-    trial_index = existing + 1
-    record = dict(entry)
-    record['trial_index'] = trial_index
-    record['total_trials_n'] = trial_index
-    record['logged_at_utc'] = dt.datetime.now(dt.timezone.utc).isoformat().replace('+00:00', 'Z')
-    raw_p = record.get('best_raw_p')
-    record['penalized_p'] = min(1.0, raw_p * trial_index) if raw_p is not None else None
-    with trials_log_path.open('a', encoding='utf-8') as f:
-        f.write(json.dumps(record, ensure_ascii=False, allow_nan=False, sort_keys=True) + '\n')
-    return record
+            trial_index = existing + 1
+            record = dict(entry)
+            record['trial_index'] = trial_index
+            record['total_trials_n'] = trial_index
+            record['logged_at_utc'] = dt.datetime.now(dt.timezone.utc).isoformat().replace('+00:00', 'Z')
+            raw_p = record.get('best_raw_p')
+            record['penalized_p'] = min(1.0, raw_p * trial_index) if raw_p is not None else None
+            f.seek(0, 2)
+            f.write(json.dumps(record, ensure_ascii=False, allow_nan=False, sort_keys=True) + '\n')
+            f.flush()
+            return record
+        finally:
+            try:
+                import fcntl
+                fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+            except ImportError:
+                pass
 
 
-def _rank_corr_abs(xs, ys):
+def _rank_corr_abs(xs, ys) -> float | None:
     pairs = [(x, y) for x, y in zip(xs, ys)
              if x is not None and y is not None and math.isfinite(x) and math.isfinite(y)]
     if len(pairs) < 3:
@@ -301,14 +301,7 @@ def _rank_corr_abs(xs, ys):
     ay = [b for _, b in pairs]
     if len(set(ax)) < 2 or len(set(ay)) < 2:
         return None
-    rx, ry = ranks(ax), ranks(ay)
-    mx, my = sum(rx) / len(rx), sum(ry) / len(ry)
-    num = sum((a - mx) * (b - my) for a, b in zip(rx, ry))
-    den_x = sum((a - mx) ** 2 for a in rx) ** 0.5
-    den_y = sum((b - my) ** 2 for b in ry) ** 0.5
-    if den_x == 0 or den_y == 0:
-        return None
-    return abs(num / (den_x * den_y))
+    return abs(correlation(ranks(ax), ranks(ay)))
 
 
 def evaluate_factor(wide_dir: Path, factor_fn, factor_name: str, mode='EVENT', horizon='M5x3',

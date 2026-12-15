@@ -38,6 +38,15 @@ UTC 模拟时间绘图。实际报告、前向报告、运行参数和 MT5 输�
 下载。归档 ZIP 还可包含 `sampled_equity.csv`。原件上传上限为单文件 12 MiB、每任务合计
 32 MiB。只有 EX5 且未接入采样的策略可以照常运行和导出原件。
 
+如果网络中断导致报告未收到归档确认，Agent 会保留 `pending-jobs` 子目录中的 `report-upload.json`。
+该文件包含主报告、参数、前向报告和图表的原始字节及 SHA-256。服务恢复后，使用同一服务地址和 Agent 凭据补传原任务。
+
+```powershell
+python .\scripts\mt5-tester-agent\mt5_tester_agent.py --retry-report "<日志中的 report-upload.json 路径>"
+```
+
+收到归档确认后，补传命令移除待上传文件。服务端已取消任务或已判定报告解析失败时，仍可从本机保留的文件中取回原件。
+
 ## 可选：MQL5 零手工自动导出钩子（`AlpharsixBacktestExporter.mqh`）
 
 如果你希望在 MT5 GUI 里点完“开始”后**连“右键 → 保存报告”都省去**，可将 `scripts/mql5/AlpharsixBacktestExporter.mqh` 复制到 `MQL5/Include/`，在 EA 中加 2 行代码：

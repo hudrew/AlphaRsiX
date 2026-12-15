@@ -458,6 +458,7 @@
 import { ref, reactive, computed, onMounted, watch } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { apiRequest, formatBjt } from '@/api/client';
+import { healthTagType, healthLabel } from '@/utils/healthStatus';
 import { useAlpharsixStore } from '@/stores/alpharsixStore';
 
 const store = useAlpharsixStore();
@@ -737,27 +738,6 @@ async function deleteSource(row: any) {
     ElMessage.success(`已删除数据源 ${row.name}`);
   } catch (e: any) {
     if (e !== 'cancel') ElMessage.error(e.message || '删除失败');
-  }
-}
-
-function healthTagType(status?: string) {
-  switch (String(status || '').toUpperCase()) {
-    case 'HEALTHY': return 'success';
-    case 'DEGRADED':
-    case 'STALE': return 'warning';
-    case 'UNHEALTHY': return 'danger';
-    default: return 'info';
-  }
-}
-
-function healthLabel(status?: string) {
-  switch (String(status || '').toUpperCase()) {
-    case 'HEALTHY': return '健康正常';
-    case 'DEGRADED': return '偶发异常';
-    case 'STALE': return '数据陈旧';
-    case 'UNHEALTHY': return '故障不可用';
-    case 'DISABLED': return '已禁用';
-    default: return '待探测';
   }
 }
 

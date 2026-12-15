@@ -1,7 +1,6 @@
 package com.quant.alpharsix.backtest.loader;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
+import com.quant.alpharsix.ai.util.JsonYamlMappers;
 import com.quant.alpharsix.common.enums.AssetClass;
 import com.quant.alpharsix.common.enums.InstrumentProfile;
 import com.quant.alpharsix.common.model.InstrumentSpec;
@@ -28,8 +27,7 @@ public final class InstrumentRegistry {
     }
 
     public static InstrumentRegistry loadYaml(Path yamlPath) throws IOException {
-        ObjectMapper mapper = new ObjectMapper(new YAMLFactory());
-        InstrumentsFile file = mapper.readValue(yamlPath.toFile(), InstrumentsFile.class);
+        InstrumentsFile file = JsonYamlMappers.yaml().readValue(yamlPath.toFile(), InstrumentsFile.class);
         return new InstrumentRegistry(file.instruments());
     }
 

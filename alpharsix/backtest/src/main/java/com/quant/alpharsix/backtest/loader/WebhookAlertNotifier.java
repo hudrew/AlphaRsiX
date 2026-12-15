@@ -34,7 +34,7 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 public final class WebhookAlertNotifier implements AlertNotifier {
     private static final Logger log = LoggerFactory.getLogger(WebhookAlertNotifier.class);
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = com.quant.alpharsix.ai.util.JsonYamlMappers.json();
     private static final ZoneId BJT = ZoneId.of("Asia/Shanghai");
     private static final Set<String> DELIVERED_IDS = ConcurrentHashMap.newKeySet();
     public static final String REDIS_DEDUP_PREFIX = "alert:dedup:";

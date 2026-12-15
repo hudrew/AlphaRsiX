@@ -29,7 +29,7 @@
                 effect="dark"
                 :type="item.executionHaltActive ? 'danger' : (item.bias === 'BULLISH' ? 'success' : (item.bias === 'BEARISH' ? 'danger' : 'info'))"
               >
-                {{ item.executionHaltActive ? 'HALT 熔断' : (item.bias === 'BULLISH' ? '▲ 偏多' : (item.bias === 'BEARISH' ? '▼ 偏空' : '— 中性')) }}
+                {{ item.executionHaltActive ? ALPHARSIX_CN.HALT : `${DIR_ICON[item.bias] || '—'} ${DIR_CN[item.bias] || '中性'}` }}
               </el-tag>
             </div>
             <div class="opp-score mono" :style="{ color: scoreColor(item.clarityScore, item.executionHaltActive) }">
@@ -148,7 +148,7 @@
 import { ref, computed } from 'vue';
 import { useRouter } from 'vue-router';
 import { useAlpharsixStore } from '@/stores/alpharsixStore';
-import { tfLabel } from '@/api/client';
+import { tfLabel, ALPHARSIX_CN, DIR_CN, DIR_ICON } from '@/api/client';
 
 const props = withDefaults(defineProps<{
   compact?: boolean;

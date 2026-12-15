@@ -43,9 +43,8 @@ public final class CustomAlertService {
     private static final int MAX_TRIGGERED_HISTORY = 200;
     private static final int MAX_ALERT_STATES = 1500;
 
-    private static final ObjectMapper JSON = new ObjectMapper().enable(SerializationFeature.INDENT_OUTPUT);
-    private static final ObjectMapper YAML = new ObjectMapper(
-            new YAMLFactory().disable(YAMLGenerator.Feature.WRITE_DOC_START_MARKER));
+    private static final ObjectMapper JSON = com.quant.alpharsix.ai.util.JsonYamlMappers.prettyJson();
+    private static final ObjectMapper YAML = com.quant.alpharsix.ai.util.JsonYamlMappers.yaml();
 
     private final Path rulesYamlPath;
     private final Path statesJsonPath;

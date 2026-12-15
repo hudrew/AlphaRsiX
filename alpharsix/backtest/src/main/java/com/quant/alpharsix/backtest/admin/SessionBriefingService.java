@@ -46,7 +46,7 @@ import java.util.concurrent.locks.ReentrantLock;
  */
 public final class SessionBriefingService {
     private static final Logger log = LoggerFactory.getLogger(SessionBriefingService.class);
-    private static final ObjectMapper MAPPER = new ObjectMapper().enable(SerializationFeature.INDENT_OUTPUT);
+    private static final ObjectMapper MAPPER = com.quant.alpharsix.ai.util.JsonYamlMappers.prettyJson();
     private static final ZoneId BJT = ZoneId.of("Asia/Shanghai");
     private static final DateTimeFormatter BJT_DATE_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd");
     private static final DateTimeFormatter BJT_FULL_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");

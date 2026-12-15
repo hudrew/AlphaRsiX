@@ -213,13 +213,13 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed, nextTick, onMounted, onUnmounted } from 'vue';
-import * as echarts from '@/utils/echarts';
+import { ref, reactive, computed, nextTick, onMounted } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { useAlpharsixStore } from '@/stores/alpharsixStore';
 import { useThemeStore } from '@/stores/themeStore';
 import { getChartPalette } from '@/styles/chartTheme';
 import { apiRequest, formatUtc, TFS, tfLabel } from '@/api/client';
+import { useECharts } from '@/composables/useECharts';
 
 const store = useAlpharsixStore();
 const themeStore = useThemeStore();
@@ -243,7 +243,6 @@ const gridMetric = ref<'deltaTcAtr' | 'trendPrecision' | 'netExpectancyNormal'>(
 const runningGrid = ref(false);
 const gridResult = ref<any>(null);
 const gridChartRef = ref<HTMLElement | null>(null);
-let gridChart: echarts.ECharts | null = null;
 
 const symbolOptions = computed(() => {
   const list = store.activeSymbols.length ? store.activeSymbols : ['XAUUSD', 'EURUSD', 'USDJPY', 'GBPJPY'];
@@ -296,48 +295,49 @@ async function runGridScan() {
   }
 }
 
-function renderGridHeatmap() {
-  if (!gridChartRef.value || !gridResult.value || !(gridResult.value.cells || []).length) return;
-  if (!gridChart) gridChart = echarts.init(gridChartRef.value);
-  const pal = getChartPalette(themeStore.isDark);
-  const xLabels = (gridResult.value.xValues || []).map(String);
-  const yLabels = (gridResult.value.yValues || []).length ? gridResult.value.yValues.map(String) : ['1D'];
-  const cells: any[] = gridResult.value.cells || [];
-  const data = cells.map((c) => [c.xi, c.yi, Number(c[gridMetric.value] ?? 0)]);
-  const vals = data.map((d) => d[2]);
-  const minV = Math.min(...vals);
-  const maxV = Math.max(...vals, minV + 0.01);
+const { render: renderGridHeatmap } = useECharts(gridChartRef, {
+  onRender(chart) {
+    if (!gridResult.value || !(gridResult.value.cells || []).length) return;
+    const pal = getChartPalette(themeStore.isDark);
+    const xLabels = (gridResult.value.xValues || []).map(String);
+    const yLabels = (gridResult.value.yValues || []).length ? gridResult.value.yValues.map(String) : ['1D'];
+    const cells: any[] = gridResult.value.cells || [];
+    const data = cells.map((c) => [c.xi, c.yi, Number(c[gridMetric.value] ?? 0)]);
+    const vals = data.map((d) => d[2]);
+    const minV = Math.min(...vals);
+    const maxV = Math.max(...vals, minV + 0.01);
 
-  gridChart.setOption({
-    animation: false,
-    backgroundColor: 'transparent',
-    tooltip: {
-      position: 'top',
-      formatter: (p: any) => {
-        const c = cells.find((item) => item.xi === p.value[0] && item.yi === p.value[1]);
-        if (!c) return '';
-        return `${gridResult.value.xParam}=${c.xValue}<br/>${gridResult.value.yParam || 'Y'}=${c.yValue ?? '-'}<br/>`
-          + `Δ_TC: ${c.deltaTcAtr} ATR<br/>TREND Prec: ${(c.trendPrecision * 100).toFixed(1)}%<br/>`
-          + `常态期望: $${c.netExpectancyNormal}`;
-      }
-    },
-    grid: { left: 72, right: 24, top: 20, bottom: 44 },
-    xAxis: { type: 'category', name: gridResult.value.xParam, nameLocation: 'middle', nameGap: 26, data: xLabels, axisLabel: { color: pal.axisLabel } },
-    yAxis: { type: 'category', data: yLabels, axisLabel: { color: pal.axisLabel } },
-    visualMap: { min: minV, max: maxV, show: false, inRange: { color: ['#ef4444', '#f59e0b', '#22c55e'] } },
-    series: [{
-      type: 'heatmap',
-      data,
-      label: {
-        show: true,
-        color: '#fff',
-        fontWeight: 600,
-        formatter: (p: any) => gridMetric.value === 'trendPrecision' ? `${(p.value[2] * 100).toFixed(1)}%` : Number(p.value[2]).toFixed(2)
+    chart.setOption({
+      animation: false,
+      backgroundColor: 'transparent',
+      tooltip: {
+        position: 'top',
+        formatter: (p: any) => {
+          const c = cells.find((item) => item.xi === p.value[0] && item.yi === p.value[1]);
+          if (!c) return '';
+          return `${gridResult.value.xParam}=${c.xValue}<br/>${gridResult.value.yParam || 'Y'}=${c.yValue ?? '-'}<br/>`
+            + `Δ_TC: ${c.deltaTcAtr} ATR<br/>TREND Prec: ${(c.trendPrecision * 100).toFixed(1)}%<br/>`
+            + `常态期望: $${c.netExpectancyNormal}`;
+        }
       },
-      itemStyle: { borderRadius: 4, borderWidth: 2, borderColor: pal.dark ? '#1c1c1e' : '#ffffff' }
-    }]
-  }, true);
-}
+      grid: { left: 72, right: 24, top: 20, bottom: 44 },
+      xAxis: { type: 'category', name: gridResult.value.xParam, nameLocation: 'middle', nameGap: 26, data: xLabels, axisLabel: { color: pal.axisLabel } },
+      yAxis: { type: 'category', data: yLabels, axisLabel: { color: pal.axisLabel } },
+      visualMap: { min: minV, max: maxV, show: false, inRange: { color: ['#ef4444', '#f59e0b', '#22c55e'] } },
+      series: [{
+        type: 'heatmap',
+        data,
+        label: {
+          show: true,
+          color: '#fff',
+          fontWeight: 600,
+          formatter: (p: any) => gridMetric.value === 'trendPrecision' ? `${(p.value[2] * 100).toFixed(1)}%` : Number(p.value[2]).toFixed(2)
+        },
+        itemStyle: { borderRadius: 4, borderWidth: 2, borderColor: pal.dark ? '#1c1c1e' : '#ffffff' }
+      }]
+    }, true);
+  }
+});
 
 async function deleteRun(runId: string) {
   try {
@@ -368,10 +368,6 @@ onMounted(async () => {
       renderGridHeatmap();
     }
   } catch {}
-});
-
-onUnmounted(() => {
-  gridChart?.dispose();
 });
 </script>
 

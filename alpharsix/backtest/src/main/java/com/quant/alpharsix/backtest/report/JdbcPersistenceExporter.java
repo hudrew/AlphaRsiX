@@ -27,7 +27,7 @@ import java.util.List;
  */
 public final class JdbcPersistenceExporter {
     private static final Logger log = LoggerFactory.getLogger(JdbcPersistenceExporter.class);
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = com.quant.alpharsix.ai.util.JsonYamlMappers.json();
 
     private JdbcPersistenceExporter() {}
 

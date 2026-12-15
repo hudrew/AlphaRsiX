@@ -41,8 +41,7 @@ public final class KlineDataSourceConfig {
 
     public static final Set<String> PROXY_POLICIES = Set.of("AUTO", "DIRECT", "PROXY");
 
-    private static final ObjectMapper YAML_MAPPER = new ObjectMapper(
-            new YAMLFactory().disable(YAMLGenerator.Feature.WRITE_DOC_START_MARKER));
+    private static final ObjectMapper YAML_MAPPER = com.quant.alpharsix.ai.util.JsonYamlMappers.yaml();
 
     private String activeSourceId = "eastmoney-direct";
     private boolean autoSwitchEnabled = true;

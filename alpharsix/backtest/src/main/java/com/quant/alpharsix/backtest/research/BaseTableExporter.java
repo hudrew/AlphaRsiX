@@ -90,8 +90,7 @@ public final class BaseTableExporter {
     static void export(Path config, Path out, Path train, String planArg) throws Exception {
         Path planPath = resolvePlanPath(config, planArg);
         String planKey = planPath.getFileName().toString();
-        var yaml = new ObjectMapper(new YAMLFactory());
-        var plan = yaml.readValue(planPath.toFile(), Plan.class);
+        var plan = com.quant.alpharsix.ai.util.JsonYamlMappers.yaml().readValue(planPath.toFile(), Plan.class);
         var calendarRule = MarketRuleRegistry.requireCalendar(plan.calendar());
         var registry = InstrumentRegistry.loadYaml(config.resolve("instruments.yaml"));
 

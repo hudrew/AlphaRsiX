@@ -154,11 +154,7 @@ final class BaseFeatureSampler {
     }
 
     private static byte[] sha256(byte[] input) {
-        try {
-            return MessageDigest.getInstance("SHA-256").digest(input);
-        } catch (NoSuchAlgorithmException impossible) {
-            throw new AssertionError(impossible);
-        }
+        return com.quant.alpharsix.common.util.CryptoHashUtils.sha256Bytes(input);
     }
 
     void seed(Bar b) {

@@ -38,7 +38,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, nextTick } from 'vue';
+import { ref, computed, nextTick, onMounted, onUnmounted } from 'vue';
 import * as echarts from '@/utils/echarts';
 import { fetchDataJson, tfLabel, ALPHARSIX_CN, DIR_ICON, formatBjt } from '@/api/client';
 import { useThemeStore } from '@/stores/themeStore';
@@ -67,11 +67,24 @@ function open() {
 }
 
 function disposeAll() {
+  try { echarts.disconnect('mtf-sync'); } catch {}
   for (const ch of chartMap.values()) {
     try { ch.dispose(); } catch {}
   }
   chartMap.clear();
 }
+
+function handleResize() {
+  for (const ch of chartMap.values()) {
+    try { ch.resize(); } catch {}
+  }
+}
+
+onMounted(() => window.addEventListener('resize', handleResize));
+onUnmounted(() => {
+  window.removeEventListener('resize', handleResize);
+  disposeAll();
+});
 
 function focusTf(tf: string) {
   visible.value = false;
@@ -103,7 +116,7 @@ async function loadAllPanes() {
       chart.group = 'mtf-sync';
       chartMap.set(tf, chart);
 
-      const times = bars.map((b) => formatBjt(b.t).slice(5, 16));
+      const times = bars.map((b) => formatBjt(b.t).slice(0, 11));
       const ohlc = bars.map((b) => [b.o, b.c, b.l, b.h]);
       const ema9 = bars.map((b) => b.ema9 ?? null);
       const ema21 = bars.map((b) => b.ema21 ?? null);
@@ -117,13 +130,13 @@ async function loadAllPanes() {
           type: 'category',
           data: times,
           axisLine: { lineStyle: { color: pal.axisLine } },
-          axisLabel: { color: pal.axisText, fontSize: 10 }
+          axisLabel: { color: pal.axisLabel, fontSize: 10 }
         },
         yAxis: {
           scale: true,
           position: 'right',
-          splitLine: { lineStyle: { color: pal.gridLine } },
-          axisLabel: { color: pal.axisText, fontSize: 10 }
+          splitLine: { lineStyle: { color: pal.splitLine } },
+          axisLabel: { color: pal.axisLabel, fontSize: 10 }
         },
         series: [
           {

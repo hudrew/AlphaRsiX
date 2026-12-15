@@ -73,7 +73,6 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -81,7 +80,6 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -119,8 +117,8 @@ public class AlpharsixPortalContext {
     @Getter private Path outputDir;
     @Getter private Path sqlSchemaPath;
 
-    private final Map<String, BacktestTaskRecord> tasks = new ConcurrentHashMap<>();
-    private final List<String> taskOrder = new CopyOnWriteArrayList<>();
+    private static final int MAX_TASK_HISTORY = 100;
+    private final LinkedHashMap<String, BacktestTaskRecord> tasks = new LinkedHashMap<>();
     private ExecutorService jobExecutor;
     private final ReentrantLock liveSyncLock = new ReentrantLock();
     private final long serverStartMs = System.currentTimeMillis();
@@ -312,7 +310,8 @@ public class AlpharsixPortalContext {
         Map<String, Object> activeManifest = readManifestSafe(outputDir.resolve("dashboard_data/manifest.json"));
 
         long cacheLines = countFileLines(outputDir.resolve("ai_cache.jsonl"));
-        long runningTasks = tasks.values().stream().filter(t -> "RUNNING".equals(t.status)).count();
+        var taskSnapshot = listTasksNewestFirst();
+        long runningTasks = taskSnapshot.stream().filter(t -> "RUNNING".equals(t.status)).count();
 
         Map<String, Object> resp = new LinkedHashMap<>();
         resp.put("status", "UP");
@@ -335,7 +334,7 @@ public class AlpharsixPortalContext {
         resp.put("aiModel", aiCfg.effectiveModelName(AiTaskType.ALPHARSIX_REVIEW));
         resp.put("aiCacheEntries", cacheLines);
         resp.put("runningTasks", runningTasks);
-        resp.put("totalTasks", tasks.size());
+        resp.put("totalTasks", taskSnapshot.size());
         resp.put("activeRunId", activeManifest != null ? activeManifest.get("runId") : null);
         resp.put("activeRunSymbols", activeManifest != null ? activeManifest.get("symbols") : List.of());
         resp.put("liveSyncScheduler", liveSyncScheduler != null ? liveSyncScheduler.getSummary() : Map.of());
@@ -373,13 +372,8 @@ public class AlpharsixPortalContext {
         );
     }
 
-    public List<BacktestTaskRecord> listTasksNewestFirst() {
-        List<BacktestTaskRecord> list = new ArrayList<>();
-        for (int i = taskOrder.size() - 1; i >= 0; i--) {
-            BacktestTaskRecord rec = tasks.get(taskOrder.get(i));
-            if (rec != null) list.add(rec);
-        }
-        return list;
+    public synchronized List<BacktestTaskRecord> listTasksNewestFirst() {
+        return List.copyOf(tasks.reversed().values());
     }
 
     public BacktestTaskRecord submitBacktestTask(TaskSubmitRequest req) {
@@ -397,9 +391,10 @@ public class AlpharsixPortalContext {
         String taskId = "task_" + UUID.randomUUID().toString().substring(0, 8);
         BacktestTaskRecord rec = new BacktestTaskRecord(
                 taskId, symbols, sourceMode, aiMode, demoHours, threads);
-        tasks.put(taskId, rec);
-        taskOrder.add(taskId);
-        persistTaskHistory();
+        synchronized (this) {
+            tasks.put(taskId, rec);
+            persistTaskHistory();
+        }
 
         jobExecutor.submit(() -> executeBacktestTask(rec, exportFeatures));
         return rec;
@@ -510,15 +505,8 @@ public class AlpharsixPortalContext {
             return skipped;
         }
 
-        BrokerTimeConverter timeConverter = new BrokerTimeConverter(
-                engineConfig.getBrokerTimeZoneMode(),
-                engineConfig.getBrokerFixedOffsetHours(),
-                engineConfig.getBrokerCustomZoneId()
-        );
-        Path newsCsv = tickDir.resolve("news_calendar.csv");
-        List<CalendarEvent> allNews = Files.exists(newsCsv)
-                ? NewsCalendarCsvReader.load(newsCsv, engineConfig.getNewsBlackoutBeforeSec(), engineConfig.getNewsBlackoutAfterSec())
-                : List.of();
+        BrokerTimeConverter timeConverter = createTimeConverter(engineConfig);
+        List<CalendarEvent> allNews = loadNewsCalendar(engineConfig);
 
         List<BatchExperimentRunner.SymbolTask> symbolTasks = new ArrayList<>();
         for (String sym : symbols) {
@@ -620,9 +608,9 @@ public class AlpharsixPortalContext {
     }
 
     private void executeBacktestTask(BacktestTaskRecord rec, boolean exportFeatures) {
-        rec.status = "RUNNING";
         rec.startedAtUtcMs = System.currentTimeMillis();
         rec.appendLog("任务开始执行: symbols=" + rec.symbols + ", source=" + rec.sourceMode + ", aiMode=" + rec.aiMode);
+        rec.status = "RUNNING";
         persistTaskHistory();
         try {
             AlpharsixEngineConfig engineConfig = loadEngineConfigSafe();
@@ -634,18 +622,10 @@ public class AlpharsixPortalContext {
             EngineRunMeta runMeta = EngineConfigLoader.createRunMeta(engineConfig, "BACKTEST");
             rec.runId = runMeta.runId();
             rec.configHash = runMeta.configHash();
-            BrokerTimeConverter timeConverter = new BrokerTimeConverter(
-                    engineConfig.getBrokerTimeZoneMode(),
-                    engineConfig.getBrokerFixedOffsetHours(),
-                    engineConfig.getBrokerCustomZoneId()
-            );
-
-            Path newsCsv = tickDir.resolve("news_calendar.csv");
-            List<CalendarEvent> allNews = Files.exists(newsCsv)
-                    ? NewsCalendarCsvReader.load(newsCsv, engineConfig.getNewsBlackoutBeforeSec(), engineConfig.getNewsBlackoutAfterSec())
-                    : List.of();
+            BrokerTimeConverter timeConverter = createTimeConverter(engineConfig);
+            List<CalendarEvent> allNews = loadNewsCalendar(engineConfig);
             if (!allNews.isEmpty()) {
-                rec.appendLog("加载财经日历事件 " + allNews.size() + " 条 (" + newsCsv.getFileName() + ")");
+                rec.appendLog("加载财经日历事件 " + allNews.size() + " 条 (news_calendar.csv)");
             }
 
             List<BatchExperimentRunner.SymbolTask> symbolTasks = new ArrayList<>();
@@ -690,16 +670,16 @@ public class AlpharsixPortalContext {
                 rec.appendLog("全部 " + results.size() + " 个品种报告与前端 JSON 已归档，未切换当前看板批次。");
             }
 
-            rec.status = "COMPLETED";
             rec.finishedAtUtcMs = System.currentTimeMillis();
+            rec.status = "COMPLETED";
             publishEvent("TASK_UPDATE", Map.of(
                     "taskId", rec.taskId, "status", rec.status, "runId", rec.runId == null ? "" : rec.runId
             ));
         } catch (Exception e) {
-            rec.status = "FAILED";
             rec.errorMessage = e.getMessage();
             rec.finishedAtUtcMs = System.currentTimeMillis();
             rec.appendLog("任务失败: " + e.getMessage());
+            rec.status = "FAILED";
             log.error("Backtest task {} failed", rec.taskId, e);
             publishEvent("TASK_UPDATE", Map.of(
                     "taskId", rec.taskId, "status", rec.status, "error", rec.errorMessage == null ? "" : rec.errorMessage
@@ -728,16 +708,36 @@ public class AlpharsixPortalContext {
         runArchiveService.writeOutputs(targetDir, runMeta, results, timeConverter, aiMode, exportFeatures);
     }
 
+    private BrokerTimeConverter createTimeConverter(AlpharsixEngineConfig engineConfig) {
+        return new BrokerTimeConverter(
+                engineConfig.getBrokerTimeZoneMode(),
+                engineConfig.getBrokerFixedOffsetHours(),
+                engineConfig.getBrokerCustomZoneId()
+        );
+    }
+
+    private List<CalendarEvent> loadNewsCalendar(AlpharsixEngineConfig engineConfig) throws IOException {
+        Path newsCsv = tickDir.resolve("news_calendar.csv");
+        return Files.exists(newsCsv)
+                ? NewsCalendarCsvReader.load(newsCsv, engineConfig.getNewsBlackoutBeforeSec(), engineConfig.getNewsBlackoutAfterSec())
+                : List.of();
+    }
+
+    private void trimInMemoryTasks() {
+        int terminalCount = 0;
+        var newestFirst = tasks.reversed().values().iterator();
+        while (newestFirst.hasNext()) {
+            var task = newestFirst.next();
+            if (task.isTerminal() && ++terminalCount > MAX_TASK_HISTORY) {
+                newestFirst.remove();
+            }
+        }
+    }
+
     private synchronized void persistTaskHistory() {
         try {
-            List<BacktestTaskRecord> snapshot = new ArrayList<>();
-            for (String id : taskOrder) {
-                BacktestTaskRecord r = tasks.get(id);
-                if (r != null) snapshot.add(r);
-            }
-            if (snapshot.size() > 100) {
-                snapshot = snapshot.subList(snapshot.size() - 100, snapshot.size());
-            }
+            trimInMemoryTasks();
+            var snapshot = List.copyOf(tasks.values());
             Path histFile = outputDir.resolve("tasks_history.json");
             SafePathUtils.writeStringAtomic(histFile, JsonYamlUtils.jsonMapper().writeValueAsString(snapshot));
         } catch (IOException e) {
@@ -745,7 +745,7 @@ public class AlpharsixPortalContext {
         }
     }
 
-    private void loadTaskHistory() {
+    private synchronized void loadTaskHistory() {
         Path histFile = outputDir.resolve("tasks_history.json");
         if (!Files.exists(histFile)) return;
         try {
@@ -757,8 +757,8 @@ public class AlpharsixPortalContext {
                     r.appendLog("容器重启导致上次未完成任务中断");
                 }
                 tasks.put(r.taskId, r);
-                taskOrder.add(r.taskId);
             }
+            trimInMemoryTasks();
         } catch (Exception e) {
             log.warn("Failed to load tasks_history.json: {}", e.getMessage());
         }
@@ -947,6 +947,10 @@ public class AlpharsixPortalContext {
             this.aiMode = aiMode;
             this.demoHours = demoHours;
             this.threads = threads;
+        }
+
+        private boolean isTerminal() {
+            return "COMPLETED".equals(status) || "FAILED".equals(status) || "INTERRUPTED".equals(status);
         }
 
         public void appendLog(String msg) {

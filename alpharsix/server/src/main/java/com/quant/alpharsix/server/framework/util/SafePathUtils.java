@@ -2,6 +2,7 @@ package com.quant.alpharsix.server.framework.util;
 
 import com.quant.alpharsix.common.api.ErrorCode;
 import com.quant.alpharsix.common.exception.BizException;
+import com.quant.alpharsix.common.util.AtomicFileUtils;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -48,36 +49,19 @@ public final class SafePathUtils {
     }
 
     public static void writeStringAtomic(Path target, String content) throws IOException {
-        Files.createDirectories(target.getParent());
-        Path tmp = target.getParent().resolve("." + target.getFileName() + ".tmp_" + System.nanoTime());
-        try {
-            Files.writeString(tmp, content, StandardCharsets.UTF_8);
-            moveAtomic(tmp, target);
-        } finally {
-            Files.deleteIfExists(tmp);
-        }
+        AtomicFileUtils.writeStringAtomic(target, content);
     }
 
     public static void copyStreamAtomic(InputStream in, Path target) throws IOException {
-        Files.createDirectories(target.getParent());
-        Path tmp = target.getParent().resolve("." + target.getFileName() + ".upload_" + System.nanoTime());
-        Files.copy(in, tmp, StandardCopyOption.REPLACE_EXISTING);
-        moveAtomic(tmp, target);
+        AtomicFileUtils.copyStreamAtomic(in, target);
     }
 
     public static void copyFileAtomic(Path src, Path dst) throws IOException {
-        Files.createDirectories(dst.getParent());
-        Path tmp = dst.getParent().resolve("." + dst.getFileName() + ".tmp_" + System.nanoTime());
-        Files.copy(src, tmp, StandardCopyOption.REPLACE_EXISTING);
-        moveAtomic(tmp, dst);
+        AtomicFileUtils.copyFileAtomic(src, dst);
     }
 
     public static void moveAtomic(Path src, Path dst) throws IOException {
-        try {
-            Files.move(src, dst, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-        } catch (IOException atomicFallback) {
-            Files.move(src, dst, StandardCopyOption.REPLACE_EXISTING);
-        }
+        AtomicFileUtils.moveAtomic(src, dst);
     }
 
     public static void copyDirectoryRecursive(Path src, Path dst) throws IOException {

@@ -93,54 +93,80 @@ public final class AlertRuleEvaluator {
         List<AlertSignal> out = new ArrayList<>();
         String tfLbl = curr.timeframe() == Timeframe.MICRO ? "M1" : curr.timeframe().name();
 
-        // 1. EMA Golden / Death Cross (EMA9 vs EMA21)
         if (ac.isEnableEmaCross()) {
-            if (prev.ema9() <= prev.ema21() && curr.ema9() > curr.ema21()) {
-                boolean aligned = isTrendAligned(alpharsixContext, alpharsixDir, MarketDirection.BULLISH);
-                maybeEmit(out, curr, "EMA_GOLDEN_CROSS", "TREND", aligned ? "HIGH" : "MEDIUM",
-                        MarketDirection.BULLISH, alpharsixContext, aligned,
-                        curr.symbol() + " " + tfLbl + " EMA 金叉",
-                        String.format(Locale.US, "EMA%d(%.5g) 上穿 EMA%d(%.5g)，均线呈 %s，当前行情 %s",
-                                cfg.getEma().getFastPeriod(), curr.ema9(), cfg.getEma().getMidPeriod(), curr.ema21(),
-                                curr.emaAlignment(), alpharsixContext));
-            } else if (prev.ema9() >= prev.ema21() && curr.ema9() < curr.ema21()) {
-                boolean aligned = isTrendAligned(alpharsixContext, alpharsixDir, MarketDirection.BEARISH);
-                maybeEmit(out, curr, "EMA_DEATH_CROSS", "TREND", aligned ? "HIGH" : "MEDIUM",
-                        MarketDirection.BEARISH, alpharsixContext, aligned,
-                        curr.symbol() + " " + tfLbl + " EMA 死叉",
-                        String.format(Locale.US, "EMA%d(%.5g) 下穿 EMA%d(%.5g)，均线呈 %s，当前行情 %s",
-                                cfg.getEma().getFastPeriod(), curr.ema9(), cfg.getEma().getMidPeriod(), curr.ema21(),
-                                curr.emaAlignment(), alpharsixContext));
-            }
+            evaluateEmaCross(out, prev, curr, alpharsixContext, alpharsixDir, tfLbl);
         }
-
-        // 2. MACD Golden / Death Cross
         if (ac.isEnableMacdCross()) {
-            if (prev.macdLine() <= prev.macdSignal() && curr.macdLine() > curr.macdSignal()) {
-                boolean aligned = isTrendAligned(alpharsixContext, alpharsixDir, MarketDirection.BULLISH);
-                maybeEmit(out, curr, "MACD_GOLDEN_CROSS", "MOMENTUM", aligned ? "HIGH" : "MEDIUM",
-                        MarketDirection.BULLISH, alpharsixContext, aligned,
-                        curr.symbol() + " " + tfLbl + " MACD 金叉",
-                        String.format(Locale.US, "MACD DIF(%.5f) 上穿 DEA(%.5f)，红柱转正 (+%.5f)",
-                                curr.macdLine(), curr.macdSignal(), curr.macdHist()));
-            } else if (prev.macdLine() >= prev.macdSignal() && curr.macdLine() < curr.macdSignal()) {
-                boolean aligned = isTrendAligned(alpharsixContext, alpharsixDir, MarketDirection.BEARISH);
-                maybeEmit(out, curr, "MACD_DEATH_CROSS", "MOMENTUM", aligned ? "HIGH" : "MEDIUM",
-                        MarketDirection.BEARISH, alpharsixContext, aligned,
-                        curr.symbol() + " " + tfLbl + " MACD 死叉",
-                        String.format(Locale.US, "MACD DIF(%.5f) 下穿 DEA(%.5f)，绿柱放大 (%.5f)",
-                                curr.macdLine(), curr.macdSignal(), curr.macdHist()));
-            }
+            evaluateMacdCross(out, prev, curr, alpharsixContext, alpharsixDir, tfLbl);
         }
+        evaluateOscillators(out, ac, prev, curr, alpharsixContext, tfLbl);
+        evaluateVolatilityAndVolume(out, ac, prev, curr, alpharsixContext, alpharsixDir, tfLbl);
+        evaluateResonanceAndOrderFlow(out, ac, prev, curr, orderFlow, alpharsixContext, alpharsixDir, tfLbl);
+        if (ac.isEnableKeyLevelBreakout() && prevKeyLevels != null && prevKeyLevels.confluenceZones() != null) {
+            evaluateKeyLevelBreakout(out, ac, prev, curr, prevKeyLevels, alpharsixContext, alpharsixDir, tfLbl);
+        }
+        if (ac.isEnableLiquiditySweep() && closedBar != null && prevKeyLevels != null && prevKeyLevels.sweepZones() != null) {
+            evaluateLiquiditySweep(out, prev, curr, closedBar, prevKeyLevels, orderFlow, alpharsixContext, alpharsixDir, tfLbl);
+        }
+        return out;
+    }
 
-        // 3. RSI Overbought / Oversold
+    private void evaluateEmaCross(
+            List<AlertSignal> out, IndicatorSnapshot prev, IndicatorSnapshot curr,
+            MarketAlpharsix alpharsixContext, MarketDirection alpharsixDir, String tfLbl
+    ) {
+        if (prev.ema9() <= prev.ema21() && curr.ema9() > curr.ema21()) {
+            boolean aligned = isTrendAligned(alpharsixContext, alpharsixDir, MarketDirection.BULLISH);
+            maybeEmit(out, curr, "EMA_GOLDEN_CROSS", "TREND", aligned ? "HIGH" : "MEDIUM",
+                    MarketDirection.BULLISH, alpharsixContext, aligned,
+                    curr.symbol() + " " + tfLbl + " EMA 金叉",
+                    String.format(Locale.US, "EMA%d(%.5g) 上穿 EMA%d(%.5g)，均线呈 %s，当前行情 %s",
+                            cfg.getEma().getFastPeriod(), curr.ema9(), cfg.getEma().getMidPeriod(), curr.ema21(),
+                            curr.emaAlignment(), alpharsixContext));
+        } else if (prev.ema9() >= prev.ema21() && curr.ema9() < curr.ema21()) {
+            boolean aligned = isTrendAligned(alpharsixContext, alpharsixDir, MarketDirection.BEARISH);
+            maybeEmit(out, curr, "EMA_DEATH_CROSS", "TREND", aligned ? "HIGH" : "MEDIUM",
+                    MarketDirection.BEARISH, alpharsixContext, aligned,
+                    curr.symbol() + " " + tfLbl + " EMA 死叉",
+                    String.format(Locale.US, "EMA%d(%.5g) 下穿 EMA%d(%.5g)，均线呈 %s，当前行情 %s",
+                            cfg.getEma().getFastPeriod(), curr.ema9(), cfg.getEma().getMidPeriod(), curr.ema21(),
+                            curr.emaAlignment(), alpharsixContext));
+        }
+    }
+
+    private void evaluateMacdCross(
+            List<AlertSignal> out, IndicatorSnapshot prev, IndicatorSnapshot curr,
+            MarketAlpharsix alpharsixContext, MarketDirection alpharsixDir, String tfLbl
+    ) {
+        if (prev.macdLine() <= prev.macdSignal() && curr.macdLine() > curr.macdSignal()) {
+            boolean aligned = isTrendAligned(alpharsixContext, alpharsixDir, MarketDirection.BULLISH);
+            maybeEmit(out, curr, "MACD_GOLDEN_CROSS", "MOMENTUM", aligned ? "HIGH" : "MEDIUM",
+                    MarketDirection.BULLISH, alpharsixContext, aligned,
+                    curr.symbol() + " " + tfLbl + " MACD 金叉",
+                    String.format(Locale.US, "MACD DIF(%.5f) 上穿 DEA(%.5f)，红柱转正 (+%.5f)",
+                            curr.macdLine(), curr.macdSignal(), curr.macdHist()));
+        } else if (prev.macdLine() >= prev.macdSignal() && curr.macdLine() < curr.macdSignal()) {
+            boolean aligned = isTrendAligned(alpharsixContext, alpharsixDir, MarketDirection.BEARISH);
+            maybeEmit(out, curr, "MACD_DEATH_CROSS", "MOMENTUM", aligned ? "HIGH" : "MEDIUM",
+                    MarketDirection.BEARISH, alpharsixContext, aligned,
+                    curr.symbol() + " " + tfLbl + " MACD 死叉",
+                    String.format(Locale.US, "MACD DIF(%.5f) 下穿 DEA(%.5f)，绿柱放大 (%.5f)",
+                            curr.macdLine(), curr.macdSignal(), curr.macdHist()));
+        }
+    }
+
+    private void evaluateOscillators(
+            List<AlertSignal> out, IndicatorConfig.AlertConfig ac,
+            IndicatorSnapshot prev, IndicatorSnapshot curr, MarketAlpharsix alpharsixContext, String tfLbl
+    ) {
+        boolean meanRevAlpharsix = alpharsixContext == MarketAlpharsix.HIGH_VOL_CHOP
+                || alpharsixContext == MarketAlpharsix.LOW_VOL_RANGE;
+
         if (ac.isEnableRsiExtreme()) {
             double ob = cfg.getRsi().getOverbought();
             double os = cfg.getRsi().getOversold();
             double eOb = cfg.getRsi().getExtremeOverbought();
             double eOs = cfg.getRsi().getExtremeOversold();
-            boolean meanRevAlpharsix = alpharsixContext == MarketAlpharsix.HIGH_VOL_CHOP || alpharsixContext == MarketAlpharsix.LOW_VOL_RANGE;
-
             if (prev.rsi14() < ob && curr.rsi14() >= ob) {
                 String sev = curr.rsi14() >= eOb || meanRevAlpharsix ? "HIGH" : "MEDIUM";
                 maybeEmit(out, curr, "RSI_OVERBOUGHT", "OSCILLATOR", sev,
@@ -158,9 +184,7 @@ public final class AlertRuleEvaluator {
             }
         }
 
-        // 4. KDJ Extreme Golden / Death Cross
         if (ac.isEnableKdjCross()) {
-            boolean meanRevAlpharsix = alpharsixContext == MarketAlpharsix.HIGH_VOL_CHOP || alpharsixContext == MarketAlpharsix.LOW_VOL_RANGE;
             if (prev.kdjK() <= prev.kdjD() && curr.kdjK() > curr.kdjD() && curr.kdjJ() <= cfg.getKdj().getOversold() + 10.0) {
                 maybeEmit(out, curr, "KDJ_OVERSOLD_GOLDEN_CROSS", "OSCILLATOR", meanRevAlpharsix ? "HIGH" : "MEDIUM",
                         MarketDirection.BULLISH, alpharsixContext, meanRevAlpharsix,
@@ -175,8 +199,13 @@ public final class AlertRuleEvaluator {
                                 curr.kdjK(), curr.kdjD(), curr.kdjJ()));
             }
         }
+    }
 
-        // 5. Bollinger Band Breakout & Squeeze
+    private void evaluateVolatilityAndVolume(
+            List<AlertSignal> out, IndicatorConfig.AlertConfig ac,
+            IndicatorSnapshot prev, IndicatorSnapshot curr,
+            MarketAlpharsix alpharsixContext, MarketDirection alpharsixDir, String tfLbl
+    ) {
         if (ac.isEnableBollBreakout()) {
             if (prev.closePrice() <= prev.bollUpper() && curr.closePrice() > curr.bollUpper()) {
                 boolean trendUp = isTrendAligned(alpharsixContext, alpharsixDir, MarketDirection.BULLISH);
@@ -201,8 +230,6 @@ public final class AlertRuleEvaluator {
                     String.format(Locale.US, "BOLL 带宽收窄至 %.2f%% <= %.2f%%，变盘前兆",
                             curr.bollWidthPct(), cfg.getBoll().getSqueezeWidthPct()));
         }
-
-        // 6. Volume Profile POC Breakthrough
         if (ac.isEnablePocBreakout() && Double.isFinite(curr.pocPrice()) && Double.isFinite(prev.pocPrice())) {
             if (prev.closePrice() <= prev.pocPrice() && curr.closePrice() > curr.pocPrice()) {
                 maybeEmit(out, curr, "VPVR_POC_BREAK_UP", "VOLUME", "MEDIUM",
@@ -218,8 +245,6 @@ public final class AlertRuleEvaluator {
                                 curr.closePrice(), curr.pocPrice(), curr.valPrice(), curr.vahPrice()));
             }
         }
-
-        // 7. Volume Spike
         if (ac.isEnableVolumeSpike()
                 && prev.volumeRatio() < cfg.getVolumeProfile().getVolumeSpikeRatio()
                 && curr.volumeRatio() >= cfg.getVolumeProfile().getVolumeSpikeRatio()) {
@@ -230,8 +255,13 @@ public final class AlertRuleEvaluator {
                     String.format(Locale.US, "当前量比 %.2fx >= %.1fx 均量，伴随价格 %.5g",
                             curr.volumeRatio(), cfg.getVolumeProfile().getVolumeSpikeRatio(), curr.closePrice()));
         }
+    }
 
-        // 8. High-Conviction Alpharsix + Indicator Resonance
+    private void evaluateResonanceAndOrderFlow(
+            List<AlertSignal> out, IndicatorConfig.AlertConfig ac,
+            IndicatorSnapshot prev, IndicatorSnapshot curr, OrderFlowBarSnapshot orderFlow,
+            MarketAlpharsix alpharsixContext, MarketDirection alpharsixDir, String tfLbl
+    ) {
         if (ac.isEnableAlpharsixResonance() && alpharsixContext == MarketAlpharsix.HIGH_VOL_TREND) {
             if (alpharsixDir == MarketDirection.BULLISH
                     && "BULL_ALIGNED".equals(curr.emaAlignment())
@@ -249,8 +279,6 @@ public final class AlertRuleEvaluator {
                         String.format(Locale.US, "HIGH_VOL_TREND(空) + EMA空头排列 + MACD柱翻绿，强势共振价 %.5g", curr.closePrice()));
             }
         }
-
-        // 9. Capital Bomb / Liquidity Sweep Absorption (Dual-mode OrderFlow anomaly)
         if (ac.isEnableCapitalBomb() && orderFlow != null && orderFlow.hasBomb()) {
             boolean isBull = "BULLISH".equals(orderFlow.bombDirection());
             MarketDirection dir = isBull ? MarketDirection.BULLISH : MarketDirection.BEARISH;
@@ -258,106 +286,104 @@ public final class AlertRuleEvaluator {
             String sev = (orderFlow.bombIntensity() >= 2.8 || aligned) ? "HIGH" : "MEDIUM";
             maybeEmit(out, curr,
                     isBull ? "CAPITAL_BOMB_BULL" : "CAPITAL_BOMB_BEAR",
-                    "ORDER_FLOW",
-                    sev,
-                    dir,
-                    alpharsixContext,
-                    aligned,
+                    "ORDER_FLOW", sev, dir, alpharsixContext, aligned,
                     curr.symbol() + " " + tfLbl + (isBull ? " 多头资金炸弹" : " 空头资金炸弹"),
                     String.format(Locale.US, "%s [%s]，收盘 %.5g，CVD %.1f",
                             orderFlow.bombReason(), orderFlow.sourceMode(), curr.closePrice(), orderFlow.cvd()));
         }
+    }
 
-        // 10. Key-Level Confluence Zone Breakout (strictly causal against prior KeyLevelsSnapshot)
-        if (ac.isEnableKeyLevelBreakout() && prevKeyLevels != null && prevKeyLevels.confluenceZones() != null) {
-            int minStr = ac.getKeyLevelMinStrength();
-            KeyLevelZone brokenUp = null;
-            KeyLevelZone brokenDown = null;
-            for (KeyLevelZone zone : prevKeyLevels.confluenceZones()) {
-                if (zone == null || zone.strength() < minStr) continue;
-                if (prev.closePrice() <= zone.highPrice() && curr.closePrice() > zone.highPrice()) {
-                    if (brokenUp == null || zone.strength() > brokenUp.strength()) {
-                        brokenUp = zone;
-                    }
-                } else if (prev.closePrice() >= zone.lowPrice() && curr.closePrice() < zone.lowPrice()) {
-                    if (brokenDown == null || zone.strength() > brokenDown.strength()) {
-                        brokenDown = zone;
-                    }
+    private void evaluateKeyLevelBreakout(
+            List<AlertSignal> out, IndicatorConfig.AlertConfig ac,
+            IndicatorSnapshot prev, IndicatorSnapshot curr, KeyLevelsSnapshot prevKeyLevels,
+            MarketAlpharsix alpharsixContext, MarketDirection alpharsixDir, String tfLbl
+    ) {
+        int minStr = ac.getKeyLevelMinStrength();
+        KeyLevelZone brokenUp = null;
+        KeyLevelZone brokenDown = null;
+        for (KeyLevelZone zone : prevKeyLevels.confluenceZones()) {
+            if (zone == null || zone.strength() < minStr) continue;
+            if (prev.closePrice() <= zone.highPrice() && curr.closePrice() > zone.highPrice()) {
+                if (brokenUp == null || zone.strength() > brokenUp.strength()) {
+                    brokenUp = zone;
+                }
+            } else if (prev.closePrice() >= zone.lowPrice() && curr.closePrice() < zone.lowPrice()) {
+                if (brokenDown == null || zone.strength() > brokenDown.strength()) {
+                    brokenDown = zone;
                 }
             }
-            if (brokenUp != null) {
-                boolean aligned = isTrendAligned(alpharsixContext, alpharsixDir, MarketDirection.BULLISH);
-                String sev = (aligned || brokenUp.strength() >= minStr + 2) ? "HIGH" : "MEDIUM";
-                maybeEmit(out, curr, "KEY_LEVEL_BREAK_UP", "KEY_LEVEL", sev,
-                        MarketDirection.BULLISH, alpharsixContext, aligned,
-                        curr.symbol() + " " + tfLbl + " 向上突破强共振位",
-                        String.format(Locale.US, "收盘 %.5g 突破强度 %d 共振带 [%.5g ~ %.5g] (%s)",
-                                curr.closePrice(), brokenUp.strength(), brokenUp.lowPrice(), brokenUp.highPrice(), brokenUp.summary()));
-            }
-            if (brokenDown != null) {
-                boolean aligned = isTrendAligned(alpharsixContext, alpharsixDir, MarketDirection.BEARISH);
-                String sev = (aligned || brokenDown.strength() >= minStr + 2) ? "HIGH" : "MEDIUM";
-                maybeEmit(out, curr, "KEY_LEVEL_BREAK_DOWN", "KEY_LEVEL", sev,
-                        MarketDirection.BEARISH, alpharsixContext, aligned,
-                        curr.symbol() + " " + tfLbl + " 向下跌破强共振位",
-                        String.format(Locale.US, "收盘 %.5g 跌破强度 %d 共振带 [%.5g ~ %.5g] (%s)",
-                                curr.closePrice(), brokenDown.strength(), brokenDown.lowPrice(), brokenDown.highPrice(), brokenDown.summary()));
-            }
         }
+        if (brokenUp != null) {
+            boolean aligned = isTrendAligned(alpharsixContext, alpharsixDir, MarketDirection.BULLISH);
+            String sev = (aligned || brokenUp.strength() >= minStr + 2) ? "HIGH" : "MEDIUM";
+            maybeEmit(out, curr, "KEY_LEVEL_BREAK_UP", "KEY_LEVEL", sev,
+                    MarketDirection.BULLISH, alpharsixContext, aligned,
+                    curr.symbol() + " " + tfLbl + " 向上突破强共振位",
+                    String.format(Locale.US, "收盘 %.5g 突破强度 %d 共振带 [%.5g ~ %.5g] (%s)",
+                            curr.closePrice(), brokenUp.strength(), brokenUp.lowPrice(), brokenUp.highPrice(), brokenUp.summary()));
+        }
+        if (brokenDown != null) {
+            boolean aligned = isTrendAligned(alpharsixContext, alpharsixDir, MarketDirection.BEARISH);
+            String sev = (aligned || brokenDown.strength() >= minStr + 2) ? "HIGH" : "MEDIUM";
+            maybeEmit(out, curr, "KEY_LEVEL_BREAK_DOWN", "KEY_LEVEL", sev,
+                    MarketDirection.BEARISH, alpharsixContext, aligned,
+                    curr.symbol() + " " + tfLbl + " 向下跌破强共振位",
+                    String.format(Locale.US, "收盘 %.5g 跌破强度 %d 共振带 [%.5g ~ %.5g] (%s)",
+                            curr.closePrice(), brokenDown.strength(), brokenDown.lowPrice(), brokenDown.highPrice(), brokenDown.summary()));
+        }
+    }
 
-        // 11. Liquidity Sweep Reversal (EQH/EQL/PDH/PDL wick raid & close back inside, confirmed with OrderFlow/wick)
-        if (ac.isEnableLiquiditySweep() && closedBar != null && prevKeyLevels != null && prevKeyLevels.sweepZones() != null) {
-            double barRange = Math.max(closedBar.high() - closedBar.low(), 1e-12);
-            double upperWickRatio = (closedBar.high() - Math.max(closedBar.open(), closedBar.close())) / barRange;
-            double lowerWickRatio = (Math.min(closedBar.open(), closedBar.close()) - closedBar.low()) / barRange;
-            KeyLevelItem bearSweep = null;
-            KeyLevelItem bullSweep = null;
-            for (KeyLevelItem item : prevKeyLevels.sweepZones()) {
-                if (item == null || !Double.isFinite(item.price())) continue;
-                double lvl = item.price();
-                if (prev.closePrice() <= lvl && closedBar.high() > lvl && closedBar.close() < lvl && upperWickRatio >= 0.30) {
-                    if (bearSweep == null || item.weight() > bearSweep.weight()) {
-                        bearSweep = item;
-                    }
-                } else if (prev.closePrice() >= lvl && closedBar.low() < lvl && closedBar.close() > lvl && lowerWickRatio >= 0.30) {
-                    if (bullSweep == null || item.weight() > bullSweep.weight()) {
-                        bullSweep = item;
-                    }
+    private void evaluateLiquiditySweep(
+            List<AlertSignal> out, IndicatorSnapshot prev, IndicatorSnapshot curr,
+            Bar closedBar, KeyLevelsSnapshot prevKeyLevels, OrderFlowBarSnapshot orderFlow,
+            MarketAlpharsix alpharsixContext, MarketDirection alpharsixDir, String tfLbl
+    ) {
+        double barRange = Math.max(closedBar.high() - closedBar.low(), 1e-12);
+        double upperWickRatio = (closedBar.high() - Math.max(closedBar.open(), closedBar.close())) / barRange;
+        double lowerWickRatio = (Math.min(closedBar.open(), closedBar.close()) - closedBar.low()) / barRange;
+        KeyLevelItem bearSweep = null;
+        KeyLevelItem bullSweep = null;
+        for (KeyLevelItem item : prevKeyLevels.sweepZones()) {
+            if (item == null || !Double.isFinite(item.price())) continue;
+            double lvl = item.price();
+            if (prev.closePrice() <= lvl && closedBar.high() > lvl && closedBar.close() < lvl && upperWickRatio >= 0.30) {
+                if (bearSweep == null || item.weight() > bearSweep.weight()) {
+                    bearSweep = item;
+                }
+            } else if (prev.closePrice() >= lvl && closedBar.low() < lvl && closedBar.close() > lvl && lowerWickRatio >= 0.30) {
+                if (bullSweep == null || item.weight() > bullSweep.weight()) {
+                    bullSweep = item;
                 }
             }
-            boolean meanRevOrAlignedBear = alpharsixContext == MarketAlpharsix.HIGH_VOL_CHOP
-                    || alpharsixContext == MarketAlpharsix.LOW_VOL_RANGE
-                    || alpharsixDir == MarketDirection.BEARISH;
-            boolean meanRevOrAlignedBull = alpharsixContext == MarketAlpharsix.HIGH_VOL_CHOP
-                    || alpharsixContext == MarketAlpharsix.LOW_VOL_RANGE
-                    || alpharsixDir == MarketDirection.BULLISH;
-            if (bearSweep != null) {
-                boolean ofConfirm = orderFlow != null && (orderFlow.barDelta() < 0
-                        || "BEARISH".equals(orderFlow.bombDirection())
-                        || (orderFlow.bombReason() != null && orderFlow.bombReason().contains("吸收")));
-                String sev = (ofConfirm || upperWickRatio >= 0.50 || meanRevOrAlignedBear) ? "HIGH" : "MEDIUM";
-                maybeEmit(out, curr, "LIQUIDITY_SWEEP_BEAR_REVERSAL", "KEY_LEVEL", sev,
-                        MarketDirection.BEARISH, alpharsixContext, meanRevOrAlignedBear,
-                        curr.symbol() + " " + tfLbl + " 上方扫损假突破反转",
-                        String.format(Locale.US, "上影刺穿 %s(%.5g) 最高 %.5g 后收回 %.5g (上影 %.0f%%)%s",
-                                bearSweep.label(), bearSweep.price(), closedBar.high(), closedBar.close(),
-                                upperWickRatio * 100.0, ofConfirm ? " · 订单流吸收确认" : ""));
-            }
-            if (bullSweep != null) {
-                boolean ofConfirm = orderFlow != null && (orderFlow.barDelta() > 0
-                        || "BULLISH".equals(orderFlow.bombDirection())
-                        || (orderFlow.bombReason() != null && orderFlow.bombReason().contains("吸收")));
-                String sev = (ofConfirm || lowerWickRatio >= 0.50 || meanRevOrAlignedBull) ? "HIGH" : "MEDIUM";
-                maybeEmit(out, curr, "LIQUIDITY_SWEEP_BULL_REVERSAL", "KEY_LEVEL", sev,
-                        MarketDirection.BULLISH, alpharsixContext, meanRevOrAlignedBull,
-                        curr.symbol() + " " + tfLbl + " 下方扫损假跌破反转",
-                        String.format(Locale.US, "下影刺穿 %s(%.5g) 最低 %.5g 后收回 %.5g (下影 %.0f%%)%s",
-                                bullSweep.label(), bullSweep.price(), closedBar.low(), closedBar.close(),
-                                lowerWickRatio * 100.0, ofConfirm ? " · 订单流吸收确认" : ""));
-            }
         }
-
-        return out;
+        boolean meanRev = alpharsixContext == MarketAlpharsix.HIGH_VOL_CHOP
+                || alpharsixContext == MarketAlpharsix.LOW_VOL_RANGE;
+        if (bearSweep != null) {
+            boolean alignedBear = meanRev || alpharsixDir == MarketDirection.BEARISH;
+            boolean ofConfirm = orderFlow != null && (orderFlow.barDelta() < 0
+                    || "BEARISH".equals(orderFlow.bombDirection())
+                    || (orderFlow.bombReason() != null && orderFlow.bombReason().contains("吸收")));
+            String sev = (ofConfirm || upperWickRatio >= 0.50 || alignedBear) ? "HIGH" : "MEDIUM";
+            maybeEmit(out, curr, "LIQUIDITY_SWEEP_BEAR_REVERSAL", "KEY_LEVEL", sev,
+                    MarketDirection.BEARISH, alpharsixContext, alignedBear,
+                    curr.symbol() + " " + tfLbl + " 上方扫损假突破反转",
+                    String.format(Locale.US, "上影刺穿 %s(%.5g) 最高 %.5g 后收回 %.5g (上影 %.0f%%)%s",
+                            bearSweep.label(), bearSweep.price(), closedBar.high(), closedBar.close(),
+                            upperWickRatio * 100.0, ofConfirm ? " · 订单流吸收确认" : ""));
+        }
+        if (bullSweep != null) {
+            boolean alignedBull = meanRev || alpharsixDir == MarketDirection.BULLISH;
+            boolean ofConfirm = orderFlow != null && (orderFlow.barDelta() > 0
+                    || "BULLISH".equals(orderFlow.bombDirection())
+                    || (orderFlow.bombReason() != null && orderFlow.bombReason().contains("吸收")));
+            String sev = (ofConfirm || lowerWickRatio >= 0.50 || alignedBull) ? "HIGH" : "MEDIUM";
+            maybeEmit(out, curr, "LIQUIDITY_SWEEP_BULL_REVERSAL", "KEY_LEVEL", sev,
+                    MarketDirection.BULLISH, alpharsixContext, alignedBull,
+                    curr.symbol() + " " + tfLbl + " 下方扫损假跌破反转",
+                    String.format(Locale.US, "下影刺穿 %s(%.5g) 最低 %.5g 后收回 %.5g (下影 %.0f%%)%s",
+                            bullSweep.label(), bullSweep.price(), closedBar.low(), closedBar.close(),
+                            lowerWickRatio * 100.0, ofConfirm ? " · 订单流吸收确认" : ""));
+        }
     }
 
     private boolean isTrendAligned(MarketAlpharsix alpharsix, MarketDirection alpharsixDir, MarketDirection signalDir) {

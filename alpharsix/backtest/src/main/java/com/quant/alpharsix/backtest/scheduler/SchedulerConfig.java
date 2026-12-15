@@ -21,8 +21,7 @@ import java.util.Locale;
  */
 @JsonIgnoreProperties(ignoreUnknown = true)
 public final class SchedulerConfig {
-    private static final ObjectMapper YAML_MAPPER = new ObjectMapper(
-            new YAMLFactory().disable(YAMLGenerator.Feature.WRITE_DOC_START_MARKER));
+    private static final ObjectMapper YAML_MAPPER = com.quant.alpharsix.ai.util.JsonYamlMappers.yaml();
 
     private LiveMarketSyncConfig liveMarketSync = new LiveMarketSyncConfig();
     private SessionBriefingScheduleConfig sessionBriefing = new SessionBriefingScheduleConfig();
