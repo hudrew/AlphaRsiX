@@ -62,7 +62,7 @@
         <el-table-column label="状态" width="100">
           <template #default="{ row }">
             <el-tag :type="row.active ? 'success' : 'info'" size="small" effect="dark">
-              {{ row.active ? '当前活跃' : '历史归档' }}
+              {{ row.active ? 'LIVE 来源' : '历史归档' }}
             </el-tag>
           </template>
         </el-table-column>
@@ -78,7 +78,7 @@
         </el-table-column>
         <el-table-column label="操作" width="220" fixed="right">
           <template #default="{ row }">
-            <el-button v-if="!row.active" size="small" type="primary" @click="store.activateRun(row.runId)">切换活跃</el-button>
+            <el-button size="small" type="primary" @click="$router.push({ name: 'run-replay', params: { runId: row.runId } })">打开回放</el-button>
             <el-button size="small" @click="store.openReport(row.runId, 'summary')">汇总报告</el-button>
             <el-button v-if="!row.active" size="small" type="danger" plain @click="deleteRun(row.runId)">删除</el-button>
           </template>

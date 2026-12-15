@@ -40,6 +40,9 @@ public class ApiAuthFilter extends OncePerRequestFilter {
             "/api/analytics/cross-symbol", "/api/calendar/events", "/api/calendar/outlook",
             "/api/macro/context", "/api/briefings");
 
+    private static final java.util.regex.Pattern VIEWER_REPLAY_PATH =
+            java.util.regex.Pattern.compile("/api/runs/[a-zA-Z0-9._-]+/replay");
+
     @org.springframework.beans.factory.annotation.Value("${alpharsix.research.enabled:false}")
     private boolean researchEnabled;
     private final AlpharsixServerProperties properties;
@@ -113,7 +116,7 @@ public class ApiAuthFilter extends OncePerRequestFilter {
                     return;
                 }
                 request.setAttribute("research.key", viewer);
-                if (!read || !VIEWER_PATHS.contains(path)) {
+                if (!read || !(VIEWER_PATHS.contains(path) || VIEWER_REPLAY_PATH.matcher(path).matches())) {
                     deny(response, 403, "Administrator credentials required");
                     return;
                 }

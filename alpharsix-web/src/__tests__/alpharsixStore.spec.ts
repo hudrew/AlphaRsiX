@@ -81,8 +81,8 @@ describe('stores/alpharsixStore', () => {
       if (path === 'manifest.json') {
         return { runId: 'run-1', updatedAtUtcMs: 1700000000000, symbols: [{ symbol: 'XAUUSD' }] };
       }
-      if (path === 'matrix_snapshots.json') return { snapshots: [] };
-      if (path === 'alerts_live.json') return { alerts: call === 0 ? firstBatch : secondBatch, alertStates: {} };
+      if (path === 'matrix_snapshots.json') return { runId: 'run-1', frames: [], latestBySymbol: {} };
+      if (path === 'alerts_live.json') return { runId: 'run-1', alerts: call === 0 ? firstBatch : secondBatch, alertStates: {} };
       if (path === 'XAUUSD/ai_assessments.json') return [{ id: 'ai-1' }];
       return null;
     });
@@ -103,6 +103,76 @@ describe('stores/alpharsixStore', () => {
     expect(mockElNotification).toHaveBeenCalledWith(
       expect.objectContaining({ title: '扫损反转', type: 'warning' })
     );
+  });
+
+  it('retains the last good dataset for a mismatched publish and retries that same manifest on the next poll', async () => {
+    vi.useFakeTimers();
+    const store = useAlpharsixStore();
+    let runId = 'initial';
+    let matrixRunId = runId;
+    let publishedMs = 1000;
+    mockFetchDataJson.mockImplementation(async (path: string) => {
+      if (path === 'manifest.json') return { runId, updatedAtUtcMs: publishedMs, symbols: [] };
+      if (path === 'matrix_snapshots.json') return { runId: matrixRunId, frames: [], latestBySymbol: {} };
+      return null;
+    });
+    try {
+      expect(await store.refreshActiveDataset()).toBe(true);
+      store.setLivePollSec(1);
+      runId = 'next';
+      publishedMs = 2000;
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(store.liveDatasetRefreshFailed).toBe(true);
+      expect(store.manifest.runId).toBe('initial');
+      expect(store.matrixData.runId).toBe('initial');
+      expect(store.lastLiveSyncUtcMs).toBe(1000);
+      expect(store.datasetVersion).toBe(1);
+      matrixRunId = 'next';
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(store.liveDatasetRefreshFailed).toBe(false);
+      expect(store.manifest.runId).toBe('next');
+      expect(store.matrixData.runId).toBe('next');
+      expect(store.lastLiveSyncUtcMs).toBe(2000);
+      expect(store.datasetVersion).toBe(2);
+    } finally {
+      store.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it('marks an offline first load as failed without inventing a snapshot or timestamp', async () => {
+    const store = useAlpharsixStore();
+    mockFetchDataJson.mockRejectedValueOnce(new Error('offline'));
+    expect(await store.refreshActiveDataset()).toBe(false);
+    expect(store.liveDatasetRefreshFailed).toBe(true);
+    expect(store.manifest).toBeNull();
+    expect(store.matrixData).toBeNull();
+    expect(store.lastLiveSyncUtcMs).toBe(0);
+    expect(store.datasetVersion).toBe(0);
+  });
+
+  it('ignores the late matrix from an older overlapping refresh', async () => {
+    const store = useAlpharsixStore();
+    let generation = 1;
+    let releaseOld!: (value: unknown) => void;
+    const pendingOld = new Promise((resolve) => { releaseOld = resolve; });
+    mockFetchDataJson.mockImplementation(async (path: string) => {
+      if (path === 'manifest.json') return { runId: `run-${generation}`, updatedAtUtcMs: generation * 1000, symbols: [] };
+      if (path === 'matrix_snapshots.json') return generation === 1
+        ? pendingOld : { runId: 'run-2', frames: [], latestBySymbol: {} };
+      return null;
+    });
+    const older = store.refreshActiveDataset();
+    await Promise.resolve();
+    generation = 2;
+    expect(await store.refreshActiveDataset()).toBe(true);
+    releaseOld({ runId: 'run-1', frames: [], latestBySymbol: {} });
+    expect(await older).toBe(false);
+    expect(store.liveDatasetRefreshFailed).toBe(false);
+    expect(store.manifest.runId).toBe('run-2');
+    expect(store.matrixData.runId).toBe('run-2');
+    expect(store.lastLiveSyncUtcMs).toBe(2000);
+    expect(store.datasetVersion).toBe(1);
   });
 
   it('computes task, MT5 account and imminent gold calendar summaries accurately', () => {

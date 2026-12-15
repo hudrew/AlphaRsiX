@@ -210,7 +210,7 @@ def _perturb_row(row, flip_idx):
     return out
 
 
-def causal_perturbation_check(factor_fn, feature_rows, num_cutpoints=3):
+def causal_perturbation_check(factor_fn, feature_rows, num_cutpoints=3, *, require_cutpoints=False):
     """09 §2.1 / AT19 automatic causal perturbation self-check.
 
     Picks up to `num_cutpoints` timestamps T per symbol, overwrites all feature columns for
@@ -224,7 +224,10 @@ def causal_perturbation_check(factor_fn, feature_rows, num_cutpoints=3):
     cutpoints_checked = 0
     for symbol in sorted(by_symbol):
         rows = sorted(by_symbol[symbol], key=lambda r: (r['signal_available_ms'], r['decision_seq']))
-        if len(rows) < 4:
+        if len(rows) < 4 or rows[0]['signal_available_ms'] == rows[-1]['signal_available_ms']:
+            if require_cutpoints:
+                return dict(passed=False, cutpoints_checked=cutpoints_checked,
+                            reason='INSUFFICIENT_CAUSAL_CUTPOINTS', instrument_id=symbol)
             continue
         baseline = factor_fn(rows)
         if not isinstance(baseline, dict):
@@ -232,8 +235,14 @@ def causal_perturbation_check(factor_fn, feature_rows, num_cutpoints=3):
                         reason='INVALID_FACTOR_OUTPUT_TYPE')
         indices = sorted({max(1, min(len(rows) - 2, int(len(rows) * frac)))
                           for frac in (0.25, 0.50, 0.75)})[:num_cutpoints]
+        if require_cutpoints and not any(rows[i]['signal_available_ms'] < rows[-1]['signal_available_ms']
+                                         for i in indices):
+            return dict(passed=False, cutpoints_checked=cutpoints_checked,
+                        reason='INSUFFICIENT_CAUSAL_CUTPOINTS', instrument_id=symbol)
         for cut_idx in indices:
             cutoff_ms = rows[cut_idx]['signal_available_ms']
+            if cutoff_ms == rows[-1]['signal_available_ms']:
+                continue
             perturbed_rows = [
                 _perturb_row(r, idx) if r['signal_available_ms'] > cutoff_ms else dict(r)
                 for idx, r in enumerate(rows)
@@ -257,6 +266,8 @@ def causal_perturbation_check(factor_fn, feature_rows, num_cutpoints=3):
                                 leaked_signal_ms=r['signal_available_ms'],
                             ),
                         )
+    if require_cutpoints and not cutpoints_checked:
+        return dict(passed=False, cutpoints_checked=0, reason='INSUFFICIENT_CAUSAL_CUTPOINTS')
     return dict(passed=True, cutpoints_checked=cutpoints_checked, reason='')
 
 
@@ -306,7 +317,7 @@ def _rank_corr_abs(xs, ys) -> float | None:
 
 def evaluate_factor(wide_dir: Path, factor_fn, factor_name: str, mode='EVENT', horizon='M5x3',
                     trials_log: Path = None, parent_id=None, source_code: str = None,
-                    existing_factor_scores=None):
+                    existing_factor_scores=None, require_causal_cutpoints=False):
     """Evaluate a plugin factor on frozen Parquet wide tables in < 1-5s with mandatory causal guard."""
     t_start = time.monotonic()
     wide_dir = Path(wide_dir)
@@ -331,7 +342,7 @@ def evaluate_factor(wide_dir: Path, factor_fn, factor_name: str, mode='EVENT', h
             return res
 
     features = pq.read_table(wide_dir / 'base_features.parquet').to_pylist()
-    causal = causal_perturbation_check(factor_fn, features)
+    causal = causal_perturbation_check(factor_fn, features, require_cutpoints=require_causal_cutpoints)
     if not causal['passed']:
         res = dict(
             factor_name=factor_name, mode=mode, horizon=horizon, code_hash=code_hash,
@@ -499,13 +510,14 @@ def plugin_rev_01(rows):
     return out
 
 
-def plugin_ema_trend_gate(rows):
+def plugin_ema_trend_gate(rows, *, adx_min=25):
     """Sample L1 exploratory event plugin: M5 EMA alignment + ADX > 25 gated by H1 direction."""
     out = {}
     for r in rows:
         if not r.get('warmup_ready') or r.get('execution_halt'):
             continue
-        if r.get('m5_adx', 0.0) <= 25.0:
+        adx = r.get('m5_adx')
+        if adx is None or not math.isfinite(adx) or adx <= adx_min:
             continue
         align = r.get('ema_alignment') or ''
         if align == 'BULLISH':
@@ -516,7 +528,7 @@ def plugin_ema_trend_gate(rows):
             continue
         h1_dir = r.get('h1_direction', 0)
         grp = 'B' if d * h1_dir == 1 else ('C' if d * h1_dir == -1 else 'D')
-        out[r['row_id']] = dict(direction=d, group=grp, score=r.get('m5_adx'))
+        out[r['row_id']] = dict(direction=d, group=grp, score=adx)
     return out
 
 

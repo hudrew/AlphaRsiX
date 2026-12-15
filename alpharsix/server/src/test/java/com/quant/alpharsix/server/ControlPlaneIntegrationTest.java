@@ -102,6 +102,52 @@ class ControlPlaneIntegrationTest {
     }
 
     @Test
+    void replayReadsPinnedArchiveAndCannotPromoteItToLive() throws Exception {
+        Path out = ROOT.resolve("output");
+        Path live = Files.createDirectories(out.resolve("dashboard_data"));
+        Path liveManifest = live.resolve("manifest.json");
+        String liveJson = "{\"runId\":\"live-replay-fixture\"}";
+        String savedManifest = Files.exists(liveManifest) ? Files.readString(liveManifest) : null;
+        Files.writeString(liveManifest, liveJson);
+        try {
+            for (String id : List.of("history-one", "history-two")) {
+                Path archive = Files.createDirectories(out.resolve("runs").resolve(id).resolve("dashboard_data"));
+                Files.writeString(archive.resolve("manifest.json"), "{\"runId\":\"" + id + "\",\"symbols\":[]}");
+                Files.writeString(archive.resolve("matrix_snapshots.json"),
+                        "{\"runId\":\"" + id + "\",\"frames\":[{\"utcMs\":"
+                                + ("history-one".equals(id) ? 1000 : 2000) + ",\"symbols\":{}}]}");
+                Files.writeString(archive.resolve("config_snapshot.json"), "{\"private\":true}");
+            }
+            var first = http.send(request("/api/runs/history-one/replay").GET().build(),
+                    HttpResponse.BodyHandlers.ofString());
+            var second = http.send(request("/api/runs/history-two/replay").GET().build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, first.statusCode(), first.body());
+            assertEquals(200, second.statusCode(), second.body());
+            assertEquals("history-one", json(first).path("data").path("runId").asText());
+            assertEquals(1000, json(first).path("data").path("frames").path(0).path("utcMs").asLong(), first.body());
+            assertEquals("history-two", json(second).path("data").path("runId").asText());
+            assertFalse(first.body().contains("private"));
+            var oldActivate = http.send(request("/api/runs/history-two/activate")
+                    .POST(HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.ofString());
+            assertEquals(405, oldActivate.statusCode(), oldActivate.body());
+            assertEquals(liveJson, Files.readString(liveManifest));
+            var missing = http.send(request("/api/runs/unknown/replay").GET().build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertEquals(404, missing.statusCode(), missing.body());
+
+            Path inconsistent = out.resolve("runs/history-two/dashboard_data/matrix_snapshots.json");
+            Files.writeString(inconsistent, "{\"runId\":\"history-one\",\"frames\":[]}");
+            var wrongId = http.send(request("/api/runs/history-two/replay").GET().build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertEquals(409, wrongId.statusCode(), wrongId.body());
+        } finally {
+            if (savedManifest == null) Files.deleteIfExists(liveManifest);
+            else Files.writeString(liveManifest, savedManifest);
+        }
+    }
+
+    @Test
     void registersEveryLegacyHttpMethodAndPath() throws IOException {
         Set<String> actual = new TreeSet<>();
         mappings.getHandlerMethods().forEach((mapping, handler) -> {
@@ -116,7 +162,8 @@ class ControlPlaneIntegrationTest {
             try (var lines = new BufferedReader(new InputStreamReader(input, StandardCharsets.UTF_8))) {
                 Set<String> expected = lines.lines().collect(Collectors.toCollection(TreeSet::new));
                 expected.addAll(Set.of("GET /api/research", "POST /api/research/tasks",
-                        "POST /api/research/tasks/{id}/{action:cancel|publish}", "POST /api/research/worker"));
+                        "POST /api/research/tasks/{id}/{action:cancel|publish}", "POST /api/research/worker",
+                        "GET /api/runs/{runId}/replay"));
                 assertEquals(expected, actual);
             }
         }

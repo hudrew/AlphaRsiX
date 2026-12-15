@@ -691,61 +691,87 @@ public class AlpharsixPortalContext {
         rec.status = "RUNNING";
         persistTaskHistory();
         try {
-            AlpharsixEngineConfig engineConfig = loadEngineConfigSafe();
-            InstrumentRegistry registry = loadRegistrySafe();
-            AiAdvisorConfig aiConfig = loadAiConfigSafe();
-            aiConfig.setMode(rec.aiMode);
-            aiConfig.setCacheFilePath(outputDir.resolve("ai_cache.jsonl").toString());
+            try (BacktestInputSnapshot snapshot = new BacktestInputSnapshot(outputDir)) {
+                AlpharsixEngineConfig engineConfig = loadEngineConfigSafe();
+                InstrumentRegistry registry = loadRegistrySafe();
+                AiAdvisorConfig aiConfig = loadAiConfigSafe();
+                aiConfig.setMode(rec.aiMode);
+                aiConfig.setCacheFilePath(outputDir.resolve("ai_cache.jsonl").toString());
 
-            EngineRunMeta runMeta = EngineConfigLoader.createRunMeta(engineConfig, "BACKTEST");
-            rec.runId = runMeta.runId();
-            rec.configHash = runMeta.configHash();
-            BrokerTimeConverter timeConverter = createTimeConverter(engineConfig);
-            List<CalendarEvent> allNews = loadNewsCalendar(engineConfig);
-            if (!allNews.isEmpty()) {
-                rec.appendLog("加载财经日历事件 " + allNews.size() + " 条 (news_calendar.csv)");
-            }
-
-            List<BatchExperimentRunner.SymbolTask> symbolTasks = new ArrayList<>();
-            for (String sym : rec.symbols) {
-                InstrumentSpec spec = registry.require(sym);
-                List<CalendarEvent> symNews = NewsCalendarCsvReader.filterForInstrument(allNews, spec);
-                if ("CSV".equalsIgnoreCase(rec.sourceMode)) {
-                    Path csv = findCsvForSymbol(tickDir, sym);
-                    if (csv == null) {
-                        throw new BizException(ErrorCode.TICK_DATA_MISSING, "未在 " + tickDir + " 找到品种 " + sym + " 的 Tick CSV 文件");
-                    }
-                    List<Bar> warmupBars = loadWarmupBarsForSymbol(sym, timeConverter);
-                    rec.appendLog("加载 MT5 CSV: " + csv.getFileName() + (warmupBars.isEmpty() ? "" : " (预热Bar=" + warmupBars.size() + ")"));
-                    symbolTasks.add(new BatchExperimentRunner.SymbolTask(
-                            spec,
-                            () -> new Mt5CsvTickFeed(csv, spec, timeConverter, engineConfig.getMarketGapResetSec()),
-                            warmupBars,
-                            symNews
-                    ));
-                } else {
-                    List<Bar> seedBars = SyntheticTickFeed.generateWarmupBars(spec);
-                    symbolTasks.add(new BatchExperimentRunner.SymbolTask(
-                            spec,
-                            () -> SyntheticTickFeed.defaultDemo(spec, rec.demoHours),
-                            seedBars,
-                            symNews
-                    ));
-                }
-            }
-
-            rec.appendLog("启动全 8 周期并行引擎 (threads=" + rec.threads + ")...");
-            Path runArchiveDir = outputDir.resolve("runs").resolve(runMeta.runId());
-            Files.createDirectories(runArchiveDir);
-
-            try (HybridAiAlpharsixAdvisor aiAdvisor = "off".equalsIgnoreCase(aiConfig.getMode())
-                    ? null : new HybridAiAlpharsixAdvisor(aiConfig)) {
+                EngineRunMeta runMeta = EngineConfigLoader.createRunMeta(engineConfig, "BACKTEST");
+                rec.runId = runMeta.runId();
+                rec.configHash = runMeta.configHash();
+                BrokerTimeConverter timeConverter = createTimeConverter(engineConfig);
                 IndicatorConfig indCfg = loadIndicatorConfigSafe();
-                List<SymbolBacktestPipeline.SymbolRunResult> results =
-                        BatchExperimentRunner.runMultiSymbol(runMeta, engineConfig, indCfg, List.of(), symbolTasks, aiAdvisor, rec.threads, 300);
+                Path newsSource = tickDir.resolve("news_calendar.csv");
+                List<CalendarEvent> allNews = Files.isRegularFile(newsSource)
+                        ? NewsCalendarCsvReader.load(snapshot.copyRequired(newsSource, "news_calendar.csv"),
+                                engineConfig.getNewsBlackoutBeforeSec(), engineConfig.getNewsBlackoutAfterSec())
+                        : List.of();
+                if (!allNews.isEmpty()) {
+                    rec.appendLog("加载财经日历事件 " + allNews.size() + " 条 (news_calendar.csv)");
+                }
 
-                writeOutputs(runArchiveDir, runMeta, results, timeConverter, aiConfig.getMode(), exportFeatures);
-                rec.appendLog("全部 " + results.size() + " 个品种报告与前端 JSON 已归档，未切换当前看板批次。");
+                List<BatchExperimentRunner.SymbolTask> symbolTasks = new ArrayList<>();
+                List<InstrumentSpec> specs = new ArrayList<>();
+                for (String sym : rec.symbols) {
+                    InstrumentSpec spec = registry.require(sym);
+                    specs.add(spec);
+                    List<CalendarEvent> symNews = NewsCalendarCsvReader.filterForInstrument(allNews, spec);
+                    if ("CSV".equalsIgnoreCase(rec.sourceMode)) {
+                        Path csv = findCsvForSymbol(tickDir, sym);
+                        if (csv == null) {
+                            throw new BizException(ErrorCode.TICK_DATA_MISSING, "未在 " + tickDir + " 找到品种 " + sym + " 的 Tick CSV 文件");
+                        }
+                        Path frozenCsv = snapshot.copyRequired(csv, sym + "_ticks.csv");
+                        for (Timeframe tf : List.of(Timeframe.H1, Timeframe.H4, Timeframe.D1)) {
+                            String warmupName = sym + "_" + tf.name() + ".csv";
+                            Path warmupSource = warmupDir.resolve(warmupName);
+                            if (Files.isRegularFile(warmupSource)) snapshot.copyRequired(warmupSource, warmupName);
+                        }
+                        List<Bar> warmupBars = runArchiveService.loadWarmupBarsForSymbol(sym, timeConverter, snapshot.directory());
+                        rec.appendLog("加载 MT5 CSV: " + csv.getFileName() + (warmupBars.isEmpty() ? "" : " (预热Bar=" + warmupBars.size() + ")"));
+                        symbolTasks.add(new BatchExperimentRunner.SymbolTask(
+                                spec,
+                                () -> new Mt5CsvTickFeed(frozenCsv, spec, timeConverter, engineConfig.getMarketGapResetSec()),
+                                warmupBars,
+                                symNews
+                        ));
+                    } else {
+                        List<Bar> seedBars = SyntheticTickFeed.generateWarmupBars(spec);
+                        symbolTasks.add(new BatchExperimentRunner.SymbolTask(
+                                spec,
+                                () -> SyntheticTickFeed.defaultDemo(spec, rec.demoHours),
+                                seedBars,
+                                symNews
+                        ));
+                    }
+                }
+
+                rec.appendLog("启动全 8 周期并行引擎 (threads=" + rec.threads + ")...");
+                Path runArchiveDir = outputDir.resolve("runs").resolve(runMeta.runId());
+                Files.createDirectories(runArchiveDir);
+
+                try (HybridAiAlpharsixAdvisor aiAdvisor = "off".equalsIgnoreCase(aiConfig.getMode())
+                        ? null : new HybridAiAlpharsixAdvisor(aiConfig)) {
+                    List<SymbolBacktestPipeline.SymbolRunResult> results =
+                            BatchExperimentRunner.runMultiSymbol(runMeta, engineConfig, indCfg, List.of(), symbolTasks, aiAdvisor, rec.threads, 300);
+
+                    rec.inputFingerprint = snapshot.writeManifest(runArchiveDir, Map.of(
+                            "engineVersion", runMeta.engineVersion(),
+                            "engineConfigHash", runMeta.configHash(),
+                            "indicatorConfig", indCfg,
+                            "instruments", specs,
+                            "sourceMode", rec.sourceMode,
+                            "demoHours", rec.demoHours,
+                            "threads", rec.threads,
+                            "exportFeatures", exportFeatures,
+                            "aiMode", aiConfig.getMode()
+                    ));
+                    writeOutputs(runArchiveDir, runMeta, results, timeConverter, aiConfig.getMode(), exportFeatures);
+                    rec.appendLog("全部 " + results.size() + " 个品种报告与前端 JSON 已归档，未切换当前看板批次。");
+                }
+
             }
 
             rec.finishedAtUtcMs = System.currentTimeMillis();
@@ -1016,6 +1042,7 @@ public class AlpharsixPortalContext {
         public volatile String status = "QUEUED";
         public volatile String runId;
         public volatile String configHash;
+        public volatile String inputFingerprint;
         public volatile long startedAtUtcMs;
         public volatile long finishedAtUtcMs;
         public volatile String errorMessage;

@@ -76,6 +76,8 @@ assert request(worker,'claim')=={}
 sql(f"update ah.task set available_at=now() where id='{tid}'")
 assert request(worker,'claim')['epoch']==2
 assert 'error' in request(owner,'renew',**lease)
+assert request(worker,'complete',id=tid,epoch=2,
+               summary=dict(report, symbols=['XAUUSD'], results={'XAUUSD': report['results']['XAUUSD']})) == {'error':400}
 for _ in range(2):
     assert request(worker,'complete',id=tid,epoch=2,summary=report)=={'id':tid}
 assert request(viewer,'list')['tasks']==[]
@@ -105,3 +107,38 @@ sql(f"update ah.task set lease_until=now() where id='{cancelled}'")
 assert request(worker,'claim')=={}
 assert sql(f"select state from ah.task where id='{cancelled}'")=='CANCELLED'
 print('PASS: projected once, cancellation fences completion, expired cancellation reclaimed')
+
+# A distinct registered plan/dataset permits XAUUSD only, not any reported subset or extra key.
+gold = dict(report, symbols=['XAUUSD'], input_sha256=uuid.uuid4().hex * 2,
+            results={'XAUUSD': report['results']['XAUUSD']})
+e3, v3 = uid(), uid()
+sql(f"""insert into ah.dataset_version values('{w}','{v3}','{gold["input_sha256"]}',
+'SYNTHETIC','{family}',1,100);
+insert into ah.experiment(workspace_id,id,version_id,plan_sha,approved,symbols)
+values('{w}','{e3}','{v3}','{'c'*64}',true,ARRAY['XAUUSD']);""")
+tid3 = request(admin, 'submit', experiment=e3, key='gold-test')['id']
+claimed = request(worker, 'claim')
+assert claimed == dict(id=tid3, epoch=1, symbols=['XAUUSD'], input=gold['input_sha256'], plan='c'*64)
+gold_lease = dict(id=tid3, epoch=1)
+for bad in (
+    dict(gold, results={}),
+    dict(gold, results=report['results']),
+    dict(gold, symbols=['USDJPY']),
+    dict(gold, symbols='XAUUSD'),
+    dict(gold, symbols=['XAUUSD', 'XAUUSD']),
+    dict(gold, results={'USDJPY': gold['results']['XAUUSD']}),
+    dict(gold, input_sha256='0' * 64),
+    dict(gold, samples=-1),
+    dict(gold, samples=1.5),
+    dict(gold, results={'XAUUSD': dict(gold['results']['XAUUSD'], coverage='NaN')}),
+    dict(gold, results={'XAUUSD': dict(gold['results']['XAUUSD'], counts={'A': 0, 'B': 0, 'C': 0})}),
+):
+    assert request(worker, 'complete', summary=bad, **gold_lease) == {'error': 400}
+    assert sql(f"select state from ah.task where id='{tid3}'") == 'RUNNING'
+assert request(worker, 'complete', summary=gold, **gold_lease) == {'id': tid3}
+assert request(worker, 'complete', summary=gold, **gold_lease) == {'id': tid3}
+assert request(worker, 'complete', summary=dict(gold, samples=gold['samples']+1), **gold_lease) == {'error': 409}
+assert sql(f"select sha256=encode(sha256(convert_to(summary::text,'UTF8')),'hex') from ah.artifact where task_id='{tid3}'") == 't'
+summaries = {row['id']: row['summary'] for row in request(admin, 'list')['tasks']}
+assert list(summaries[tid3]['results']) == ['XAUUSD']
+print('PASS: registered XAUUSD universe, typed receipt, canonical digest, replay fencing')
