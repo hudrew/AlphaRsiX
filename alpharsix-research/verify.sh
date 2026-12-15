@@ -64,6 +64,7 @@ for i in {1..30}; do
 done
 cat "$tmp/src/alpharsix/server/src/main/resources"/research/V*.sql | docker exec -i "$pg" psql -U postgres -q -v ON_ERROR_STOP=1
 python3 "$r/check_pg.py" "$pg" "$tmp/runs/reportA/summary.json"
+docker exec -i "$pg" psql -U postgres -q -v ON_ERROR_STOP=1 < "$r/check_sealed_receipts.sql"
 docker exec "$pg" pg_dump -U postgres -Fc postgres > "$tmp/synthetic.dump"
 docker exec "$pg" createdb -U postgres restored
 docker exec -i "$pg" pg_restore -U postgres -e -d restored < "$tmp/synthetic.dump"
