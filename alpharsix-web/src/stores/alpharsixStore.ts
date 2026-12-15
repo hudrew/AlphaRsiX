@@ -38,6 +38,7 @@ export const useAlpharsixStore = defineStore('alpharsix', () => {
   const crossAnalytics = ref<any>(null);
   const customAlertRules = ref<any[]>([]);
   const alertConfig = ref<any>(null);
+  const alertPersistence = ref<any>(null);
   const indicatorEngineEnabled = ref(true);
   const runs = ref<any[]>([]);
   const tasks = ref<any[]>([]);
@@ -276,6 +277,7 @@ export const useAlpharsixStore = defineStore('alpharsix', () => {
       const res = await apiRequest('/alerts/config');
       indicatorEngineEnabled.value = res.indicatorEnabled !== false;
       alertConfig.value = res.alerts || null;
+      alertPersistence.value = res.persistence || null;
       if (alertsBootstrapped && unreadAlertCount.value > activeLiveAlerts.value.length) {
         unreadAlertCount.value = Math.min(activeLiveAlerts.value.length, 99);
       }
@@ -286,6 +288,7 @@ export const useAlpharsixStore = defineStore('alpharsix', () => {
     const res = await apiRequest('/alerts/config', 'PUT', { alerts: nextAlerts });
     indicatorEngineEnabled.value = res.indicatorEnabled !== false;
     alertConfig.value = res.alerts || nextAlerts;
+    if (res.persistence) alertPersistence.value = res.persistence;
     unreadAlertCount.value = Math.min(unreadAlertCount.value, activeLiveAlerts.value.length);
     return res;
   }
@@ -830,6 +833,7 @@ export const useAlpharsixStore = defineStore('alpharsix', () => {
     customAlertRules,
     activeLiveAlerts,
     alertConfig,
+    alertPersistence,
     indicatorEngineEnabled,
     runs,
     tasks,

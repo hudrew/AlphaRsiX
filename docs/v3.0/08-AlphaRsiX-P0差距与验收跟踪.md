@@ -15,7 +15,7 @@
 | B01～B03 · AT01/05/06/15 | Java 六模块、核心独立样例、150 个旧接口组合、4 个研究接口组合、[OpenAPI](../../alpharsix/contracts/openapi.json)、[合成样例](../../alpharsix-research/evidence/demo) | 补全逐版本 JSON Schema、Parquet 类型与兼容读者、SSE 和原始下载夹具。因子已通过三个核心 JAR 的独立编译。常规 Maven 仍与结算同制品，须保留独立编译检查 |
 | D01～D02 · AT03～06 | 规格时段、旧版与研究版日切、输入声明、摘要及合成反例 | 按 [07 §1](07-AlphaRsiX-数据准入与实验预登记.md) 取得来源证明。核对真实时钟、夏冬令时、提前收市、节假日、无 Bar 分区、修订与祖先家族。串联行情源和报告准入 |
 | D03～D04 · AT06～08/10/11 | 284 个合成事件、568 条标签、1,704 行台账；逐笔对账和重复运行一致；**P0-2 代码侧口径已补齐**（节假日/提前收市、3 根有效 M5、税费与跨日融资、零事件日历、双基线、方向无关 `REV-01`、四结论夹具与 `power_alpha.py`） | 待导入合规真实双边报价后用真实行情复核，并执行真实训练区功效与 C 组样本统计。对账失败须定位第一条样本并禁止发布 |
-| S01～S03 · AT02/05/09/16 | 隔离空库 V1～V4，研究增量当前包含 17 张 ah 表。100 次并发提交、租约过期、撤权、取消和重复发布演练 | 脱敏 V1 副本升级、迁移与运行账户分离、制品由服务端逐文件验证、Java 受管回放、复跑编号和任务恢复。目标模型不能直接视为已建库 |
+| S01～S03 · AT02/05/09/16 | 隔离研究库 V1～V5，研究增量当前包含 17 张 ah 表。服务端在完成和发布时逐文件核验，V5 封存尝试的 SHA-256 清单摘要。100 次并发提交、租约过期、撤权、取消和重复发布场景纳入验证 | 脱敏 V1 副本升级、迁移与运行账户分离、Java 受管回放、复跑编号和任务恢复。目标模型不能直接视为已建库 |
 | S04 · AT10/11 | 有合成家族重叠拒绝测试，DEV 工作流可复核 | 真实保留区继续关闭。补齐因子版本、完整计划摘要、独立验证身份、受限挂载、首次读取证明、跨空间及多祖先消耗和独立归档 |
 | S05 · AT07/12～14 | 原提醒、AI、MT5 相关测试回归 | 通知、AI 缓存、配置审计与 MT5 归档逐域迁移和影子核对。仅隔离模拟器验证断线、重启、回执及已有持仓保护，禁止自动恢复许可 |
 | W01 · AT02/15 | 旧 17 个页面与 /research 可达，研究页双主题、空态和撤权用模拟响应验证 | 补齐其余页面、慢请求、旧响应晚到、SSE 重连、下载权限和跨批次覆盖测试。研究子页为目标规划 |
@@ -28,12 +28,12 @@
 | 影响 | 实际证据和位置 | 推荐改动及可验收反例 |
 |---|---|---|
 | 阻断真实输入 | [ResearchPartition](../../alpharsix/backtest/src/main/java/com/quant/alpharsix/backtest/research/ResearchPartition.java) 校验声明和摘要；[ProductionEvidenceGate](../../alpharsix/backtest/src/main/java/com/quant/alpharsix/backtest/report/ProductionEvidenceGate.java) 对未证明来源保持拒绝 | 对同格式重建与原始文件分别核准来源链。伪造类型、改动原件、缺证明要隔离，不通过放宽旧准入解决 |
-| 阻断真实盲测 | [任务函数](../../alpharsix/server/src/main/resources/research/V3__research_tasks.sql) 在 claim 写 holdout_use，[执行器](../../alpharsix-research/worker.py) 的 handle 只允许 TRAIN 和 SYNTHETIC | 用合成家族演练审批后未读、已授权未回执、重复申请、崩溃恢复和撤权。禁止向开发执行器下发 BLIND |
+| 开发队列隔离已补齐 · 真实盲测仍阻断 | [开发执行器](../../alpharsix-research/worker.py) 显式领取 `DEV`，仅接受 `TRAIN` 和 `SYNTHETIC`。[V5](../../alpharsix/server/src/main/resources/research/V5__seal_research_artifacts.sql) 在消费保留区前校验请求队列和凭据能力。合成重叠账本验证跨空间重复消耗拒绝 | 真实保留区保持关闭。后续验证审批后未读、已授权未回执、崩溃恢复、独立验证身份和受限挂载，覆盖真实盲测退出条件 |
 | 已关闭（代码侧 · 2026-12-14）· 结果偏差 | [AlphaSettlement.evaluate](../../alpharsix/backtest/src/main/java/com/quant/alpharsix/backtest/research/AlphaSettlement.java) 与 [MarketRuleRegistry](../../alpharsix/backtest/src/main/java/com/quant/alpharsix/backtest/research/MarketRuleRegistry.java) 已补齐 `MarketClosure` 节假日/提前收市（`MARKET_CLOSED`）、连续 3 根有效 M5 Bar 校验（`MISSING_M5_BAR`）、`taxBps` 税费及按会话日切计数的带符号跨日融资（含周三三倍隔夜费与 `MISSING_FINANCING` 拒算），`linear-v1`/`linear-v2` 区分 | 代码与双语反例夹具已通过（见 [alpha-p0-acceptance.md](../alpha-p0-acceptance.md)）；导入真实报价后配置真实券商隔夜费率与节假日清单复验 |
 | 已关闭（代码侧 · 2026-12-14）· 结论误读 | [statistics_alpha.py](../../alpharsix-research/statistics_alpha.py) 已新增严格优先级四结论判定器 `evaluate_verdict()`（`INVALID_INPUT → INSUFFICIENT_EVIDENCE → FAILED → PASSED`），接入 `minimumCoverage`、`minEconomicDeltaBp`、`alphaLevel`、压力滑点与可执行 B 曲线校验；新增 [power_alpha.py](../../alpharsix-research/power_alpha.py) 同步分块功效与误报率估算脚本 | 四类夹具及 B<0 拒绝反例均已单测覆盖；开发/合成数据仍强制保持 `INSUFFICIENT_EVIDENCE`，待真实训练区导入后运行功效脚本冻结正式门槛 |
 | 已关闭（代码侧 · 2026-12-14）· 标签定义 | [research.py](../../alpharsix-research/research.py) 为 `REV-01` 独立计算方向无关统一中间价前瞻收益 `mid_return`（`MID_PRICE_UNIFIED`），与按 M5 方向选边的 `market_return`（`EXECUTION_SIDE`）分列（`rev` vs `rev_exec`）；[statistics_alpha.py](../../alpharsix-research/statistics_alpha.py) 五分层（20/40/60/80%）用训练切点并显式标记 `duplicate_cuts` | 双语单测与端到端回归通过 |
 | 已关闭（代码侧 · 2026-12-14）· 可执行性 | [AlphaReplay](../../alpharsix/backtest/src/main/java/com/quant/alpharsix/backtest/research/AlphaReplay.java) 输出 `trading_days` 接入 `analyze(..., all_days=...)` 纳入零事件交易日；[research.py](../../alpharsix-research/research.py) 与 [statistics_alpha.py](../../alpharsix-research/statistics_alpha.py) 接线 `momentum_filter_baseline`、`static_session_filter_baseline` 及 A/B/动量/静态时段四路独立单持仓曲线 | 双语单测与 4 品种/XAUUSD 端到端报告均已验证 |
-| 高 · 授权和制品 | [研究控制器](../../alpharsix/server/src/main/java/com/quant/alpharsix/server/controller/ResearchController.java) 与 V3 函数接收摘要，聚合投影不能单独证明原件完整 | 服务端先验证不可变制品及内容摘要，再用短事务核对身份、任务及租约。替换文件、伪造汇总或过期回写均不得生成发布记录 |
+| 已关闭（隔离代码侧）· 授权和制品 | [制品核验服务](../../alpharsix/server/src/main/java/com/quant/alpharsix/server/service/ResearchArtifactService.java) 从受限挂载核对注册清单、原件摘要和上报汇总。V5 封存核验清单，发布时重新读取并比对封存摘要。数据库短事务重新核对身份、审批和租约 | 替换文件、伪造汇总、越界路径、符号链接、旧租约、已取消与撤权场景纳入验收。真实受限挂载与独立验证身份仍依照盲测准入执行 |
 
 ## 3. 还需补齐哪些文档
 

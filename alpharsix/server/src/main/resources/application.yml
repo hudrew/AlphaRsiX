@@ -46,6 +46,7 @@ alpharsix:
     sql-schema-path: ${ALPHARSIX_SQL_SCHEMA:sql/schema.sql}
     api-token: ${ADMIN_API_TOKEN:}
     viewer-token: ${VIEWER_API_TOKEN:}
+    config-secret-key: ${ALPHARSIX_CONFIG_SECRET_KEY:}
     remote-access: ${ALPHARSIX_REMOTE_ACCESS:false}
     live-sync-scheduler-enabled: ${LIVE_SYNC_SCHEDULER_ENABLED:}
     job-pool-size: 2

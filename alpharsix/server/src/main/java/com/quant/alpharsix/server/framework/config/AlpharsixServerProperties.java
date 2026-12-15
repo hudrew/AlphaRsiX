@@ -23,6 +23,7 @@ public class AlpharsixServerProperties {
     private String sqlSchemaPath = DEFAULT_SQL_SCHEMA_PATH;
     private String apiToken = "";
     private String viewerToken = "";
+    private String configSecretKey = "";
     private boolean remoteAccess;
     private String liveSyncSchedulerEnabled = "";
     private int jobPoolSize = 2;

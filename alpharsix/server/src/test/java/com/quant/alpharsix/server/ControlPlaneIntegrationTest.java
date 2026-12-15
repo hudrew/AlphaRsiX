@@ -108,7 +108,8 @@ class ControlPlaneIntegrationTest {
             assertNotNull(input);
             try (var lines = new BufferedReader(new InputStreamReader(input, StandardCharsets.UTF_8))) {
                 Set<String> expected = lines.lines().collect(Collectors.toCollection(TreeSet::new));
-                expected.addAll(Set.of("GET /api/research", "POST /api/research/tasks",
+                expected.addAll(Set.of("GET /api/research", "GET /api/research/plan", "PUT /api/research/plan",
+                        "GET /api/research/offline", "POST /api/research/tasks",
                         "POST /api/research/tasks/{id}/{action:cancel|publish}", "POST /api/research/worker"));
                 assertEquals(expected, actual);
             }
@@ -124,6 +125,96 @@ class ControlPlaneIntegrationTest {
                 .header("X-Research-Key","x".repeat(32))
                 .POST(HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.ofString());
         assertEquals(401, claim.statusCode());
+    }
+
+    @Test
+    void researchPlanConfigRoundTripAndValidation() throws Exception {
+        var getResp = http.send(request("/api/research/plan").GET().build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, getResp.statusCode());
+        JsonNode initial = json(getResp).path("data");
+        assertEquals("XAUUSD", initial.path("config").path("symbols").get(0).asText());
+        assertEquals("US_DST_EET", initial.path("config").path("clock").asText());
+        assertFalse(initial.path("config").path("requireExplicitFinancingOnRollover").asBoolean());
+
+        String updateBody = """
+                {
+                  "config": {
+                    "symbols": ["XAUUSD"],
+                    "version": "alpha-001-xauusd-web-v1",
+                    "hours": 72,
+                    "delayMs": 250,
+                    "maxAgeMs": 5000,
+                    "gapMs": 300000,
+                    "quantity": 1,
+                    "barrierAtr": 1.5,
+                    "accountCurrency": "USD",
+                    "feeModel": "PER_LOT",
+                    "feeBps": 0,
+                    "clock": "UTC",
+                    "calendar": "NY_17_V2",
+                    "instrumentType": "SPOT",
+                    "seed": 1729,
+                    "draws": 2000,
+                    "minimumBlocks": 60,
+                    "minimumGroup": 50,
+                    "minimumCoverage": 0.1,
+                    "taxBps": 0,
+                    "financingLongPerLotPerDayUsd": -28.5,
+                    "financingShortPerLotPerDayUsd": 12.0,
+                    "financingTripleDay": "WEDNESDAY",
+                    "requireExplicitFinancingOnRollover": true,
+                    "minEconomicDeltaBp": 2.5,
+                    "staticSessionUtcHours": [7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
+                    "alphaLevel": 0.05,
+                    "minValidBootstrapRatio": 0.95,
+                    "marketClosures": [
+                      {"startMs": 1767225600000, "endMs": 1767308400000, "reason": "2026 New Year"}
+                    ]
+                  }
+                }
+                """;
+        var putResp = http.send(request("/api/research/plan")
+                .header("Content-Type", "application/json")
+                .PUT(HttpRequest.BodyPublishers.ofString(updateBody)).build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, putResp.statusCode(), putResp.body());
+        JsonNode saved = json(putResp).path("data");
+        assertTrue(saved.path("saved").asBoolean());
+        assertEquals("UTC", saved.path("config").path("clock").asText());
+        assertEquals(-28.5, saved.path("config").path("financingLongPerLotPerDayUsd").asDouble(), 1e-6);
+        assertTrue(Files.isRegularFile(ROOT.resolve("xauusd-pilot-real.yaml")));
+
+        var badResp = http.send(request("/api/research/plan")
+                .header("Content-Type", "application/json")
+                .PUT(HttpRequest.BodyPublishers.ofString("""
+                        {"config":{"symbols":["XAUUSD"],"version":"v1","hours":72,"delayMs":250,"maxAgeMs":5000,"gapMs":300000,"quantity":1,"barrierAtr":1.5,"seed":1,"draws":200,"minimumBlocks":2,"minimumGroup":2,"minimumCoverage":0.1,"clock":"BAD_CLOCK"}}
+                        """)).build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals(400, badResp.statusCode());
+
+        // Verify specSha256 on /api/instruments and researchPlan path on /api/system/status
+        var instResp = http.send(request("/api/instruments").GET().build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, instResp.statusCode());
+        assertEquals(64, json(instResp).path("data").path("specSha256").asText().length());
+
+        var sysResp = http.send(request("/api/system/status").GET().build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, sysResp.statusCode());
+        assertTrue(json(sysResp).path("data").path("paths").path("researchPlan").asText().endsWith("xauusd-pilot-real.yaml"));
+
+        // Verify /api/research/offline exposes TRAIN runs while strictly filtering out HOLDOUT
+        Path trainRun = ROOT.resolve("output/research_pilot/pilot_train_demo/report");
+        Path holdoutRun = ROOT.resolve("output/research_pilot/pilot_holdout_leak/report");
+        Files.createDirectories(trainRun);
+        Files.createDirectories(holdoutRun);
+        Files.writeString(trainRun.resolve("summary.json"),
+                "{\"classification\":\"TRAIN\",\"universe_scope\":\"SINGLE_INSTRUMENT_PILOT\",\"symbols\":[\"XAUUSD\"],\"samples\":12,\"verified\":true,\"results\":{}}");
+        Files.writeString(holdoutRun.resolve("summary.json"),
+                "{\"classification\":\"HOLDOUT\",\"universe_scope\":\"SINGLE_INSTRUMENT_PILOT\",\"symbols\":[\"XAUUSD\"],\"samples\":99,\"verified\":true,\"results\":{}}");
+
+        var offlineResp = http.send(request("/api/research/offline").GET().build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, offlineResp.statusCode());
+        JsonNode offlineRuns = json(offlineResp).path("data").path("runs");
+        assertEquals(1, offlineRuns.size());
+        assertEquals("pilot_train_demo", offlineRuns.get(0).path("runId").asText());
+        assertEquals("TRAIN", offlineRuns.get(0).path("classification").asText());
     }
 
     @Test
@@ -815,5 +906,131 @@ class ControlPlaneIntegrationTest {
         assertEquals(200, openApiResp.statusCode());
         assertTrue(openApiResp.body().contains("Market Alpharsix Control Plane API"));
         assertTrue(openApiResp.body().contains("SwitchDataSourceRequest"));
+    }
+
+    @Test
+    void notificationPersistenceAndIndicatorSaveGuardWorkEndToEnd() throws Exception {
+        // 1. Save custom alert config and verify persistence metadata
+        String alertPayload = """
+                {
+                  "alerts": {
+                    "enabled": true,
+                    "cooldownSec": 180,
+                    "minSeverity": "MEDIUM",
+                    "monitoredSymbols": ["XAUUSD", "EURUSD"],
+                    "quietHoursEnabled": true,
+                    "quietHoursStartBjt": 23,
+                    "quietHoursEndBjt": 7,
+                    "webhookEnabled": true,
+                    "webhookUrl": "https://example.invalid/hook"
+                  }
+                }
+                """;
+        HttpResponse<String> saveAlertResp = http.send(
+                request("/api/alerts/config")
+                        .header("Content-Type", "application/json")
+                        .PUT(HttpRequest.BodyPublishers.ofString(alertPayload))
+                        .build(),
+                HttpResponse.BodyHandlers.ofString()
+        );
+        assertEquals(200, saveAlertResp.statusCode(), saveAlertResp.body());
+        JsonNode savedAlertData = json(saveAlertResp).path("data");
+        assertEquals("OK", savedAlertData.path("persistence").path("healthStatus").asText());
+        assertEquals("MEDIUM", savedAlertData.path("alerts").path("minSeverity").asText());
+
+        // 2. Save indicator config WITHOUT alerts node — existing alerts MUST NOT be reset
+        String indicatorWithoutAlerts = """
+                {
+                  "config": {
+                    "enabled": true,
+                    "ema": { "fastPeriod": 8, "midPeriod": 21, "slowPeriod": 55, "trendPeriod": 200 }
+                  }
+                }
+                """;
+        HttpResponse<String> saveIndResp = http.send(
+                request("/api/indicators/config")
+                        .header("Content-Type", "application/json")
+                        .PUT(HttpRequest.BodyPublishers.ofString(indicatorWithoutAlerts))
+                        .build(),
+                HttpResponse.BodyHandlers.ofString()
+        );
+        assertEquals(200, saveIndResp.statusCode(), saveIndResp.body());
+
+        HttpResponse<String> afterIndResp = http.send(request("/api/alerts/config").GET().build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, afterIndResp.statusCode());
+        JsonNode afterAlerts = json(afterIndResp).path("data").path("alerts");
+        assertEquals("MEDIUM", afterAlerts.path("minSeverity").asText());
+        assertEquals(180, afterAlerts.path("cooldownSec").asInt());
+        assertTrue(afterAlerts.path("quietHoursEnabled").asBoolean());
+        assertEquals("https://example.invalid/hook", afterAlerts.path("webhookUrl").asText());
+
+        // 3. Create & mutate webhook channel, then rollback via ConfigHistory and verify ExternalDataSourceHub reloads memory
+        String wh1 = """
+                {
+                  "id": "ops-ding",
+                  "name": "Ops DingTalk V1",
+                  "provider": "DINGTALK",
+                  "enabled": true,
+                  "url": "https://example.invalid/ding1",
+                  "secret": "SEC_initial"
+                }
+                """;
+        HttpResponse<String> createWh = http.send(
+                request("/api/external-sources/webhooks/channels")
+                        .header("Content-Type", "application/json")
+                        .POST(HttpRequest.BodyPublishers.ofString(wh1))
+                        .build(),
+                HttpResponse.BodyHandlers.ofString()
+        );
+        assertEquals(201, createWh.statusCode(), createWh.body());
+        assertEquals("OK", json(createWh).path("data").path("persistence").path("healthStatus").asText());
+
+        String wh2 = """
+                {
+                  "id": "ops-ding",
+                  "name": "Ops DingTalk V2",
+                  "provider": "DINGTALK",
+                  "enabled": false,
+                  "url": "https://example.invalid/ding2"
+                }
+                """;
+        HttpResponse<String> updateWh = http.send(
+                request("/api/external-sources/webhooks/channels/ops-ding")
+                        .header("Content-Type", "application/json")
+                        .PUT(HttpRequest.BodyPublishers.ofString(wh2))
+                        .build(),
+                HttpResponse.BodyHandlers.ofString()
+        );
+        assertEquals(200, updateWh.statusCode(), updateWh.body());
+
+        HttpResponse<String> histResp = http.send(
+                request("/api/system/config-history?configKey=external_sources").GET().build(),
+                HttpResponse.BodyHandlers.ofString()
+        );
+        assertEquals(200, histResp.statusCode(), histResp.body());
+        JsonNode snapshots = json(histResp).path("data").path("snapshots");
+        assertTrue(snapshots.isArray() && !snapshots.isEmpty(), histResp.body());
+        String latestSnapId = snapshots.get(0).path("snapshotId").asText();
+
+        HttpResponse<String> rbResp = http.send(
+                request("/api/system/config-history/rollback")
+                        .header("Content-Type", "application/json")
+                        .POST(HttpRequest.BodyPublishers.ofString("{\"snapshotId\":\"" + latestSnapId + "\"}"))
+                        .build(),
+                HttpResponse.BodyHandlers.ofString()
+        );
+        assertEquals(200, rbResp.statusCode(), rbResp.body());
+
+        HttpResponse<String> afterRbWh = http.send(request("/api/external-sources/webhooks").GET().build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, afterRbWh.statusCode());
+        boolean foundV1 = false;
+        for (JsonNode ch : json(afterRbWh).path("data").path("channels")) {
+            if ("ops-ding".equals(ch.path("id").asText())) {
+                assertEquals("Ops DingTalk V1", ch.path("name").asText());
+                assertTrue(ch.path("enabled").asBoolean());
+                foundV1 = true;
+            }
+        }
+        assertTrue(foundV1, afterRbWh.body());
     }
 }

@@ -34,7 +34,8 @@ import java.util.Set;
 public class ApiAuthFilter extends OncePerRequestFilter {
 
     private static final String DASHBOARD_AUTH = "/internal/dashboard-auth";
-    private static final Set<String> VIEWER_PATHS = Set.of(DASHBOARD_AUTH, "/api/research", "/api/stream/events",
+    private static final Set<String> VIEWER_PATHS = Set.of(DASHBOARD_AUTH, "/api/research", "/api/research/plan",
+            "/api/research/offline", "/api/stream/events",
             "/api/system/status", "/api/mt5/overview", "/api/mt5/backtest/overview",
             "/api/instruments", "/api/alerts", "/api/alerts/quality", "/api/runs",
             "/api/analytics/cross-symbol", "/api/calendar/events", "/api/calendar/outlook",

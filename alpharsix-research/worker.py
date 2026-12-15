@@ -1,6 +1,7 @@
 """Run one development assignment. Only loopback HTTP and a single read-only dataset are accepted."""
 import hashlib
 import http.client
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -9,9 +10,25 @@ import sys
 import time
 import uuid
 
+DEV_CLASSIFICATIONS = {'TRAIN', 'SYNTHETIC'}
+SUBPROCESS_ENV = {'PATH', 'SYSTEMROOT', 'WINDIR', 'COMSPEC', 'PATHEXT', 'TEMP', 'TMP', 'TMPDIR',
+                  'LD_LIBRARY_PATH', 'LANG', 'LC_ALL', 'LC_CTYPE'}
+
+
+def endpoint() -> tuple[str, int]:
+    host = os.environ.get('ALPHA_WORKER_HOST', '127.0.0.1')
+    if host.lower() == 'localhost':
+        host = '127.0.0.1'
+    if not ipaddress.ip_address(host).is_loopback:
+        raise ValueError('worker endpoint must be loopback')
+    port = int(os.environ.get('ALPHA_WORKER_PORT', '8089'))
+    if not 1 <= port <= 65535:
+        raise ValueError('invalid worker port')
+    return host, port
+
 
 def request(key, action, **fields):
-    conn = http.client.HTTPConnection('127.0.0.1', 8089, timeout=5)
+    conn = http.client.HTTPConnection(*endpoint(), timeout=5)
     try:
         conn.request('POST','/api/research/worker',json.dumps(dict(action=action, **fields)),
                      headers={'Content-Type':'application/json','X-Research-Key':key})
@@ -23,42 +40,55 @@ def request(key, action, **fields):
         conn.close()
 
 
-def handle(root, staging, key):
-    lease = request(key,'claim')
+def run_reconciliation(root: Path, dest: Path, key: str, ref: dict) -> None:
+    env = {name: value for name, value in os.environ.items() if name.upper() in SUBPROCESS_ENV}
+    env.update(TZ='UTC', PYTHONDONTWRITEBYTECODE='1', OMP_NUM_THREADS='1')
+    process = subprocess.Popen([sys.executable, str(Path(__file__).with_name('research.py')), str(root), str(dest)],
+                               env=env)
+    try:
+        deadline = time.monotonic() + 1800
+        while True:
+            try:
+                if process.wait(timeout=15):
+                    raise RuntimeError('reconciliation failed')
+                return
+            except subprocess.TimeoutExpired:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError('budget exceeded')
+                request(key, 'renew', **ref)
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+
+
+def handle(root: Path, staging: Path, key: str):
+    lease = request(key, 'claim', queue='DEV')
     if not lease:
         return 'idle'
+    if lease.get('queue') != 'DEV' or lease.get('classification') not in DEV_CLASSIFICATIONS:
+        raise ValueError('development worker only accepts DEV assignments')
     ref = dict(id=str(uuid.UUID(lease['id'])),epoch=int(lease['epoch']))
-    dest = staging/(ref['id']+'-'+str(ref['epoch']))
+    workspace = staging / str(uuid.UUID(lease['workspace']))
+    dest = workspace / f"{ref['id']}-{ref['epoch']}"
     try:
         manifest = (root/'manifest.json').read_bytes()
         if hashlib.sha256(manifest).hexdigest()!=lease['input']:
             raise ValueError('wrong input')
         doc = json.loads(manifest)
         plan_key = doc.get('plan_file', 'alpha-001.yaml')
-        if doc['config'][plan_key]!=lease['plan'] or doc['classification'] not in ('TRAIN','SYNTHETIC'):
+        if doc['config'][plan_key] != lease['plan'] or doc['classification'] != lease['classification']:
             raise ValueError('unauthorized experiment')
-        process = subprocess.Popen([sys.executable, str(Path(__file__).with_name('research.py')),str(root),str(dest)],
-                                   env={'TZ':'UTC','PYTHONDONTWRITEBYTECODE':'1','OMP_NUM_THREADS':'1'})
-        try:
-            deadline = time.monotonic()+1800
-            while True:
-                try:
-                    if process.wait(timeout=15):
-                        raise RuntimeError('reconciliation failed')
-                    break
-                except subprocess.TimeoutExpired:
-                    if time.monotonic() >= deadline:
-                        raise TimeoutError('budget exceeded')
-                    request(key,'renew',**ref)
-        finally:
-            if process.poll() is None:
-                process.kill()
-                process.wait()
+        workspace.mkdir(exist_ok=True)
+        run_reconciliation(root, dest, key, ref)
         data = (dest/'summary.json').read_bytes()
-        if hashlib.sha256(data).hexdigest()!=json.loads((dest/'checksums.json').read_text())['summary.json']:
+        if hashlib.sha256(data).hexdigest()!=json.loads((dest/'checksums.json').read_text(encoding='utf-8'))['summary.json']:
             raise ValueError('summary digest mismatch')
-    except Exception:
-        request(key,'fail',**ref)
+    except Exception as exc:
+        try:
+            request(key, 'fail', **ref)
+        except (OSError, RuntimeError, http.client.HTTPException) as reporting_error:
+            exc.add_note(f'Could not report failure: {reporting_error}')
         raise
     # A lost completion receipt can only retry the exact same fenced request.
     for n in range(3):

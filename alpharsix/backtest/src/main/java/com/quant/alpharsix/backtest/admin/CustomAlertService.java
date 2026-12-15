@@ -12,6 +12,7 @@ import com.quant.alpharsix.common.enums.Timeframe;
 import com.quant.alpharsix.common.model.AlertSignal;
 import com.quant.alpharsix.common.model.MultiTimeframeSnapshot;
 import com.quant.alpharsix.common.model.TimeframeAlpharsixState;
+import com.quant.alpharsix.common.util.AtomicFileUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -19,7 +20,6 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -29,6 +29,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Consumer;
 
 /**
  * Manages user-defined custom price / alignment / alpharsix condition alerts (config/custom-alerts.yaml)
@@ -51,6 +52,8 @@ public final class CustomAlertService {
     private final Path triggeredJsonPath;
     private final Object lock = new Object();
     private final Map<String, HaltObservation> lastHaltBySymbol = new HashMap<>();
+    private volatile String lastLoadWarning = "";
+    private volatile Consumer<List<CustomAlertRule>> onRulesChanged;
 
     private record HaltObservation(long timestamp, boolean active) {}
 
@@ -58,6 +61,31 @@ public final class CustomAlertService {
         this.rulesYamlPath = rulesYamlPath;
         this.statesJsonPath = outputDir.resolve("alert_states.json");
         this.triggeredJsonPath = outputDir.resolve("custom_alerts_triggered.json");
+    }
+
+    public String getLastLoadWarning() {
+        return lastLoadWarning;
+    }
+
+    public void setOnRulesChanged(Consumer<List<CustomAlertRule>> listener) {
+        this.onRulesChanged = listener;
+    }
+
+    public void replaceRules(List<CustomAlertRule> rules, boolean persistToDisk) throws IOException {
+        synchronized (lock) {
+            List<CustomAlertRule> normalized = new ArrayList<>();
+            if (rules != null) {
+                for (CustomAlertRule r : rules) {
+                    if (r == null) continue;
+                    r.validateAndNormalize();
+                    normalized.add(r);
+                }
+            }
+            if (persistToDisk) {
+                saveRulesLocked(normalized, false);
+            }
+            this.lastLoadWarning = "";
+        }
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
@@ -384,7 +412,7 @@ public final class CustomAlertService {
 
             if (dirty) {
                 try {
-                    saveRulesLocked(rules);
+                    saveRulesLocked(rules, true);
                 } catch (IOException ex) {
                     log.warn("Failed to persist custom alert trigger state: {}", ex.getMessage());
                 }
@@ -446,28 +474,48 @@ public final class CustomAlertService {
 
     private List<CustomAlertRule> loadRulesLocked() {
         if (rulesYamlPath == null || !Files.exists(rulesYamlPath)) {
+            this.lastLoadWarning = "";
             return new ArrayList<>();
         }
         try {
             String raw = Files.readString(rulesYamlPath, StandardCharsets.UTF_8);
-            if (raw.isBlank()) return new ArrayList<>();
+            if (raw.isBlank()) {
+                this.lastLoadWarning = "";
+                return new ArrayList<>();
+            }
             RulesWrapper wrapper = YAML.readValue(raw, RulesWrapper.class);
+            this.lastLoadWarning = "";
             return wrapper != null ? new ArrayList<>(wrapper.getRules()) : new ArrayList<>();
         } catch (Exception ex) {
-            log.warn("Failed to load custom alerts from {}: {}", rulesYamlPath, ex.getMessage());
+            Path backup = AtomicFileUtils.backupCorruptFileQuietly(rulesYamlPath);
+            String hint = backup != null ? (" (backup: " + backup.getFileName() + ")") : "";
+            this.lastLoadWarning = "自定义预警规则文件加载失败" + hint + ": " + ex.getMessage();
+            log.error("Failed to load custom alerts from {}{}: {}", rulesYamlPath, hint, ex.getMessage());
             return new ArrayList<>();
         }
     }
 
     private void saveRulesLocked(List<CustomAlertRule> rules) throws IOException {
-        if (rulesYamlPath.getParent() != null) {
-            Files.createDirectories(rulesYamlPath.getParent());
+        saveRulesLocked(rules, true);
+    }
+
+    private void saveRulesLocked(List<CustomAlertRule> rules, boolean notifyListener) throws IOException {
+        if (rulesYamlPath != null) {
+            RulesWrapper wrapper = new RulesWrapper();
+            wrapper.setRules(rules);
+            String content = "# User-defined Custom Price / Alignment / Alpharsix Alerts\n"
+                    + YAML.writeValueAsString(wrapper);
+            AtomicFileUtils.writeStringAtomic(rulesYamlPath, content);
         }
-        RulesWrapper wrapper = new RulesWrapper();
-        wrapper.setRules(rules);
-        String content = "# User-defined Custom Price / Alignment / Alpharsix Alerts\n"
-                + YAML.writeValueAsString(wrapper);
-        writeAtomic(rulesYamlPath, content);
+        this.lastLoadWarning = "";
+        Consumer<List<CustomAlertRule>> listener = this.onRulesChanged;
+        if (notifyListener && listener != null) {
+            try {
+                listener.accept(new ArrayList<>(rules));
+            } catch (Exception ex) {
+                log.warn("Custom alert change listener failed: {}", ex.getMessage());
+            }
+        }
     }
 
     private List<AlertSignal> loadTriggeredLocked() {
@@ -489,10 +537,7 @@ public final class CustomAlertService {
             if (merged.size() > MAX_TRIGGERED_HISTORY) {
                 merged = new ArrayList<>(merged.subList(0, MAX_TRIGGERED_HISTORY));
             }
-            if (triggeredJsonPath.getParent() != null) {
-                Files.createDirectories(triggeredJsonPath.getParent());
-            }
-            writeAtomic(triggeredJsonPath, JSON.writeValueAsString(merged));
+            AtomicFileUtils.writeStringAtomic(triggeredJsonPath, JSON.writeValueAsString(merged));
         } catch (Exception ex) {
             log.warn("Failed to persist triggered custom alerts: {}", ex.getMessage());
         }
@@ -509,20 +554,7 @@ public final class CustomAlertService {
     }
 
     private void saveStatesLocked(Map<String, AlertLifecycleState> map) throws IOException {
-        if (statesJsonPath.getParent() != null) {
-            Files.createDirectories(statesJsonPath.getParent());
-        }
-        writeAtomic(statesJsonPath, JSON.writeValueAsString(map));
-    }
-
-    private static void writeAtomic(Path path, String content) throws IOException {
-        Path tmp = path.getParent().resolve("." + path.getFileName() + ".tmp_" + System.nanoTime());
-        Files.writeString(tmp, content, StandardCharsets.UTF_8);
-        try {
-            Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-        } catch (IOException ex) {
-            Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING);
-        }
+        AtomicFileUtils.writeStringAtomic(statesJsonPath, JSON.writeValueAsString(map));
     }
 
     private static Timeframe parseTimeframe(String tf) {

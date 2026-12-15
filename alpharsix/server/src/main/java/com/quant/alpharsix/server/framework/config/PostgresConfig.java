@@ -11,7 +11,10 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.init.ScriptUtils;
+import org.springframework.transaction.support.TransactionOperations;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @Configuration(proxyBeanMethods = false)
 @ConditionalOnProperty(prefix = "alpharsix.server.database", name = "enabled", havingValue = "true")
@@ -52,6 +55,11 @@ class PostgresConfig {
     @Bean
     JdbcClient jdbcClient(HikariDataSource dataSource, Flyway flyway) {
         return JdbcClient.create(dataSource);
+    }
+
+    @Bean
+    TransactionOperations jdbcTransactionOperations(HikariDataSource dataSource, Flyway flyway) {
+        return new TransactionTemplate(new DataSourceTransactionManager(dataSource));
     }
 
     @lombok.Getter

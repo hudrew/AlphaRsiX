@@ -50,6 +50,7 @@ public final class ExternalDataSourceHub {
     private final Deque<Map<String, Object>> failoverLog = new ArrayDeque<>(MAX_EVENTS);
 
     private volatile ExternalSourcesConfig currentConfig;
+    private volatile String lastLoadWarning = "";
     private volatile Map<String, Object> lastProxyTest;
     private volatile Map<String, Object> lastFullCheckReport;
 
@@ -59,12 +60,68 @@ public final class ExternalDataSourceHub {
         this.httpFactory = new OutboundHttpClientFactory(this.currentConfig.getProxy());
     }
 
-    private static ExternalSourcesConfig loadConfigSafe(Path path) {
+    private ExternalSourcesConfig loadConfigSafe(Path path) {
         try {
-            return ExternalSourcesConfig.loadYamlOrDefault(path);
+            ExternalSourcesConfig loaded = ExternalSourcesConfig.loadYamlOrDefault(path);
+            this.lastLoadWarning = "";
+            return loaded;
         } catch (Exception ex) {
-            log.warn("Failed to load external sources config from {}, using defaults: {}", path, ex.getMessage());
+            Path backup = com.quant.alpharsix.common.util.AtomicFileUtils.backupCorruptFileQuietly(path);
+            String backupHint = backup != null ? (" (backup: " + backup.getFileName() + ")") : "";
+            this.lastLoadWarning = "外部数据源配置文件加载失败，已暂用默认值" + backupHint + ": " + ex.getMessage();
+            log.error("Failed to load external sources config from {}{}: {}", path, backupHint, ex.getMessage());
             return ExternalSourcesConfig.builtInDefaults();
+        }
+    }
+
+    public String getLastLoadWarning() {
+        return lastLoadWarning;
+    }
+
+    public ExternalSourcesConfig reloadFromDisk() {
+        synchronized (configLock) {
+            ExternalSourcesConfig reloaded = loadConfigSafe(configPath);
+            this.currentConfig = reloaded;
+            this.httpFactory.updateConfig(reloaded.getProxy());
+            return reloaded.copy();
+        }
+    }
+
+    public Map<String, String> getWebhookSecretsSnapshot() {
+        synchronized (configLock) {
+            Map<String, String> out = new LinkedHashMap<>();
+            for (Map.Entry<String, String> e : currentConfig.getLocalSecrets().entrySet()) {
+                if (e.getKey() != null && e.getKey().startsWith("webhook_secret:")
+                        && e.getValue() != null && !e.getValue().isBlank()) {
+                    out.put(e.getKey().substring("webhook_secret:".length()), e.getValue().trim());
+                }
+            }
+            return out;
+        }
+    }
+
+    public void applyWebhooksSnapshot(
+            ExternalSourcesConfig.WebhookChannelsConfig webhooks,
+            Map<String, String> secretsByChannelId,
+            boolean persistToDisk
+    ) throws IOException {
+        synchronized (configLock) {
+            ExternalSourcesConfig next = currentConfig.copy();
+            next.setWebhooks(webhooks != null ? webhooks.copy() : ExternalSourcesConfig.WebhookChannelsConfig.defaults());
+            next.getLocalSecrets().keySet().removeIf(k -> k != null && k.startsWith("webhook_secret:"));
+            if (secretsByChannelId != null) {
+                for (Map.Entry<String, String> e : secretsByChannelId.entrySet()) {
+                    if (e.getKey() != null && !e.getKey().isBlank() && e.getValue() != null && !e.getValue().isBlank()) {
+                        next.getLocalSecrets().put("webhook_secret:" + e.getKey().trim().toLowerCase(Locale.ROOT), e.getValue().trim());
+                    }
+                }
+            }
+            next.validateAndNormalize();
+            if (persistToDisk && configPath != null) {
+                ExternalSourcesConfig.saveYamlAtomic(configPath, next);
+            }
+            this.currentConfig = next;
+            this.lastLoadWarning = "";
         }
     }
 
@@ -183,45 +240,26 @@ public final class ExternalDataSourceHub {
     }
 
     public Map<String, Object> deleteMacroSource(String id) throws IOException {
-        String key = id == null ? "" : id.trim().toLowerCase(Locale.ROOT);
-        synchronized (configLock) {
-            ExternalSourcesConfig next = currentConfig.copy();
-            if (next.getMacro().findSource(key) == null) {
-                throw new IllegalArgumentException("宏观数据源不存在: " + key);
-            }
-            if (next.getMacro().getSources().size() <= 1) {
-                throw new IllegalArgumentException("至少需要保留一个宏观数据源");
-            }
-            if (key.equalsIgnoreCase(next.getMacro().getActiveSourceId())) {
-                throw new IllegalArgumentException("不能删除当前活跃宏观数据源，请先切换后再删除");
-            }
-            next.getMacro().getSources().removeIf(s -> s.getId().equalsIgnoreCase(key));
-            next.getLocalSecrets().remove("macro:" + key);
-            macroHealth.remove(key);
-            persistLocked(next);
-        }
-        return getMacroState();
+        return deleteDomainSource(
+                id, "宏观数据源", "macro:", macroHealth,
+                next -> next.getMacro().getSources(),
+                (next, key) -> next.getMacro().findSource(key) != null,
+                next -> next.getMacro().getActiveSourceId(),
+                ExternalSourcesConfig.MacroSourceEntry::getId,
+                this::getMacroState
+        );
     }
 
     public Map<String, Object> switchMacroSource(String targetId, String mode, String reason) throws IOException {
-        String key = targetId == null ? "" : targetId.trim().toLowerCase(Locale.ROOT);
-        String fromId;
-        String toName;
-        synchronized (configLock) {
-            ExternalSourcesConfig next = currentConfig.copy();
-            ExternalSourcesConfig.MacroSourceEntry target = next.getMacro().findSource(key);
-            if (target == null) throw new IllegalArgumentException("宏观数据源不存在: " + key);
-            if (!target.isEnabled()) throw new IllegalArgumentException("目标宏观数据源已禁用，请先启用: " + target.getName());
-            fromId = next.getMacro().getActiveSourceId();
-            toName = target.getName();
-            if (!fromId.equalsIgnoreCase(key)) {
-                next.getMacro().setActiveSourceId(key);
-                persistLocked(next);
-                recordUnifiedSwitch("MACRO", fromId, key, mode, reason);
-            }
-        }
-        return Map.of("switched", !fromId.equalsIgnoreCase(key), "fromSourceId", fromId,
-                "activeSourceId", key, "activeSourceName", toName, "macro", getMacroState());
+        return switchDomainSource(
+                targetId, mode, reason, "MACRO", "宏观数据源", "macro",
+                (next, key) -> next.getMacro().findSource(key),
+                ExternalSourcesConfig.MacroSourceEntry::isEnabled,
+                ExternalSourcesConfig.MacroSourceEntry::getName,
+                next -> next.getMacro().getActiveSourceId(),
+                (next, key) -> next.getMacro().setActiveSourceId(key),
+                this::getMacroState
+        );
     }
 
     public Map<String, Object> testMacroSource(String sourceId, MacroFactorService macroService) {
@@ -298,45 +336,92 @@ public final class ExternalDataSourceHub {
     }
 
     public Map<String, Object> deleteCalendarSource(String id) throws IOException {
-        String key = id == null ? "" : id.trim().toLowerCase(Locale.ROOT);
-        synchronized (configLock) {
-            ExternalSourcesConfig next = currentConfig.copy();
-            if (next.getCalendar().findSource(key) == null) {
-                throw new IllegalArgumentException("财经日历源不存在: " + key);
-            }
-            if (next.getCalendar().getSources().size() <= 1) {
-                throw new IllegalArgumentException("至少需要保留一个财经日历源");
-            }
-            if (key.equalsIgnoreCase(next.getCalendar().getActiveSourceId())) {
-                throw new IllegalArgumentException("不能删除当前活跃财经日历源，请先切换后再删除");
-            }
-            next.getCalendar().getSources().removeIf(s -> s.getId().equalsIgnoreCase(key));
-            next.getLocalSecrets().remove("calendar:" + key);
-            calendarHealth.remove(key);
-            persistLocked(next);
-        }
-        return getCalendarState();
+        return deleteDomainSource(
+                id, "财经日历源", "calendar:", calendarHealth,
+                next -> next.getCalendar().getSources(),
+                (next, key) -> next.getCalendar().findSource(key) != null,
+                next -> next.getCalendar().getActiveSourceId(),
+                ExternalSourcesConfig.CalendarSourceEntry::getId,
+                this::getCalendarState
+        );
     }
 
     public Map<String, Object> switchCalendarSource(String targetId, String mode, String reason) throws IOException {
+        return switchDomainSource(
+                targetId, mode, reason, "CALENDAR", "财经日历源", "calendar",
+                (next, key) -> next.getCalendar().findSource(key),
+                ExternalSourcesConfig.CalendarSourceEntry::isEnabled,
+                ExternalSourcesConfig.CalendarSourceEntry::getName,
+                next -> next.getCalendar().getActiveSourceId(),
+                (next, key) -> next.getCalendar().setActiveSourceId(key),
+                this::getCalendarState
+        );
+    }
+
+    private <T> Map<String, Object> deleteDomainSource(
+            String id,
+            String labelCn,
+            String secretPrefix,
+            Map<String, Map<String, Object>> healthMap,
+            java.util.function.Function<ExternalSourcesConfig, List<T>> sourcesGetter,
+            java.util.function.BiPredicate<ExternalSourcesConfig, String> existsCheck,
+            java.util.function.Function<ExternalSourcesConfig, String> activeIdGetter,
+            java.util.function.Function<T, String> idGetter,
+            java.util.function.Supplier<Map<String, Object>> stateSupplier
+    ) throws IOException {
+        String key = id == null ? "" : id.trim().toLowerCase(Locale.ROOT);
+        synchronized (configLock) {
+            ExternalSourcesConfig next = currentConfig.copy();
+            if (!existsCheck.test(next, key)) {
+                throw new IllegalArgumentException(labelCn + "不存在: " + key);
+            }
+            List<T> sources = sourcesGetter.apply(next);
+            if (sources.size() <= 1) {
+                throw new IllegalArgumentException("至少需要保留一个" + labelCn);
+            }
+            if (key.equalsIgnoreCase(activeIdGetter.apply(next))) {
+                throw new IllegalArgumentException("不能删除当前活跃" + labelCn + "，请先切换后再删除");
+            }
+            sources.removeIf(s -> idGetter.apply(s).equalsIgnoreCase(key));
+            next.getLocalSecrets().remove(secretPrefix + key);
+            healthMap.remove(key);
+            persistLocked(next);
+        }
+        return stateSupplier.get();
+    }
+
+    private <T> Map<String, Object> switchDomainSource(
+            String targetId,
+            String mode,
+            String reason,
+            String domainCode,
+            String labelCn,
+            String stateKey,
+            java.util.function.BiFunction<ExternalSourcesConfig, String, T> finder,
+            java.util.function.Predicate<T> enabledCheck,
+            java.util.function.Function<T, String> nameGetter,
+            java.util.function.Function<ExternalSourcesConfig, String> activeIdGetter,
+            java.util.function.BiConsumer<ExternalSourcesConfig, String> activeIdSetter,
+            java.util.function.Supplier<Map<String, Object>> stateSupplier
+    ) throws IOException {
         String key = targetId == null ? "" : targetId.trim().toLowerCase(Locale.ROOT);
         String fromId;
         String toName;
         synchronized (configLock) {
             ExternalSourcesConfig next = currentConfig.copy();
-            ExternalSourcesConfig.CalendarSourceEntry target = next.getCalendar().findSource(key);
-            if (target == null) throw new IllegalArgumentException("财经日历源不存在: " + key);
-            if (!target.isEnabled()) throw new IllegalArgumentException("目标财经日历源已禁用: " + target.getName());
-            fromId = next.getCalendar().getActiveSourceId();
-            toName = target.getName();
+            T target = finder.apply(next, key);
+            if (target == null) throw new IllegalArgumentException(labelCn + "不存在: " + key);
+            if (!enabledCheck.test(target)) throw new IllegalArgumentException("目标" + labelCn + "已禁用，请先启用: " + nameGetter.apply(target));
+            fromId = activeIdGetter.apply(next);
+            toName = nameGetter.apply(target);
             if (!fromId.equalsIgnoreCase(key)) {
-                next.getCalendar().setActiveSourceId(key);
+                activeIdSetter.accept(next, key);
                 persistLocked(next);
-                recordUnifiedSwitch("CALENDAR", fromId, key, mode, reason);
+                recordUnifiedSwitch(domainCode, fromId, key, mode, reason);
             }
         }
         return Map.of("switched", !fromId.equalsIgnoreCase(key), "fromSourceId", fromId,
-                "activeSourceId", key, "activeSourceName", toName, "calendar", getCalendarState());
+                "activeSourceId", key, "activeSourceName", toName, stateKey, stateSupplier.get());
     }
 
     public Map<String, Object> testCalendarSource(
@@ -774,6 +859,7 @@ public final class ExternalDataSourceHub {
             ExternalSourcesConfig.saveYamlAtomic(configPath, next);
         }
         this.currentConfig = next;
+        this.lastLoadWarning = "";
     }
 
     private static void updateSecretLocked(ExternalSourcesConfig cfg, String secretKey, String incoming, boolean clear) {

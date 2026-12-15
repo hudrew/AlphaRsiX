@@ -1,12 +1,12 @@
 package com.quant.alpharsix.server.controller;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.quant.alpharsix.backtest.admin.Mt5BacktestReportParser;
 import com.quant.alpharsix.backtest.admin.Mt5BacktestService;
 import com.quant.alpharsix.backtest.admin.Mt5StrategyControlService;
 import com.quant.alpharsix.common.api.ErrorCode;
 import com.quant.alpharsix.common.exception.BizException;
+import com.quant.alpharsix.common.exception.BizAssert;
 import com.quant.alpharsix.server.dto.ControlPlaneDtos;
 import com.quant.alpharsix.server.framework.aop.AuditLog;
 import com.quant.alpharsix.server.framework.util.JsonYamlUtils;
@@ -68,15 +68,15 @@ public class Mt5BacktestController {
     }
 
     @PostMapping("/api/mt5/backtest/set/parse")
-    public Object postSetParse(@RequestBody String rawBody) throws IOException {
-        Map<String, Object> body = jsonMapper.readValue(rawBody, new TypeReference<>() {});
+    public Object postSetParse(@RequestBody(required = false) ControlPlaneDtos.Mt5SetParseRequest req) {
         String content = "";
-        if (body.get("base64") instanceof String b64 && !b64.isBlank()) {
+        if (req != null && req.base64() != null && !req.base64().isBlank()) {
+            String b64 = req.base64();
             int comma = b64.indexOf(',');
             String clean = (b64.startsWith("data:") && comma > 0) ? b64.substring(comma + 1) : b64;
             content = Mt5BacktestReportParser.decodeSmartText(java.util.Base64.getDecoder().decode(clean.trim()));
-        } else if (body.get("content") instanceof String s) {
-            content = s;
+        } else if (req != null && req.content() != null) {
+            content = req.content();
         }
         List<Mt5BacktestReportParser.SetParamItem> params = Mt5BacktestReportParser.parseSetContent(content);
         return Map.of("parameters", params, "count", params.size());
@@ -91,8 +91,7 @@ public class Mt5BacktestController {
     @ResponseStatus(HttpStatus.CREATED)
     @AuditLog(module = "MT5BACKTEST", action = "postJobs")
     public Object postJobs(@RequestBody String rawBody) throws IOException {
-        Map<String, Object> body = jsonMapper.readValue(rawBody, new TypeReference<>() {});
-        List<Mt5BacktestService.BacktestJob> created = ctx.getMt5BacktestService().submitJobs(body);
+        List<Mt5BacktestService.BacktestJob> created = ctx.getMt5BacktestService().submitJobs(JsonYamlUtils.readJsonMap(rawBody));
         return Map.of("ok", true, "count", created.size(), "jobs", created);
     }
 
@@ -111,8 +110,7 @@ public class Mt5BacktestController {
     @ResponseStatus(HttpStatus.CREATED)
     @AuditLog(module = "MT5BACKTEST", action = "postArchivesImport")
     public Object postArchivesImport(@RequestBody String rawBody) throws IOException {
-        Map<String, Object> body = jsonMapper.readValue(rawBody, new TypeReference<>() {});
-        return ctx.getMt5BacktestService().importManualArchive(body);
+        return ctx.getMt5BacktestService().importManualArchive(JsonYamlUtils.readJsonMap(rawBody));
     }
 
     @Operation(summary = "多版本回测存档 A/B 对比")
@@ -134,48 +132,34 @@ public class Mt5BacktestController {
 
     @PostMapping("/api/mt5/backtest/agent/heartbeat")
     @RawResponse
-    public Object postAgentHeartbeat(
-            @RequestBody String rawBody
-    ) throws IOException {
-        Map<String, Object> body = jsonMapper.readValue(rawBody, new TypeReference<>() {});
-        return ctx.getMt5BacktestService().registerOrHeartbeatAgent(body);
+    public Object postAgentHeartbeat(@RequestBody String rawBody) throws IOException {
+        return ctx.getMt5BacktestService().registerOrHeartbeatAgent(JsonYamlUtils.readJsonMap(rawBody));
     }
 
     @PostMapping("/api/mt5/backtest/agent/poll")
     @RawResponse
-    public Object postAgentPoll(
-            @RequestBody(required = false) String rawBody
-    ) throws IOException {
-        String raw = rawBody == null ? "" : rawBody;
-        Map<String, Object> body = raw.isBlank() ? Map.of() : jsonMapper.readValue(raw, new TypeReference<>() {});
-        return ctx.getMt5BacktestService().pollNextJobForAgent(String.valueOf(body.getOrDefault("agentId", "win-agent-default")));
+    public Object postAgentPoll(@RequestBody(required = false) ControlPlaneDtos.Mt5AgentPollRequest req) throws IOException {
+        String agentId = (req != null && req.agentId() != null && !req.agentId().isBlank())
+                ? req.agentId() : "win-agent-default";
+        return ctx.getMt5BacktestService().pollNextJobForAgent(agentId);
     }
 
     @PostMapping("/api/mt5/backtest/agent/jobs/{jobId}/progress")
     @RawResponse
-    public Object postAgentJobsProgress(
-            @PathVariable String jobId,
-            @RequestBody String rawBody
-    ) throws IOException {
-        Map<String, Object> body = jsonMapper.readValue(rawBody, new TypeReference<>() {});
-        return ctx.getMt5BacktestService().updateJobProgress(jobId, body);
+    public Object postAgentJobsProgress(@PathVariable String jobId, @RequestBody String rawBody) throws IOException {
+        return ctx.getMt5BacktestService().updateJobProgress(jobId, JsonYamlUtils.readJsonMap(rawBody));
     }
 
     @PostMapping("/api/mt5/backtest/agent/jobs/{jobId}/report")
     @RawResponse
-    public Object postAgentJobsReport(
-            @PathVariable String jobId,
-            @RequestBody String rawBody
-    ) throws IOException {
-        Map<String, Object> body = jsonMapper.readValue(rawBody, new TypeReference<>() {});
-        return ctx.getMt5BacktestService().completeJobFromAgent(jobId, body);
+    public Object postAgentJobsReport(@PathVariable String jobId, @RequestBody String rawBody) throws IOException {
+        return ctx.getMt5BacktestService().completeJobFromAgent(jobId, JsonYamlUtils.readJsonMap(rawBody));
     }
 
     @PostMapping("/api/mt5/backtest/agent/jobs/{jobId}/curve")
     @RawResponse
     public Object postAgentJobCurve(@PathVariable String jobId, @RequestBody String rawBody) throws IOException {
-        Map<String, Object> body = jsonMapper.readValue(rawBody, new TypeReference<>() {});
-        return ctx.getMt5BacktestService().appendJobCurve(jobId, body);
+        return ctx.getMt5BacktestService().appendJobCurve(jobId, JsonYamlUtils.readJsonMap(rawBody));
     }
 
     @GetMapping("/api/mt5/backtest/jobs/{jobId}/curve")
@@ -204,11 +188,8 @@ public class Mt5BacktestController {
 
     @PostMapping("/api/mt5/backtest/archives/auto-ingest")
     @RawResponse
-    public Object postArchivesAutoIngest(
-            @RequestBody String rawBody
-    ) throws IOException {
-        Map<String, Object> body = jsonMapper.readValue(rawBody, new TypeReference<>() {});
-        return ctx.getMt5BacktestService().autoIngestReport(body);
+    public Object postArchivesAutoIngest(@RequestBody String rawBody) throws IOException {
+        return ctx.getMt5BacktestService().autoIngestReport(JsonYamlUtils.readJsonMap(rawBody));
     }
 
     @GetMapping("/api/mt5/backtest/archives/{archiveId}")
@@ -219,8 +200,7 @@ public class Mt5BacktestController {
     @PutMapping("/api/mt5/backtest/archives/{archiveId}")
     @AuditLog(module = "MT5BACKTEST", action = "putArchive")
     public Object putArchive(@PathVariable String archiveId, @RequestBody String rawBody) throws IOException {
-        Map<String, Object> body = jsonMapper.readValue(rawBody, new TypeReference<>() {});
-        return ctx.getMt5BacktestService().updateArchiveMetadata(archiveId, body);
+        return ctx.getMt5BacktestService().updateArchiveMetadata(archiveId, JsonYamlUtils.readJsonMap(rawBody));
     }
 
     @DeleteMapping("/api/mt5/backtest/archives/{archiveId}")
@@ -240,9 +220,7 @@ public class Mt5BacktestController {
     @PostMapping("/api/mt5/backtest/archives/{archiveId}/promote")
     @AuditLog(module = "MT5BACKTEST", action = "postArchivePromote")
     public Object postArchivePromote(@PathVariable String archiveId, @RequestBody(required = false) String rawBody) throws IOException {
-        String raw = rawBody == null ? "" : rawBody;
-        Map<String, Object> body = raw.isBlank() ? Map.of() : jsonMapper.readValue(raw, new TypeReference<>() {});
-        return ctx.getMt5BacktestService().promoteToManualArchive(archiveId, body);
+        return ctx.getMt5BacktestService().promoteToManualArchive(archiveId, JsonYamlUtils.readJsonMap(rawBody));
     }
 
     @GetMapping("/api/mt5/backtest/archives/{archiveId}/export")
@@ -288,14 +266,12 @@ public class Mt5BacktestController {
             @PathVariable String archiveId,
             @Valid @RequestBody ControlPlaneDtos.SyncAlpharsixShieldRequest req
     ) throws IOException {
-        if (ctx.getMt5ControlService() == null) {
-            throw new BizException(ErrorCode.MT5_SERVICE_UNAVAILABLE, "MT5 strategy control service unavailable");
-        }
+        BizAssert.notNull(ctx.getMt5ControlService(), ErrorCode.MT5_SERVICE_UNAVAILABLE, "MT5 strategy control service unavailable");
         String strategyId = req.strategyId().trim();
         Mt5StrategyControlService.StrategyConfig existing = ctx.getMt5ControlService().getConfigSnapshot().getStrategies().stream()
                 .filter(s -> strategyId.equalsIgnoreCase(s.getStrategyId()))
                 .findFirst()
-                .orElseThrow(() -> new IllegalArgumentException("未找到实盘策略: " + strategyId));
+                .orElseThrow(() -> new BizException(ErrorCode.BAD_REQUEST, "未找到实盘策略: " + strategyId));
         ctx.snapshotConfigBeforeWrite("mt5_strategies", "sync_ai_alpharsix_shield");
         Mt5StrategyControlService.StrategyConfig updated = jsonMapper.convertValue(existing, Mt5StrategyControlService.StrategyConfig.class);
         if (req.recommendedTimeframe() != null && !req.recommendedTimeframe().isBlank()) {

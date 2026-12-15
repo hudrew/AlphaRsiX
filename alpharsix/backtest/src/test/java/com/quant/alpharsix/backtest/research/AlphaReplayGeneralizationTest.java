@@ -225,6 +225,127 @@ class AlphaReplayGeneralizationTest {
                 () -> ResearchPartition.training(proof.deepCopy().put("instrument_type", "OPTION"), "BTCUSDT", "raw", "spec"));
     }
 
+    @Test
+    void trainPartitionCausalWarmupLoadsAndRejectsFutureBars(@TempDir Path tmp) throws Exception {
+        Path cfg = fixturesConfigDir();
+        Path train = tmp.resolve("train");
+        Path warmup = train.resolve("warmup");
+        Files.createDirectories(warmup);
+
+        // Partition window: [2026-01-05T02:00:00Z, 2026-01-05T04:00:00Z) in UTC clock
+        long startMs = java.time.Instant.parse("2026-01-05T02:00:00Z").toEpochMilli();
+        long endMs = java.time.Instant.parse("2026-01-05T04:00:00Z").toEpochMilli();
+        Path csv = train.resolve("XAUUSD.csv");
+        StringBuilder ticks = new StringBuilder("<DATE>\t<TIME>\t<BID>\t<ASK>\t<LAST>\t<VOLUME>\n");
+        var base = java.time.Instant.ofEpochMilli(startMs);
+        for (int i = 0; i < 600; i++) {
+            var ts = base.plusSeconds(i * 10L);
+            var dt = java.time.LocalDateTime.ofInstant(ts, java.time.ZoneOffset.UTC);
+            double bid = 2650.0 + (i % 15) * 0.15;
+            ticks.append(String.format(java.util.Locale.ROOT,
+                    "%04d.%02d.%02d\t%02d:%02d:%02d.000\t%.2f\t%.2f\t\t0\n",
+                    dt.getYear(), dt.getMonthValue(), dt.getDayOfMonth(),
+                    dt.getHour(), dt.getMinute(), dt.getSecond(), bid, bid + 0.20));
+        }
+        Files.writeString(csv, ticks.toString());
+
+        Path planPath = tmp.resolve("utc-xau-plan.yaml");
+        Files.writeString(planPath, """
+                symbols: [XAUUSD]
+                version: xauusd-warmup-test-v1
+                hours: 2
+                delayMs: 250
+                maxAgeMs: 5000
+                gapMs: 300000
+                quantity: 1
+                barrierAtr: 1.5
+                accountCurrency: USD
+                feeModel: PER_LOT
+                clock: UTC
+                calendar: NY_17_V2
+                instrumentType: SPOT
+                seed: 1729
+                draws: 200
+                minimumBlocks: 2
+                minimumGroup: 2
+                minimumCoverage: 0.1
+                """);
+
+        var proof = AlphaReplay.JSON.createObjectNode();
+        proof.put("venue", "TEST_BROKER").put("source", "TEST_FEED").put("symbol", "XAUUSD")
+                .put("kind", "ORIGINAL_BID_ASK").put("license", "test-only")
+                .put("start_ms", startMs).put("end_ms", endMs).put("holdout_start_ms", endMs)
+                .put("clock", "UTC").put("calendar", "NY_17_V2").put("instrument_type", "SPOT")
+                .put("split", "TRAIN")
+                .put("sha256", AlphaReplay.hash(csv))
+                .put("spec_sha256", AlphaReplay.hash(cfg.resolve("instruments.yaml")));
+        AlphaReplay.JSON.writeValue(train.resolve("XAUUSD.json").toFile(), proof);
+
+        // 25 strictly causal H1 warmup bars closing <= 2026-01-05T02:00:00Z
+        Path h1Warmup = warmup.resolve("XAUUSD_H1.csv");
+        StringBuilder h1 = new StringBuilder("DATE,TIME,OPEN,HIGH,LOW,CLOSE,TICKVOL\n");
+        var firstBarOpen = base.minus(25, java.time.temporal.ChronoUnit.HOURS);
+        for (int i = 0; i < 25; i++) {
+            var barOpen = firstBarOpen.plus(i, java.time.temporal.ChronoUnit.HOURS);
+            var dt = java.time.LocalDateTime.ofInstant(barOpen, java.time.ZoneOffset.UTC);
+            double px = 2640.0 + i * 0.4;
+            h1.append(String.format(java.util.Locale.ROOT,
+                    "%04d.%02d.%02d,%02d:%02d:%02d,%.2f,%.2f,%.2f,%.2f,150\n",
+                    dt.getYear(), dt.getMonthValue(), dt.getDayOfMonth(),
+                    dt.getHour(), dt.getMinute(), dt.getSecond(), px, px + 1.5, px - 1.2, px + 0.3));
+        }
+        Files.writeString(h1Warmup, h1.toString());
+
+        Path replayOut = tmp.resolve("replayOut");
+        Path wideOut = tmp.resolve("wideOut");
+        AlphaReplay.main(new String[]{"--plan", planPath.toString(), cfg.toString(), replayOut.toString(), train.toString()});
+        BaseTableExporter.main(new String[]{"--plan", planPath.toString(), cfg.toString(), wideOut.toString(), train.toString()});
+
+        var replayManifest = AlphaReplay.JSON.readTree(replayOut.resolve("manifest.json").toFile());
+        var wideManifest = AlphaReplay.JSON.readTree(wideOut.resolve("wide_manifest.json").toFile());
+        String expectedWarmupHash = AlphaReplay.hash(h1Warmup);
+        assertEquals(expectedWarmupHash, replayManifest.path("config").path("warmup/XAUUSD_H1.csv").asText());
+        assertEquals(expectedWarmupHash, wideManifest.path("config").path("warmup/XAUUSD_H1.csv").asText());
+        assertEquals("TRAIN", replayManifest.path("classification").asText());
+        assertEquals("TRAIN", wideManifest.path("classification").asText());
+
+        // Causal guard: bar closing after partition start_ms must be rejected
+        Files.writeString(h1Warmup, h1 + "2026.01.05,02:00:00,2650.00,2652.00,2649.00,2651.00,100\n");
+        var ex = assertThrows(IllegalArgumentException.class, () ->
+                AlphaReplay.main(new String[]{"--plan", planPath.toString(), cfg.toString(),
+                        tmp.resolve("replayReject").toString(), train.toString()}));
+        assertTrue(ex.getMessage().contains("Causal warmup violation"), ex.getMessage());
+    }
+
+    @Test
+    void realXauusdPilotTemplateDeserializesAndValidatesCleanly() throws Exception {
+        Path realPlan = null;
+        for (Path candidate : List.of(
+                Path.of("../../config/xauusd-pilot-real.yaml"),
+                Path.of("config/xauusd-pilot-real.yaml"))) {
+            if (Files.isRegularFile(candidate)) {
+                realPlan = candidate.toAbsolutePath().normalize();
+                break;
+            }
+        }
+        if (realPlan == null) {
+            return; // Container build context only copies alpharsix/test-fixtures/config
+        }
+        var plan = com.quant.alpharsix.ai.util.JsonYamlMappers.yaml()
+                .readValue(realPlan.toFile(), AlphaReplay.Plan.class);
+        assertEquals(List.of("XAUUSD"), plan.symbols());
+        assertEquals("SINGLE_INSTRUMENT_PILOT", plan.universeScope());
+        assertEquals("USD", plan.accountCurrency());
+        assertEquals("US_DST_EET", plan.clock());
+        assertEquals("NY_17_V2", plan.calendar());
+        assertFalse(plan.requireExplicitFinancing());
+        assertEquals(0, plan.financingLongPerLotPerDayUsd().compareTo(ZERO));
+        assertEquals(0, plan.financingShortPerLotPerDayUsd().compareTo(ZERO));
+        assertEquals(java.time.DayOfWeek.WEDNESDAY, plan.resolvedTripleDay());
+        assertFalse(plan.marketClosures().isEmpty());
+        assertFalse(plan.hasExplicitTaxesOrFinancing());
+    }
+
     private static void writeQuote(Path file, long ts, double bid, double ask) throws Exception {
         try (var out = new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(file)))) {
             out.writeLong(ts);

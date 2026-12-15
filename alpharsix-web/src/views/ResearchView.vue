@@ -51,12 +51,16 @@
         </el-table-column>
       </el-table>
     </el-card>
+    <ResearchPlanCard />
+    <ResearchOfflinePanel />
   </div>
 </template>
 <script setup lang="ts">
 import { computed, onUnmounted, ref } from 'vue';
 import { apiRequest, formatUtc } from '@/api/client';
 import { usePolling } from '@/composables/usePolling';
+import ResearchPlanCard from '@/components/ResearchPlanCard.vue';
+import ResearchOfflinePanel from '@/components/ResearchOfflinePanel.vue';
 
 type Summary = { classification: string; samples: number; results: Record<string, Record<string, number | null>> };
 type Status = { disabled?: boolean; manage?: boolean; pending?: number; experiments?: string[];

@@ -1,17 +1,11 @@
 package com.quant.alpharsix.server.service;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.quant.alpharsix.ai.advisor.HybridAiAlpharsixAdvisor;
 import com.quant.alpharsix.ai.config.AiAdvisorConfig;
-import com.quant.alpharsix.ai.config.AiSecretStore;
-import com.quant.alpharsix.ai.config.AiTaskType;
-import com.quant.alpharsix.backtest.BatchExperimentRunner;
 import com.quant.alpharsix.backtest.SymbolBacktestPipeline;
 import com.quant.alpharsix.backtest.admin.AdminEventBus;
 import com.quant.alpharsix.backtest.admin.ChartNotesService;
 import com.quant.alpharsix.backtest.admin.ConfigHistoryService;
 import com.quant.alpharsix.backtest.admin.CustomAlertService;
-import com.quant.alpharsix.backtest.admin.InMemoryLogBufferAppender;
 import com.quant.alpharsix.backtest.admin.Mt5BacktestService;
 import com.quant.alpharsix.backtest.admin.Mt5StrategyControlService;
 import com.quant.alpharsix.backtest.admin.SessionBriefingService;
@@ -21,86 +15,53 @@ import com.quant.alpharsix.backtest.datasource.KlineDataSourceManager;
 import com.quant.alpharsix.backtest.datasource.Mt5LocalQuoteStore;
 import com.quant.alpharsix.backtest.loader.BrokerTimeConverter;
 import com.quant.alpharsix.backtest.loader.EconomicCalendarService;
-import com.quant.alpharsix.backtest.loader.EngineConfigLoader;
-import com.quant.alpharsix.backtest.loader.HistoricalBarCsvReader;
-import com.quant.alpharsix.backtest.loader.IndicatorConfigLoader;
 import com.quant.alpharsix.backtest.loader.InstrumentRegistry;
 import com.quant.alpharsix.backtest.loader.MacroFactorService;
-import com.quant.alpharsix.backtest.loader.Mt5CsvTickFeed;
 import com.quant.alpharsix.backtest.loader.NewsCalendarCsvReader;
-import com.quant.alpharsix.backtest.loader.SyntheticTickFeed;
-import com.quant.alpharsix.backtest.loader.WebhookAlertNotifier;
-import com.quant.alpharsix.backtest.report.DashboardDataExporter;
-import com.quant.alpharsix.backtest.report.MarkdownReportWriter;
-import com.quant.alpharsix.backtest.report.MultiSymbolSummaryWriter;
-import com.quant.alpharsix.backtest.report.TimelineCsvExporter;
 import com.quant.alpharsix.backtest.scheduler.LiveMarketSyncScheduler;
 import com.quant.alpharsix.backtest.scheduler.SchedulerConfig;
-import com.quant.alpharsix.common.api.ErrorCode;
-import com.quant.alpharsix.common.enums.Timeframe;
-import com.quant.alpharsix.common.exception.BizException;
-import com.quant.alpharsix.common.model.AlertSignal;
 import com.quant.alpharsix.common.model.Bar;
 import com.quant.alpharsix.common.model.CalendarEvent;
 import com.quant.alpharsix.common.model.EngineRunMeta;
-import com.quant.alpharsix.common.model.InstrumentSpec;
-import com.quant.alpharsix.common.model.MultiTimeframeSnapshot;
-import com.quant.alpharsix.common.model.TimeframeAlpharsixState;
 import com.quant.alpharsix.common.spi.HotStateStore;
 import com.quant.alpharsix.engine.config.AlpharsixEngineConfig;
 import com.quant.alpharsix.indicator.config.IndicatorConfig;
-import com.quant.alpharsix.server.framework.cache.RedisHotStateStore;
 import com.quant.alpharsix.server.framework.config.AlpharsixServerProperties;
-import com.quant.alpharsix.server.framework.util.JsonYamlUtils;
-import com.quant.alpharsix.server.framework.util.SafePathUtils;
 import com.quant.alpharsix.server.framework.web.SseEventGateway;
 import io.micrometer.core.instrument.MeterRegistry;
-import io.micrometer.core.instrument.Timer;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import jakarta.validation.constraints.NotBlank;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.stereotype.Service;
 import org.quartz.Scheduler;
+import org.springframework.stereotype.Service;
 
 import java.io.IOException;
-import java.lang.management.ManagementFactory;
-import java.lang.management.MemoryMXBean;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.time.Duration;
 import java.time.Instant;
-import java.util.ArrayList;
-import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
-import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.locks.ReentrantLock;
-import java.util.stream.Stream;
 
 /**
- * Spring-managed control plane coordinator owning domain services, configuration paths,
- * async backtest task queue, live market refresh lock, atomic run promotion, and SSE bridging.
+ * Spring-managed control plane facade owning lifecycle, resolved configuration paths,
+ * and delegating live refresh, async backtest tasks, and status telemetry to focused collaborators.
  */
 @Slf4j
 @Service
 public class AlpharsixPortalContext {
 
     private final AlpharsixServerProperties properties;
-    private final SseEventGateway sseGateway;
     private final Scheduler quartzScheduler;
-    private final Timer liveRefreshTimer;
     private final RunArchiveService runArchiveService;
     private final ConfigLoaderService configLoaderService;
+    private final LiveMarketRefreshService liveMarketRefreshService;
+    private final BacktestTaskService backtestTaskService;
+    private final SystemStatusService systemStatusService;
 
     @Getter private Path engineConfigPath;
     @Getter private Path indicatorConfigPath;
@@ -110,6 +71,7 @@ public class AlpharsixPortalContext {
     @Getter private Path customAlertsConfigPath;
     @Getter private Path mt5StrategiesConfigPath;
     @Getter private Path mt5BacktestConfigPath;
+    @Getter private Path researchPlanPath;
     @Getter private Path instrumentsPath;
     @Getter private Path aiConfigPath;
     @Getter private Path tickDir;
@@ -117,11 +79,7 @@ public class AlpharsixPortalContext {
     @Getter private Path outputDir;
     @Getter private Path sqlSchemaPath;
 
-    private static final int MAX_TASK_HISTORY = 100;
-    private final LinkedHashMap<String, BacktestTaskRecord> tasks = new LinkedHashMap<>();
     private ExecutorService jobExecutor;
-    private final ReentrantLock liveSyncLock = new ReentrantLock();
-    private final long serverStartMs = System.currentTimeMillis();
 
     @Getter private LiveMarketSyncScheduler liveSyncScheduler;
     @Getter private final ExternalDataSourceHub externalDataSourceHub;
@@ -136,15 +94,7 @@ public class AlpharsixPortalContext {
     @Getter private final AdminEventBus eventBus;
     @Getter private final ConfigHistoryService configHistoryService;
     @Getter private final HotStateStore hotStateStore;
-
-    private static final String REDIS_LIVE_FINGERPRINT_KEY = "live:fingerprint";
-    private static final String REDIS_LIVE_SNAPSHOT_PREFIX = "live:snapshot:";
-    private static final String REDIS_LIVE_SYNC_LOCK = "lock:live_sync";
-    private static final Duration LIVE_HOT_TTL = Duration.ofHours(6);
-    private static final Duration LIVE_SYNC_LOCK_TTL = Duration.ofSeconds(180);
-
-    private volatile String lastLiveRefreshFingerprint = "";
-    private volatile Map<String, MultiTimeframeSnapshot> lastLiveLatestSnapshots = Map.of();
+    @Getter private final NotificationConfigService notificationConfigService;
 
     public AlpharsixPortalContext(
             AlpharsixServerProperties properties,
@@ -164,12 +114,11 @@ public class AlpharsixPortalContext {
             Mt5BacktestService mt5BacktestService,
             ConfigHistoryService configHistoryService,
             KlineDataSourceManager klineDataSourceManager,
-            HotStateStore hotStateStore
+            HotStateStore hotStateStore,
+            NotificationConfigService notificationConfigService
     ) {
         this.properties = properties;
-        this.sseGateway = sseGateway;
         this.quartzScheduler = quartzScheduler;
-        this.liveRefreshTimer = metrics.timer("alpharsix.live.refresh");
         this.runArchiveService = runArchiveService;
         this.configLoaderService = configLoaderService;
         metrics.gauge("alpharsix.mt5.accounts.online", mt5ControlService, Mt5StrategyControlService::onlineAccountCount);
@@ -185,6 +134,10 @@ public class AlpharsixPortalContext {
         this.configHistoryService = configHistoryService;
         this.klineDataSourceManager = klineDataSourceManager;
         this.hotStateStore = hotStateStore != null ? hotStateStore : HotStateStore.noop();
+        this.notificationConfigService = notificationConfigService;
+        this.liveMarketRefreshService = new LiveMarketRefreshService(this, metrics.timer("alpharsix.live.refresh"));
+        this.backtestTaskService = new BacktestTaskService(this, () -> this.jobExecutor, () -> this.outputDir);
+        this.systemStatusService = new SystemStatusService(this, properties, sseGateway, System.currentTimeMillis());
     }
 
     @PostConstruct
@@ -197,6 +150,7 @@ public class AlpharsixPortalContext {
         this.customAlertsConfigPath = properties.resolveSiblingConfig("custom-alerts.yaml");
         this.mt5StrategiesConfigPath = properties.resolveSiblingConfig("mt5-strategies.yaml");
         this.mt5BacktestConfigPath = properties.resolveSiblingConfig("mt5-backtest.yaml");
+        this.researchPlanPath = properties.resolveSiblingConfig("xauusd-pilot-real.yaml");
         this.instrumentsPath = properties.resolveInstrumentsPath();
         this.aiConfigPath = properties.resolveAiConfigPath();
         this.tickDir = properties.resolveTickDir();
@@ -208,6 +162,22 @@ public class AlpharsixPortalContext {
         Files.createDirectories(outputDir);
         Files.createDirectories(outputDir.resolve("runs"));
 
+        InstrumentRegistry loadedRegistry = loadRegistrySafe();
+        this.klineDataSourceManager.setInstrumentRegistry(loadedRegistry);
+        Mt5LocalQuoteStore.registerCanonicalSymbols(
+                loadedRegistry.all().stream().map(s -> s.symbol()).toList());
+
+        wireKlineListeners();
+        runArchiveService.bootstrapExistingRunArchiveIfNeeded();
+        backtestTaskService.loadTaskHistory();
+        initLiveSyncScheduler();
+
+        log.info("Spring Boot 4.2.0 AlpharsixPortalContext initialized (authEnabled={}, outputDir={}, schedulerEnabled={})",
+                properties.isAuthEnabled(), outputDir.toAbsolutePath(),
+                liveSyncScheduler.getConfig().getLiveMarketSync().isEnabled());
+    }
+
+    private void wireKlineListeners() {
         this.klineDataSourceManager.setSwitchListener((from, to, mode, reason) -> {
             externalDataSourceHub.notifyDataSourceFailoverAsync("KLINE", from, to, mode, reason);
             publishEvent("DATA_SOURCE_FAILOVER", Map.of(
@@ -226,10 +196,9 @@ public class AlpharsixPortalContext {
                 publishEvent("MARKET_DATA_STALE", freshness);
             }
         });
+    }
 
-        bootstrapExistingRunArchiveIfNeeded();
-        loadTaskHistory();
-
+    private void initLiveSyncScheduler() {
         SchedulerConfig schedCfg = loadSchedulerConfigSafe();
         String envSchedEnabled = properties.getLiveSyncSchedulerEnabled();
         if (envSchedEnabled != null && !envSchedEnabled.isBlank()) {
@@ -239,25 +208,15 @@ public class AlpharsixPortalContext {
         this.liveSyncScheduler = new LiveMarketSyncScheduler(
                 schedCfg,
                 cfg -> executeLiveSyncAndRefreshInternal(
-                        cfg.getSymbols(),
-                        cfg.getTotalMinutes(),
-                        cfg.getWarmupCacheSec(),
-                        cfg.getAiMode(),
-                        cfg.getThreads(),
-                        null,
-                        false
+                        cfg.getSymbols(), cfg.getTotalMinutes(), cfg.getWarmupCacheSec(),
+                        cfg.getAiMode(), cfg.getThreads(), null, false
                 ),
                 (sessionCode, briefCfg) -> {
                     for (String sym : briefCfg.getSymbols()) {
                         sessionBriefingService.generateOrGet(
-                                sessionCode,
-                                sym,
-                                true,
-                                briefCfg.isPushWebhook(),
-                                loadAiConfigSafe(),
-                                loadIndicatorConfigSafe(),
-                                createCalendarService(),
-                                loadRegistrySafe()
+                                sessionCode, sym, true, briefCfg.isPushWebhook(),
+                                loadAiConfigSafe(), loadIndicatorConfigSafe(),
+                                createCalendarService(), loadRegistrySafe()
                         );
                     }
                 },
@@ -270,9 +229,6 @@ public class AlpharsixPortalContext {
                 dsCfg.getHealthCheckIntervalSec()
         );
         this.liveSyncScheduler.start();
-
-        log.info("Spring Boot 4.2.0 AlpharsixPortalContext initialized (authEnabled={}, outputDir={}, schedulerEnabled={})",
-                properties.isAuthEnabled(), outputDir.toAbsolutePath(), schedCfg.getLiveMarketSync().isEnabled());
     }
 
     @PreDestroy
@@ -282,14 +238,13 @@ public class AlpharsixPortalContext {
     }
 
     public void publishEvent(String eventType, Map<String, Object> payload) {
-        eventBus.publish(eventType, payload);
+        if (eventBus != null) {
+            eventBus.publish(eventType, payload);
+        }
     }
 
     public void invalidateLiveRefreshFingerprint() {
-        this.lastLiveRefreshFingerprint = "";
-        if (hotStateStore.isAvailable()) {
-            hotStateStore.delete(REDIS_LIVE_FINGERPRINT_KEY);
-        }
+        liveMarketRefreshService.invalidateFingerprint();
     }
 
     public void snapshotConfigBeforeWrite(String configKey, String reason) {
@@ -299,62 +254,7 @@ public class AlpharsixPortalContext {
     }
 
     public Map<String, Object> buildSystemStatus(String bindHost) {
-        MemoryMXBean mem = ManagementFactory.getMemoryMXBean();
-        long heapUsedMb = mem.getHeapMemoryUsage().getUsed() / (1024 * 1024);
-        long heapMaxMb = mem.getHeapMemoryUsage().getMax() / (1024 * 1024);
-
-        InstrumentRegistry reg = loadRegistrySafe();
-        AlpharsixEngineConfig engCfg = loadEngineConfigSafe();
-        EngineRunMeta meta = EngineConfigLoader.createRunMeta(engCfg, "ADMIN");
-        AiAdvisorConfig aiCfg = loadAiConfigSafe();
-        Map<String, Object> activeManifest = readManifestSafe(outputDir.resolve("dashboard_data/manifest.json"));
-
-        long cacheLines = countFileLines(outputDir.resolve("ai_cache.jsonl"));
-        var taskSnapshot = listTasksNewestFirst();
-        long runningTasks = taskSnapshot.stream().filter(t -> "RUNNING".equals(t.status)).count();
-
-        Map<String, Object> resp = new LinkedHashMap<>();
-        resp.put("status", "UP");
-        resp.put("framework", "Spring Boot 4.2.0 (Java 25 Virtual Threads)");
-        resp.put("bindHost", bindHost);
-        resp.put("authEnabled", properties.isAuthEnabled());
-        resp.put("utcNowIso", Instant.now().toString());
-        resp.put("utcNowMs", System.currentTimeMillis());
-        resp.put("uptimeSec", (System.currentTimeMillis() - serverStartMs) / 1000L);
-        resp.put("javaVersion", System.getProperty("java.version"));
-        resp.put("timezone", System.getProperty("user.timezone"));
-        resp.put("engineVersion", engCfg.getEngineVersion());
-        resp.put("currentConfigHash", meta.configHash());
-        resp.put("heapUsedMb", heapUsedMb);
-        resp.put("heapMaxMb", heapMaxMb);
-        resp.put("instrumentCount", reg.all().size());
-        resp.put("aiMode", aiCfg.getMode());
-        resp.put("aiActiveModelId", aiCfg.getActiveModelId());
-        resp.put("aiProvider", aiCfg.effectiveProviderName(AiTaskType.ALPHARSIX_REVIEW));
-        resp.put("aiModel", aiCfg.effectiveModelName(AiTaskType.ALPHARSIX_REVIEW));
-        resp.put("aiCacheEntries", cacheLines);
-        resp.put("runningTasks", runningTasks);
-        resp.put("totalTasks", taskSnapshot.size());
-        resp.put("activeRunId", activeManifest != null ? activeManifest.get("runId") : null);
-        resp.put("activeRunSymbols", activeManifest != null ? activeManifest.get("symbols") : List.of());
-        resp.put("liveSyncScheduler", liveSyncScheduler != null ? liveSyncScheduler.getSummary() : Map.of());
-        resp.put("activeKlineSource", klineDataSourceManager != null ? klineDataSourceManager.getActiveSourceSummary() : Map.of());
-        resp.put("redis", buildRedisStatus());
-        resp.put("sseClients", sseGateway.activeClientCount());
-        resp.put("logCounts", InMemoryLogBufferAppender.levelCounts());
-        Map<String, String> paths = new LinkedHashMap<>();
-        paths.put("engineConfig", engineConfigPath.toString());
-        paths.put("indicatorConfig", indicatorConfigPath.toString());
-        paths.put("schedulerConfig", schedulerConfigPath.toString());
-        paths.put("dataSourceConfig", dataSourceConfigPath.toString());
-        paths.put("externalSourcesConfig", externalSourcesConfigPath.toString());
-        paths.put("instruments", instrumentsPath.toString());
-        paths.put("aiConfig", aiConfigPath.toString());
-        paths.put("tickDir", tickDir.toString());
-        paths.put("warmupDir", warmupDir.toString());
-        paths.put("outputDir", outputDir.toString());
-        resp.put("paths", paths);
-        return resp;
+        return systemStatusService.buildSystemStatus(bindHost);
     }
 
     public Map<String, Object> buildAiConfigResponse(AiAdvisorConfig cfg) throws IOException {
@@ -372,32 +272,12 @@ public class AlpharsixPortalContext {
         );
     }
 
-    public synchronized List<BacktestTaskRecord> listTasksNewestFirst() {
-        return List.copyOf(tasks.reversed().values());
+    public List<BacktestTaskRecord> listTasksNewestFirst() {
+        return backtestTaskService.listTasksNewestFirst();
     }
 
     public BacktestTaskRecord submitBacktestTask(TaskSubmitRequest req) {
-        List<String> symbols = (req.symbols() == null || req.symbols().isEmpty())
-                ? List.of("XAUUSD", "EURUSD", "USDJPY", "GBPJPY")
-                : req.symbols().stream().map(s -> s.trim().toUpperCase(Locale.ROOT)).toList();
-        String sourceMode = (req.sourceMode() == null || req.sourceMode().isBlank())
-                ? "SYNTHETIC" : req.sourceMode().toUpperCase(Locale.ROOT);
-        String aiMode = (req.aiMode() == null || req.aiMode().isBlank())
-                ? loadAiConfigSafe().getMode() : req.aiMode().toLowerCase(Locale.ROOT);
-        int demoHours = req.demoHours() <= 0 ? 48 : Math.min(720, req.demoHours());
-        int threads = req.threads() <= 0 ? 4 : Math.min(8, req.threads());
-        boolean exportFeatures = req.exportFeatures();
-
-        String taskId = "task_" + UUID.randomUUID().toString().substring(0, 8);
-        BacktestTaskRecord rec = new BacktestTaskRecord(
-                taskId, symbols, sourceMode, aiMode, demoHours, threads);
-        synchronized (this) {
-            tasks.put(taskId, rec);
-            persistTaskHistory();
-        }
-
-        jobExecutor.submit(() -> executeBacktestTask(rec, exportFeatures));
-        return rec;
+        return backtestTaskService.submitBacktestTask(req);
     }
 
     public Map<String, Object> executeLiveSyncAndRefreshInternal(
@@ -409,34 +289,8 @@ public class AlpharsixPortalContext {
             String overrideSourceId,
             boolean forceRefresh
     ) throws IOException {
-        liveSyncLock.lock();
-        String lockToken = UUID.randomUUID().toString();
-        boolean acquiredDistributed = hotStateStore.tryLock(REDIS_LIVE_SYNC_LOCK, lockToken, LIVE_SYNC_LOCK_TTL);
-        try {
-            if (!acquiredDistributed) {
-                Map<String, Object> busy = new LinkedHashMap<>();
-                busy.put("synced", false);
-                busy.put("skippedLocked", true);
-                busy.put("activeSourceId", klineDataSourceManager.getActiveSourceId());
-                busy.put("message", "另一实例正在执行实时行情同步，本次调度跳过");
-                return busy;
-            }
-            Map<String, Object> syncReport = klineDataSourceManager.syncSymbols(
-                    requestedSymbols, tickDir, warmupDir, totalMinutes, warmupCacheSec, overrideSourceId);
-            Map<String, Object> refreshReport = executeLiveRefreshInternal(requestedSymbols, aiMode, threads, forceRefresh);
-
-            Map<String, Object> resp = new LinkedHashMap<>();
-            resp.put("synced", true);
-            resp.put("activeSourceId", klineDataSourceManager.getActiveSourceId());
-            resp.put("sync", syncReport);
-            resp.put("refresh", refreshReport);
-            return resp;
-        } finally {
-            if (acquiredDistributed) {
-                hotStateStore.unlock(REDIS_LIVE_SYNC_LOCK, lockToken);
-            }
-            liveSyncLock.unlock();
-        }
+        return liveMarketRefreshService.executeLiveSyncAndRefresh(
+                requestedSymbols, totalMinutes, warmupCacheSec, aiMode, threads, overrideSourceId, forceRefresh);
     }
 
     public Map<String, Object> executeLiveRefreshInternal(
@@ -445,259 +299,25 @@ public class AlpharsixPortalContext {
             int threads,
             boolean force
     ) throws IOException {
-        liveSyncLock.lock();
-        long started = System.nanoTime();
-        try {
-            return refreshLiveData(requestedSymbols, aiMode, threads, force);
-        } finally {
-            liveSyncLock.unlock();
-            liveRefreshTimer.record(System.nanoTime() - started, TimeUnit.NANOSECONDS);
-        }
+        return liveMarketRefreshService.executeLiveRefresh(requestedSymbols, aiMode, threads, force);
     }
 
-    private Map<String, Object> refreshLiveData(List<String> requestedSymbols, String aiMode, int threads, boolean force)
-            throws IOException {
-        long t0 = System.currentTimeMillis();
-        AlpharsixEngineConfig engineConfig = loadEngineConfigSafe();
-        InstrumentRegistry registry = loadRegistrySafe();
-        AiAdvisorConfig aiConfig = loadAiConfigSafe();
-        aiConfig.setMode(aiMode);
-        aiConfig.setCacheFilePath(outputDir.resolve("ai_cache.jsonl").toString());
-
-        List<String> symbols = new ArrayList<>(requestedSymbols);
-        if (symbols.isEmpty() && Files.isDirectory(tickDir)) {
-            try (Stream<Path> s = Files.list(tickDir)) {
-                for (Path p : s.filter(Files::isRegularFile).sorted().toList()) {
-                    String fn = p.getFileName().toString();
-                    if (fn.toLowerCase(Locale.ROOT).endsWith(".csv") && !fn.toLowerCase(Locale.ROOT).contains("news")) {
-                        String candidate = fn.substring(0, fn.length() - 4).toUpperCase(Locale.ROOT);
-                        if (registry.find(candidate) != null) {
-                            symbols.add(candidate);
-                        }
-                    }
-                }
-            }
-        }
-        if (symbols.isEmpty()) {
-            throw new BizException(ErrorCode.TICK_DATA_MISSING, "未在 " + tickDir + " 找到可用于实时刷新的品种 CSV 文件");
-        }
-
-        EngineRunMeta runMeta = EngineConfigLoader.createRunMeta(engineConfig, "LIVE_POLL");
-        String fingerprint = computeLiveInputFingerprint(runMeta.configHash(), symbols, aiMode);
-        if (!force && !fingerprint.isEmpty() && fingerprint.equals(lastLiveRefreshFingerprint) && !lastLiveLatestSnapshots.isEmpty()) {
-            if (customAlertService != null) {
-                List<AlertSignal> customFired = customAlertService.evaluateAgainstSnapshots(lastLiveLatestSnapshots);
-                if (!customFired.isEmpty() && externalDataSourceHub != null) {
-                    IndicatorConfig indCfg = loadIndicatorConfigSafe();
-                    for (AlertSignal sig : customFired) {
-                        externalDataSourceHub.dispatchIndicatorAlertToChannels(sig, 0L, indCfg.getAlerts());
-                    }
-                }
-            }
-            Map<String, Object> skipped = new LinkedHashMap<>();
-            skipped.put("refreshed", true);
-            skipped.put("skippedUnchanged", true);
-            skipped.put("runId", runMeta.runId());
-            skipped.put("updatedAtUtcMs", System.currentTimeMillis());
-            skipped.put("symbols", symbols);
-            skipped.put("aiMode", aiMode);
-            skipped.put("elapsedMs", System.currentTimeMillis() - t0);
-            return skipped;
-        }
-
-        BrokerTimeConverter timeConverter = createTimeConverter(engineConfig);
-        List<CalendarEvent> allNews = loadNewsCalendar(engineConfig);
-
-        List<BatchExperimentRunner.SymbolTask> symbolTasks = new ArrayList<>();
-        for (String sym : symbols) {
-            InstrumentSpec spec = registry.require(sym);
-            Path csv = findCsvForSymbol(tickDir, sym);
-            if (csv == null) continue;
-            List<Bar> warmupBars = loadWarmupBarsForSymbol(sym, timeConverter);
-            List<CalendarEvent> symNews = NewsCalendarCsvReader.filterForInstrument(allNews, spec);
-            symbolTasks.add(new BatchExperimentRunner.SymbolTask(
-                    spec,
-                    () -> new Mt5CsvTickFeed(csv, spec, timeConverter, engineConfig.getMarketGapResetSec()),
-                    warmupBars,
-                    symNews
-            ));
-        }
-        if (symbolTasks.isEmpty()) {
-            throw new BizException(ErrorCode.TICK_DATA_MISSING, "未找到匹配的 Tick CSV 文件: " + symbols);
-        }
-
-        Path liveArchiveDir = outputDir.resolve("runs").resolve("live_latest");
-        Files.createDirectories(liveArchiveDir);
-
-        try (HybridAiAlpharsixAdvisor aiAdvisor = "off".equalsIgnoreCase(aiMode)
-                ? null : new HybridAiAlpharsixAdvisor(aiConfig)) {
-            IndicatorConfig indCfg = loadIndicatorConfigSafe();
-            List<SymbolBacktestPipeline.SymbolRunResult> results =
-                    BatchExperimentRunner.runMultiSymbol(runMeta, engineConfig, indCfg, List.of(), symbolTasks, aiAdvisor, threads, 60);
-            writeOutputs(liveArchiveDir, runMeta, results, timeConverter, aiMode, false);
-            promoteRunToActive(liveArchiveDir);
-
-            List<AlertSignal> customTriggered = List.of();
-            Map<String, MultiTimeframeSnapshot> latestBySym = new LinkedHashMap<>();
-            for (SymbolBacktestPipeline.SymbolRunResult r : results) {
-                if (r.latestProvisionalSnapshot() != null) {
-                    latestBySym.put(r.spec().symbol(), r.latestProvisionalSnapshot());
-                }
-            }
-            this.lastLiveLatestSnapshots = Map.copyOf(latestBySym);
-            this.lastLiveRefreshFingerprint = fingerprint;
-            mirrorLiveSnapshotsToHotStore(latestBySym, fingerprint);
-            if (mt5ControlService != null) {
-                mt5ControlService.updateSnapshots(latestBySym);
-            }
-            if (customAlertService != null) {
-                customTriggered = customAlertService.evaluateAgainstSnapshots(latestBySym);
-            }
-
-            if (indCfg.isEnabled() && indCfg.getAlerts().isEnabled()) {
-                long freshCutoff = System.currentTimeMillis() - 300_000L;
-                WebhookAlertNotifier legacyNotifier = (indCfg.getAlerts().isWebhookEnabled()
-                        && !indCfg.getAlerts().getWebhookUrl().isBlank())
-                        ? new WebhookAlertNotifier(indCfg.getAlerts().getWebhookUrl(), freshCutoff,
-                        externalDataSourceHub != null ? externalDataSourceHub.httpFactory() : null)
-                        : null;
-                for (SymbolBacktestPipeline.SymbolRunResult r : results) {
-                    if (r.indicatorAlerts() != null) {
-                        for (AlertSignal sig : r.indicatorAlerts()) {
-                            if (indCfg.getAlerts().isSymbolMonitored(sig.symbol())) {
-                                boolean muted = WebhookAlertNotifier.isMutedByQuietHours(
-                                        System.currentTimeMillis(), indCfg.getAlerts(), sig.severity());
-                                if (!muted && legacyNotifier != null) {
-                                    legacyNotifier.notifyAlert(sig);
-                                }
-                                if (externalDataSourceHub != null) {
-                                    externalDataSourceHub.dispatchIndicatorAlertToChannels(sig, freshCutoff, indCfg.getAlerts());
-                                }
-                            }
-                        }
-                    }
-                }
-                for (AlertSignal sig : customTriggered) {
-                    boolean muted = WebhookAlertNotifier.isMutedByQuietHours(
-                            System.currentTimeMillis(), indCfg.getAlerts(), sig.severity());
-                    if (!muted && legacyNotifier != null) {
-                        legacyNotifier.notifyAlert(sig);
-                    }
-                    if (externalDataSourceHub != null) {
-                        externalDataSourceHub.dispatchIndicatorAlertToChannels(sig, 0L, indCfg.getAlerts());
-                    }
-                }
-            }
-        }
-
-        long elapsed = System.currentTimeMillis() - t0;
-        Map<String, Object> resp = new LinkedHashMap<>();
-        resp.put("refreshed", true);
-        resp.put("runId", runMeta.runId());
-        resp.put("updatedAtUtcMs", System.currentTimeMillis());
-        resp.put("symbols", symbols);
-        resp.put("aiMode", aiMode);
-        resp.put("elapsedMs", elapsed);
-        publishEvent("LIVE_REFRESH", Map.of(
-                "runId", runMeta.runId(),
-                "symbols", symbols,
-                "elapsedMs", elapsed,
-                "updatedAtUtcMs", resp.get("updatedAtUtcMs")
-        ));
-        return resp;
+    BrokerTimeConverter createTimeConverter(AlpharsixEngineConfig engineConfig) {
+        return new BrokerTimeConverter(
+                engineConfig.getBrokerTimeZoneMode(),
+                engineConfig.getBrokerFixedOffsetHours(),
+                engineConfig.getBrokerCustomZoneId()
+        );
     }
 
-    private void executeBacktestTask(BacktestTaskRecord rec, boolean exportFeatures) {
-        rec.startedAtUtcMs = System.currentTimeMillis();
-        rec.appendLog("任务开始执行: symbols=" + rec.symbols + ", source=" + rec.sourceMode + ", aiMode=" + rec.aiMode);
-        rec.status = "RUNNING";
-        persistTaskHistory();
-        try {
-            AlpharsixEngineConfig engineConfig = loadEngineConfigSafe();
-            InstrumentRegistry registry = loadRegistrySafe();
-            AiAdvisorConfig aiConfig = loadAiConfigSafe();
-            aiConfig.setMode(rec.aiMode);
-            aiConfig.setCacheFilePath(outputDir.resolve("ai_cache.jsonl").toString());
-
-            EngineRunMeta runMeta = EngineConfigLoader.createRunMeta(engineConfig, "BACKTEST");
-            rec.runId = runMeta.runId();
-            rec.configHash = runMeta.configHash();
-            BrokerTimeConverter timeConverter = createTimeConverter(engineConfig);
-            List<CalendarEvent> allNews = loadNewsCalendar(engineConfig);
-            if (!allNews.isEmpty()) {
-                rec.appendLog("加载财经日历事件 " + allNews.size() + " 条 (news_calendar.csv)");
-            }
-
-            List<BatchExperimentRunner.SymbolTask> symbolTasks = new ArrayList<>();
-            for (String sym : rec.symbols) {
-                InstrumentSpec spec = registry.require(sym);
-                List<CalendarEvent> symNews = NewsCalendarCsvReader.filterForInstrument(allNews, spec);
-                if ("CSV".equalsIgnoreCase(rec.sourceMode)) {
-                    Path csv = findCsvForSymbol(tickDir, sym);
-                    if (csv == null) {
-                        throw new BizException(ErrorCode.TICK_DATA_MISSING, "未在 " + tickDir + " 找到品种 " + sym + " 的 Tick CSV 文件");
-                    }
-                    List<Bar> warmupBars = loadWarmupBarsForSymbol(sym, timeConverter);
-                    rec.appendLog("加载 MT5 CSV: " + csv.getFileName() + (warmupBars.isEmpty() ? "" : " (预热Bar=" + warmupBars.size() + ")"));
-                    symbolTasks.add(new BatchExperimentRunner.SymbolTask(
-                            spec,
-                            () -> new Mt5CsvTickFeed(csv, spec, timeConverter, engineConfig.getMarketGapResetSec()),
-                            warmupBars,
-                            symNews
-                    ));
-                } else {
-                    List<Bar> seedBars = SyntheticTickFeed.generateWarmupBars(spec);
-                    symbolTasks.add(new BatchExperimentRunner.SymbolTask(
-                            spec,
-                            () -> SyntheticTickFeed.defaultDemo(spec, rec.demoHours),
-                            seedBars,
-                            symNews
-                    ));
-                }
-            }
-
-            rec.appendLog("启动全 8 周期并行引擎 (threads=" + rec.threads + ")...");
-            Path runArchiveDir = outputDir.resolve("runs").resolve(runMeta.runId());
-            Files.createDirectories(runArchiveDir);
-
-            try (HybridAiAlpharsixAdvisor aiAdvisor = "off".equalsIgnoreCase(aiConfig.getMode())
-                    ? null : new HybridAiAlpharsixAdvisor(aiConfig)) {
-                IndicatorConfig indCfg = loadIndicatorConfigSafe();
-                List<SymbolBacktestPipeline.SymbolRunResult> results =
-                        BatchExperimentRunner.runMultiSymbol(runMeta, engineConfig, indCfg, List.of(), symbolTasks, aiAdvisor, rec.threads, 300);
-
-                writeOutputs(runArchiveDir, runMeta, results, timeConverter, aiConfig.getMode(), exportFeatures);
-                rec.appendLog("全部 " + results.size() + " 个品种报告与前端 JSON 已归档，未切换当前看板批次。");
-            }
-
-            rec.finishedAtUtcMs = System.currentTimeMillis();
-            rec.status = "COMPLETED";
-            publishEvent("TASK_UPDATE", Map.of(
-                    "taskId", rec.taskId, "status", rec.status, "runId", rec.runId == null ? "" : rec.runId
-            ));
-        } catch (Exception e) {
-            rec.errorMessage = e.getMessage();
-            rec.finishedAtUtcMs = System.currentTimeMillis();
-            rec.appendLog("任务失败: " + e.getMessage());
-            rec.status = "FAILED";
-            log.error("Backtest task {} failed", rec.taskId, e);
-            publishEvent("TASK_UPDATE", Map.of(
-                    "taskId", rec.taskId, "status", rec.status, "error", rec.errorMessage == null ? "" : rec.errorMessage
-            ));
-        } finally {
-            persistTaskHistory();
-        }
+    List<CalendarEvent> loadNewsCalendar(AlpharsixEngineConfig engineConfig) throws IOException {
+        Path newsCsv = tickDir.resolve("news_calendar.csv");
+        return Files.exists(newsCsv)
+                ? NewsCalendarCsvReader.load(newsCsv, engineConfig.getNewsBlackoutBeforeSec(), engineConfig.getNewsBlackoutAfterSec())
+                : List.of();
     }
 
-    public List<Bar> loadWarmupBarsForSymbol(String symbol, BrokerTimeConverter conv) throws IOException {
-        return runArchiveService.loadWarmupBarsForSymbol(symbol, conv);
-    }
-
-    public void promoteRunToActive(Path srcRunDir) throws IOException {
-        runArchiveService.promoteRunToActive(srcRunDir);
-    }
-
-    private void writeOutputs(
+    void writeOutputs(
             Path targetDir,
             EngineRunMeta runMeta,
             List<SymbolBacktestPipeline.SymbolRunResult> results,
@@ -708,135 +328,12 @@ public class AlpharsixPortalContext {
         runArchiveService.writeOutputs(targetDir, runMeta, results, timeConverter, aiMode, exportFeatures);
     }
 
-    private BrokerTimeConverter createTimeConverter(AlpharsixEngineConfig engineConfig) {
-        return new BrokerTimeConverter(
-                engineConfig.getBrokerTimeZoneMode(),
-                engineConfig.getBrokerFixedOffsetHours(),
-                engineConfig.getBrokerCustomZoneId()
-        );
+    public List<Bar> loadWarmupBarsForSymbol(String symbol, BrokerTimeConverter conv) throws IOException {
+        return runArchiveService.loadWarmupBarsForSymbol(symbol, conv);
     }
 
-    private List<CalendarEvent> loadNewsCalendar(AlpharsixEngineConfig engineConfig) throws IOException {
-        Path newsCsv = tickDir.resolve("news_calendar.csv");
-        return Files.exists(newsCsv)
-                ? NewsCalendarCsvReader.load(newsCsv, engineConfig.getNewsBlackoutBeforeSec(), engineConfig.getNewsBlackoutAfterSec())
-                : List.of();
-    }
-
-    private void trimInMemoryTasks() {
-        int terminalCount = 0;
-        var newestFirst = tasks.reversed().values().iterator();
-        while (newestFirst.hasNext()) {
-            var task = newestFirst.next();
-            if (task.isTerminal() && ++terminalCount > MAX_TASK_HISTORY) {
-                newestFirst.remove();
-            }
-        }
-    }
-
-    private synchronized void persistTaskHistory() {
-        try {
-            trimInMemoryTasks();
-            var snapshot = List.copyOf(tasks.values());
-            Path histFile = outputDir.resolve("tasks_history.json");
-            SafePathUtils.writeStringAtomic(histFile, JsonYamlUtils.jsonMapper().writeValueAsString(snapshot));
-        } catch (IOException e) {
-            log.warn("Failed to persist tasks_history.json: {}", e.getMessage());
-        }
-    }
-
-    private synchronized void loadTaskHistory() {
-        Path histFile = outputDir.resolve("tasks_history.json");
-        if (!Files.exists(histFile)) return;
-        try {
-            List<BacktestTaskRecord> loaded =
-                    JsonYamlUtils.jsonMapper().readValue(histFile.toFile(), new TypeReference<>() {});
-            for (BacktestTaskRecord r : loaded) {
-                if ("RUNNING".equals(r.status) || "QUEUED".equals(r.status)) {
-                    r.status = "INTERRUPTED";
-                    r.appendLog("容器重启导致上次未完成任务中断");
-                }
-                tasks.put(r.taskId, r);
-            }
-            trimInMemoryTasks();
-        } catch (Exception e) {
-            log.warn("Failed to load tasks_history.json: {}", e.getMessage());
-        }
-    }
-
-    private void bootstrapExistingRunArchiveIfNeeded() {
-        runArchiveService.bootstrapExistingRunArchiveIfNeeded();
-    }
-
-    private Map<String, Object> buildRedisStatus() {
-        if (hotStateStore instanceof RedisHotStateStore redisStore) {
-            return redisStore.describeStatus();
-        }
-        Map<String, Object> disabled = new LinkedHashMap<>();
-        disabled.put("enabled", false);
-        disabled.put("backend", hotStateStore.backendName());
-        disabled.put("connected", false);
-        disabled.put("fallbackMode", "LOCAL_CAFFEINE_AND_FILE");
-        return disabled;
-    }
-
-    private void mirrorLiveSnapshotsToHotStore(Map<String, MultiTimeframeSnapshot> latestBySym, String fingerprint) {
-        if (!hotStateStore.isAvailable()) return;
-        try {
-            if (fingerprint != null && !fingerprint.isBlank()) {
-                hotStateStore.set(REDIS_LIVE_FINGERPRINT_KEY, fingerprint, LIVE_HOT_TTL);
-            }
-            for (Map.Entry<String, MultiTimeframeSnapshot> e : latestBySym.entrySet()) {
-                String sym = e.getKey();
-                MultiTimeframeSnapshot snap = e.getValue();
-                if (sym == null || snap == null || snap.states() == null) continue;
-                String key = REDIS_LIVE_SNAPSHOT_PREFIX + sym.toUpperCase(Locale.ROOT);
-                for (Map.Entry<Timeframe, TimeframeAlpharsixState> tfEntry : snap.states().entrySet()) {
-                    Timeframe tf = tfEntry.getKey();
-                    TimeframeAlpharsixState st = tfEntry.getValue();
-                    if (tf == null || st == null) continue;
-                    Map<String, Object> compact = new LinkedHashMap<>();
-                    compact.put("symbol", sym);
-                    compact.put("timeframe", tf.name());
-                    compact.put("utcTimestampMs", snap.utcTimestampMs());
-                    compact.put("alpharsix", st.alpharsix() != null ? st.alpharsix().name() : "");
-                    compact.put("direction", st.direction() != null ? st.direction().name() : "");
-                    compact.put("confidence", st.confidence());
-                    compact.put("latestMid", snap.latestMid());
-                    compact.put("executionHaltActive", snap.executionHaltActive());
-                    compact.put("warmupComplete", st.warmupComplete());
-                    compact.put("barConfirmed", st.barConfirmed());
-                    hotStateStore.hset(key, tf.name(), JsonYamlUtils.jsonMapper().writeValueAsString(compact), LIVE_HOT_TTL);
-                }
-            }
-        } catch (Exception ex) {
-            log.debug("Failed to mirror live snapshots to {}: {}", hotStateStore.backendName(), ex.getMessage());
-        }
-    }
-
-    private String computeLiveInputFingerprint(String engineConfigHash, List<String> symbols, String aiMode) throws IOException {
-        StringBuilder sb = new StringBuilder();
-        sb.append(engineConfigHash).append('|').append(aiMode).append('|');
-        appendFileSig(sb, indicatorConfigPath);
-        appendFileSig(sb, instrumentsPath);
-        appendFileSig(sb, tickDir.resolve("news_calendar.csv"));
-        for (String sym : symbols) {
-            sb.append(sym).append(':');
-            appendFileSig(sb, findCsvForSymbol(tickDir, sym));
-        }
-        return sb.toString();
-    }
-
-    private static void appendFileSig(StringBuilder sb, Path p) {
-        if (p == null || !Files.exists(p)) {
-            sb.append("none;");
-            return;
-        }
-        try {
-            sb.append(Files.size(p)).append('@').append(Files.getLastModifiedTime(p).toMillis()).append(';');
-        } catch (IOException ex) {
-            sb.append("err;");
-        }
+    public void promoteRunToActive(Path srcRunDir) throws IOException {
+        runArchiveService.promoteRunToActive(srcRunDir);
     }
 
     public List<Map<String, Object>> scanDataDirectory(Path dir) throws IOException {
@@ -860,7 +357,11 @@ public class AlpharsixPortalContext {
     }
 
     public IndicatorConfig loadIndicatorConfigSafe() {
-        return configLoaderService.loadIndicatorConfigSafe();
+        IndicatorConfig cfg = configLoaderService.loadIndicatorConfigSafe();
+        if (notificationConfigService != null) {
+            notificationConfigService.getAuthoritativeAlertConfig().ifPresent(cfg::setAlerts);
+        }
+        return cfg;
     }
 
     public SchedulerConfig loadSchedulerConfigSafe() {
@@ -949,7 +450,7 @@ public class AlpharsixPortalContext {
             this.threads = threads;
         }
 
-        private boolean isTerminal() {
+        boolean isTerminal() {
             return "COMPLETED".equals(status) || "FAILED".equals(status) || "INTERRUPTED".equals(status);
         }
 

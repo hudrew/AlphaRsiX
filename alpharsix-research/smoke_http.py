@@ -50,5 +50,24 @@ def review():
     print('PASS: synthetic reconciliation, review, viewer visibility after approval')
 
 
+def forged_summary():
+    [report_path] = Path('/staging').glob('*/*/summary.json')
+    task = call('/api/research')['tasks'][0]
+    summary = json.loads(report_path.read_text(encoding='utf-8'))
+    summary['samples'] += 1
+    call('/api/research/worker', 409, 'POST',
+         dict(action='complete', id=task['id'], epoch=task['lease_epoch'], summary=summary),
+         headers={'X-Research-Key': os.environ['ALPHA_WORKER_KEY']})
+    assert not call('/api/research', viewer=True)['tasks']
+    print('PASS: server rejects a summary differing from the sealed report')
+
+
+def tampered_publication():
+    task = call('/api/research')['tasks'][0]
+    call('/api/research/tasks/' + task['id'] + '/publish', 409, 'POST')
+    assert not call('/api/research', viewer=True)['tasks']
+    print('PASS: file substitution blocks publication')
+
+
 if __name__=='__main__':
-    {'submit':submit,'review':review}[sys.argv[1]]()
+    {'submit': submit, 'review': review, 'forged': forged_summary, 'tampered': tampered_publication}[sys.argv[1]]()

@@ -3,6 +3,8 @@
 config/ai-secrets.local.yaml
 config/external-secrets.local.yaml
 config/*.local.yaml
+config/.notification-master.key
+config/*.corrupt.*
 
 # Build & runtime outputs
 target/

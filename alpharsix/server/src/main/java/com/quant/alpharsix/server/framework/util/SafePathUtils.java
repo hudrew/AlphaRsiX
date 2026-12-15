@@ -8,7 +8,9 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.SecureDirectoryStream;
 import java.nio.file.StandardCopyOption;
 import java.util.Comparator;
 import java.util.stream.Stream;
@@ -46,6 +48,31 @@ public final class SafePathUtils {
             throw new BizException(ErrorCode.INVALID_FILE_PATH, "非法文件路径: " + childName);
         }
         return resolved;
+    }
+
+    /** Opens an absolute directory through anchored handles, refusing symlinks in every component. */
+    public static SecureDirectoryStream<Path> openSecureDirectory(Path directory) throws IOException {
+        Path absolute = directory.toAbsolutePath().normalize();
+        var root = Files.newDirectoryStream(absolute.getRoot());
+        if (!(root instanceof SecureDirectoryStream<Path> current)) {
+            root.close();
+            throw new IOException("Filesystem does not support secure directory traversal");
+        }
+        try {
+            for (Path name : absolute) {
+                var parent = current;
+                current = parent.newDirectoryStream(name, LinkOption.NOFOLLOW_LINKS);
+                parent.close();
+            }
+            return current;
+        } catch (IOException | RuntimeException ex) {
+            try {
+                current.close();
+            } catch (IOException closing) {
+                ex.addSuppressed(closing);
+            }
+            throw ex;
+        }
     }
 
     public static void writeStringAtomic(Path target, String content) throws IOException {

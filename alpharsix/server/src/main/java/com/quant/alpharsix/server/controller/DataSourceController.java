@@ -1,11 +1,12 @@
 package com.quant.alpharsix.server.controller;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.quant.alpharsix.ai.config.AiAdvisorConfig;
 import com.quant.alpharsix.ai.config.LangChain4jModelFactory;
 import com.quant.alpharsix.backtest.datasource.ExternalSourcesConfig;
 import com.quant.alpharsix.backtest.datasource.KlineDataSourceConfig;
+import com.quant.alpharsix.common.api.ErrorCode;
+import com.quant.alpharsix.common.exception.BizAssert;
 import com.quant.alpharsix.server.dto.ControlPlaneDtos;
 import com.quant.alpharsix.server.framework.aop.AuditLog;
 import com.quant.alpharsix.server.framework.util.JsonYamlUtils;
@@ -134,9 +135,8 @@ public class DataSourceController {
     @AuditLog(module = "DATASOURCE", action = "createDataSource")
     public Object createDataSource(@RequestBody Map<String, Object> req) throws IOException {
         KlineDataSourceConfig.SourceEntry entry = jsonMapper.convertValue(req, KlineDataSourceConfig.SourceEntry.class);
-        if (entry.getId() != null && ctx.getKlineDataSourceManager().getConfigSnapshot().findSource(entry.getId()) != null) {
-            throw new IllegalArgumentException("数据源 ID 已存在: " + entry.getId());
-        }
+        BizAssert.isTrue(entry.getId() == null || ctx.getKlineDataSourceManager().getConfigSnapshot().findSource(entry.getId()) == null,
+                ErrorCode.BAD_REQUEST, "数据源 ID 已存在: " + entry.getId());
         ctx.snapshotConfigBeforeWrite("datasources", "create_ds");
         return withHealthScheduler(ctx.getKlineDataSourceManager().upsertSource(entry, false));
     }
@@ -172,17 +172,17 @@ public class DataSourceController {
     @GetMapping({"/api/external-sources", "/api/external-sources/overview"})
     public Object getOverview() throws IOException {
         var klineSched = ctx.getLiveSyncScheduler().getHealthCheckStatus();
-        return ctx.getExternalDataSourceHub().buildOverview(ctx.getKlineDataSourceManager(), klineSched, ctx.loadAiConfigSafe());
+        Map<String, Object> overview = new LinkedHashMap<>(
+                ctx.getExternalDataSourceHub().buildOverview(ctx.getKlineDataSourceManager(), klineSched, ctx.loadAiConfigSafe()));
+        overview.put("notificationPersistence", ctx.getNotificationConfigService().describePersistence());
+        return overview;
     }
 
     @PostMapping("/api/external-sources/health-check")
     @AuditLog(module = "DATASOURCE", action = "postHealthCheck")
-    public Object postHealthCheck(@RequestBody(required = false) String rawBody) throws IOException {
+    public Object postHealthCheck(@RequestBody(required = false) ControlPlaneDtos.HealthCheckRequest req) throws IOException {
         var klineSched = ctx.getLiveSyncScheduler().getHealthCheckStatus();
-        String body = rawBody;
-        Map<String, Object> req = (body != null && !body.isBlank())
-                ? jsonMapper.readValue(body, new TypeReference<>() {}) : Map.of();
-        boolean allowAutoSwitch = !Boolean.FALSE.equals(req.get("allowAutoSwitch"));
+        boolean allowAutoSwitch = req == null || !Boolean.FALSE.equals(req.allowAutoSwitch());
         Map<String, Object> report = new LinkedHashMap<>(ctx.getExternalDataSourceHub().runFullHealthCheck(
                 ctx.getKlineDataSourceManager(), ctx.getMacroFactorService(), ctx.createCalendarService(),
                 ctx.loadRegistrySafe(), ctx.loadAiConfigSafe(), allowAutoSwitch));
@@ -205,11 +205,8 @@ public class DataSourceController {
 
     @PostMapping("/api/external-sources/proxy/test")
     @AuditLog(module = "DATASOURCE", action = "postProxyTest")
-    public Object postProxyTest(@RequestBody(required = false) String rawBody) throws IOException {
-        String body = rawBody;
-        Map<String, Object> req = (body != null && !body.isBlank())
-                ? jsonMapper.readValue(body, new TypeReference<>() {}) : Map.of();
-        String customUrl = req.get("testUrl") != null ? String.valueOf(req.get("testUrl")) : null;
+    public Object postProxyTest(@RequestBody(required = false) ControlPlaneDtos.ProxyTestRequest req) throws IOException {
+        String customUrl = req != null ? req.testUrl() : null;
         return ctx.getExternalDataSourceHub().testProxy(customUrl);
     }
 
@@ -220,24 +217,22 @@ public class DataSourceController {
 
     @PutMapping("/api/external-sources/macro/settings")
     @AuditLog(module = "DATASOURCE", action = "putMacroSettings")
-    public Object putMacroSettings(@RequestBody String rawBody) throws IOException {
+    public Object putMacroSettings(@Valid @RequestBody(required = false) ControlPlaneDtos.MacroSettingsRequest req) throws IOException {
         ctx.snapshotConfigBeforeWrite("external_sources", "put");
-        Map<String, Object> req = jsonMapper.readValue(rawBody, new TypeReference<>() {});
-        Boolean autoSw = req.get("autoSwitchEnabled") instanceof Boolean b ? b : null;
-        Integer ttl = req.get("cacheTtlSec") instanceof Number n ? n.intValue() : null;
-        return ctx.getExternalDataSourceHub().updateMacroSettings(autoSw, ttl);
+        return ctx.getExternalDataSourceHub().updateMacroSettings(
+                req != null ? req.autoSwitchEnabled() : null,
+                req != null ? req.cacheTtlSec() : null);
     }
 
     @PostMapping("/api/external-sources/macro/switch")
     @AuditLog(module = "DATASOURCE", action = "postMacroSwitch")
-    public Object postMacroSwitch(@RequestBody String rawBody) throws IOException {
+    public Object postMacroSwitch(@Valid @RequestBody ControlPlaneDtos.ExternalSourceSwitchRequest req) throws IOException {
         ctx.snapshotConfigBeforeWrite("external_sources", "post");
-        Map<String, Object> req = jsonMapper.readValue(rawBody, new TypeReference<>() {});
-        String sourceId = req.get("sourceId") != null ? String.valueOf(req.get("sourceId")) : "";
-        String reason = req.get("reason") != null ? String.valueOf(req.get("reason")) : "管理员在统一外部数据源中心实时切换";
+        String sourceId = req.sourceId().trim();
+        String reason = req.reason() != null && !req.reason().isBlank() ? req.reason().trim() : "管理员在统一外部数据源中心实时切换";
         Map<String, Object> res = new LinkedHashMap<>(ctx.getExternalDataSourceHub().switchMacroSource(sourceId, "MANUAL", reason));
         resilientOps.evictMacroCache();
-        if (Boolean.TRUE.equals(req.get("triggerRefresh"))) {
+        if (Boolean.TRUE.equals(req.triggerRefresh())) {
             res.put("macroContext", resilientOps.refreshMacroContext());
         }
         return res;
@@ -248,7 +243,7 @@ public class DataSourceController {
     @AuditLog(module = "DATASOURCE", action = "postMacroSources")
     public Object postMacroSources(@RequestBody String rawBody) throws IOException {
         ctx.snapshotConfigBeforeWrite("external_sources", "post");
-        Map<String, Object> req = jsonMapper.readValue(rawBody, new TypeReference<>() {});
+        Map<String, Object> req = JsonYamlUtils.readJsonMap(rawBody);
         ExternalSourcesConfig.MacroSourceEntry entry = jsonMapper.convertValue(req, ExternalSourcesConfig.MacroSourceEntry.class);
         String apiKey = req.get("apiKey") != null ? String.valueOf(req.get("apiKey")) : "";
         return ctx.getExternalDataSourceHub().upsertMacroSource(entry, apiKey, false);
@@ -266,7 +261,7 @@ public class DataSourceController {
     public Object putMacroSources(@PathVariable("id") String pathId, @RequestBody String rawBody) throws IOException {
         ctx.snapshotConfigBeforeWrite("external_sources", "put");
         String id = SafePathUtils.sanitizeSegment(pathId);
-        Map<String, Object> req = jsonMapper.readValue(rawBody, new TypeReference<>() {});
+        Map<String, Object> req = JsonYamlUtils.readJsonMap(rawBody);
         ExternalSourcesConfig.MacroSourceEntry entry = jsonMapper.convertValue(req, ExternalSourcesConfig.MacroSourceEntry.class);
         entry.setId(id);
         String apiKey = req.get("apiKey") != null ? String.valueOf(req.get("apiKey")) : "";
@@ -289,21 +284,19 @@ public class DataSourceController {
 
     @PutMapping("/api/external-sources/calendar/settings")
     @AuditLog(module = "DATASOURCE", action = "putCalendarSettings")
-    public Object putCalendarSettings(@RequestBody String rawBody) throws IOException {
+    public Object putCalendarSettings(@RequestBody(required = false) ControlPlaneDtos.CalendarSettingsRequest req) throws IOException {
         ctx.snapshotConfigBeforeWrite("external_sources", "put");
-        Map<String, Object> req = jsonMapper.readValue(rawBody, new TypeReference<>() {});
-        Boolean autoSw = req.get("autoSwitchEnabled") instanceof Boolean b ? b : null;
-        Boolean fallback = req.get("fallbackToSeedOnFailure") instanceof Boolean b ? b : null;
-        return ctx.getExternalDataSourceHub().updateCalendarSettings(autoSw, fallback);
+        return ctx.getExternalDataSourceHub().updateCalendarSettings(
+                req != null ? req.autoSwitchEnabled() : null,
+                req != null ? req.fallbackToSeedOnFailure() : null);
     }
 
     @PostMapping("/api/external-sources/calendar/switch")
     @AuditLog(module = "DATASOURCE", action = "postCalendarSwitch")
-    public Object postCalendarSwitch(@RequestBody String rawBody) throws IOException {
+    public Object postCalendarSwitch(@Valid @RequestBody ControlPlaneDtos.ExternalSourceSwitchRequest req) throws IOException {
         ctx.snapshotConfigBeforeWrite("external_sources", "post");
-        Map<String, Object> req = jsonMapper.readValue(rawBody, new TypeReference<>() {});
-        String sourceId = req.get("sourceId") != null ? String.valueOf(req.get("sourceId")) : "";
-        String reason = req.get("reason") != null ? String.valueOf(req.get("reason")) : "管理员在统一外部数据源中心实时切换";
+        String sourceId = req.sourceId().trim();
+        String reason = req.reason() != null && !req.reason().isBlank() ? req.reason().trim() : "管理员在统一外部数据源中心实时切换";
         resilientOps.evictCalendarCache();
         return ctx.getExternalDataSourceHub().switchCalendarSource(sourceId, "MANUAL", reason);
     }
@@ -313,7 +306,7 @@ public class DataSourceController {
     @AuditLog(module = "DATASOURCE", action = "postCalendarSources")
     public Object postCalendarSources(@RequestBody String rawBody) throws IOException {
         ctx.snapshotConfigBeforeWrite("external_sources", "post");
-        Map<String, Object> req = jsonMapper.readValue(rawBody, new TypeReference<>() {});
+        Map<String, Object> req = JsonYamlUtils.readJsonMap(rawBody);
         ExternalSourcesConfig.CalendarSourceEntry entry = jsonMapper.convertValue(req, ExternalSourcesConfig.CalendarSourceEntry.class);
         String apiKey = req.get("apiKey") != null ? String.valueOf(req.get("apiKey")) : "";
         return ctx.getExternalDataSourceHub().upsertCalendarSource(entry, apiKey, false);
@@ -331,7 +324,7 @@ public class DataSourceController {
     public Object putCalendarSources(@PathVariable("id") String pathId, @RequestBody String rawBody) throws IOException {
         ctx.snapshotConfigBeforeWrite("external_sources", "put");
         String id = SafePathUtils.sanitizeSegment(pathId);
-        Map<String, Object> req = jsonMapper.readValue(rawBody, new TypeReference<>() {});
+        Map<String, Object> req = JsonYamlUtils.readJsonMap(rawBody);
         ExternalSourcesConfig.CalendarSourceEntry entry = jsonMapper.convertValue(req, ExternalSourcesConfig.CalendarSourceEntry.class);
         entry.setId(id);
         String apiKey = req.get("apiKey") != null ? String.valueOf(req.get("apiKey")) : "";
@@ -349,16 +342,20 @@ public class DataSourceController {
 
     @GetMapping("/api/external-sources/webhooks")
     public Object getWebhooks() throws IOException {
-        return ctx.getExternalDataSourceHub().getWebhooksState();
+        Map<String, Object> state = new LinkedHashMap<>(ctx.getExternalDataSourceHub().getWebhooksState());
+        state.put("persistence", ctx.getNotificationConfigService().describePersistence());
+        return state;
     }
 
     @PutMapping("/api/external-sources/webhooks/settings")
     @AuditLog(module = "DATASOURCE", action = "putWebhooksSettings")
-    public Object putWebhooksSettings(@RequestBody String rawBody) throws IOException {
+    public Object putWebhooksSettings(@RequestBody(required = false) ControlPlaneDtos.WebhookSettingsRequest req) throws IOException {
         ctx.snapshotConfigBeforeWrite("external_sources", "put");
-        Map<String, Object> req = jsonMapper.readValue(rawBody, new TypeReference<>() {});
-        Boolean notifyFailover = req.get("notifyOnDataSourceFailover") instanceof Boolean b ? b : null;
-        return ctx.getExternalDataSourceHub().updateWebhookSettings(notifyFailover);
+        Map<String, Object> state = new LinkedHashMap<>(ctx.getExternalDataSourceHub().updateWebhookSettings(
+                req != null ? req.notifyOnDataSourceFailover() : null));
+        ctx.getNotificationConfigService().syncWebhooksFromHub();
+        state.put("persistence", ctx.getNotificationConfigService().describePersistence());
+        return state;
     }
 
     @PostMapping("/api/external-sources/webhooks/channels")
@@ -366,10 +363,13 @@ public class DataSourceController {
     @AuditLog(module = "DATASOURCE", action = "postWebhooksChannels")
     public Object postWebhooksChannels(@RequestBody String rawBody) throws IOException {
         ctx.snapshotConfigBeforeWrite("external_sources", "post");
-        Map<String, Object> req = jsonMapper.readValue(rawBody, new TypeReference<>() {});
+        Map<String, Object> req = JsonYamlUtils.readJsonMap(rawBody);
         ExternalSourcesConfig.WebhookChannelEntry entry = jsonMapper.convertValue(req, ExternalSourcesConfig.WebhookChannelEntry.class);
         String secret = req.get("secret") != null ? String.valueOf(req.get("secret")) : "";
-        return ctx.getExternalDataSourceHub().upsertWebhookChannel(entry, secret, false);
+        Map<String, Object> state = new LinkedHashMap<>(ctx.getExternalDataSourceHub().upsertWebhookChannel(entry, secret, false));
+        ctx.getNotificationConfigService().syncWebhooksFromHub();
+        state.put("persistence", ctx.getNotificationConfigService().describePersistence());
+        return state;
     }
 
     @PostMapping("/api/external-sources/webhooks/channels/{id}/test")
@@ -384,12 +384,15 @@ public class DataSourceController {
     public Object putWebhooksChannels(@PathVariable("id") String pathId, @RequestBody String rawBody) throws IOException {
         ctx.snapshotConfigBeforeWrite("external_sources", "put");
         String id = SafePathUtils.sanitizeSegment(pathId);
-        Map<String, Object> req = jsonMapper.readValue(rawBody, new TypeReference<>() {});
+        Map<String, Object> req = JsonYamlUtils.readJsonMap(rawBody);
         ExternalSourcesConfig.WebhookChannelEntry entry = jsonMapper.convertValue(req, ExternalSourcesConfig.WebhookChannelEntry.class);
         entry.setId(id);
         String secret = req.get("secret") != null ? String.valueOf(req.get("secret")) : "";
         boolean clearSecret = Boolean.TRUE.equals(req.get("clearSecret"));
-        return ctx.getExternalDataSourceHub().upsertWebhookChannel(entry, secret, clearSecret);
+        Map<String, Object> state = new LinkedHashMap<>(ctx.getExternalDataSourceHub().upsertWebhookChannel(entry, secret, clearSecret));
+        ctx.getNotificationConfigService().syncWebhooksFromHub();
+        state.put("persistence", ctx.getNotificationConfigService().describePersistence());
+        return state;
     }
 
     @DeleteMapping("/api/external-sources/webhooks/channels/{id}")
@@ -397,30 +400,29 @@ public class DataSourceController {
     public Object deleteWebhooksChannels(@PathVariable("id") String pathId) throws IOException {
         ctx.snapshotConfigBeforeWrite("external_sources", "delete");
         String id = SafePathUtils.sanitizeSegment(pathId);
-        return ctx.getExternalDataSourceHub().deleteWebhookChannel(id);
+        Map<String, Object> state = new LinkedHashMap<>(ctx.getExternalDataSourceHub().deleteWebhookChannel(id));
+        ctx.getNotificationConfigService().syncWebhooksFromHub();
+        state.put("persistence", ctx.getNotificationConfigService().describePersistence());
+        return state;
     }
 
     @PostMapping("/api/external-sources/ai/switch")
     @AuditLog(module = "DATASOURCE", action = "postAiSwitch")
-    public Object postAiSwitch(@RequestBody String rawBody) throws IOException {
+    public Object postAiSwitch(@RequestBody(required = false) ControlPlaneDtos.ExternalAiSwitchRequest req) throws IOException {
         ctx.snapshotConfigBeforeWrite("external_sources", "post");
         var klineSched = ctx.getLiveSyncScheduler().getHealthCheckStatus();
-        Map<String, Object> req = jsonMapper.readValue(rawBody, new TypeReference<>() {});
         AiAdvisorConfig aiCfg = ctx.loadAiConfigSafe();
         aiCfg.ensureNormalized();
-        if (req.get("mode") != null && !String.valueOf(req.get("mode")).isBlank()) {
-            aiCfg.setMode(String.valueOf(req.get("mode")).trim().toLowerCase(Locale.ROOT));
+        if (req != null && req.mode() != null && !req.mode().isBlank()) {
+            aiCfg.setMode(req.mode().trim().toLowerCase(Locale.ROOT));
         }
-        if (req.get("activeModelId") != null && !String.valueOf(req.get("activeModelId")).isBlank()) {
-            String targetId = String.valueOf(req.get("activeModelId")).trim();
-            if (aiCfg.findModel(targetId).isEmpty()) {
-                throw new IllegalArgumentException("AI 模型档案不存在: " + targetId);
-            }
+        if (req != null && req.activeModelId() != null && !req.activeModelId().isBlank()) {
+            String targetId = req.activeModelId().trim();
+            BizAssert.isTrue(aiCfg.findModel(targetId).isPresent(), ErrorCode.BAD_REQUEST, "AI 模型档案不存在: " + targetId);
             aiCfg.setActiveModelId(targetId);
         }
-        if (req.containsKey("fallbackModelId")) {
-            String fb = req.get("fallbackModelId") == null ? "" : String.valueOf(req.get("fallbackModelId")).trim();
-            aiCfg.setFallbackModelId(fb);
+        if (req != null && req.fallbackModelId() != null) {
+            aiCfg.setFallbackModelId(req.fallbackModelId().trim());
         }
         aiCfg.ensureNormalized();
         AiAdvisorConfig.saveYamlAtomic(ctx.getAiConfigPath(), aiCfg);

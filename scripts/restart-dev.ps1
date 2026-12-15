@@ -16,6 +16,7 @@ param(
     [switch]$BackendOnly,
     [switch]$FrontendOnly,
     [switch]$NoKeepAlive,
+    [switch]$NoDb,
     [string]$Proxy = "http://127.0.0.1:7897",
     [string]$WslDistro = "Ubuntu-24.04",
     [int]$Tail = 20
@@ -42,6 +43,9 @@ if ($NoBuild) {
 }
 if ($NoKeepAlive) {
     $ShArgs += "--no-keepalive"
+}
+if ($NoDb) {
+    $ShArgs += "--no-db"
 }
 
 $ArgString = ($ShArgs | ForEach-Object { "'$($_ -replace "'", "'\''")'" }) -join " "

@@ -716,6 +716,10 @@
             "format": "uuid",
             "type": "string"
           },
+          "queue": {
+            "type": "string",
+            "description": "Queue requested by the worker when claiming. Development workers send DEV."
+          },
           "summary": {
             "additionalProperties": {},
             "type": "object"

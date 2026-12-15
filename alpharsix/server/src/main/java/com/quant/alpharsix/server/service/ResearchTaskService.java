@@ -1,0 +1,86 @@
+package com.quant.alpharsix.server.service;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.quant.alpharsix.common.util.CryptoHashUtils;
+import com.quant.alpharsix.server.framework.util.JsonYamlUtils;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Service;
+
+import java.io.IOException;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.UUID;
+
+/** File verification runs between short, independently authorized database calls. */
+@Slf4j
+@Service
+public class ResearchTaskService {
+    private final boolean enabled;
+    private final ObjectProvider<JdbcClient> db;
+    private final ResearchArtifactService artifacts;
+
+    public ResearchTaskService(@Value("${alpharsix.research.enabled:false}") boolean enabled,
+                               ObjectProvider<JdbcClient> db, ResearchArtifactService artifacts) {
+        this.enabled = enabled;
+        this.db = db;
+        this.artifacts = artifacts;
+    }
+
+    public boolean isEnabled() {
+        return enabled;
+    }
+
+    public JsonNode execute(String key, String action, Map<String, ?> body) throws IOException {
+        var database = enabled ? db.getIfAvailable() : null;
+        if (database == null) return error(503);
+        if (key == null || key.isBlank()) return error(403);
+        String fingerprint = CryptoHashUtils.sha256Hex(key);
+        return switch (action) {
+            case "complete", "publish" -> verifyAndExecute(database, fingerprint, action, body);
+            default -> request(database, fingerprint, action, body);
+        };
+    }
+
+    private JsonNode verifyAndExecute(JdbcClient database, String fingerprint, String action, Map<String, ?> body)
+            throws IOException {
+        UUID task = (UUID) body.get("id");
+        boolean complete = "complete".equals(action);
+        var reference = complete ? Map.of("id", task, "epoch", body.get("epoch")) : Map.of("id", task);
+        JsonNode prepared = request(database, fingerprint, "prepare_" + action, reference);
+        if (prepared.has("error")) return prepared;
+        var attempt = new ResearchArtifactService.Attempt(UUID.fromString(prepared.path("workspace").textValue()),
+                task, prepared.path("epoch").intValue(), prepared.path("input").textValue(),
+                prepared.path("plan").textValue(), prepared.path("classification").textValue(),
+                prepared.path("bundle").textValue());
+        ResearchArtifactService.Verified verified;
+        try {
+            verified = artifacts.verify(attempt, complete ? (JsonNode) body.get("summary") : null);
+        } catch (IOException ex) {
+            log.warn("Research artifact verification failed for action={}, task={}, epoch={}, failure={}",
+                    action, task, attempt.epoch(), ex.getClass().getSimpleName());
+            return error(409);
+        }
+
+        var proof = Map.of("workspace", attempt.workspace(), "epoch", attempt.epoch(), "input", attempt.input(),
+                "plan", attempt.plan(), "classification", attempt.classification(), "bundle", verified.seal());
+        var verifiedBody = new LinkedHashMap<String, Object>(reference);
+        verifiedBody.put("proof", proof);
+        if (complete) verifiedBody.put("summary", verified.summary());
+        return request(database, fingerprint, action, verifiedBody);
+    }
+
+    private static JsonNode request(JdbcClient database, String fingerprint, String action, Map<String, ?> body)
+            throws IOException {
+        var json = JsonYamlUtils.jsonMapper();
+        String response = database.sql("select ah.request(?,?,cast(? as jsonb))::text")
+                .params(fingerprint, action, json.writeValueAsString(body)).query(String.class).single();
+        return json.readTree(response);
+    }
+
+    private static JsonNode error(int code) {
+        return JsonYamlUtils.jsonMapper().createObjectNode().put("error", code);
+    }
+}

@@ -6,6 +6,7 @@
 #   ./scripts/restart-dev.sh --backend-only        # Rebuild backend (alpharsix-admin) only + restart both
 #   ./scripts/restart-dev.sh --frontend-only       # Rebuild frontend (alpharsix-dashboard) only + restart both
 #   ./scripts/restart-dev.sh --no-keepalive        # Exit after health-check (no log tail)
+#   ./scripts/restart-dev.sh --no-db               # Run without PostgreSQL durable notification persistence
 #   ./scripts/restart-dev.sh --proxy http://127.0.0.1:7897
 
 set -euo pipefail
@@ -21,6 +22,7 @@ cd "${PROJECT_DIR}"
 PROXY_URL="${HTTP_PROXY:-http://127.0.0.1:7897}"
 BUILD_MODE="all"   # all | backend | frontend | none
 KEEP_ALIVE="true"
+USE_DB="true"
 TAIL_LINES="20"
 
 while [[ $# -gt 0 ]]; do
@@ -39,6 +41,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --no-keepalive|--detach)
       KEEP_ALIVE="false"
+      shift
+      ;;
+    --no-db)
+      USE_DB="false"
       shift
       ;;
     --proxy)
@@ -72,12 +78,54 @@ echo " Market Alpharsix Web - One-Click Build / Restart / WSL2 Keepalive"
 echo " Project : ${PROJECT_DIR}"
 echo " Proxy   : ${PROXY_URL:-<direct>}"
 echo " Build   : ${BUILD_MODE}"
+echo " DB Mode : ${USE_DB}"
 echo " KeepLive: ${KEEP_ALIVE}"
 echo "================================================================"
 
 # 1. Stop legacy Python sync loop (replaced by embedded Quartz scheduler) & stale renamed containers
 pkill -f "scripts/sync_recent_klines.py" 2>/dev/null || true
 docker rm -f market-alpharsix-engine-alpharsix-admin-1 market-alpharsix-engine-alpharsix-dashboard-1 >/dev/null 2>&1 || true
+
+# 1b. Optional PostgreSQL durable persistence for notification configs (enabled by default; disable with --no-db)
+if [[ "${USE_DB}" == "true" ]]; then
+  PG_PORT="${POSTGRES_PORT:-5432}"
+  PG_DB="${POSTGRES_DB:-market_alpharsix}"
+  PG_USER="${POSTGRES_USER:-quant}"
+  PG_PASS="${POSTGRES_PASSWORD:-quant_pass}"
+  if [[ -z "${ALPHARSIX_CONFIG_SECRET_KEY:-}" ]]; then
+    KEY_DIR="${HOME}/.alpharsix"
+    KEY_FILE="${KEY_DIR}/notification-master.key"
+    mkdir -p "${KEY_DIR}"
+    if [[ ! -s "${KEY_FILE}" ]]; then
+      (umask 077 && openssl rand -base64 32 > "${KEY_FILE}")
+    fi
+    ALPHARSIX_CONFIG_SECRET_KEY="$(tr -d '\r\n' < "${KEY_FILE}")"
+  fi
+  export POSTGRES_PORT="${PG_PORT}"
+  export POSTGRES_DB="${PG_DB}"
+  export POSTGRES_USER="${PG_USER}"
+  export POSTGRES_PASSWORD="${PG_PASS}"
+  export ALPHARSIX_DB_ENABLED="${ALPHARSIX_DB_ENABLED:-true}"
+  export ALPHARSIX_DB_URL="${ALPHARSIX_DB_URL:-jdbc:postgresql://127.0.0.1:${PG_PORT}/${PG_DB}}"
+  export ALPHARSIX_DB_USER="${ALPHARSIX_DB_USER:-${PG_USER}}"
+  export ALPHARSIX_DB_PASSWORD="${ALPHARSIX_DB_PASSWORD:-${PG_PASS}}"
+  export ALPHARSIX_CONFIG_SECRET_KEY
+  echo "[0/4] Starting PostgreSQL 16 (pg_data durable volume) for notification config persistence..."
+  docker compose --profile db up -d postgres
+  PG_READY="false"
+  for i in $(seq 1 30); do
+    if docker compose --profile db exec -T postgres pg_isready -U "${PG_USER}" -d "${PG_DB}" >/dev/null 2>&1; then
+      PG_READY="true"
+      break
+    fi
+    sleep 1
+  done
+  if [[ "${PG_READY}" != "true" ]]; then
+    echo "[ERR] PostgreSQL did not become ready within 30s." >&2
+    docker compose --profile db logs --tail 30 postgres >&2
+    exit 1
+  fi
+fi
 
 # 2. Optional Docker multi-stage build (Java 25 Maven verify + Vue 3 Vite bundle)
 case "${BUILD_MODE}" in
@@ -120,7 +168,7 @@ if [[ "${READY}" != "true" ]]; then
   exit 1
 fi
 
-for EP in "/" "/api/system/status" "/api/scheduler/status" "/api/alerts" "/data/manifest.json"; do
+for EP in "/" "/api/system/status" "/api/scheduler/status" "/api/alerts" "/api/alerts/config" "/data/manifest.json"; do
   CODE="$(curl --noproxy '*' -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:8088${EP}" || echo 000)"
   printf "  [HTTP %s] http://localhost:8088%s\n" "${CODE}" "${EP}"
   if [[ "${CODE}" != "200" ]]; then
@@ -128,11 +176,14 @@ for EP in "/" "/api/system/status" "/api/scheduler/status" "/api/alerts" "/data/
   fi
 done
 
+PERSIST_BACKEND="$(curl --noproxy '*' -s http://127.0.0.1:8088/api/alerts/config | grep -oE '"backend":"[^"]+"' | head -n 1 || true)"
+
 echo ""
 echo "[OK] Services are UP:"
 echo "  - Dashboard UI    : http://localhost:8088/"
 echo "  - Admin API       : http://127.0.0.1:8089/api/"
 echo "  - Quartz Scheduler: http://localhost:8088/api/scheduler/status"
+echo "  - Notify Store    : ${PERSIST_BACKEND:-unknown}"
 
 if [[ "${KEEP_ALIVE}" == "true" ]]; then
   echo ""

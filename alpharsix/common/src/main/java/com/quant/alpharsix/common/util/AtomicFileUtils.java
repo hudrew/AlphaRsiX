@@ -59,6 +59,26 @@ public final class AtomicFileUtils {
         }
     }
 
+    /**
+     * Preserves an unreadable/corrupted config file beside the original path so subsequent saves never silently erase it.
+     * Returns the backup path if created, or {@code null} if the source did not exist or backup failed.
+     */
+    public static Path backupCorruptFileQuietly(Path target) {
+        if (target == null || !Files.isRegularFile(target)) {
+            return null;
+        }
+        try {
+            Path abs = target.toAbsolutePath();
+            Path parent = abs.getParent();
+            String backupName = abs.getFileName() + ".corrupt." + System.currentTimeMillis();
+            Path backup = parent != null ? parent.resolve(backupName) : Path.of(backupName);
+            Files.copy(abs, backup, StandardCopyOption.REPLACE_EXISTING);
+            return backup;
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
     private static Path ensureParentDir(Path target) throws IOException {
         Path abs = target.toAbsolutePath();
         Path parent = abs.getParent();

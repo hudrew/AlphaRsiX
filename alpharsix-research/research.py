@@ -369,7 +369,11 @@ def parquet(path, rows):
 
 
 def run(root, dest):
-    manifest = read_json_utf8(root/'manifest.json')
+    input_manifest = root / 'manifest.json'
+    require(not input_manifest.is_symlink(), 'unexpected manifest symlink')
+    manifest_bytes = input_manifest.read_bytes()
+    manifest = json.loads(manifest_bytes)
+    manifest_sha = hashlib.sha256(manifest_bytes).hexdigest()
     require(manifest['schema']==1 and manifest['classification'] in ['SYNTHETIC','TRAIN'], 'unauthorized split')
     p = manifest['plan']
     symbols = p['symbols']
@@ -430,7 +434,7 @@ def run(root, dest):
     summary = dict(experiment='ALPHA-001', classification=manifest['classification'],
                    universe_scope=universe_scope, symbols=symbols, account_ccy=account_ccy,
                    fee_model=fee_model, cost_version=cost_version_for_plan(p),
-                   calendar_days=len(days), input_sha256=digest(root/'manifest.json'),
+                   calendar_days=len(days), input_sha256=manifest_sha,
                    samples=len(features), ledger=len(raw_ledger), verified=True, results=result)
     write(dest/'summary.json',summary)
     lines = ['# ALPHA-001 开发区复核', '',
@@ -449,6 +453,8 @@ def run(root, dest):
     (dest/'report.md').write_text('\n'.join(lines)+'\n', encoding='utf-8')
     for file in names:
         require(digest(root/file)==manifest['files'][file], 'input changed: '+file)
+    require(not input_manifest.is_symlink() and digest(input_manifest) == manifest_sha, 'input manifest changed')
+    (dest / 'manifest.json').write_bytes(manifest_bytes)
     write(dest/'checksums.json',{f.name:digest(f) for f in dest.iterdir()})
 
 

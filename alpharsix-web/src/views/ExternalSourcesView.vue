@@ -325,6 +325,14 @@
       <!-- TAB 5: MULTI-CHANNEL WEBHOOKS -->
       <el-tab-pane label="Webhook 推送通道" name="webhooks">
         <div class="tab-body">
+          <el-alert
+            v-if="overview?.notificationPersistence?.healthStatus === 'DEGRADED' && overview?.notificationPersistence?.warnings?.length"
+            type="error"
+            show-icon
+            :closable="false"
+            style="margin-bottom: 10px"
+            :title="`通知配置持久化降级警告：${overview.notificationPersistence.warnings.join('；')}`"
+          />
           <div class="toolbar-row">
             <div class="toolbar-left">
               <el-switch
@@ -334,6 +342,14 @@
                 inactive-text="关闭数据源切换告警推送"
                 @change="(v: any) => toggleFailoverWebhook(Boolean(v))"
               />
+              <el-tag
+                v-if="overview?.notificationPersistence"
+                size="small"
+                :type="overview.notificationPersistence.durableDatabase ? 'success' : 'info'"
+                effect="plain"
+              >
+                {{ overview.notificationPersistence.durableDatabase ? 'PostgreSQL 加密持久化' : '本地 YAML 持久化' }}
+              </el-tag>
             </div>
             <div class="toolbar-right">
               <el-button size="small" type="primary" @click="openWebhookDialog(null)">+ 新增 Webhook 通道</el-button>

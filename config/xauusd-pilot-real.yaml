@@ -1,0 +1,58 @@
+# XAUUSD Single-Instrument Pilot Plan — Generic Default Configuration (10 §3 / 07 §2)
+# Editable in Web UI (/research -> 研究与券商结算参数配置) with automatic ConfigHistoryService backup.
+# Starts with generic broker-neutral defaults (0 financing swap, standard US_DST_EET / NY_17_V2).
+# Customize financing rates, holidays, and statistical gates per target broker in Web UI before freezing.
+
+symbols: [XAUUSD]
+version: alpha-001-xauusd-real-v1
+hours: 72
+delayMs: 250
+maxAgeMs: 5000
+gapMs: 300000
+quantity: 1
+barrierAtr: 1.5
+accountCurrency: USD
+feeModel: PER_LOT
+feeBps: 0
+clock: US_DST_EET
+calendar: NY_17_V2
+instrumentType: SPOT
+
+# Statistical inference & verdict gates (calibrate with power_alpha.py on real TRAIN before freezing)
+seed: 1729
+draws: 2000
+minimumBlocks: 60
+minimumGroup: 50
+minimumCoverage: 0.10
+minEconomicDeltaBp: 2.0
+alphaLevel: 0.05
+minValidBootstrapRatio: 0.95
+staticSessionUtcHours: [7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+
+# Generic broker-neutral financing & tax defaults (fill real broker swap rates in Web UI when ready)
+taxBps: 0
+financingLongPerLotPerDayUsd: 0.0
+financingShortPerLotPerDayUsd: 0.0
+financingTripleDay: WEDNESDAY
+requireExplicitFinancingOnRollover: false
+
+# Standard CME/Spot Gold major holiday closures [startMs, endMs) in UTC ms (editable in Web UI)
+marketClosures:
+  - startMs: 1735689600000
+    endMs: 1735772400000
+    reason: "2025-01-01 New Year's Day"
+  - startMs: 1744934400000
+    endMs: 1745013600000
+    reason: "2025-04-18 Good Friday"
+  - startMs: 1766620800000
+    endMs: 1766703600000
+    reason: "2025-12-25 Christmas Day"
+  - startMs: 1767225600000
+    endMs: 1767308400000
+    reason: "2026-01-01 New Year's Day"
+  - startMs: 1775174400000
+    endMs: 1775253600000
+    reason: "2026-04-03 Good Friday"
+  - startMs: 1798156800000
+    endMs: 1798239600000
+    reason: "2026-12-25 Christmas Day"

@@ -1012,33 +1012,96 @@
     </el-dialog>
 
     <!-- ==================== DRAWER: AUTO ARCHIVE POLICY ==================== -->
-    <el-drawer v-model="autoCfgVisible" title="自动存档策略与保留治理 (config/mt5-backtest.yaml)" size="440px">
+    <el-drawer v-model="autoCfgVisible" title="MT5 回测、Agent 与曲线时区配置 (config/mt5-backtest.yaml)" size="min(520px, 94vw)">
       <el-form v-if="cfgForm" :model="cfgForm" label-position="top" size="small">
-        <el-form-item label="开启自动存档总开关">
-          <el-switch v-model="cfgForm.autoArchiveEnabled" />
-        </el-form-item>
-        <el-form-item label="平台发起的 MT5 回测完成后自动存档">
-          <el-switch v-model="cfgForm.autoArchiveFromAgentRuns" :disabled="!cfgForm.autoArchiveEnabled" />
-        </el-form-item>
-        <el-form-item label="Windows Agent 目录监听（MT5 GUI 手动测试自动归档）">
-          <el-switch v-model="cfgForm.autoArchiveFromWatcher" :disabled="!cfgForm.autoArchiveEnabled" />
-        </el-form-item>
-        <el-form-item label="自动归档完成后后台自动触发 AI 初诊">
-          <el-switch v-model="cfgForm.autoTriggerAiReview" :disabled="!cfgForm.autoArchiveEnabled" />
-        </el-form-item>
-        <el-form-item label="自动转正最小交易笔数（低于此值进入草稿区 STAGING）">
-          <el-input-number v-model="cfgForm.autoArchiveMinTrades" :min="0" :max="1000" style="width: 100%" />
-        </el-form-item>
-        <el-form-item label="自动转正最小盈利因子 PF（0 表示不限）">
-          <el-input-number v-model="cfgForm.autoArchiveMinProfitFactor" :min="0" :max="10" :step="0.1" :precision="2" style="width: 100%" />
-        </el-form-item>
-        <el-form-item label="非星标自动存档最大保留份数（星标与手动档永不清理）">
-          <el-input-number v-model="cfgForm.maxAutoArchivesRetained" :min="10" :max="2000" style="width: 100%" />
-        </el-form-item>
-        <el-form-item label="非星标自动存档保留天数（0=永久保留）">
-          <el-input-number v-model="cfgForm.autoArchiveRetentionDays" :min="0" :max="3650" style="width: 100%" />
-        </el-form-item>
-        <el-button type="primary" :loading="savingCfg" @click="saveAutoCfg" style="width: 100%">保存自动存档策略</el-button>
+        <el-tabs v-model="cfgDrawerTab">
+          <el-tab-pane label="1. 自动存档" name="archive">
+            <el-form-item label="开启自动存档总开关">
+              <el-switch v-model="cfgForm.autoArchiveEnabled" />
+            </el-form-item>
+            <el-form-item label="平台发起的 MT5 回测完成后自动存档">
+              <el-switch v-model="cfgForm.autoArchiveFromAgentRuns" :disabled="!cfgForm.autoArchiveEnabled" />
+            </el-form-item>
+            <el-form-item label="Windows Agent 目录监听（MT5 GUI 手动测试自动归档）">
+              <el-switch v-model="cfgForm.autoArchiveFromWatcher" :disabled="!cfgForm.autoArchiveEnabled" />
+            </el-form-item>
+            <el-form-item label="自动归档完成后后台自动触发 AI 初诊">
+              <el-switch v-model="cfgForm.autoTriggerAiReview" :disabled="!cfgForm.autoArchiveEnabled" />
+            </el-form-item>
+            <el-form-item label="自动转正最小交易笔数（低于此值进入草稿区 STAGING）">
+              <el-input-number v-model="cfgForm.autoArchiveMinTrades" :min="0" :max="1000" style="width: 100%" />
+            </el-form-item>
+            <el-form-item label="自动转正最小盈利因子 PF（0 表示不限）">
+              <el-input-number v-model="cfgForm.autoArchiveMinProfitFactor" :min="0" :max="10" :step="0.1" :precision="2" style="width: 100%" />
+            </el-form-item>
+            <el-form-item label="非星标自动存档最大保留份数（星标与手动档永不清理）">
+              <el-input-number v-model="cfgForm.maxAutoArchivesRetained" :min="10" :max="2000" style="width: 100%" />
+            </el-form-item>
+            <el-form-item label="非星标自动存档保留天数（0=永久保留）">
+              <el-input-number v-model="cfgForm.autoArchiveRetentionDays" :min="0" :max="3650" style="width: 100%" />
+            </el-form-item>
+          </el-tab-pane>
+
+          <el-tab-pane label="2. Agent 与曲线时区" name="agent">
+            <el-form-item label="本机 Tester Agent 鉴权 Token (agentToken，留空则不校验或回退环境变量)">
+              <el-input v-model="cfgForm.agentToken" type="password" show-password clearable placeholder="与 start-agent.ps1 的 -Token 一致" />
+            </el-form-item>
+            <el-form-item label="Agent 心跳超时判定 (秒)">
+              <el-input-number v-model="cfgForm.agentHeartbeatTimeoutSec" :min="5" :max="300" style="width: 100%" />
+            </el-form-item>
+            <el-form-item label="实时净值曲线采样间隔 (秒)">
+              <el-input-number v-model="cfgForm.curveSampleIntervalSec" :min="1" :max="3600" style="width: 100%" />
+            </el-form-item>
+            <el-form-item label="实时曲线券商时区模式 (curveTimeZoneMode)">
+              <el-select v-model="cfgForm.curveTimeZoneMode" style="width: 100%">
+                <el-option v-for="m in ['US_DST_EET', 'EU_DST_EET', 'UTC', 'FIXED_OFFSET', 'CUSTOM_ZONE_ID']" :key="m" :label="m" :value="m" />
+              </el-select>
+            </el-form-item>
+            <el-form-item v-if="cfgForm.curveTimeZoneMode === 'FIXED_OFFSET'" label="固定 UTC 偏移小时 (curveFixedOffsetHours)">
+              <el-input-number v-model="cfgForm.curveFixedOffsetHours" :min="-12" :max="14" style="width: 100%" />
+            </el-form-item>
+            <el-form-item v-if="cfgForm.curveTimeZoneMode === 'CUSTOM_ZONE_ID'" label="自定义 IANA 时区 ID (curveZoneId)">
+              <el-input v-model="cfgForm.curveZoneId" placeholder="Europe/Helsinki" />
+            </el-form-item>
+          </el-tab-pane>
+
+          <el-tab-pane label="3. 回测默认模板" name="defaults">
+            <template v-if="cfgForm.defaults">
+              <el-form-item label="默认回测品种 (symbol)">
+                <el-input v-model="cfgForm.defaults.symbol" placeholder="XAUUSD" />
+              </el-form-item>
+              <el-form-item label="默认周期 (timeframe)">
+                <el-select v-model="cfgForm.defaults.timeframe" style="width: 100%">
+                  <el-option v-for="tf in ['M1', 'M5', 'M15', 'M30', 'H1', 'H4', 'D1']" :key="tf" :label="tf" :value="tf" />
+                </el-select>
+              </el-form-item>
+              <el-form-item label="Tick 建模模式 (model)">
+                <el-select v-model="cfgForm.defaults.model" style="width: 100%">
+                  <el-option :value="4" label="4 — 基于真实报价的每次报价 (推荐)" />
+                  <el-option :value="0" label="0 — 每次报价" />
+                  <el-option :value="1" label="1 — 仅 1 分钟 OHLC" />
+                  <el-option :value="2" label="2 — 仅开盘价" />
+                </el-select>
+              </el-form-item>
+              <el-form-item label="默认初始入金 (deposit)">
+                <el-input-number v-model="cfgForm.defaults.deposit" :min="100" :step="1000" style="width: 100%" />
+              </el-form-item>
+              <el-form-item label="账户币种 (currency)">
+                <el-input v-model="cfgForm.defaults.currency" placeholder="USD" />
+              </el-form-item>
+              <el-form-item label="默认杠杆 (leverage)">
+                <el-input v-model="cfgForm.defaults.leverage" placeholder="1:100" />
+              </el-form-item>
+              <el-form-item label="点差设置 (spread，0=使用当前/历史真实点差)">
+                <el-input-number v-model="cfgForm.defaults.spread" :min="0" :max="500" style="width: 100%" />
+              </el-form-item>
+              <el-form-item label="可视化模式 (visual)">
+                <el-switch v-model="cfgForm.defaults.visual" />
+              </el-form-item>
+            </template>
+          </el-tab-pane>
+        </el-tabs>
+        <el-button type="primary" :loading="savingCfg" @click="saveAutoCfg" style="width: 100%; margin-top: 8px">保存 MT5 回测配置</el-button>
       </el-form>
     </el-drawer>
     <el-drawer v-model="jobDrawerVisible" :title="jobDrawerTitle" size="min(760px, 96vw)" destroy-on-close>
@@ -1234,6 +1297,7 @@ const editForm = reactive<any>({
 });
 
 const autoCfgVisible = ref(false);
+const cfgDrawerTab = ref<'archive' | 'agent' | 'defaults'>('archive');
 const cfgForm = ref<any>(null);
 const savingCfg = ref(false);
 const agentGuideVisible = ref(false);
@@ -1582,7 +1646,24 @@ async function saveEditArchive() {
 }
 
 function openAutoCfgDrawer() {
-  cfgForm.value = JSON.parse(JSON.stringify(overview.value?.config || {}));
+  const raw = JSON.parse(JSON.stringify(overview.value?.config || {}));
+  raw.defaults = {
+    symbol: 'XAUUSD',
+    timeframe: 'H1',
+    model: 4,
+    deposit: 10000,
+    currency: 'USD',
+    leverage: '1:100',
+    executionMode: 0,
+    spread: 0,
+    forwardMode: 0,
+    optimization: 0,
+    optimizationCriterion: 6,
+    visual: false,
+    ...(raw.defaults || {}),
+  };
+  cfgForm.value = raw;
+  cfgDrawerTab.value = 'archive';
   autoCfgVisible.value = true;
 }
 
@@ -1590,7 +1671,7 @@ async function saveAutoCfg() {
   savingCfg.value = true;
   try {
     await apiRequest('/mt5/backtest/config', 'PUT', cfgForm.value);
-    ElMessage.success('自动存档策略已保存（已归档配置版本快照）');
+    ElMessage.success('MT5 回测配置已保存（已归档配置版本快照）');
     autoCfgVisible.value = false;
     await loadOverview();
   } catch (e: any) {

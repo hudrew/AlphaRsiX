@@ -106,10 +106,7 @@ public final class Mt5StrategyControlService implements StrategyRouter, AutoClos
     private volatile String marketDataStaleReason = "";
 
     // Mock simulator internal state (used only when mockEnabled == true)
-    private final Map<Long, Integer> mockActualModes = new ConcurrentHashMap<>();
-    private final Map<Long, Integer> mockPendingModes = new ConcurrentHashMap<>();
-    private double mockXauPrice = 2662.40;
-    private double mockUsdjpyPrice = 152.380;
+    private final Mt5MockHeartbeatSimulator mockSimulator = new Mt5MockHeartbeatSimulator();
 
     private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor(r -> {
         Thread t = new Thread(r, "mt5-control-watchdog");
@@ -807,8 +804,7 @@ public final class Mt5StrategyControlService implements StrategyRouter, AutoClos
             if (!enabled) {
                 accounts.remove(MOCK_ACCOUNT_ID);
                 equityCurvesByAccount.remove(MOCK_ACCOUNT_ID);
-                mockActualModes.clear();
-                mockPendingModes.clear();
+                mockSimulator.clearModes();
             }
             if (prev != enabled) {
                 appendAudit("ADMIN_UI", "MOCK_SIMULATOR", MOCK_ACCOUNT_ID,
@@ -900,140 +896,15 @@ public final class Mt5StrategyControlService implements StrategyRouter, AutoClos
         }
     }
 
-    @SuppressWarnings("unchecked")
     private void runMockHeartbeatTick() {
-        long nowMs = System.currentTimeMillis();
-        ThreadLocalRandom rnd = ThreadLocalRandom.current();
-        mockXauPrice = round2(mockXauPrice + (rnd.nextDouble() - 0.495) * 0.45);
-        mockUsdjpyPrice = round3(mockUsdjpyPrice + (rnd.nextDouble() - 0.5) * 0.025);
-
-        // Apply previously pending modes as now-confirmed actual modes (simulating 1-tick bridge sync)
-        mockActualModes.putAll(mockPendingModes);
-
-        HeartbeatPayload hb = new HeartbeatPayload();
-        hb.setAccountId(MOCK_ACCOUNT_ID);
-        hb.setLogin(88001L);
-        hb.setServer("Demo-Local-Simulator");
-        hb.setBroker("MT5 Built-in Simulator");
-        hb.setAccountMode("DEMO");
-        hb.setCurrency("USD");
-        hb.setBalance(10000.00);
-        hb.setMargin(485.20);
-        hb.setTradeAllowed(true);
-        hb.setBridgeVersion("MOCK-1.0");
-
-        List<PositionSnapshot> positions = new ArrayList<>();
-        PositionSnapshot p1 = new PositionSnapshot();
-        p1.setTicket(900101L);
-        p1.setMagicNumber(1001L);
-        p1.setSymbol("XAUUSD");
-        p1.setSide("BUY");
-        p1.setVolume(0.20);
-        p1.setOpenPrice(2656.80);
-        p1.setCurrentPrice(mockXauPrice);
-        p1.setSl(2648.00);
-        p1.setTp(2678.00);
-        p1.setProfit(round2((mockXauPrice - 2656.80) * 20.0));
-        p1.setSwap(-1.20);
-        p1.setCommission(-1.40);
-        p1.setPips(round1((mockXauPrice - 2656.80) * 10.0));
-        p1.setOpenTimeUtcMs(nowMs - 42 * 60_000L);
-        p1.setComment("xau-trend-breakout");
-        positions.add(p1);
-
-        PositionSnapshot p2 = new PositionSnapshot();
-        p2.setTicket(900102L);
-        p2.setMagicNumber(1002L);
-        p2.setSymbol("XAUUSD");
-        p2.setSide("SELL");
-        p2.setVolume(0.10);
-        p2.setOpenPrice(2660.10);
-        p2.setCurrentPrice(mockXauPrice);
-        p2.setSl(2669.50);
-        p2.setTp(2651.00);
-        p2.setProfit(round2((2660.10 - mockXauPrice) * 10.0));
-        p2.setSwap(0.0);
-        p2.setCommission(-0.70);
-        p2.setPips(round1((2660.10 - mockXauPrice) * 10.0));
-        p2.setOpenTimeUtcMs(nowMs - 17 * 60_000L);
-        p2.setComment("xau-range-reversion");
-        positions.add(p2);
-
-        PositionSnapshot p3 = new PositionSnapshot();
-        p3.setTicket(900103L);
-        p3.setMagicNumber(2001L);
-        p3.setSymbol("USDJPY");
-        p3.setSide("BUY");
-        p3.setVolume(0.30);
-        p3.setOpenPrice(152.120);
-        p3.setCurrentPrice(mockUsdjpyPrice);
-        p3.setSl(151.650);
-        p3.setTp(153.100);
-        p3.setProfit(round2(((mockUsdjpyPrice - 152.120) / mockUsdjpyPrice) * 30000.0));
-        p3.setSwap(0.85);
-        p3.setCommission(-2.10);
-        p3.setPips(round1((mockUsdjpyPrice - 152.120) * 100.0));
-        p3.setOpenTimeUtcMs(nowMs - 95 * 60_000L);
-        p3.setComment("usdjpy-h1-swing");
-        positions.add(p3);
-
-        double floatSum = positions.stream().mapToDouble(PositionSnapshot::netPnl).sum();
-        hb.setPositions(positions);
-        hb.setFloatingPnl(round2(floatSum));
-        hb.setEquity(round2(10000.00 + floatSum));
-        hb.setFreeMargin(round2(hb.getEquity() - hb.getMargin()));
-        hb.setMarginLevel(round2((hb.getEquity() / hb.getMargin()) * 100.0));
-
-        List<ClosedDealSnapshot> deals = new ArrayList<>();
-        deals.add(mockDeal(800201L, 1001L, "XAUUSD", "BUY", 0.20, 2644.20, 2652.90, 174.00, -1.40, nowMs - 4 * 3600_000L));
-        deals.add(mockDeal(800202L, 1002L, "XAUUSD", "SELL", 0.10, 2655.40, 2659.10, -37.00, -0.70, nowMs - 3 * 3600_000L));
-        deals.add(mockDeal(800203L, 2001L, "USDJPY", "BUY", 0.20, 151.850, 152.260, 53.85, -1.40, nowMs - 2 * 3600_000L));
-        hb.setClosedDealsToday(deals);
-
-        Map<String, Object> reported = new LinkedHashMap<>();
-        for (Map.Entry<Long, Integer> e : mockActualModes.entrySet()) {
-            reported.put(String.valueOf(e.getKey()), e.getValue());
-        }
-        hb.setReportedModes(reported);
-
         AccountRuntimeState mock = accounts.get(MOCK_ACCOUNT_ID);
-        if (mock != null) {
-            hb.setControlAck(mock.issuedControlId);
-            hb.setReportedGlobalMode(mock.issuedGlobalCode);
-        }
+        HeartbeatPayload hb = mockSimulator.nextHeartbeat(
+                MOCK_ACCOUNT_ID,
+                mock != null ? mock.issuedControlId : null,
+                mock != null ? mock.issuedGlobalCode : null
+        );
         Map<String, Object> resp = processHeartbeat(hb, true);
-        Object effObj = resp.get("effectiveModes");
-        if (effObj instanceof Map<?, ?> m) {
-            for (Map.Entry<?, ?> e : m.entrySet()) {
-                try {
-                    long magic = Long.parseLong(String.valueOf(e.getKey()));
-                    int code = ((Number) e.getValue()).intValue();
-                    mockPendingModes.put(magic, code);
-                } catch (Exception ignored) {
-                }
-            }
-        }
-    }
-
-    private ClosedDealSnapshot mockDeal(
-            long ticket, long magic, String symbol, String side, double vol,
-            double open, double close, double profit, double comm, long closeMs
-    ) {
-        ClosedDealSnapshot d = new ClosedDealSnapshot();
-        d.setDealTicket(ticket);
-        d.setPositionId(ticket);
-        d.setMagicNumber(magic);
-        d.setSymbol(symbol);
-        d.setSide(side);
-        d.setVolume(vol);
-        d.setOpenPrice(open);
-        d.setClosePrice(close);
-        d.setProfit(profit);
-        d.setCommission(comm);
-        d.setSwap(0.0);
-        d.setCloseTimeUtcMs(closeMs);
-        d.setComment("sim-closed");
-        return d;
+        mockSimulator.recordEffectiveResponse(resp);
     }
 
     // ==================== Effective Mode & Risk Helpers ====================
@@ -1041,98 +912,20 @@ public final class Mt5StrategyControlService implements StrategyRouter, AutoClos
     private record EffectiveResolution(String effectiveMode, String reason) {}
 
     private EffectiveResolution resolveEffective(StrategyConfig st, AccountRuntimeState acc) {
-        String desired = normalizeStrategyMode(st.getDesiredMode());
-        String effective;
-        String reason;
-
-        if (MODE_OFF.equals(desired)) {
-            effective = MODE_OFF;
-            reason = "人工关闭策略";
-        } else if (MODE_PAUSE_NEW.equals(desired)) {
-            effective = MODE_PAUSE_NEW;
-            reason = "人工设为只平不开";
-        } else if (MODE_AUTO_ALPHARSIX.equals(desired)) {
-            if (config.isPauseOnStaleMarketData() && marketDataStale) {
-                effective = MODE_PAUSE_NEW;
-                reason = "行情源陈旧保护（" + (marketDataStaleReason.isBlank() ? "数据滞后" : marketDataStaleReason) + "）";
-            } else {
-                MultiTimeframeSnapshot snap = latestSnapshotsBySymbol.get(st.getSymbol());
-                if (snap == null) {
-                    effective = MODE_PAUSE_NEW;
-                    reason = "行情联动待命（暂无最新快照）";
-                } else {
-                    Timeframe tf = parseTimeframe(st.getAlpharsixTimeframe());
-                    TimeframeAlpharsixState tfState = snap.states() != null ? snap.states().get(tf) : null;
-                    if (tfState == null || tfState.alpharsix() == null) {
-                        effective = MODE_PAUSE_NEW;
-                        reason = "行情联动待命（" + tf.name() + " 周期未就绪）";
-                    } else {
-                        String regName = tfState.alpharsix().name();
-                        if (st.getAllowedAlpharsixs().contains(regName)) {
-                            effective = MODE_ON;
-                            reason = "行情联动放行（" + tf.name() + ":" + regName + "）";
-                        } else {
-                            effective = MODE_PAUSE_NEW;
-                            reason = "行情联动抑制（" + tf.name() + ":" + regName + "）";
-                        }
-                    }
-                }
-            }
-        } else {
-            effective = MODE_ON;
-            reason = "人工开启";
-        }
-
-        // Level 1: Global master switch override
-        String global = config.getGlobalMode();
-        if (MODE_OFF.equals(global)) {
-            return new EffectiveResolution(MODE_OFF, "全局总开关已关闭");
-        }
-        if (MODE_PAUSE_NEW.equals(global) && MODE_ON.equals(effective)) {
-            return new EffectiveResolution(MODE_PAUSE_NEW, "全局总开关处于只平不开");
-        }
-
-        // Level 2: MICRO HALT auto-pause guardrail
-        if (st.isHaltAutoPause() && MODE_ON.equals(effective)) {
-            MultiTimeframeSnapshot snap = latestSnapshotsBySymbol.get(st.getSymbol());
-            if (snap != null) {
-                TimeframeAlpharsixState micro = snap.states() != null ? snap.states().get(Timeframe.MICRO) : null;
-                if (snap.executionHaltActive() || (micro != null && micro.alpharsix() == MarketAlpharsix.HALT)) {
-                    return new EffectiveResolution(MODE_PAUSE_NEW, "MICRO HALT 熔断自动暂停开新仓");
-                }
-            }
-        }
-
-        // Level 3: Daily loss guardrails
-        if (acc != null && config.isAutoPauseOnDailyLoss() && MODE_ON.equals(effective)) {
-            double accDailyTotal = acc.todayRealizedPnl + acc.floatingPnl;
-            if (isAccountDailyLossBreached(acc, accDailyTotal)) {
-                return new EffectiveResolution(MODE_PAUSE_NEW, "触及账户日内亏损红线，自动只平不开");
-            }
-            if (st.getDailyLossLimitUsd() > 0) {
-                double stDaily = computeStrategyDailyPnl(acc, st.getMagicNumber());
-                if (stDaily <= -st.getDailyLossLimitUsd()) {
-                    return new EffectiveResolution(MODE_PAUSE_NEW,
-                            String.format(Locale.ROOT, "触及单策略日亏上限 (%.2f <= -%.2f)", stDaily, st.getDailyLossLimitUsd()));
-                }
-            }
-        }
-
-        if (acc != null && acc.rearmRequired && MODE_ON.equals(effective)) {
-            return new EffectiveResolution(MODE_PAUSE_NEW, "桥接等待在线重新授权");
-        }
-        return new EffectiveResolution(effective, reason);
+        Mt5ModeResolver.AccountGuardContext accCtx = acc == null ? null : new Mt5ModeResolver.AccountGuardContext(
+                acc.balance,
+                acc.todayRealizedPnl,
+                acc.floatingPnl,
+                acc.rearmRequired,
+                computeStrategyDailyPnl(acc, st.getMagicNumber())
+        );
+        Mt5ModeResolver.Resolution res = Mt5ModeResolver.resolve(
+                st, config, latestSnapshotsBySymbol, marketDataStale, marketDataStaleReason, accCtx);
+        return new EffectiveResolution(res.effectiveMode(), res.reason());
     }
 
     private boolean isAccountDailyLossBreached(AccountRuntimeState acc, double dailyTotalPnl) {
-        if (config.getMaxDailyLossUsd() > 0 && dailyTotalPnl <= -config.getMaxDailyLossUsd()) {
-            return true;
-        }
-        if (config.getMaxDailyLossPct() > 0 && acc.balance > 0) {
-            double pctLoss = (-dailyTotalPnl / acc.balance) * 100.0;
-            return pctLoss >= config.getMaxDailyLossPct();
-        }
-        return false;
+        return Mt5ModeResolver.isAccountDailyLossBreached(config, acc.balance, dailyTotalPnl);
     }
 
     private double computeStrategyDailyPnl(AccountRuntimeState acc, long magic) {
@@ -1589,7 +1382,7 @@ public final class Mt5StrategyControlService implements StrategyRouter, AutoClos
         return s;
     }
 
-    private static String normalizeStrategyMode(Object raw) {
+    static String normalizeStrategyMode(Object raw) {
         String s = raw == null ? MODE_ON : String.valueOf(raw).trim().toUpperCase(Locale.ROOT);
         if (!VALID_STRATEGY_MODES.contains(s)) {
             throw new IllegalArgumentException("无效策略模式: " + raw + "（允许 ON / PAUSE_NEW / OFF / AUTO_ALPHARSIX）");

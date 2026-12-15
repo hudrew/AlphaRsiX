@@ -151,3 +151,18 @@ L3 镜像构建的 `mvn clean verify` 和前端构建步骤复用同源缓存，
 独立 Maven 冷打包受离线依赖缓存限制。BuildKit 缓存缺少 Spring Boot 4.2.0 和 Spring AI 2.1.0 等 BOM，宿主机 Maven 3.10.1 缓存缺少 `maven-archiver:3.6.6` 与 `plexus-archiver:4.12.0`。独立回归使用宿主机已缓存的测试依赖和原始 POM，在禁网容器重新编译并跑完六模块测试。
 
 验收前工作区干净，复验提交仅追加本节。`legacy-api-routes.txt`、`router/index.ts` 与 `check_contracts.py` 的 Git 对象摘要均与受验基线一致。真实历史报价、正式保留区盲测和真实 MT5 终端仍待独立验收。
+
+---
+
+## 2026-12-15 增量验收（五）· 受管研究制品核验与开发队列隔离
+
+本次复核 [08 §2 授权和制品与真实盲测差距](v3.0/08-AlphaRsiX-P0差距与验收跟踪.md)。输入使用仓库固定合成夹具与隔离 PostgreSQL 16 空库。V5 扩展既有任务入口和审计记录，V2～V4 迁移原件保留。
+
+| 范围 | 执行与证据 |
+|---|---|
+| L1 与旧契约 | `UV_OFFLINE=1 bash alpharsix-research/verify_l1.sh` 通过，32 项 pytest。静态门禁继续校验 150 条旧接口、17+1 页面及依赖边界 |
+| 制品与摘要 | Linux 制品测试核对任务目录、注册输入、计划和逐文件摘要，拒绝被替换的文件、伪造汇总、越界清单及符号链接。验证完成后 V5 写入 `bundle_sha256`，发布前复验封存摘要 |
+| 短事务和盲测隔离 | PostgreSQL 反例验证跳过制品证明、旧 lease epoch、超时、撤权、撤销实验审批及取消任务均被拒绝。开发执行器拒绝 `BLIND` 和 `HOLDOUT`，数据库在登记保留区消耗前验证队列和凭据能力 |
+| L3 | `UV_OFFLINE=1 ALPHA_OFFLINE=1 bash alpharsix-research/verify.sh` 通过。Linux 六模块 124 项 JUnit 通过。隔离 HTTP 演练拒绝伪造汇总与已完成制品替换，原制品通过复验后可发布。合成回放、并发和恢复通过 |
+
+初次离线构建在 Maven BOM 解析阶段退出。以现有工具链补齐本机构建缓存后，用原离线命令复验。制品一致性证据依赖受信执行环境与受限挂载。真实保留区和独立验证员流程仍待隔离验收。

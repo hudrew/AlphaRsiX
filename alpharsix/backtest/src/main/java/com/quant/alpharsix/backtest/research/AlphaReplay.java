@@ -31,15 +31,15 @@ public final class AlphaReplay {
     }
 
     /** Scheduled holiday, early-close, or market halt interval [startMs, endMs) in UTC ms. */
-    record MarketClosure(long startMs, long endMs, String reason) {
-        MarketClosure {
+    public record MarketClosure(long startMs, long endMs, String reason) {
+        public MarketClosure {
             if (startMs >= endMs || reason == null || reason.isBlank()) {
                 throw new IllegalArgumentException("Invalid market closure interval");
             }
         }
     }
 
-    record Plan(List<String> symbols, String version, int hours, long delayMs, long maxAgeMs,
+    public record Plan(List<String> symbols, String version, int hours, long delayMs, long maxAgeMs,
                 long gapMs, BigDecimal quantity, double barrierAtr, String fxSymbol,
                 int seed, int draws, int minimumBlocks, int minimumGroup, double minimumCoverage,
                 String accountCurrency, Map<String, String> fxPairs, String feeModel,
@@ -49,9 +49,9 @@ public final class AlphaReplay {
                 String financingTripleDay, Boolean requireExplicitFinancingOnRollover,
                 Double minEconomicDeltaBp, List<Integer> staticSessionUtcHours,
                 Double alphaLevel, Double minValidBootstrapRatio) {
-        static final List<Integer> DEFAULT_STATIC_SESSION_UTC_HOURS = List.of(7, 8, 9, 10, 11, 12, 13, 14, 15, 16);
+        public static final List<Integer> DEFAULT_STATIC_SESSION_UTC_HOURS = List.of(7, 8, 9, 10, 11, 12, 13, 14, 15, 16);
 
-        Plan(List<String> symbols, String version, int hours, long delayMs, long maxAgeMs,
+        public Plan(List<String> symbols, String version, int hours, long delayMs, long maxAgeMs,
              long gapMs, BigDecimal quantity, double barrierAtr, String fxSymbol,
              int seed, int draws, int minimumBlocks, int minimumGroup, double minimumCoverage,
              String accountCurrency, Map<String, String> fxPairs, String feeModel,
@@ -63,7 +63,7 @@ public final class AlphaReplay {
                     DEFAULT_STATIC_SESSION_UTC_HOURS, 0.05, 0.95);
         }
 
-        Plan {
+        public Plan {
             accountCurrency = (accountCurrency == null || accountCurrency.isBlank()) ? "USD" : accountCurrency;
             fxPairs = fxPairs == null ? Map.of() : Collections.unmodifiableMap(new TreeMap<>(fxPairs));
             feeModel = (feeModel == null || feeModel.isBlank()) ? FeeModel.PER_LOT.name() : feeModel;
@@ -141,6 +141,27 @@ public final class AlphaReplay {
             String mapped = fxPairs.get(quoteCurrency);
             if (mapped != null && !mapped.isBlank()) return mapped;
             return fxSymbol;
+        }
+
+        /** Broker-neutral default XAUUSD pilot plan used when no persisted YAML exists yet. */
+        public static Plan defaultGenericXauusdPlan() {
+            return new Plan(
+                    List.of("XAUUSD"), "alpha-001-xauusd-real-v1", 72, 250L, 5000L, 300_000L,
+                    BigDecimal.ONE, 1.5, null,
+                    1729, 2000, 60, 50, 0.10,
+                    "USD", Map.of(), FeeModel.PER_LOT.name(), BigDecimal.ZERO,
+                    "US_DST_EET", "NY_17_V2", "SPOT",
+                    List.of(
+                            new MarketClosure(1735689600000L, 1735772400000L, "2025-01-01 New Year's Day"),
+                            new MarketClosure(1744934400000L, 1745013600000L, "2025-04-18 Good Friday"),
+                            new MarketClosure(1766620800000L, 1766703600000L, "2025-12-25 Christmas Day"),
+                            new MarketClosure(1767225600000L, 1767308400000L, "2026-01-01 New Year's Day"),
+                            new MarketClosure(1775174400000L, 1775253600000L, "2026-04-03 Good Friday"),
+                            new MarketClosure(1798156800000L, 1798239600000L, "2026-12-25 Christmas Day")
+                    ),
+                    BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, "WEDNESDAY", false,
+                    2.0, DEFAULT_STATIC_SESSION_UTC_HOURS, 0.05, 0.95
+            );
         }
     }
 
@@ -224,7 +245,11 @@ public final class AlphaReplay {
             var engine = new DefaultMultiTimeframeEngine(spec, cfg);
             var indicators = new StreamingIndicatorEngine(spec, IndicatorConfig.defaults(), List.of(), calendarRule.session());
             var sampler = new AlphaSampler(engine, indicators, plan.version(), raw + "|" + specHash, id, plan.maxAgeMs());
-            if (input == null) SyntheticTickFeed.generateWarmupBars(spec).forEach(sampler::seed);
+            if (input == null) {
+                SyntheticTickFeed.generateWarmupBars(spec).forEach(sampler::seed);
+            } else {
+                ResearchWarmupLoader.seedFromTrainPartition(train, symbol, partition, versions, sampler::seed);
+            }
             final long startMs = trainStart, endMs = trainEnd;
             try (feed; var quotes = new DataOutputStream(new BufferedOutputStream(
                     Files.newOutputStream(out.resolve(symbol + ".bin"))))) {

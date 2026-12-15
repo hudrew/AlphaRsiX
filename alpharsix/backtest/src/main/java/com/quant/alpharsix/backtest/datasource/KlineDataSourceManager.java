@@ -38,26 +38,32 @@ import java.util.function.Consumer;
  */
 public final class KlineDataSourceManager {
     private static final Logger log = LoggerFactory.getLogger(KlineDataSourceManager.class);
-    private static final DateTimeFormatter DATE_FMT = DateTimeFormatter.ofPattern("yyyy.MM.dd").withZone(ZoneOffset.UTC);
-    private static final DateTimeFormatter TIME_FMT = DateTimeFormatter.ofPattern("HH:mm:ss").withZone(ZoneOffset.UTC);
+    private static final DateTimeFormatter DATE_FMT = com.quant.alpharsix.common.util.UtcFormatters.UTC_MT5_DATE;
+    private static final DateTimeFormatter TIME_FMT = com.quant.alpharsix.common.util.UtcFormatters.UTC_MT5_TIME;
     private static final int MAX_SWITCH_HISTORY = 50;
 
     private record SymbolFormatMeta(double spreadPrice, int decimals) {}
 
-    private static final Map<String, SymbolFormatMeta> SYMBOL_FORMAT_MAP = Map.ofEntries(
-            Map.entry("XAUUSD", new SymbolFormatMeta(0.20, 2)),
-            Map.entry("XAGUSD", new SymbolFormatMeta(0.025, 3)),
-            Map.entry("EURUSD", new SymbolFormatMeta(0.00008, 5)),
-            Map.entry("GBPUSD", new SymbolFormatMeta(0.00012, 5)),
-            Map.entry("USDJPY", new SymbolFormatMeta(0.008, 3)),
-            Map.entry("AUDUSD", new SymbolFormatMeta(0.00010, 5)),
-            Map.entry("USDCAD", new SymbolFormatMeta(0.00012, 5)),
-            Map.entry("USDCHF", new SymbolFormatMeta(0.00012, 5)),
-            Map.entry("NZDUSD", new SymbolFormatMeta(0.00014, 5)),
-            Map.entry("EURJPY", new SymbolFormatMeta(0.012, 3)),
-            Map.entry("GBPJPY", new SymbolFormatMeta(0.015, 3)),
-            Map.entry("EURGBP", new SymbolFormatMeta(0.00010, 5))
-    );
+    private volatile com.quant.alpharsix.backtest.loader.InstrumentRegistry instrumentRegistry =
+            com.quant.alpharsix.backtest.loader.InstrumentRegistry.builtInDefaults();
+
+    public void setInstrumentRegistry(com.quant.alpharsix.backtest.loader.InstrumentRegistry registry) {
+        if (registry != null) {
+            this.instrumentRegistry = registry;
+        }
+    }
+
+    private SymbolFormatMeta resolveFormatMeta(String sym) {
+        var reg = this.instrumentRegistry;
+        com.quant.alpharsix.common.model.InstrumentSpec spec = reg != null ? reg.find(sym) : null;
+        if (spec != null) {
+            double pip = spec.pipSize();
+            int decimals = pip >= 0.05 ? 2 : (pip >= 0.005 ? 3 : 5);
+            double spreadPrice = Math.max(pip * Math.max(0.8, spec.defaultSlippageNormalPips() * 0.5), pip * 0.5);
+            return new SymbolFormatMeta(spreadPrice, decimals);
+        }
+        return inferFormatMeta(sym);
+    }
 
     public static final class SourceHealthState {
         public volatile String status = "UNKNOWN"; // HEALTHY | DEGRADED | STALE | UNHEALTHY | DISABLED | UNKNOWN
@@ -836,7 +842,7 @@ public final class KlineDataSourceManager {
                     futures.add(CompletableFuture.supplyAsync(() -> {
                         Map<String, Object> info = new LinkedHashMap<>();
                         try {
-                            SymbolFormatMeta fmt = SYMBOL_FORMAT_MAP.getOrDefault(sym, inferFormatMeta(sym));
+                            SymbolFormatMeta fmt = resolveFormatMeta(sym);
                             List<KlineBar> m1All = adapter.fetchOhlc(source, sym, "1m", Math.max(totalMinutes + 60, 780));
                             if (m1All == null || m1All.isEmpty()) {
                                 info.put("ok", false);

@@ -28,7 +28,7 @@ class AlpharsixPortalContextTaskHistoryTest {
                 return null;
             });
             var context = new AlpharsixPortalContext(null, null, null, metrics, null, null, null, null,
-                    null, null, null, null, null, null, null, null, null, null);
+                    null, null, null, null, null, null, null, null, null, null, null);
             ReflectionTestUtils.setField(context, "jobExecutor", executor);
             ReflectionTestUtils.setField(context, "outputDir", output);
             var request = new TaskSubmitRequest(List.of("XAUUSD"), "SYNTHETIC", "off", 1, 1, false);

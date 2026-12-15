@@ -53,6 +53,14 @@
       title="技术指标计算总开关当前处于关闭状态，请在「技术指标雷达 → 指标参数配置」中开启后方可生成新提醒。"
     />
 
+    <el-alert
+      v-if="store.alertPersistence?.healthStatus === 'DEGRADED' && store.alertPersistence?.warnings?.length"
+      type="error"
+      show-icon
+      :closable="false"
+      :title="`通知配置持久化降级警告：${store.alertPersistence.warnings.join('；')}`"
+    />
+
     <el-card shadow="never">
       <template #header>
         <div class="card-hdr">
@@ -60,6 +68,17 @@
             <span class="card-hdr-title">消息提醒管理中心</span>
             <el-tag v-if="isDirty" type="warning" size="small" effect="dark">有未保存更改</el-tag>
             <el-tag v-else type="success" size="small" effect="plain">配置已同步</el-tag>
+            <el-tag
+              v-if="store.alertPersistence"
+              size="small"
+              :type="store.alertPersistence.durableDatabase ? 'success' : 'info'"
+              effect="plain"
+            >
+              {{ store.alertPersistence.durableDatabase ? 'PostgreSQL 持久化' : '本地 YAML 持久化' }}
+              <template v-if="store.alertPersistence.lastSavedUtcMs > 0">
+                · {{ formatBjt(store.alertPersistence.lastSavedUtcMs) }}
+              </template>
+            </el-tag>
           </div>
           <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap">
             <el-switch
@@ -336,8 +355,13 @@
           <el-card shadow="never" class="sub-card" style="margin-top: 12px">
             <template #header>
               <div class="card-hdr">
-                <span>Webhook 外部消息推送（钉钉 / 飞书 / Slack / 自定义）</span>
-                <el-button size="small" :loading="testingWebhook" @click="testWebhook">测试 Webhook 推送</el-button>
+                <span>Webhook 外部消息推送（基础兼容通道 · 推荐使用多渠道管理）</span>
+                <div style="display: flex; align-items: center; gap: 8px">
+                  <el-button size="small" type="primary" plain @click="router.push('/external-sources')">
+                    管理多渠道 Webhook / SMTP →
+                  </el-button>
+                  <el-button size="small" :loading="testingWebhook" @click="testWebhook">测试 Webhook 推送</el-button>
+                </div>
               </div>
             </template>
             <el-form label-position="top" size="small" class="webhook-form">

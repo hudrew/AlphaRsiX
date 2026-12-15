@@ -25,6 +25,12 @@
                 <el-option v-for="v in ['US_DST_EET', 'EU_DST_EET', 'UTC', 'FIXED_OFFSET', 'CUSTOM_ZONE_ID']" :key="v" :value="v" :label="v" />
               </el-select>
             </el-form-item>
+            <el-form-item v-if="cfg.brokerTimeZoneMode === 'FIXED_OFFSET'" label="固定 UTC 偏移小时 (brokerFixedOffsetHours)">
+              <el-input-number v-model="cfg.brokerFixedOffsetHours" :min="-12" :max="14" style="width: 100%" />
+            </el-form-item>
+            <el-form-item v-if="cfg.brokerTimeZoneMode === 'CUSTOM_ZONE_ID'" label="自定义 IANA 时区 (brokerCustomZoneId)">
+              <el-input v-model="cfg.brokerCustomZoneId" placeholder="Europe/Helsinki" />
+            </el-form-item>
             <el-form-item label="D1 日切模式">
               <el-select v-model="cfg.dailyRolloverMode" style="width: 100%">
                 <el-option value="NY_CLOSE" label="NY_CLOSE (纽约收盘)" />

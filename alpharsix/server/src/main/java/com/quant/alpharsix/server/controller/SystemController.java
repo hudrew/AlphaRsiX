@@ -107,9 +107,13 @@ public class SystemController {
     public Map<String, Object> rollbackConfig(@Valid @RequestBody ControlPlaneDtos.RollbackConfigRequest req) throws IOException {
         String snapshotId = req.snapshotId().trim();
         Map<String, Object> res = ctx.getConfigHistoryService().rollback(snapshotId);
+        String configKey = String.valueOf(res.getOrDefault("configKey", ""));
+        if (ctx.getNotificationConfigService() != null) {
+            ctx.getNotificationConfigService().syncAfterConfigRollback(configKey);
+        }
         ctx.invalidateLiveRefreshFingerprint();
         ctx.publishEvent("CONFIG_CHANGED", Map.of(
-                "configKey", String.valueOf(res.getOrDefault("configKey", "")),
+                "configKey", configKey,
                 "rolledBack", true,
                 "snapshotId", snapshotId
         ));

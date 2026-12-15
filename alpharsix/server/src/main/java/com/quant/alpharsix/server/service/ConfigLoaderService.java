@@ -6,6 +6,7 @@ import com.quant.alpharsix.backtest.loader.EngineConfigLoader;
 import com.quant.alpharsix.backtest.loader.IndicatorConfigLoader;
 import com.quant.alpharsix.backtest.loader.InstrumentRegistry;
 import com.quant.alpharsix.backtest.scheduler.SchedulerConfig;
+import com.quant.alpharsix.common.util.AtomicFileUtils;
 import com.quant.alpharsix.engine.config.AlpharsixEngineConfig;
 import com.quant.alpharsix.indicator.config.IndicatorConfig;
 import com.quant.alpharsix.server.framework.config.AlpharsixServerProperties;
@@ -33,6 +34,15 @@ import java.util.stream.Stream;
 public class ConfigLoaderService {
 
     private final AlpharsixServerProperties properties;
+    private volatile String lastIndicatorLoadWarning = "";
+
+    public String getLastIndicatorLoadWarning() {
+        return lastIndicatorLoadWarning;
+    }
+
+    public void clearIndicatorLoadWarning() {
+        this.lastIndicatorLoadWarning = "";
+    }
 
     public InstrumentRegistry loadRegistrySafe() {
         Path path = properties.resolveInstrumentsPath();
@@ -64,9 +74,14 @@ public class ConfigLoaderService {
     public IndicatorConfig loadIndicatorConfigSafe() {
         Path path = properties.resolveSiblingConfig("indicators-default.yaml");
         try {
-            return IndicatorConfigLoader.loadYaml(path);
+            IndicatorConfig loaded = IndicatorConfigLoader.loadYaml(path);
+            this.lastIndicatorLoadWarning = "";
+            return loaded;
         } catch (Exception e) {
-            log.warn("Failed to load indicator config from {}, falling back to defaults: {}", path, e.getMessage());
+            Path backup = AtomicFileUtils.backupCorruptFileQuietly(path);
+            String hint = backup != null ? (" (backup: " + backup.getFileName() + ")") : "";
+            this.lastIndicatorLoadWarning = "指标提醒配置文件加载失败，已暂用默认值" + hint + ": " + e.getMessage();
+            log.error("Failed to load indicator config from {}{}: {}", path, hint, e.getMessage());
             return IndicatorConfig.defaults();
         }
     }

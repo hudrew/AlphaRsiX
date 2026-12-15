@@ -152,6 +152,8 @@ public final class BaseTableExporter {
                 var sampler = new BaseFeatureSampler(engine, indicators, plan.version(), raw + "|" + specHash, id, plan.maxAgeMs());
                 if (input == null) {
                     SyntheticTickFeed.generateWarmupBars(spec).forEach(sampler::seed);
+                } else {
+                    ResearchWarmupLoader.seedFromTrainPartition(train, symbol, partition, versions, sampler::seed);
                 }
 
                 final long startMs = trainStart, endMs = trainEnd;

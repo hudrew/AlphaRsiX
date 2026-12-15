@@ -47,6 +47,7 @@ services:
       ALPHARSIX_DB_URL: "${ALPHARSIX_DB_URL:-}"
       ALPHARSIX_DB_USER: "${ALPHARSIX_DB_USER:-}"
       ALPHARSIX_DB_PASSWORD: "${ALPHARSIX_DB_PASSWORD:-}"
+      ALPHARSIX_CONFIG_SECRET_KEY: "${ALPHARSIX_CONFIG_SECRET_KEY:-}"
       ALPHARSIX_REDIS_ENABLED: "${ALPHARSIX_REDIS_ENABLED:-false}"
       ALPHARSIX_REDIS_HOST: "${ALPHARSIX_REDIS_HOST:-127.0.0.1}"
       ALPHARSIX_REDIS_PORT: "${ALPHARSIX_REDIS_PORT:-6379}"
@@ -71,7 +72,7 @@ services:
       OPENROUTER_API_KEY: "${OPENROUTER_API_KEY:-}"
       OLLAMA_BASE_URL: "${OLLAMA_BASE_URL:-http://127.0.0.1:11434}"
     volumes:
-      - ./config:/app/config:rw
+      - ${CONFIG_DIR:-./config}:/app/config:rw
       - ./alpharsix/server/src/main/resources/db/schema.sql:/app/sql/schema.sql:ro
       - ${TICKS_DIR:-./data/ticks}:/data/ticks:rw
       - ${WARMUP_BARS_DIR:-./data/warmup}:/data/warmup:rw
@@ -113,6 +114,11 @@ services:
       POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-quant_pass}"
     ports:
       - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 10s
+      timeout: 3s
+      retries: 10
     volumes:
       - ./alpharsix/server/src/main/resources/db/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
       - pg_data:/var/lib/postgresql/data

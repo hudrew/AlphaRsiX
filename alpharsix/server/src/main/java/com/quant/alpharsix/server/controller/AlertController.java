@@ -3,7 +3,6 @@ package com.quant.alpharsix.server.controller;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.quant.alpharsix.backtest.admin.CustomAlertService;
-import com.quant.alpharsix.backtest.loader.IndicatorConfigLoader;
 import com.quant.alpharsix.common.enums.MarketDirection;
 import com.quant.alpharsix.common.enums.MarketAlpharsix;
 import com.quant.alpharsix.common.enums.Timeframe;
@@ -50,7 +49,11 @@ public class AlertController {
     @GetMapping("/api/alerts/config")
     public Map<String, Object> getAlertsConfig() {
         IndicatorConfig cfg = ctx.loadIndicatorConfigSafe();
-        return Map.of("indicatorEnabled", cfg.isEnabled(), "alerts", cfg.getAlerts());
+        return Map.of(
+                "indicatorEnabled", cfg.isEnabled(),
+                "alerts", cfg.getAlerts(),
+                "persistence", ctx.getNotificationConfigService().describePersistence()
+        );
     }
 
     @Operation(summary = "更新实时指标提醒规则配置")
@@ -63,15 +66,14 @@ public class AlertController {
         if (updatedAlerts == null) {
             throw new IllegalArgumentException("Invalid alert config payload");
         }
-        IndicatorConfig existing = ctx.loadIndicatorConfigSafe();
-        existing.setAlerts(updatedAlerts);
         ctx.snapshotConfigBeforeWrite("indicators", "alerts_save");
-        IndicatorConfigLoader.saveYaml(ctx.getIndicatorConfigPath(), existing);
+        IndicatorConfig existing = ctx.getNotificationConfigService().saveAlertConfig(updatedAlerts);
         ctx.publishEvent("CONFIG_CHANGED", Map.of("configKey", "indicators"));
         return Map.of(
                 "saved", true,
                 "indicatorEnabled", existing.isEnabled(),
-                "alerts", existing.getAlerts()
+                "alerts", existing.getAlerts(),
+                "persistence", ctx.getNotificationConfigService().describePersistence()
         );
     }
 
@@ -171,6 +173,7 @@ public class AlertController {
         ctx.snapshotConfigBeforeWrite("custom_alerts", "create_rule");
         CustomAlertService.CustomAlertRule rule = jsonMapper.convertValue(body, CustomAlertService.CustomAlertRule.class);
         CustomAlertService.CustomAlertRule created = ctx.getCustomAlertService().createRule(rule);
+        ctx.getNotificationConfigService().syncCustomAlertsFromService();
         return Map.of("created", true, "rule", created, "rules", ctx.getCustomAlertService().listRules());
     }
 
@@ -181,6 +184,7 @@ public class AlertController {
         ctx.snapshotConfigBeforeWrite("custom_alerts", "update_rule");
         CustomAlertService.CustomAlertRule updated = jsonMapper.convertValue(body, CustomAlertService.CustomAlertRule.class);
         CustomAlertService.CustomAlertRule saved = ctx.getCustomAlertService().updateRule(ruleId, updated);
+        ctx.getNotificationConfigService().syncCustomAlertsFromService();
         return Map.of("updated", true, "rule", saved, "rules", ctx.getCustomAlertService().listRules());
     }
 
@@ -190,6 +194,9 @@ public class AlertController {
     public Map<String, Object> deleteCustomAlert(@PathVariable String ruleId) throws IOException {
         ctx.snapshotConfigBeforeWrite("custom_alerts", "delete_rule");
         boolean removed = ctx.getCustomAlertService().deleteRule(ruleId);
+        if (removed) {
+            ctx.getNotificationConfigService().syncCustomAlertsFromService();
+        }
         return Map.of("deleted", removed, "rules", ctx.getCustomAlertService().listRules());
     }
 

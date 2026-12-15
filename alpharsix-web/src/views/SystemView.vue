@@ -61,10 +61,17 @@
               <el-descriptions v-if="store.sysStatus?.paths" :column="1" border size="small">
                 <el-descriptions-item label="引擎配置文件"><code class="mono">{{ store.sysStatus.paths.engineConfig }}</code></el-descriptions-item>
                 <el-descriptions-item label="指标提醒配置"><code class="mono">{{ store.sysStatus.paths.indicatorConfig }}</code></el-descriptions-item>
-                <el-descriptions-item label="定时调度配置"><code class="mono">{{ store.sysStatus.paths.schedulerConfig }}</code></el-descriptions-item>
+                <el-descriptions-item label="定时调度配置">
+                  <code class="mono">{{ store.sysStatus.paths.schedulerConfig }}</code>
+                  <el-button link type="primary" size="small" style="margin-left: 8px" @click="$router.push('/intel')">前往调度设置</el-button>
+                </el-descriptions-item>
                 <el-descriptions-item label="K 线数据源配置"><code class="mono">{{ store.sysStatus.paths.dataSourceConfig }}</code></el-descriptions-item>
                 <el-descriptions-item label="外部接口配置"><code class="mono">{{ store.sysStatus.paths.externalSourcesConfig }}</code></el-descriptions-item>
                 <el-descriptions-item label="品种规格文件"><code class="mono">{{ store.sysStatus.paths.instruments }}</code></el-descriptions-item>
+                <el-descriptions-item label="研究试点计划">
+                  <code class="mono">{{ store.sysStatus.paths.researchPlan }}</code>
+                  <el-button link type="primary" size="small" style="margin-left: 8px" @click="$router.push('/research')">前往配置</el-button>
+                </el-descriptions-item>
                 <el-descriptions-item label="AI 顾问配置"><code class="mono">{{ store.sysStatus.paths.aiConfig }}</code></el-descriptions-item>
                 <el-descriptions-item label="Tick / Warmup / Output">
                   <code class="mono">{{ store.sysStatus.paths.tickDir }} | {{ store.sysStatus.paths.warmupDir }} | {{ store.sysStatus.paths.outputDir }}</code>

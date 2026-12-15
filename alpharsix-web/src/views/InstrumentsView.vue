@@ -3,7 +3,12 @@
     <el-card shadow="never">
       <template #header>
         <div class="card-hdr">
-          <span class="card-hdr-title">品种规格元数据管理（config/instruments.yaml）</span>
+          <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap">
+            <span class="card-hdr-title">品种规格元数据管理（config/instruments.yaml）</span>
+            <el-tag v-if="specSha256" size="small" type="info" class="mono" style="cursor: pointer" @click="copySpecHash">
+              spec_sha256: {{ specSha256.slice(0, 16) }}… (点击复制)
+            </el-tag>
+          </div>
           <div style="display: flex; gap: 8px; flex-wrap: wrap">
             <el-input v-model="search" size="small" placeholder="搜索品种/币种..." clearable style="width: 170px" />
             <el-select v-model="profileFilter" size="small" style="width: 185px">
@@ -104,6 +109,26 @@ const profileFilter = ref('ALL');
 const dialogOpen = ref(false);
 const editIdx = ref(-1);
 const saving = ref(false);
+const specSha256 = ref('');
+
+async function loadSpecHash() {
+  try {
+    const res = await apiRequest<{ specSha256?: string }>('/instruments');
+    specSha256.value = res.specSha256 || '';
+  } catch {
+    specSha256.value = '';
+  }
+}
+
+async function copySpecHash() {
+  if (!specSha256.value) return;
+  try {
+    await navigator.clipboard.writeText(specSha256.value);
+    ElMessage.success('已复制完整 spec_sha256（可用于核对 SYMBOL.json）');
+  } catch {
+    ElMessage.info(specSha256.value);
+  }
+}
 
 const form = reactive({
   symbol: '',
@@ -174,7 +199,7 @@ async function saveModal() {
   saving.value = true;
   try {
     await apiRequest('/instruments', 'PUT', { instruments: next });
-    await store.refreshInstruments();
+    await Promise.all([store.refreshInstruments(), loadSpecHash()]);
     dialogOpen.value = false;
     ElMessage.success(`已保存品种 ${spec.symbol} 到 config/instruments.yaml`);
   } catch (e: any) {
@@ -190,14 +215,17 @@ async function deleteInst(idx: number) {
     await ElMessageBox.confirm(`确认从 instruments.yaml 删除品种 ${sym} ？`, '删除确认', { type: 'warning' });
     const next = store.instruments.filter((_: any, i: number) => i !== idx);
     await apiRequest('/instruments', 'PUT', { instruments: next });
-    await store.refreshInstruments();
+    await Promise.all([store.refreshInstruments(), loadSpecHash()]);
     ElMessage.success(`已删除品种 ${sym}`);
   } catch (e: any) {
     if (e !== 'cancel') ElMessage.error(e.message);
   }
 }
 
-onMounted(() => store.refreshInstruments());
+onMounted(() => {
+  void store.refreshInstruments();
+  void loadSpecHash();
+});
 </script>
 
 <style scoped>

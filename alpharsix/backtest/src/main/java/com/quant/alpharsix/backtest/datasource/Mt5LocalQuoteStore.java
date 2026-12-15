@@ -48,10 +48,24 @@ public final class Mt5LocalQuoteStore {
     private static final Duration HOT_QUOTE_TTL = Duration.ofHours(6);
     private static final Duration HOT_CALENDAR_TTL = Duration.ofDays(2);
 
-    private static final Set<String> CANONICAL_SYMBOLS = Set.of(
-            "XAUUSD", "XAGUSD", "EURUSD", "GBPUSD", "USDJPY", "AUDUSD",
-            "USDCAD", "USDCHF", "NZDUSD", "EURJPY", "GBPJPY", "EURGBP"
-    );
+    private static volatile Set<String> canonicalSymbols = defaultCanonicalSymbols();
+
+    private static Set<String> defaultCanonicalSymbols() {
+        return com.quant.alpharsix.backtest.loader.InstrumentRegistry.builtInDefaults().all().stream()
+                .map(s -> s.symbol().toUpperCase(Locale.ROOT))
+                .collect(java.util.stream.Collectors.toUnmodifiableSet());
+    }
+
+    public static void registerCanonicalSymbols(java.util.Collection<String> symbols) {
+        if (symbols == null || symbols.isEmpty()) return;
+        java.util.Set<String> merged = new java.util.LinkedHashSet<>(canonicalSymbols);
+        for (String s : symbols) {
+            if (s != null && !s.isBlank()) {
+                merged.add(s.trim().toUpperCase(Locale.ROOT));
+            }
+        }
+        canonicalSymbols = Set.copyOf(merged);
+    }
 
     public record QuoteSnapshot(double bid, double ask, double spreadPrice, long updatedAtUtcMs) {}
 
@@ -107,17 +121,18 @@ public final class Mt5LocalQuoteStore {
         if ("SILVER".equals(upper) || upper.startsWith("SILVER.")) {
             return "XAGUSD";
         }
+        Set<String> known = canonicalSymbols;
         String alphaOnly = upper.replaceAll("[^A-Z0-9]", "");
-        if (CANONICAL_SYMBOLS.contains(alphaOnly)) {
+        if (known.contains(alphaOnly)) {
             return alphaOnly;
         }
         if (alphaOnly.length() >= 6) {
             String prefix6 = alphaOnly.substring(0, 6);
-            if (CANONICAL_SYMBOLS.contains(prefix6)) {
+            if (known.contains(prefix6)) {
                 return prefix6;
             }
         }
-        for (String canonical : CANONICAL_SYMBOLS) {
+        for (String canonical : known) {
             if (alphaOnly.contains(canonical)) {
                 return canonical;
             }

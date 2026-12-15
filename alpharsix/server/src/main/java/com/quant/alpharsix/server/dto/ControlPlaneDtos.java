@@ -189,4 +189,51 @@ public final class ControlPlaneDtos {
             Double recommendedDailyLossUsd,
             Boolean switchToAutoAlpharsix
     ) {}
+
+    @Schema(description = "代理连通性探测请求")
+    public record ProxyTestRequest(
+            String testUrl
+    ) {}
+
+    @Schema(description = "宏观外部数据源策略更新请求")
+    public record MacroSettingsRequest(
+            Boolean autoSwitchEnabled,
+            @Min(10) @Max(86400) Integer cacheTtlSec
+    ) {}
+
+    @Schema(description = "外部数据源（宏观/财经日历）手动切换请求")
+    public record ExternalSourceSwitchRequest(
+            @NotBlank(message = "sourceId 不能为空") String sourceId,
+            String reason,
+            Boolean triggerRefresh
+    ) {}
+
+    @Schema(description = "财经日历外部源策略更新请求")
+    public record CalendarSettingsRequest(
+            Boolean autoSwitchEnabled,
+            Boolean fallbackToSeedOnFailure
+    ) {}
+
+    @Schema(description = "Webhook 通知策略更新请求")
+    public record WebhookSettingsRequest(
+            Boolean notifyOnDataSourceFailover
+    ) {}
+
+    @Schema(description = "统一外部源中心 AI 模式/模型切换请求")
+    public record ExternalAiSwitchRequest(
+            String mode,
+            String activeModelId,
+            String fallbackModelId
+    ) {}
+
+    @Schema(description = "MT5 .set 参数文本/Base64 解析请求")
+    public record Mt5SetParseRequest(
+            String base64,
+            String content
+    ) {}
+
+    @Schema(description = "MT5 本机回测代理拉取任务请求")
+    public record Mt5AgentPollRequest(
+            String agentId
+    ) {}
 }

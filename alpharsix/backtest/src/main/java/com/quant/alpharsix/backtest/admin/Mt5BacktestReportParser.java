@@ -239,18 +239,131 @@ public final class Mt5BacktestReportParser {
         return sb.toString();
     }
 
+    @FunctionalInterface
+    private interface ReportFormatParser {
+        ParsedReport parse(String text, List<SetParamItem> explicitParams, String fallbackEa, String fallbackSymbol, String fallbackTf);
+    }
+
+    private record FormatStrategy(java.util.function.Predicate<String> detector, ReportFormatParser parser) {}
+
+    private static final List<FormatStrategy> FORMAT_STRATEGIES = List.of(
+            new FormatStrategy(t -> t.startsWith("{"), Mt5BacktestReportParser::parseJsonReport),
+            new FormatStrategy(t -> t.contains("<Workbook") || t.contains("<Worksheet") || (t.startsWith("<?xml") && t.contains("<Row")),
+                    Mt5BacktestReportParser::parseOptimizationXml),
+            new FormatStrategy(t -> true, Mt5BacktestReportParser::parseHtmlReport)
+    );
+
+    private static final class HtmlReportAccumulator {
+        String eaName;
+        String symbol;
+        String timeframe;
+        String periodRange = "";
+        String modeling = "";
+        String currency = "USD";
+        Double initialDeposit;
+        Double netProfit;
+        Double grossProfit;
+        Double grossLoss;
+        Double profitFactor;
+        Double expectedPayoff;
+        Double recoveryFactor;
+        Double sharpeRatio;
+        Double maxBalDd;
+        Double maxBalDdPct;
+        Double maxEqDd;
+        Double maxEqDdPct;
+        Integer totalTrades;
+        Integer winningTrades;
+        Double largestProfit;
+        Double largestLoss;
+        Integer maxConsecWins;
+        Integer maxConsecLosses;
+        Double zScore;
+        Double lrCorr;
+        boolean hasForward;
+        double forwardNetProfit;
+        double forwardPf;
+        boolean inInputs;
+
+        HtmlReportAccumulator(String fallbackEa, String fallbackSymbol, String fallbackTf) {
+            this.eaName = fallbackEa == null ? "" : fallbackEa;
+            this.symbol = fallbackSymbol == null ? "" : fallbackSymbol;
+            this.timeframe = fallbackTf == null ? "" : fallbackTf;
+        }
+    }
+
+    private static final Map<String, java.util.function.BiConsumer<HtmlReportAccumulator, String>> HTML_LABEL_HANDLERS =
+            buildHtmlLabelHandlers();
+
+    private static Map<String, java.util.function.BiConsumer<HtmlReportAccumulator, String>> buildHtmlLabelHandlers() {
+        Map<String, java.util.function.BiConsumer<HtmlReportAccumulator, String>> m = new LinkedHashMap<>();
+        registerLabels(m, (a, val) -> { if (!val.isBlank()) a.eaName = val; a.inInputs = false; },
+                "expert:", "expert advisor:", "ea交易:", "智能交易:");
+        registerLabels(m, (a, val) -> { if (!val.isBlank()) a.symbol = extractSymbolCode(val); a.inInputs = false; },
+                "symbol:", "交易品种:", "品种:");
+        registerLabels(m, (a, val) -> {
+            if (!val.isBlank()) {
+                String[] parsed = parsePeriodCell(val);
+                if (!parsed[0].isBlank()) a.timeframe = parsed[0];
+                if (!parsed[1].isBlank()) a.periodRange = parsed[1];
+            }
+            a.inInputs = false;
+        }, "period:", "周期:", "时间周期:");
+        registerLabels(m, (a, val) -> { if (!val.isBlank()) a.currency = val.toUpperCase(Locale.ROOT); },
+                "currency:", "货币:", "存款货币:");
+        registerLabels(m, (a, val) -> { a.initialDeposit = parseFirstNumber(val); a.inInputs = false; },
+                "initial deposit:", "初始入金:", "初始存款:");
+        registerLabels(m, (a, val) -> a.netProfit = parseFirstNumber(val), "total net profit:", "总净利润:", "净利润:");
+        registerLabels(m, (a, val) -> a.grossProfit = parseFirstNumber(val), "gross profit:", "毛利:");
+        registerLabels(m, (a, val) -> a.grossLoss = parseFirstNumber(val), "gross loss:", "毛损:");
+        registerLabels(m, (a, val) -> a.profitFactor = parseFirstNumber(val), "profit factor:", "盈利因子:", "利润因子:");
+        registerLabels(m, (a, val) -> a.expectedPayoff = parseFirstNumber(val), "expected payoff:", "预期收益:", "期望收益:");
+        registerLabels(m, (a, val) -> a.recoveryFactor = parseFirstNumber(val), "recovery factor:", "恢复因子:");
+        registerLabels(m, (a, val) -> a.sharpeRatio = parseFirstNumber(val), "sharpe ratio:", "夏普比率:");
+        registerLabels(m, (a, val) -> { a.maxBalDd = parseFirstNumber(val); a.maxBalDdPct = parseParenPct(val); },
+                "balance drawdown maximal:", "最大余额回撤:", "余额最大回撤:");
+        registerLabels(m, (a, val) -> { a.maxEqDd = parseFirstNumber(val); a.maxEqDdPct = parseParenPct(val); },
+                "equity drawdown maximal:", "最大净值回撤:", "净值最大回撤:");
+        registerLabels(m, (a, val) -> { Double n = parseFirstNumber(val); if (n != null) a.totalTrades = (int) Math.round(n); },
+                "total trades:", "总交易:", "总交易数:");
+        registerLabels(m, (a, val) -> { Double n = parseFirstNumber(val); if (n != null) a.winningTrades = (int) Math.round(n); },
+                "profit trades (% of total):", "盈利交易 (占总计的百分比):", "盈利交易:");
+        registerLabels(m, (a, val) -> a.largestProfit = parseFirstNumber(val), "largest profit trade:", "最大盈利交易:");
+        registerLabels(m, (a, val) -> a.largestLoss = parseFirstNumber(val), "largest loss trade:", "最大亏损交易:");
+        registerLabels(m, (a, val) -> { Double n = parseFirstNumber(val); if (n != null) a.maxConsecWins = (int) Math.round(n); },
+                "maximum consecutive wins ($):", "最大连续盈利 (金额):", "最大连续盈利:");
+        registerLabels(m, (a, val) -> { Double n = parseFirstNumber(val); if (n != null) a.maxConsecLosses = (int) Math.round(n); },
+                "maximum consecutive losses ($):", "最大连续亏损 (金额):", "最大连续亏损:");
+        registerLabels(m, (a, val) -> a.zScore = parseFirstNumber(val), "z-score:", "z分数:");
+        registerLabels(m, (a, val) -> a.lrCorr = parseFirstNumber(val), "lr correlation:", "线性回归相关性:");
+        registerLabels(m, (a, val) -> { Double n = parseFirstNumber(val); if (n != null) { a.hasForward = true; a.forwardNetProfit = n; } },
+                "forward result:", "前向结果:", "forward profit:");
+        registerLabels(m, (a, val) -> { Double n = parseFirstNumber(val); if (n != null) { a.hasForward = true; a.forwardPf = n; } },
+                "forward profit factor:", "前向盈利因子:");
+        registerLabels(m, (a, val) -> { if (!val.isBlank()) a.modeling = val; }, "history quality:", "建模:", "model:");
+        return Map.copyOf(m);
+    }
+
+    private static void registerLabels(
+            Map<String, java.util.function.BiConsumer<HtmlReportAccumulator, String>> registry,
+            java.util.function.BiConsumer<HtmlReportAccumulator, String> handler,
+            String... labels
+    ) {
+        for (String key : labels) {
+            registry.put(key, handler);
+        }
+    }
+
     /**
-     * Auto-detects format (JSON / XML / HTML) and parses into a normalized {@link ParsedReport}.
+     * Auto-detects format (JSON / XML / HTML) via strategy table and parses into a normalized {@link ParsedReport}.
      */
     public static ParsedReport parseReport(String reportText, String setText, String fallbackEa, String fallbackSymbol, String fallbackTf) {
         String text = reportText == null ? "" : reportText.trim();
         List<SetParamItem> explicitParams = parseSetContent(setText);
-
-        if (text.startsWith("{")) {
-            return parseJsonReport(text, explicitParams, fallbackEa, fallbackSymbol, fallbackTf);
-        }
-        if (text.contains("<Workbook") || text.contains("<Worksheet") || (text.startsWith("<?xml") && text.contains("<Row"))) {
-            return parseOptimizationXml(text, explicitParams, fallbackEa, fallbackSymbol, fallbackTf);
+        for (FormatStrategy strategy : FORMAT_STRATEGIES) {
+            if (strategy.detector().test(text)) {
+                return strategy.parser().parse(text, explicitParams, fallbackEa, fallbackSymbol, fallbackTf);
+            }
         }
         return parseHtmlReport(text, explicitParams, fallbackEa, fallbackSymbol, fallbackTf);
     }
@@ -414,41 +527,9 @@ public final class Mt5BacktestReportParser {
             String fallbackSymbol,
             String fallbackTf
     ) {
-        String eaName = fallbackEa == null ? "" : fallbackEa;
-        String symbol = fallbackSymbol == null ? "" : fallbackSymbol;
-        String timeframe = fallbackTf == null ? "" : fallbackTf;
-        String periodRange = "";
-        String modeling = "";
-        String currency = "USD";
-
-        Double initialDeposit = null;
-        Double netProfit = null;
-        Double grossProfit = null;
-        Double grossLoss = null;
-        Double profitFactor = null;
-        Double expectedPayoff = null;
-        Double recoveryFactor = null;
-        Double sharpeRatio = null;
-        Double maxBalDd = null;
-        Double maxBalDdPct = null;
-        Double maxEqDd = null;
-        Double maxEqDdPct = null;
-        Integer totalTrades = null;
-        Integer winningTrades = null;
-        Double largestProfit = null;
-        Double largestLoss = null;
-        Integer maxConsecWins = null;
-        Integer maxConsecLosses = null;
-        Double zScore = null;
-        Double lrCorr = null;
-        boolean hasForward = false;
-        double forwardNetProfit = 0.0;
-        double forwardPf = 0.0;
-
+        HtmlReportAccumulator acc = new HtmlReportAccumulator(fallbackEa, fallbackSymbol, fallbackTf);
         List<SetParamItem> parsedParams = new ArrayList<>();
         List<TradeRecord> trades = new ArrayList<>();
-
-        boolean inInputs = false;
         boolean inDeals = false;
         Map<String, OpenDealState> openPositions = new LinkedHashMap<>();
 
@@ -460,152 +541,80 @@ public final class Mt5BacktestReportParser {
             String joined = String.join(" ", cells).trim();
             String joinedLower = joined.toLowerCase(Locale.ROOT);
 
-            // Section transitions
-            if (cells.size() <= 2 && (joinedLower.equals("deals") || joined.equals("成交") || joinedLower.contains("deals"))) {
-                if (joinedLower.equals("deals") || joined.equals("成交")) {
-                    inDeals = true;
-                    inInputs = false;
-                    continue;
-                }
+            if (cells.size() <= 2 && (joinedLower.equals("deals") || joined.equals("成交"))) {
+                inDeals = true;
+                acc.inInputs = false;
+                continue;
             }
             if (cells.size() <= 2 && (joinedLower.equals("orders") || joined.equals("订单"))) {
                 inDeals = false;
-                inInputs = false;
+                acc.inInputs = false;
                 continue;
             }
-            if (cells.size() >= 10 && (joinedLower.contains("time") && joinedLower.contains("deal") && joinedLower.contains("profit")
+            if (cells.size() >= 10 && ((joinedLower.contains("time") && joinedLower.contains("deal") && joinedLower.contains("profit"))
                     || (joined.contains("时间") && joined.contains("成交") && joined.contains("盈利")))) {
                 inDeals = true;
-                inInputs = false;
+                acc.inInputs = false;
                 continue;
             }
-
             if (inDeals && cells.size() >= 11) {
-                parseDealRow(cells, symbol, openPositions, trades);
+                parseDealRow(cells, acc.symbol, openPositions, trades);
                 continue;
             }
-
-            // Key-value pairs across columns in MT5 report tables (often 2, 4, or 6 cells per row)
-            for (int i = 0; i < cells.size(); i++) {
-                String label = cells.get(i).trim();
-                String low = label.toLowerCase(Locale.ROOT);
-                String val = (i + 1 < cells.size()) ? cells.get(i + 1).trim() : "";
-
-                if (low.equals("inputs:") || low.equals("inputs") || label.equals("输入参数:") || label.equals("输入:")) {
-                    inInputs = true;
-                    if (!val.isEmpty() && val.contains("=")) {
-                        addInlineParam(parsedParams, val);
-                    }
-                    continue;
-                }
-                if (inInputs && label.contains("=") && !label.contains(":") && cells.size() <= 3) {
-                    addInlineParam(parsedParams, label);
-                    continue;
-                }
-
-                if (matchesAny(low, label, "expert:", "expert advisor:", "ea交易:", "智能交易:")) {
-                    if (!val.isBlank()) eaName = val;
-                    inInputs = false;
-                } else if (matchesAny(low, label, "symbol:", "交易品种:", "品种:")) {
-                    if (!val.isBlank()) symbol = extractSymbolCode(val);
-                    inInputs = false;
-                } else if (matchesAny(low, label, "period:", "周期:", "时间周期:")) {
-                    if (!val.isBlank()) {
-                        String[] parsed = parsePeriodCell(val);
-                        if (!parsed[0].isBlank()) timeframe = parsed[0];
-                        if (!parsed[1].isBlank()) periodRange = parsed[1];
-                    }
-                    inInputs = false;
-                } else if (matchesAny(low, label, "currency:", "货币:", "存款货币:")) {
-                    if (!val.isBlank()) currency = val.toUpperCase(Locale.ROOT);
-                } else if (matchesAny(low, label, "initial deposit:", "初始入金:", "初始存款:")) {
-                    initialDeposit = parseFirstNumber(val);
-                    inInputs = false;
-                } else if (matchesAny(low, label, "total net profit:", "总净利润:", "净利润:")) {
-                    netProfit = parseFirstNumber(val);
-                } else if (matchesAny(low, label, "gross profit:", "毛利:")) {
-                    grossProfit = parseFirstNumber(val);
-                } else if (matchesAny(low, label, "gross loss:", "毛损:")) {
-                    grossLoss = parseFirstNumber(val);
-                } else if (matchesAny(low, label, "profit factor:", "盈利因子:", "利润因子:")) {
-                    profitFactor = parseFirstNumber(val);
-                } else if (matchesAny(low, label, "expected payoff:", "预期收益:", "期望收益:")) {
-                    expectedPayoff = parseFirstNumber(val);
-                } else if (matchesAny(low, label, "recovery factor:", "恢复因子:")) {
-                    recoveryFactor = parseFirstNumber(val);
-                } else if (matchesAny(low, label, "sharpe ratio:", "夏普比率:")) {
-                    sharpeRatio = parseFirstNumber(val);
-                } else if (matchesAny(low, label, "balance drawdown maximal:", "最大余额回撤:", "余额最大回撤:")) {
-                    maxBalDd = parseFirstNumber(val);
-                    maxBalDdPct = parseParenPct(val);
-                } else if (matchesAny(low, label, "equity drawdown maximal:", "最大净值回撤:", "净值最大回撤:")) {
-                    maxEqDd = parseFirstNumber(val);
-                    maxEqDdPct = parseParenPct(val);
-                } else if (matchesAny(low, label, "total trades:", "总交易:", "总交易数:")) {
-                    Double n = parseFirstNumber(val);
-                    if (n != null) totalTrades = (int) Math.round(n);
-                } else if (matchesAny(low, label, "profit trades (% of total):", "盈利交易 (占总计的百分比):", "盈利交易:")) {
-                    Double n = parseFirstNumber(val);
-                    if (n != null) winningTrades = (int) Math.round(n);
-                } else if (matchesAny(low, label, "largest profit trade:", "最大盈利交易:")) {
-                    largestProfit = parseFirstNumber(val);
-                } else if (matchesAny(low, label, "largest loss trade:", "最大亏损交易:")) {
-                    largestLoss = parseFirstNumber(val);
-                } else if (matchesAny(low, label, "maximum consecutive wins ($):", "最大连续盈利 (金额):", "最大连续盈利:")) {
-                    Double n = parseFirstNumber(val);
-                    if (n != null) maxConsecWins = (int) Math.round(n);
-                } else if (matchesAny(low, label, "maximum consecutive losses ($):", "最大连续亏损 (金额):", "最大连续亏损:")) {
-                    Double n = parseFirstNumber(val);
-                    if (n != null) maxConsecLosses = (int) Math.round(n);
-                } else if (matchesAny(low, label, "z-score:", "z分数:")) {
-                    zScore = parseFirstNumber(val);
-                } else if (matchesAny(low, label, "lr correlation:", "线性回归相关性:")) {
-                    lrCorr = parseFirstNumber(val);
-                } else if (matchesAny(low, label, "forward result:", "前向结果:", "forward profit:")) {
-                    Double n = parseFirstNumber(val);
-                    if (n != null) {
-                        hasForward = true;
-                        forwardNetProfit = n;
-                    }
-                } else if (matchesAny(low, label, "forward profit factor:", "前向盈利因子:")) {
-                    Double n = parseFirstNumber(val);
-                    if (n != null) {
-                        hasForward = true;
-                        forwardPf = n;
-                    }
-                } else if (matchesAny(low, label, "history quality:", "建模:", "model:")) {
-                    if (!val.isBlank()) modeling = val;
-                }
-            }
+            parseHtmlKeyValueRow(cells, acc, parsedParams);
         }
 
         List<SetParamItem> finalParams = !explicitParams.isEmpty() ? explicitParams : parsedParams;
-        double dep = (initialDeposit != null && initialDeposit > 0) ? initialDeposit : 10000.0;
+        double dep = (acc.initialDeposit != null && acc.initialDeposit > 0) ? acc.initialDeposit : 10000.0;
         BacktestMetrics metrics = buildMetricsFromSummaryAndTrades(
-                dep, netProfit, grossProfit, grossLoss, profitFactor, expectedPayoff,
-                recoveryFactor, sharpeRatio, maxBalDd, maxBalDdPct, maxEqDd, maxEqDdPct,
-                totalTrades, winningTrades, largestProfit, largestLoss, maxConsecWins, maxConsecLosses,
-                zScore, lrCorr, trades
+                dep, acc.netProfit, acc.grossProfit, acc.grossLoss, acc.profitFactor, acc.expectedPayoff,
+                acc.recoveryFactor, acc.sharpeRatio, acc.maxBalDd, acc.maxBalDdPct, acc.maxEqDd, acc.maxEqDdPct,
+                acc.totalTrades, acc.winningTrades, acc.largestProfit, acc.largestLoss, acc.maxConsecWins, acc.maxConsecLosses,
+                acc.zScore, acc.lrCorr, trades
         );
         List<EquityPoint> curve = buildEquityCurveFromTrades(dep, trades);
 
         return new ParsedReport(
-                firstNonBlank(eaName, fallbackEa, "MT5_EA"),
-                firstNonBlank(symbol, fallbackSymbol, "XAUUSD").toUpperCase(Locale.ROOT),
-                firstNonBlank(timeframe, fallbackTf, "H1").toUpperCase(Locale.ROOT),
-                periodRange,
-                firstNonBlank(modeling, "MT5 Strategy Tester"),
-                currency,
+                firstNonBlank(acc.eaName, fallbackEa, "MT5_EA"),
+                firstNonBlank(acc.symbol, fallbackSymbol, "XAUUSD").toUpperCase(Locale.ROOT),
+                firstNonBlank(acc.timeframe, fallbackTf, "H1").toUpperCase(Locale.ROOT),
+                acc.periodRange,
+                firstNonBlank(acc.modeling, "MT5 Strategy Tester"),
+                acc.currency,
                 metrics,
                 finalParams,
                 trades,
                 curve,
                 List.of(),
-                hasForward,
-                forwardNetProfit,
-                forwardPf,
+                acc.hasForward,
+                acc.forwardNetProfit,
+                acc.forwardPf,
                 "MT5_HTML"
         );
+    }
+
+    private static void parseHtmlKeyValueRow(List<String> cells, HtmlReportAccumulator acc, List<SetParamItem> parsedParams) {
+        for (int i = 0; i < cells.size(); i++) {
+            String label = cells.get(i).trim();
+            String low = label.toLowerCase(Locale.ROOT);
+            String val = (i + 1 < cells.size()) ? cells.get(i + 1).trim() : "";
+
+            if (low.equals("inputs:") || low.equals("inputs") || label.equals("输入参数:") || label.equals("输入:")) {
+                acc.inInputs = true;
+                if (!val.isEmpty() && val.contains("=")) {
+                    addInlineParam(parsedParams, val);
+                }
+                continue;
+            }
+            if (acc.inInputs && label.contains("=") && !label.contains(":") && cells.size() <= 3) {
+                addInlineParam(parsedParams, label);
+                continue;
+            }
+            var handler = HTML_LABEL_HANDLERS.getOrDefault(low, HTML_LABEL_HANDLERS.get(label));
+            if (handler != null) {
+                handler.accept(acc, val);
+            }
+        }
     }
 
     private static ParsedReport parseOptimizationXml(
@@ -1058,10 +1067,7 @@ public final class Mt5BacktestReportParser {
     }
 
     private static String firstNonBlank(String... vals) {
-        for (String v : vals) {
-            if (v != null && !v.isBlank()) return v.trim();
-        }
-        return "";
+        return com.quant.alpharsix.common.util.SecretMasker.firstNonBlank(vals);
     }
 
     private static double round2(double v) {
