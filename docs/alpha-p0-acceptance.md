@@ -130,3 +130,24 @@
 
 * **剩余限制**：宽表导出与 L1 脚手架目前基于确定性合成行情验收，待导入合规 `XAUUSD` 原始双边报价后执行真实训练区宽表导出与六环节实测；`BaseTableExporter` 表达力边界仍限定为 `M5～D1` 级因子（高频 `MICRO` 订单流仍须回归 Java Tick 流）。
 * **回退方式**：`BaseFeatureSampler`、`BaseTableExporter` 与 `factor_harness.py` 均为独立增量入口，不修改既有 `AlphaReplay`、`research.py`、150 旧 REST 路由与 8 张旧表；停用该入口即可无痕回退。
+
+---
+
+## 2026-12-15 增量验收（四）· AGENTS.md 工程优化复验
+
+Codex 在 WSL2 Ubuntu 24.04、Docker Engine 29.10.0、Python 3.12.3 和 uv 0.8.22 下复验代码提交 `6e2b3cd280d60db6e79a1bfb762ddca195e52384`。输入采用仓库固定合成夹具和隔离 PostgreSQL 16 空库。验证范围对应 [08 P0 差距与验收跟踪](v3.0/08-AlphaRsiX-P0差距与验收跟踪.md) 中的核心隔离、旧接口兼容、合成研究流程和恢复检查。
+
+| 验证项 | 命令或环境 | 实测结果 |
+|---|---|---|
+| L1 | `UV_OFFLINE=1 bash alpharsix-research/verify_l1.sh` | 静态契约通过，pytest 28 项通过 |
+| 独立 SDK | `bash alpharsix-research/check_sdk.sh` | 双采样器独立编译及八周期 SDK 烟测通过，M5 收盘价为 `1.10005` |
+| L3 | `UV_OFFLINE=1 ALPHA_OFFLINE=1 bash alpharsix-research/verify.sh` | 退出码 0。A/B 合成回放、报告和 Parquet 逐字节一致，篡改标签被拒绝。18 条 SPA 路由、权限拒绝、受管任务、100 次并发提交、租约、隔离保留区拒绝及备份恢复四类摘要检查通过 |
+| Java 新执行 | WSL2 Temurin 25 禁网容器内 `mvn -o -B -ntp clean test` | 六模块 120 项 JUnit 通过，包含前缀不变性、预热因果、日历方向和任务历史回归 |
+| 前端新执行 | Node 24 禁网构建阶段运行 `npm run test && npm run build` | Vitest 5 个文件、17 项测试通过，Vite 生产构建通过 |
+| MT5 Agent | `python3 -B -m unittest discover -s scripts/mt5-tester-agent -v` | 3 项模拟测试通过，覆盖断网保留原件、补传、归档确认清理及服务端失败保留 |
+
+L3 镜像构建的 `mvn clean verify` 和前端构建步骤复用同源缓存，合成回放、HTTP 联调和 PostgreSQL 恢复本轮实际执行。`verify-5c7fa56a382b` 的 Lab 镜像 ID 为 `sha256:d45cc86f7df0d1886a9c5d3f749ce56509bbf7841b60077b6ca858b3a6737468`，Web 镜像 ID 为 `sha256:e6ee8e0b95d420d6948ebdf3fadb05061066a8d192b236b9539dd28eb8b8c05a`。
+
+独立 Maven 冷打包受离线依赖缓存限制。BuildKit 缓存缺少 Spring Boot 4.2.0 和 Spring AI 2.1.0 等 BOM，宿主机 Maven 3.10.1 缓存缺少 `maven-archiver:3.6.6` 与 `plexus-archiver:4.12.0`。独立回归使用宿主机已缓存的测试依赖和原始 POM，在禁网容器重新编译并跑完六模块测试。
+
+验收前工作区干净，复验提交仅追加本节。`legacy-api-routes.txt`、`router/index.ts` 与 `check_contracts.py` 的 Git 对象摘要均与受验基线一致。真实历史报价、正式保留区盲测和真实 MT5 终端仍待独立验收。
