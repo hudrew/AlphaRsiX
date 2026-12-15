@@ -78,9 +78,18 @@ public final class IndependentResearchArtifactVerifier {
      * Expected hashes are from independently pinned metadata, never from the directory being verified.
      */
     public Verification verify(Attempt attempt, Map<String, String> pinnedDigests) throws IOException {
+        return verify(attempt, pinnedDigests, () -> {});
+    }
+
+    @FunctionalInterface
+    interface ReadGuard {
+        void check() throws IOException;
+    }
+
+    Verification verify(Attempt attempt, Map<String, String> pinnedDigests, ReadGuard guard) throws IOException {
         Objects.requireNonNull(attempt);
-        if (pinnedDigests == null || !pinnedDigests.keySet().equals(EXPECTED)
-                || pinnedDigests.values().stream().anyMatch(value -> value == null || !SHA256.matcher(value).matches())) {
+        guard.check();
+        if (!validInventory(pinnedDigests)) {
             throw new IOException("invalid pinned artifact inventory");
         }
         Map<String, String> expected = Map.copyOf(pinnedDigests);
@@ -91,15 +100,21 @@ public final class IndependentResearchArtifactVerifier {
             try (var workspace = secureRoot.newDirectoryStream(Path.of(attempt.workspaceId().toString()), LinkOption.NOFOLLOW_LINKS);
                  var task = workspace.newDirectoryStream(Path.of(attempt.taskId().toString()), LinkOption.NOFOLLOW_LINKS);
                  var epoch = task.newDirectoryStream(Path.of(Integer.toString(attempt.leaseEpoch())), LinkOption.NOFOLLOW_LINKS)) {
-                return readFiles(epoch, attempt, expected);
+                return readFiles(epoch, attempt, expected, guard);
             }
         }
     }
 
-    private Verification readFiles(SecureDirectoryStream<Path> dir, Attempt attempt, Map<String, String> expected)
-            throws IOException {
+    static boolean validInventory(Map<String, String> digests) {
+        return digests != null && digests.keySet().equals(EXPECTED)
+                && digests.values().stream().allMatch(value -> value != null && SHA256.matcher(value).matches());
+    }
+
+    private Verification readFiles(SecureDirectoryStream<Path> dir, Attempt attempt, Map<String, String> expected,
+                                   ReadGuard guard) throws IOException {
         Set<String> found = new HashSet<>();
         for (Path entry : dir) {
+            guard.check();
             String name = entry.getFileName().toString();
             if (!EXPECTED.contains(name)) throw new IOException("unexpected artifact");
             found.add(name);
@@ -111,6 +126,7 @@ public final class IndependentResearchArtifactVerifier {
         Map<String, String> verified = new HashMap<>();
         long remaining = maxTotalBytes;
         for (String name : EXPECTED.stream().sorted().toList()) {
+            guard.check();
             Path relative = Path.of(name);
             var view = dir.getFileAttributeView(relative, BasicFileAttributeView.class, LinkOption.NOFOLLOW_LINKS);
             if (view == null) throw new IOException("artifact attributes unavailable");
@@ -123,6 +139,7 @@ public final class IndependentResearchArtifactVerifier {
             var hash = CryptoHashUtils.newSha256();
             try (SeekableByteChannel channel = dir.newByteChannel(relative, Set.of(StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS))) {
                 for (int length; (length = channel.read(buffer)) != -1; buffer.clear()) {
+                    guard.check();
                     remaining -= length;
                     if (remaining < 0 || (isSummary && summary.size() + length > MAX_SUMMARY_BYTES)) {
                         throw new IOException("artifact exceeds verification limits");
