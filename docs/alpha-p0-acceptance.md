@@ -76,3 +76,57 @@
 
 * **剩余限制**：本次 `xauusd-pilot.yaml` 验证仍基于确定性合成行情，未导入真实合规 `XAUUSD` 双边报价，未触碰或开启保留区；`D03/D04` 真实交易日历、跨日融资/税费与正式双基线/功效门槛将在 P0-2 实施。
 * **回退方式**：保留默认计划 `alpha-001.yaml` 与原有 150 旧接口、8 张表及 `verify.sh` 入口不变；若需回退单品种试点，仅停用 `--plan xauusd-pilot.yaml` 即可回到旧 4 品种路径，零影响线上服务与 MT5 控制授权。
+
+---
+
+## 2026-12-14 增量验收（二）：P0-2 结算日历、跨日费用、双基线、四结论判定与功效脚本
+
+2026-12-14，Antigravity 实施及自审。依据 [06 盈利因子研究方案](v3.0/06-AlphaRsiX-盈利因子研究方案.md)（§3～§6）与 [08 P0 差距与验收跟踪](v3.0/08-AlphaRsiX-P0差距与验收跟踪.md)（§2）。本次完成 P0-2 全部代码侧结算与研究统计口径补齐，且保持 `alpharsix-engine`/`alpharsix-indicator` 零改动及旧 4 品种 `alpha-001.yaml` `labels.json`/`ledger.json` 逐字节兼容。**结论：P0-2 代码侧口径与反例夹具全套隔离验收通过；真实历史双边报价准入与保留区盲测仍未执行。**
+
+### 执行环境与制品摘要
+
+* **隔离验证镜像摘要**：
+  * `alpharsix-lab:verify-6d3ccd07bafb`：`sha256:f9f793a02ce47da15850e3cac2655b9e95f90203b0c5e427ef77bdcae1eb3d1d`
+  * `alpharsix-web:verify-6d3ccd07bafb`：`sha256:1f477b1a671b4802fc74819c611dc84255486ff3c3828384c3d0fbb2865883e5`
+* **核心隔离检查**：`alpharsix/common`、`alpharsix/engine`、`alpharsix/indicator` 零修改、零黄金特化分支。
+
+### 验收明细（覆盖 D01/D03/D04 · AT04/AT06/AT08/AT10）
+
+| 验证项 | 执行命令 | 实测结果与证据 |
+|---|---|---|
+| L1 秒级研究环 | `UV_OFFLINE=1 bash alpharsix-research/verify_l1.sh` | **PASS**：静态契约通过 + `24 passed in 1.02s`（新增夏冬令时/周三三倍隔夜费计数、税费与正负跨日融资、`MARKET_CLOSED`/`MISSING_FINANCING` 对账、方向无关 `REV-01` `MID_PRICE_UNIFIED` + `trading_days` 零事件日、动量/静态时段双基线、四类正式结论夹具与 `power_alpha.py` 功效模拟） |
+| L2 增量 Java 环 | `ALPHA_OFFLINE=1 bash alpharsix-research/verify_l2.sh` | **PASS**：`check_sdk.sh` + 9 个核心/研究测试类全绿（`AlphaSettlementTest` 扩展至 6 项，覆盖 DST+周三三倍隔夜费、税费与带符号融资、`MARKET_CLOSED`、`MISSING_FINANCING`；`AlphaReplayGeneralizationTest` 6/6 全绿，4 品种 `labels.json`/`ledger.json` SHA-256 逐字节一致） |
+| 完整隔离回归套件（L3） | `UV_OFFLINE=1 ALPHA_OFFLINE=1 bash alpharsix-research/verify.sh` | **PASS**：`114` 项 JUnit（原 110 + 新增 4）、`17` 项 Vitest、`24` 项 pytest 全绿；4 品种 `summary.json` 大小 `36,697 B`（远低于 PG 64 KB 上限），通过 `smoke.sh` + `check_pg.py`（100 并发/租约/盲测隔离/备份恢复四表哈希一致）；A/B 逐字节一致；篡改拒绝 |
+| XAUUSD 试点 + 功效 CLI | `AlphaReplay --plan xauusd-pilot.yaml` → `research.py` → `power_alpha.py` | **PASS**：`XAUUSD` `summary.json` `9,467 B`，`report.md` 输出动量基线覆盖 `100.0%`、静态时段覆盖 `42.3%`、统一中间价 `MID_PRICE_UNIFIED`；`power_alpha.py` 输出同步分块功效报告与 `recommended_min_group` / `recommended_min_blocks` |
+
+### 剩余限制与回退说明
+
+* **剩余限制**：`data/ticks` 仍为演示样本，尚未导入合规 `XAUUSD` 及 4 品种真实双边报价，未配置真实券商隔夜费率与节假日清单，未解封保留区。
+* **回退方式**：所有新 Plan 字段（`marketClosures`、`taxBps`、`financing*`、`requireExplicitFinancingOnRollover`、`staticSessionUtcHours`、`minEconomicDeltaBp`、`alphaLevel`）均为向后兼容可选字段；未配置时自动沿用 `linear-v1`/`linear-bps-v1` 与旧 4 品种基线，零影响线上服务与 MT5 控制面。
+
+---
+
+## 2026-12-15 增量验收（三）：P0-3 基础特征宽表、预物化真实 Tick 标签与 L1 秒级因子脚手架
+
+2026-12-15，Antigravity 实施及自审。依据 [09 受控自进化方案](v3.0/09-AlphaRsiX-受控自进化研究与自适应策略方案.md)（§3.1～§3.2、§4、§6.1 Stage 1）与 [10 XAUUSD 先行方案](v3.0/10-AlphaRsiX-XAUUSD单品种先行与多市场扩展实施方案.md)（§3 P0-3、§4 第 3 项）。本次完成 P0-3 极速研究底座代码实施与隔离验收，**`alpharsix-common`/`engine`/`indicator` 零修改，旧 4 品种 `alpha-001.yaml` 与 `verify.sh` 100% 兼容**。**结论：P0-3 极速探索底座（宽表导出 + 预物化真实 Tick 标签 + 未来扰动自检 + `trials_log.jsonl`）合成隔离验收全部通过；真实历史双边报价导入与保留区盲测仍未执行。**
+
+### 执行环境与制品摘要
+
+* **隔离验证镜像摘要**：
+  * `alpharsix-lab:verify-e45291cf5096`：`sha256:ab1a3ad631a30fce3efc32828db1605376c8baa0fede490a0b8cf2a3ddc3cabf`
+  * `alpharsix-web:verify-e45291cf5096`：`sha256:4efbb236ccb290cfe8ca414f5bd6d4ed880060749071bd14042fd8b88431a238`
+* **核心隔离检查**：`check_sdk.sh` 与 `check_contracts.py` 已扩展至同时约束 `AlphaSampler` 与 `BaseFeatureSampler` 仅依赖 `common + engine + indicator`，编译期物理隔离一切标签、结算、AI 与 Spring 依赖。
+
+### 验收明细（覆盖 D03/D04/E06 Stage 1 · AT01/AT06/AT08/AT10/AT19 前置）
+
+| 验证项 | 执行命令 | 实测结果与证据 |
+|---|---|---|
+| L1 秒级研究环 | `UV_OFFLINE=1 bash alpharsix-research/verify_l1.sh` | **PASS**：静态契约（含 `BaseFeatureSampler` 隔离）通过 + `28 passed in 0.88s`（新增 `HOLDOUT` 防火墙拒绝、3 类未来泄露反例 100% 拦截、AST 静态沙箱拦截、`EVENT`/`CONTINUOUS` 插件评估与只追加 `trials_log.jsonl`） |
+| L2 增量 Java 环 | `ALPHA_OFFLINE=1 bash alpharsix-research/verify_l2.sh` | **PASS**：`check_sdk.sh` 双采样器纯核心编译通过 + `BaseTableExporterTest` 2/2 通过（`BaseFeatureSampler` 前缀不变性 + `XAUUSD` 宽表双次逐字节复现及与 `AlphaReplay` 逐笔零差异对账） |
+| 完整隔离回归套件（L3） | `UV_OFFLINE=1 ALPHA_OFFLINE=1 bash alpharsix-research/verify.sh` | **PASS**：`116` 项 JUnit（原 114 + 新增 2）、`17` 项 Vitest、`28` 项 pytest 全绿；A/B 逐字节一致；篡改拒绝；18 SPA 路由 + PG 100 并发/租约/盲测隔离/恢复哈希全绿 |
+| XAUUSD 宽表端到端复核 | `BaseTableExporter --plan xauusd-pilot.yaml` → `factor_harness.py materialize/eval` | **PASS**：导出 `863` 条 M5 宽表特征行、`6,904` 条预物化标签行（`M5x3`/`M5x6`/`M5x12`/`M5x3_BARRIER` × 双向）；`mtf_01` 与 `AlphaReplay+research.py` 逐笔零差异（`A=71, B=48, C=2, D=21`, `delta_bc=87.708013` 精确吻合）；`mtf_01` 耗时 `178.41 ms`、`rev_01` `178.20 ms`、`ema_trend_gate` `160.83 ms`（远低于 `< 5s` 目标），`trials_log.jsonl` 完整记账 3 条 |
+
+### 剩余限制与回退说明
+
+* **剩余限制**：宽表导出与 L1 脚手架目前基于确定性合成行情验收，待导入合规 `XAUUSD` 原始双边报价后执行真实训练区宽表导出与六环节实测；`BaseTableExporter` 表达力边界仍限定为 `M5～D1` 级因子（高频 `MICRO` 订单流仍须回归 Java Tick 流）。
+* **回退方式**：`BaseFeatureSampler`、`BaseTableExporter` 与 `factor_harness.py` 均为独立增量入口，不修改既有 `AlphaReplay`、`research.py`、150 旧 REST 路由与 8 张旧表；停用该入口即可无痕回退。

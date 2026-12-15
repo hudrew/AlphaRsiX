@@ -31,7 +31,9 @@ for module in ['common','engine','indicator']:
         text = file.read_text()
         assert not re.search(r'import (org.springframework|com.quant.alpharsix.(ai|backtest|server)|java.sql|java.net)\.', text), file
 sampler = (java/'backtest/src/main/java/com/quant/alpharsix/backtest/research/AlphaSampler.java').read_text()
-assert not re.search(r'AlphaReplay|AlphaSettlement|\.labeler\.|\.metrics\.', sampler)
+assert not re.search(r'AlphaReplay|AlphaSettlement|BaseTableExporter|\.labeler\.|\.metrics\.', sampler)
+wide_sampler = (java/'backtest/src/main/java/com/quant/alpharsix/backtest/research/BaseFeatureSampler.java').read_text()
+assert not re.search(r'AlphaReplay|AlphaSettlement|BaseTableExporter|\.labeler\.|\.metrics\.', wide_sampler)
 routes = set(re.findall(r"path: '([a-z0-9-]+)', name:",Path('alpharsix-web/src/router/index.ts').read_text()))
 assert routes == set('dashboard mt5-trading mt5-backtest intel matrix chart indicators calendar alerts scorecard tasks data external-sources instruments engine-config ai-center system research'.split())
 assert len(Path('alpharsix/server/src/test/resources/legacy-api-routes.txt').read_text().splitlines())==150

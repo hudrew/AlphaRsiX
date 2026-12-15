@@ -61,6 +61,11 @@ final class AlphaSettlement {
             }
             return null;
         }
+
+        boolean hasQuoteInInterval(long startInclusive, long endExclusive) {
+            long idx = first(startInclusive);
+            return idx < size() && time(idx) < endExclusive;
+        }
     }
 
     record Label(String sample_id, String horizon, String method, String label_version, Long entry_ms,
@@ -83,27 +88,50 @@ final class AlphaSettlement {
                          BigDecimal exit, BigDecimal qty, BigDecimal multiplier, BigDecimal fx,
                          BigDecimal entryFx, BigDecimal slipPrice, FeeModel feeModel,
                          BigDecimal feeRate, String accountCurrency) {
+        return settle(id, method, scenario, direction, entry, exit, qty, multiplier, fx, entryFx,
+                slipPrice, feeModel, feeRate, accountCurrency, ZERO, ZERO, 0, false);
+    }
+
+    static Ledger settle(String id, String method, String scenario, int direction, BigDecimal entry,
+                         BigDecimal exit, BigDecimal qty, BigDecimal multiplier, BigDecimal fx,
+                         BigDecimal entryFx, BigDecimal slipPrice, FeeModel feeModel,
+                         BigDecimal feeRate, String accountCurrency,
+                         BigDecimal taxBps, BigDecimal financingRatePerLotPerDay,
+                         int rolloverDays, boolean explicitV2Cost) {
         if (fx == null || entryFx == null || feeModel == null || feeRate == null || slipPrice == null
+                || taxBps == null || financingRatePerLotPerDay == null
                 || accountCurrency == null || accountCurrency.isBlank()
                 || fx.signum() <= 0 || entryFx.signum() <= 0 || qty.signum() <= 0 || multiplier.signum() <= 0
-                || feeRate.signum() < 0 || slipPrice.signum() < 0 || Math.abs(direction) != 1)
+                || feeRate.signum() < 0 || taxBps.signum() < 0 || rolloverDays < 0
+                || slipPrice.signum() < 0 || Math.abs(direction) != 1)
             throw new IllegalArgumentException("Invalid pricing");
         var units = qty.multiply(multiplier);
         var entryNominalRaw = entry.multiply(units).multiply(entryFx);
+        var exitNominalRaw = exit.multiply(units).multiply(fx);
         var nominal = entryNominalRaw.setScale(18, HALF_EVEN);
         var gross = exit.subtract(entry).multiply(valueOf(direction)).multiply(units).multiply(fx).setScale(18, HALF_EVEN);
         var slip = slipPrice.multiply(units).multiply(fx.add(entryFx)).setScale(18, HALF_EVEN);
         BigDecimal commission = switch (feeModel) {
             case PER_LOT -> qty.multiply(feeRate).setScale(18, HALF_EVEN);
-            case BPS_OF_NOTIONAL -> entryNominalRaw.add(exit.multiply(units).multiply(fx))
+            case BPS_OF_NOTIONAL -> entryNominalRaw.add(exitNominalRaw)
                     .multiply(feeRate).divide(TEN_THOUSAND, 18, HALF_EVEN);
         };
-        String costVersion = feeModel == FeeModel.PER_LOT ? "linear-v1" : "linear-bps-v1";
-        var net = gross.subtract(slip).subtract(commission).setScale(2, HALF_EVEN);
+        BigDecimal taxes = taxBps.signum() == 0 ? ZERO
+                : entryNominalRaw.add(exitNominalRaw).multiply(taxBps).divide(TEN_THOUSAND, 18, HALF_EVEN);
+        BigDecimal financing = (rolloverDays == 0 || financingRatePerLotPerDay.signum() == 0) ? ZERO
+                : qty.multiply(financingRatePerLotPerDay).multiply(valueOf(rolloverDays)).setScale(18, HALF_EVEN);
+        String costVersion = switch (feeModel) {
+            case PER_LOT -> explicitV2Cost ? "linear-v2" : "linear-v1";
+            case BPS_OF_NOTIONAL -> explicitV2Cost ? "linear-bps-v2" : "linear-bps-v1";
+        };
+        var net = gross.subtract(slip).subtract(commission).subtract(taxes).subtract(financing).setScale(2, HALF_EVEN);
+        String taxesStr = taxes.signum() == 0 ? "0" : taxes.toPlainString();
+        String financingStr = financing.signum() == 0 ? "0" : financing.toPlainString();
         return new Ledger(id, "M5x3", method, scenario, costVersion, accountCurrency, entry.toPlainString(),
                 exit.toPlainString(), qty.toPlainString(), multiplier.toPlainString(), fx.toPlainString(),
                 entryFx.toPlainString(), gross.toPlainString(), slip.toPlainString(), commission.toPlainString(),
-                "0", "0", net.toPlainString(), nominal.toPlainString(), net.divide(nominal, 18, HALF_EVEN).toPlainString(), "OK", "");
+                taxesStr, financingStr, net.toPlainString(), nominal.toPlainString(),
+                net.divide(nominal, 18, HALF_EVEN).toPlainString(), "OK", "");
     }
 
     static boolean supportsPair(InstrumentSpec fxSpec, String quoteCurrency, String accountCurrency) {
@@ -161,8 +189,13 @@ final class AlphaSettlement {
         if (!s.reason_code().isEmpty()) return s.reason_code();
         long start = s.signal_available_ms() + p.delayMs();
         long end = s.bar_close_ms() + 3 * M5.durationMs();
+        var closures = p.marketClosures();
+        if ("FIXED".equals(method) && MarketRuleRegistry.overlapsClosure(s.bar_close_ms(), end, closures)) {
+            return "MARKET_CLOSED";
+        }
         long a = Math.max(s.decision_seq(), q.first(start));
         if (a >= q.size() || q.time(a) - start > p.maxAgeMs() || q.time(a) >= end) return "MISSING_ENTRY";
+        if (MarketRuleRegistry.isClosedAt(q.time(a), closures)) return "MARKET_CLOSED";
         int dir = s.direction();
         double entry = q.price(a, dir > 0);
         double mfe = 0, mae = 0;
@@ -176,6 +209,22 @@ final class AlphaSettlement {
             if (q.time(i) >= end || ("BARRIER".equals(method) && Math.abs(move) >= p.barrierAtr())) break;
         }
         if (i >= q.size()) return "INCOMPLETE";
+        long entryTime = q.time(a);
+        long exitTime = q.time(i);
+        if (MarketRuleRegistry.isClosedAt(exitTime, closures)
+                || MarketRuleRegistry.overlapsClosure(s.bar_close_ms(), exitTime, closures)) {
+            return "MARKET_CLOSED";
+        }
+        // Verify consecutive valid M5 bars: FIXED requires all 3 bars [0,1,2]; BARRIER requires every bar up to exit.
+        long m5Ms = M5.durationMs();
+        int requiredBars = "FIXED".equals(method) ? 3
+                : (int) Math.min(3L, Math.max(1L, ((exitTime - s.bar_close_ms()) / m5Ms) + 1L));
+        for (int k = 0; k < requiredBars; k++) {
+            long barStart = s.bar_close_ms() + k * m5Ms;
+            if (!q.hasQuoteInInterval(barStart, barStart + m5Ms)) {
+                return "MISSING_M5_BAR";
+            }
+        }
         double exit = q.price(i, dir < 0);
         BigDecimal f0, f1;
         if (p.accountCurrency().equals(spec.quoteCurrency())) {
@@ -183,11 +232,19 @@ final class AlphaSettlement {
             f1 = ONE;
         } else {
             if (fx == null || fxSpec == null) return "MISSING_FX";
-            f0 = fx.convertToAccount(fxSpec, spec.quoteCurrency(), p.accountCurrency(), q.time(a), p.maxAgeMs());
-            f1 = fx.convertToAccount(fxSpec, spec.quoteCurrency(), p.accountCurrency(), q.time(i), p.maxAgeMs());
+            f0 = fx.convertToAccount(fxSpec, spec.quoteCurrency(), p.accountCurrency(), entryTime, p.maxAgeMs());
+            f1 = fx.convertToAccount(fxSpec, spec.quoteCurrency(), p.accountCurrency(), exitTime, p.maxAgeMs());
             if (f0 == null || f1 == null) return "MISSING_FX";
         }
-        labels.add(new Label(s.sample_id(), "M5x3", method, "v1", q.time(a), q.time(i), q.time(i),
+        var calendarRule = MarketRuleRegistry.requireCalendar(p.calendar());
+        int rolloverDays = MarketRuleRegistry.countRolloverDays(entryTime, exitTime, calendarRule.session(), p.resolvedTripleDay());
+        BigDecimal financingRate = p.financingRateForDirection(dir);
+        if (rolloverDays > 0 && financingRate == null && p.requireExplicitFinancing()) {
+            return "MISSING_FINANCING";
+        }
+        BigDecimal effectiveFinancingRate = financingRate == null ? ZERO : financingRate;
+        boolean explicitV2Cost = p.hasExplicitTaxesOrFinancing();
+        labels.add(new Label(s.sample_id(), "M5x3", method, "v1", entryTime, exitTime, exitTime,
                 dir * (exit - entry) / entry, mfe, mae, "OK", ""));
         FeeModel feeModel = p.resolvedFeeModel();
         BigDecimal feeRate = feeModel == FeeModel.PER_LOT ? valueOf(spec.commissionPerLotUsd()) : p.feeBps();
@@ -199,7 +256,8 @@ final class AlphaSettlement {
             };
             ledger.add(settle(s.sample_id(), method, scenario, dir, valueOf(entry), valueOf(exit),
                     p.quantity(), valueOf(spec.contractSize()), f1, f0, valueOf(slip).multiply(valueOf(spec.pipSize())),
-                    feeModel, feeRate, p.accountCurrency()));
+                    feeModel, feeRate, p.accountCurrency(), p.taxBps(), effectiveFinancingRate,
+                    rolloverDays, explicitV2Cost));
         }
         return "";
     }

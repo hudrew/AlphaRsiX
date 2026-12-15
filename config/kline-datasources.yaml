@@ -1,0 +1,135 @@
+# K-Line Market Data Source Registry & Health Check / Auto-Switch Configuration
+activeSourceId: "eastmoney-direct"
+autoSwitchEnabled: true
+autoFailbackEnabled: true
+autoHealthCheckEnabled: false
+healthCheckIntervalSec: 60
+failureThreshold: 2
+recoveryThreshold: 3
+maxStaleSec: 300
+perSymbolFallbackEnabled: true
+healthCheckSymbol: "XAUUSD"
+sources:
+- id: "mt5-local"
+  name: "本机 MT5 终端直连行情 (免代理)"
+  type: "MT5_LOCAL"
+  enabled: true
+  priority: 1
+  baseUrl: ""
+  apiKey: ""
+  apiKeyEnv: ""
+  timeoutSec: 5
+  proxyPolicy: "DIRECT"
+  description: "本机 RegimeBridgeEA.mq5 只读推送的经纪商原生 1m/1h/1d K 线与真实点差，零代理零限流、价格与实盘 100%\
+    \ 一致"
+  symbolOverrides: {}
+- id: "eastmoney-direct"
+  name: "东方财富国内直连源 (免代理)"
+  type: "EASTMONEY"
+  enabled: true
+  priority: 2
+  baseUrl: "https://push2his.eastmoney.com"
+  apiKey: ""
+  apiKeyEnv: ""
+  timeoutSec: 10
+  proxyPolicy: "DIRECT"
+  description: "国内免代理直连，毫秒级覆盖全 12 个外汇与现货金银品种 1m/1h/1d K 线，海外代理故障时无缝兜底"
+  symbolOverrides: {}
+- id: "sina-fx-direct"
+  name: "新浪财经国内直连外汇源 (免代理)"
+  type: "SINA_FX"
+  enabled: true
+  priority: 3
+  baseUrl: "https://vip.stock.finance.sina.com.cn"
+  apiKey: ""
+  apiKeyEnv: ""
+  timeoutSec: 10
+  proxyPolicy: "DIRECT"
+  description: "国内免代理直连第二备源，覆盖主流直盘/交叉盘 1m/1h/1d 外汇 K 线（支持单品种精准兜底）"
+  symbolOverrides: {}
+- id: "yahoo-query1"
+  name: "Yahoo Finance 主节点 (Query1)"
+  type: "YAHOO_FINANCE"
+  enabled: true
+  priority: 4
+  baseUrl: "https://query1.finance.yahoo.com"
+  apiKey: ""
+  apiKeyEnv: ""
+  timeoutSec: 12
+  proxyPolicy: "PROXY"
+  description: "免费零 Key Yahoo Finance Query1 节点，覆盖全 12 品种 1m/1h/1d 及 COMEX 期货真实成交量"
+  symbolOverrides: {}
+- id: "yahoo-query2"
+  name: "Yahoo Finance 备用节点 (Query2)"
+  type: "YAHOO_FINANCE"
+  enabled: true
+  priority: 5
+  baseUrl: "https://query2.finance.yahoo.com"
+  apiKey: ""
+  apiKeyEnv: ""
+  timeoutSec: 12
+  proxyPolicy: "PROXY"
+  description: "免费零 Key Yahoo Finance Query2 备用集群，主节点限流/超时时可实时无缝切换"
+  symbolOverrides: {}
+- id: "twelve-data"
+  name: "Twelve Data REST API"
+  type: "TWELVE_DATA"
+  enabled: false
+  priority: 6
+  baseUrl: "https://api.twelvedata.com"
+  apiKey: ""
+  apiKeyEnv: "TWELVEDATA_API_KEY"
+  timeoutSec: 12
+  proxyPolicy: "PROXY"
+  description: "专业外汇与贵金属 Spot K 线接口（配置 apiKey 或环境变量 TWELVEDATA_API_KEY 后启用）"
+  symbolOverrides: {}
+- id: "oanda-practice"
+  name: "OANDA v20 行情接口"
+  type: "OANDA"
+  enabled: false
+  priority: 7
+  baseUrl: "https://api-fxpractice.oanda.com"
+  apiKey: ""
+  apiKeyEnv: "OANDA_API_KEY"
+  timeoutSec: 12
+  proxyPolicy: "PROXY"
+  description: "OANDA v20 经纪商级 FX/XAU_USD 蜡烛图接口（配置 Bearer Token 后启用）"
+  symbolOverrides: {}
+- id: "alpha-vantage"
+  name: "Alpha Vantage FX"
+  type: "ALPHA_VANTAGE"
+  enabled: false
+  priority: 8
+  baseUrl: "https://www.alphavantage.co"
+  apiKey: ""
+  apiKeyEnv: "ALPHAVANTAGE_API_KEY"
+  timeoutSec: 15
+  proxyPolicy: "PROXY"
+  description: "Alpha Vantage 外汇 REST K 线接口（配置 apiKey 或 ALPHAVANTAGE_API_KEY 后启用）"
+  symbolOverrides: {}
+- id: "binance-public"
+  name: "Binance 公共行情 (PAXG/EUR)"
+  type: "BINANCE"
+  enabled: false
+  priority: 9
+  baseUrl: "https://api.binance.com"
+  apiKey: ""
+  apiKeyEnv: ""
+  timeoutSec: 10
+  proxyPolicy: "PROXY"
+  description: "零 Key 币安公共 K 线（XAUUSD 映射 PAXGUSDT、EURUSD 映射 EURUSDT）"
+  symbolOverrides:
+    EURUSD: "EURUSDT"
+    XAUUSD: "PAXGUSDT"
+- id: "local-csv"
+  name: "本地 MT5 Tick CSV 兜底源"
+  type: "LOCAL_CSV"
+  enabled: true
+  priority: 99
+  baseUrl: ""
+  apiKey: ""
+  apiKeyEnv: ""
+  timeoutSec: 5
+  proxyPolicy: "DIRECT"
+  description: "离线/断网只读降级源：复用 /data/ticks 与 /data/warmup 本地文件（高优先级在线源恢复后将自动回切）"
+  symbolOverrides: {}

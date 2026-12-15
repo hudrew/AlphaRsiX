@@ -1,4 +1,5 @@
 """Usage: uv run --frozen python research.py INPUT NEW_REPORT_DIR"""
+import datetime as dt
 import hashlib
 import json
 import math
@@ -16,8 +17,10 @@ from statistics_alpha import analyze, walk_forward
 
 getcontext().prec = 80
 PRICE = D('1e-18')
+M5_MS = 300_000
 SYMBOL_RE = re.compile(r'^[A-Z0-9._-]{2,24}$')
 SUPPORTED_FEE_MODELS = {'PER_LOT', 'BPS_OF_NOTIONAL'}
+WEEKDAY_NAMES = ('MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY', 'SUNDAY')
 MONEY = {'entry_px','exit_px','qty','multiplier','fx_rate','entry_fx','gross','slippage',
          'commission','taxes','financing','net','entry_notional','net_return'}
 
@@ -45,6 +48,84 @@ def write(path, value):
     path.write_text(json.dumps(value, ensure_ascii=False, allow_nan=False, sort_keys=True, indent=2)+'\n')
 
 
+def _nth_sunday(year, month, n):
+    first = dt.date(year, month, 1)
+    offset = (6 - first.weekday()) % 7
+    return first + dt.timedelta(days=offset + 7 * (n - 1))
+
+
+def _is_ny_dst_at_17(local_date):
+    """Exact America/New_York DST check at 17:00 local time (2007+ US rules, zero tzdata dependency)."""
+    dst_start = _nth_sunday(local_date.year, 3, 2)  # 2nd Sunday in March (DST starts 02:00)
+    dst_end = _nth_sunday(local_date.year, 11, 1)   # 1st Sunday in November (DST ends 02:00)
+    return dst_start <= local_date < dst_end
+
+
+def _session_rollover_utc_ms(local_date, calendar):
+    if calendar == 'NY_17_V2':
+        utc_hour = 21 if _is_ny_dst_at_17(local_date) else 22
+    elif calendar == 'UTC_22_V2':
+        utc_hour = 22
+    elif calendar in ('UTC_00', 'UTC_00_V2'):
+        utc_hour = 0
+    else:
+        raise ValueError(f'Unsupported calendar: {calendar}')
+    return int(dt.datetime(local_date.year, local_date.month, local_date.day,
+                           utc_hour, 0, tzinfo=dt.timezone.utc).timestamp() * 1000)
+
+
+def count_rollover_days(entry_ms, exit_ms, calendar='NY_17_V2', triple_day=None):
+    """Count session rollover days crossed in (entry_ms, exit_ms], matching Java MarketRuleRegistry."""
+    if exit_ms <= entry_ms:
+        return 0
+    triple = triple_day.strip().upper() if triple_day else None
+    base_date = dt.datetime.fromtimestamp(entry_ms / 1000, tz=dt.timezone.utc).date()
+    open_date = base_date
+    while _session_rollover_utc_ms(open_date, calendar) > entry_ms:
+        open_date -= dt.timedelta(days=1)
+    while _session_rollover_utc_ms(open_date + dt.timedelta(days=1), calendar) <= entry_ms:
+        open_date += dt.timedelta(days=1)
+    next_date = open_date + dt.timedelta(days=1)
+    days = 0
+    while _session_rollover_utc_ms(next_date, calendar) <= exit_ms:
+        days += 3 if (triple is not None and WEEKDAY_NAMES[next_date.weekday()] == triple) else 1
+        next_date += dt.timedelta(days=1)
+    return days
+
+
+def is_closed_at(ts, closures):
+    for c in closures or ():
+        if c['startMs'] <= ts < c['endMs']:
+            return True
+    return False
+
+
+def overlaps_closure(start_ms, end_ms, closures):
+    for c in closures or ():
+        if start_ms < c['endMs'] and end_ms > c['startMs']:
+            return True
+    return False
+
+
+def has_explicit_taxes_or_financing(plan):
+    tax_bps = D(str(plan.get('taxBps') or 0))
+    fin_l = plan.get('financingLongPerLotPerDayUsd')
+    fin_s = plan.get('financingShortPerLotPerDayUsd')
+    return (
+        tax_bps != 0
+        or (fin_l is not None and D(str(fin_l)) != 0)
+        or (fin_s is not None and D(str(fin_s)) != 0)
+    )
+
+
+def cost_version_for_plan(plan):
+    fee_model = plan.get('feeModel') or 'PER_LOT'
+    explicit_v2 = has_explicit_taxes_or_financing(plan)
+    if fee_model == 'PER_LOT':
+        return 'linear-v2' if explicit_v2 else 'linear-v1'
+    return 'linear-bps-v2' if explicit_v2 else 'linear-bps-v1'
+
+
 class Quotes:
     def __init__(self, data):
         self.data = data
@@ -63,6 +144,19 @@ class Quotes:
             else:
                 lo = m+1
         return lo
+
+    def has_quote_in_interval(self, start_inclusive, end_exclusive):
+        idx = self.find(start_inclusive)
+        return idx < self.size and self.at(idx)[0] < end_exclusive
+
+    def last_mid_in_interval(self, start_inclusive, end_exclusive):
+        idx = self.find(end_exclusive) - 1
+        if idx < 0:
+            return None
+        ts, bid, ask = self.at(idx)
+        if ts < start_inclusive:
+            return None
+        return (bid + ask) / 2.0
 
     def fx(self, ccy, ms, age, account_ccy='USD', fx_spec=None):
         if ccy == account_ccy:
@@ -104,39 +198,53 @@ def resolve_fx_spec(spec, plan, specs, account_ccy):
     return fx_sym, fx_spec
 
 
-def costs(spec, scenario, plan, direction, entry, exit_px, f0, f1):
+def costs(spec, scenario, plan, direction, entry, exit_px, f0, f1, rollover_days=0):
     fee_model = plan.get('feeModel') or 'PER_LOT'
     require(fee_model in SUPPORTED_FEE_MODELS, f'unsupported feeModel: {fee_model}')
     qty, multiplier = D(str(plan['quantity'])), D(str(spec['contractSize']))
     units = qty*multiplier
     slip = {'NORMAL':spec['defaultSlippageNormalPips'], 'STRESS':spec['defaultSlippageStressPips'], 'ZERO':0}
     entry_nominal_raw = entry*units*f0
+    exit_nominal_raw = exit_px*units*f1
     gross = ((exit_px-entry)*direction*units*f1).quantize(PRICE)
     if fee_model == 'PER_LOT':
         commission = (D(str(spec['commissionPerLotUsd']))*qty).quantize(PRICE)
     else:
         fee_bps = D(str(plan.get('feeBps', 0)))
         require(fee_bps >= 0, 'invalid feeBps')
-        commission = ((entry_nominal_raw + exit_px*units*f1)*fee_bps/D('10000')).quantize(PRICE)
+        commission = ((entry_nominal_raw + exit_nominal_raw)*fee_bps/D('10000')).quantize(PRICE)
+    tax_bps = D(str(plan.get('taxBps') or 0))
+    require(tax_bps >= 0, 'invalid taxBps')
+    taxes = D(0) if tax_bps == 0 else ((entry_nominal_raw + exit_nominal_raw)*tax_bps/D('10000')).quantize(PRICE)
+    fin_key = 'financingLongPerLotPerDayUsd' if direction > 0 else 'financingShortPerLotPerDayUsd'
+    fin_rate_raw = plan.get(fin_key)
+    fin_rate = D(str(fin_rate_raw)) if fin_rate_raw is not None else D(0)
+    financing = D(0) if (rollover_days == 0 or fin_rate == 0) else (qty*fin_rate*D(rollover_days)).quantize(PRICE)
     slippage = (units*D(str(slip[scenario]))*D(str(spec['pipSize']))*(f0+f1)).quantize(PRICE)
-    net = (gross-slippage-commission).quantize(D('.01'))
+    net = (gross-slippage-commission-taxes-financing).quantize(D('.01'))
     nominal = entry_nominal_raw.quantize(PRICE)
     return dict(entry_px=entry, exit_px=exit_px, qty=qty, multiplier=multiplier, fx_rate=f1,
                 entry_fx=f0, gross=gross, commission=commission, slippage=slippage, net=net,
-                taxes=D(0), financing=D(0), entry_notional=nominal, net_return=(net/nominal).quantize(PRICE))
+                taxes=taxes, financing=financing, entry_notional=nominal, net_return=(net/nominal).quantize(PRICE))
 
 
 def window(s, q, fx, spec, p, method, fx_spec=None):
     if s['reason_code']:
         return s['reason_code']
     start = s['signal_available_ms']+p['delayMs']
-    end = s['bar_close_ms']+900000
+    end = s['bar_close_ms']+3*M5_MS
+    closures = p.get('marketClosures') or []
+    if method == 'FIXED' and overlaps_closure(s['bar_close_ms'], end, closures):
+        return 'MARKET_CLOSED'
     first = max(s['decision_seq'], q.find(start))
     if first == q.size or q.at(first)[0] > start+p['maxAgeMs'] or q.at(first)[0] >= end:
         return 'MISSING_ENTRY'
     direction = s['direction']
-    t0, bid, ask = q.at(first)
-    entry = ask if direction == 1 else bid
+    t0, bid0, ask0 = q.at(first)
+    if is_closed_at(t0, closures):
+        return 'MARKET_CLOSED'
+    entry = ask0 if direction == 1 else bid0
+    entry_mid = (bid0 + ask0) / 2.0
     prev, mfe, mae = t0, 0, 0
     for k in range(first, q.size):
         t, bid, ask = q.at(k)
@@ -146,12 +254,20 @@ def window(s, q, fx, spec, p, method, fx_spec=None):
             return 'MISSING_EXIT'
         prev = t
         price = bid if direction == 1 else ask
+        exit_mid = (bid + ask) / 2.0
         move = direction*(price-entry)/s['atr']
         mfe, mae = max(mfe, move), min(mae, move)
         if t >= end or (method == 'BARRIER' and abs(move) >= p['barrierAtr']):
             break
     else:
         return 'INCOMPLETE'
+    if is_closed_at(t, closures) or overlaps_closure(s['bar_close_ms'], t, closures):
+        return 'MARKET_CLOSED'
+    required_bars = 3 if method == 'FIXED' else min(3, max(1, ((t - s['bar_close_ms']) // M5_MS) + 1))
+    for b_idx in range(required_bars):
+        bar_start = s['bar_close_ms'] + b_idx * M5_MS
+        if not q.has_quote_in_interval(bar_start, bar_start + M5_MS):
+            return 'MISSING_M5_BAR'
     account_ccy = p.get('accountCurrency') or 'USD'
     if spec['quoteCurrency'] == account_ccy:
         f0, f1 = D(1), D(1)
@@ -161,7 +277,12 @@ def window(s, q, fx, spec, p, method, fx_spec=None):
         f0, f1 = (fx.fx(spec['quoteCurrency'], ts, p['maxAgeMs'], account_ccy, fx_spec) for ts in [t0, t])
         if None in (f0, f1):
             return 'MISSING_FX'
-    return t0, t, entry, price, f0, f1, mfe, mae
+    calendar = p.get('calendar') or 'NY_17_V2'
+    rollover_days = count_rollover_days(t0, t, calendar, p.get('financingTripleDay'))
+    fin_key = 'financingLongPerLotPerDayUsd' if direction > 0 else 'financingShortPerLotPerDayUsd'
+    if rollover_days > 0 and p.get(fin_key) is None and p.get('requireExplicitFinancingOnRollover'):
+        return 'MISSING_FINANCING'
+    return t0, t, entry, price, f0, f1, mfe, mae, rollover_days, entry_mid, exit_mid
 
 
 def verify_identity(s, manifest, symbol):
@@ -180,8 +301,7 @@ def check(s, q, fx, spec, p, labels, ledger, fx_spec=None):
     available = s['signal_available_ms']
     direction = s['direction']
     account_ccy = p.get('accountCurrency') or 'USD'
-    fee_model = p.get('feeModel') or 'PER_LOT'
-    cost_version = 'linear-v1' if fee_model == 'PER_LOT' else 'linear-bps-v1'
+    cost_version = cost_version_for_plan(p)
     require(s['max_input_available_ms'] <= available and s['h1_close_ms'] <= available
             and s['bar_close_ms'] <= available and q.at(s['decision_seq']-1)[0] == available
             and direction in (-1,0,1) and s['h1_direction'] in (-1,0,1), key)
@@ -199,8 +319,9 @@ def check(s, q, fx, spec, p, labels, ledger, fx_spec=None):
             if method == 'FIXED':
                 result = expected
             continue
-        start, end, entry, price, f0, f1, mfe, mae = expected
+        start, end, entry, price, f0, f1, mfe, mae, rollover_days, entry_mid, exit_mid = expected
         ret = (price-entry)/entry
+        mid_ret = (exit_mid-entry_mid)/entry_mid
         require(label['status']=='OK' and label['entry_ms']==start and label['exit_ms']==end
                 and label['label_available_ms']==end, key)
         for field, v in [('forward_return',ret*direction), ('mfe_atr',mfe), ('mae_atr',mae)]:
@@ -209,13 +330,23 @@ def check(s, q, fx, spec, p, labels, ledger, fx_spec=None):
         for scenario in ['NORMAL','STRESS','ZERO']:
             line = ledger.pop((key,'M5x3',method,scenario,cost_version))
             require(line['account_ccy']==account_ccy and line['status']=='OK', key)
-            calc = costs(spec, scenario, p, direction, D(str(entry)), D(str(price)), f0, f1)
+            calc = costs(spec, scenario, p, direction, D(str(entry)), D(str(price)), f0, f1,
+                         rollover_days=rollover_days)
             for field, value in calc.items():
                 require(D(line[field]) == value, f'{key} {method} {scenario} {field}')
             bps[scenario] = float(calc['net_return']*10000)
         if method == 'FIXED':
+            prev_m5_close = q.last_mid_in_interval(s['bar_close_ms'] - 2*M5_MS, s['bar_close_ms'] - M5_MS)
+            if prev_m5_close is None:
+                mom_sign = None
+            else:
+                diff = s['close'] - prev_m5_close
+                mom_sign = 1 if diff > 0 else (-1 if diff < 0 else 0)
             result = dict(sample_id=key, group={1:'B',-1:'C',0:'D'}[s['factor_mtf']],
-                          rev=s['factor_rev'], market_return=ret, entry_ms=start, exit_ms=end,
+                          direction=direction, decision_seq=s['decision_seq'],
+                          mom_sign=mom_sign, rev=s['factor_rev'],
+                          mid_return=mid_ret, market_return=ret,
+                          entry_ms=start, exit_ms=end,
                           label_available_ms=end, day=available//86400000, **bps)
     return result
 
@@ -230,7 +361,7 @@ def parquet(path, rows):
             columns[key] = pa.array([D(v) for v in values], type=pa.decimal128(38,18))
         elif key.endswith('_ms') or key == 'decision_seq':
             columns[key] = pa.array(values, type=pa.int64())
-        elif key in ('forward_return','mfe_atr','mae_atr'):
+        elif key in ('forward_return','mfe_atr','mae_atr','mid_return','market_return'):
             columns[key] = pa.array(values, type=pa.float64())
         else:
             columns[key] = pa.array(values)
@@ -288,25 +419,33 @@ def run(root, dest):
             features.extend(samples)
     unique(features,'sample_id')
     require(not labels and not ledger,'orphan labels or costs')
-    result, curves = analyze(rows,excluded,p)
-    days = sorted({r['day'] for items in rows.values() for r in items})
+    all_days = manifest.get('trading_days')
+    result, curves = analyze(rows, excluded, p, all_days=all_days, classification=manifest['classification'])
+    event_days = sorted({r['day'] for items in rows.values() for r in items})
+    days = sorted(set(all_days) | set(event_days)) if all_days else event_days
     write(dest/'folds.json',walk_forward(rows,days))
     for name, data in [('features',features),('labels',raw_labels),('ledger',raw_ledger),
                        ('groups',sum(rows.values(),[])),('curves',curves)]:
         parquet(dest/(name+'.parquet'),data)
     summary = dict(experiment='ALPHA-001', classification=manifest['classification'],
                    universe_scope=universe_scope, symbols=symbols, account_ccy=account_ccy,
-                   fee_model=fee_model, input_sha256=digest(root/'manifest.json'),
+                   fee_model=fee_model, cost_version=cost_version_for_plan(p),
+                   calendar_days=len(days), input_sha256=digest(root/'manifest.json'),
                    samples=len(features), ledger=len(raw_ledger), verified=True, results=result)
     write(dest/'summary.json',summary)
     lines = ['# ALPHA-001 开发区复核', '',
-             f"来源 {summary['classification']} · 范围 {summary['universe_scope']}。证据不足，未执行独立盲测。",
-             '常态滑点下按事件等权计算净收益，单位为基点。A 包含 B、C 和 D。', '',
-             '|品种|A|同向 B|逆向 C|中性 D|B−C|排除原因|','|---|---:|---:|---:|---:|---:|---|']
+             f"来源 {summary['classification']} · 范围 {summary['universe_scope']} · 成本口径 {summary['cost_version']} · 交易日 {len(days)}。证据不足，未执行独立盲测。",
+             '常态滑点下按事件等权计算净收益，单位为基点。A 包含 B、C 和 D；REV-01 采用统一中间价前瞻收益（MID_PRICE_UNIFIED）。', '',
+             '|品种|A|同向 B|逆向 C|中性 D|B−C|动量基线覆盖|静态时段覆盖|结论|排除原因|',
+             '|---|---:|---:|---:|---:|---:|---:|---:|---|---|']
     for symbol, v in result.items():
         counts = '|'.join(str(v['counts'][g]) for g in 'ABCD')
         delta = '缺样本' if v['delta_bc'] is None else f"{v['delta_bc']:.4f}"
-        lines.append(f"|{symbol}|{counts}|{delta}|{v['excluded']}|")
+        mom_cov = v['baselines']['momentum']['coverage']
+        sess_cov = v['baselines']['static_session']['in_session']['coverage']
+        mom_str = '-' if mom_cov is None else f"{mom_cov*100:.1f}%"
+        sess_str = '-' if sess_cov is None else f"{sess_cov*100:.1f}%"
+        lines.append(f"|{symbol}|{counts}|{delta}|{mom_str}|{sess_str}|{v['conclusion']}|{v['excluded']}|")
     (dest/'report.md').write_text('\n'.join(lines)+'\n')
     for file in names:
         require(digest(root/file)==manifest['files'][file], 'input changed: '+file)

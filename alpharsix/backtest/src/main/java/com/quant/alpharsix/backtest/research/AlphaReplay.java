@@ -13,6 +13,7 @@ import java.io.*;
 import java.math.BigDecimal;
 import java.nio.file.*;
 import java.security.*;
+import java.time.DayOfWeek;
 import java.util.*;
 
 import static com.quant.alpharsix.common.enums.Timeframe.*;
@@ -29,11 +30,39 @@ public final class AlphaReplay {
         BPS_OF_NOTIONAL
     }
 
+    /** Scheduled holiday, early-close, or market halt interval [startMs, endMs) in UTC ms. */
+    record MarketClosure(long startMs, long endMs, String reason) {
+        MarketClosure {
+            if (startMs >= endMs || reason == null || reason.isBlank()) {
+                throw new IllegalArgumentException("Invalid market closure interval");
+            }
+        }
+    }
+
     record Plan(List<String> symbols, String version, int hours, long delayMs, long maxAgeMs,
                 long gapMs, BigDecimal quantity, double barrierAtr, String fxSymbol,
                 int seed, int draws, int minimumBlocks, int minimumGroup, double minimumCoverage,
                 String accountCurrency, Map<String, String> fxPairs, String feeModel,
-                BigDecimal feeBps, String clock, String calendar, String instrumentType) {
+                BigDecimal feeBps, String clock, String calendar, String instrumentType,
+                List<MarketClosure> marketClosures, BigDecimal taxBps,
+                BigDecimal financingLongPerLotPerDayUsd, BigDecimal financingShortPerLotPerDayUsd,
+                String financingTripleDay, Boolean requireExplicitFinancingOnRollover,
+                Double minEconomicDeltaBp, List<Integer> staticSessionUtcHours,
+                Double alphaLevel, Double minValidBootstrapRatio) {
+        static final List<Integer> DEFAULT_STATIC_SESSION_UTC_HOURS = List.of(7, 8, 9, 10, 11, 12, 13, 14, 15, 16);
+
+        Plan(List<String> symbols, String version, int hours, long delayMs, long maxAgeMs,
+             long gapMs, BigDecimal quantity, double barrierAtr, String fxSymbol,
+             int seed, int draws, int minimumBlocks, int minimumGroup, double minimumCoverage,
+             String accountCurrency, Map<String, String> fxPairs, String feeModel,
+             BigDecimal feeBps, String clock, String calendar, String instrumentType) {
+            this(symbols, version, hours, delayMs, maxAgeMs, gapMs, quantity, barrierAtr, fxSymbol,
+                    seed, draws, minimumBlocks, minimumGroup, minimumCoverage, accountCurrency, fxPairs,
+                    feeModel, feeBps, clock, calendar, instrumentType,
+                    List.of(), BigDecimal.ZERO, null, null, null, false, 0.0,
+                    DEFAULT_STATIC_SESSION_UTC_HOURS, 0.05, 0.95);
+        }
+
         Plan {
             accountCurrency = (accountCurrency == null || accountCurrency.isBlank()) ? "USD" : accountCurrency;
             fxPairs = fxPairs == null ? Map.of() : Collections.unmodifiableMap(new TreeMap<>(fxPairs));
@@ -43,6 +72,16 @@ public final class AlphaReplay {
             calendar = (calendar == null || calendar.isBlank()) ? "NY_17_V2" : calendar;
             instrumentType = (instrumentType == null || instrumentType.isBlank()) ? "SPOT" : instrumentType;
             fxSymbol = (fxSymbol == null || fxSymbol.isBlank()) ? null : fxSymbol;
+            marketClosures = marketClosures == null ? List.of() : List.copyOf(marketClosures);
+            taxBps = taxBps == null ? BigDecimal.ZERO : taxBps;
+            financingTripleDay = (financingTripleDay == null || financingTripleDay.isBlank())
+                    ? null : financingTripleDay.trim().toUpperCase(Locale.ROOT);
+            requireExplicitFinancingOnRollover = requireExplicitFinancingOnRollover != null && requireExplicitFinancingOnRollover;
+            minEconomicDeltaBp = minEconomicDeltaBp == null ? 0.0 : minEconomicDeltaBp;
+            staticSessionUtcHours = (staticSessionUtcHours == null || staticSessionUtcHours.isEmpty())
+                    ? DEFAULT_STATIC_SESSION_UTC_HOURS : List.copyOf(new TreeSet<>(staticSessionUtcHours));
+            alphaLevel = alphaLevel == null ? 0.05 : alphaLevel;
+            minValidBootstrapRatio = minValidBootstrapRatio == null ? 0.95 : minValidBootstrapRatio;
 
             if (symbols == null || symbols.isEmpty() || Set.copyOf(symbols).size() != symbols.size()
                     || symbols.stream().anyMatch(s -> s == null || !s.matches(SYMBOL_PATTERN))
@@ -54,7 +93,11 @@ public final class AlphaReplay {
                     || hours < 1 || hours > 120 || delayMs < 0 || delayMs >= M5.durationMs()
                     || maxAgeMs <= 0 || maxAgeMs >= M5.durationMs() || gapMs != M5.durationMs()
                     || quantity == null || quantity.signum() <= 0 || barrierAtr <= 0 || draws < 100
-                    || feeBps.signum() < 0
+                    || feeBps.signum() < 0 || taxBps.signum() < 0
+                    || !Double.isFinite(minEconomicDeltaBp) || minEconomicDeltaBp < 0.0
+                    || !Double.isFinite(alphaLevel) || alphaLevel <= 0.0 || alphaLevel > 0.5
+                    || !Double.isFinite(minValidBootstrapRatio) || minValidBootstrapRatio <= 0.0 || minValidBootstrapRatio > 1.0
+                    || staticSessionUtcHours.stream().anyMatch(h -> h == null || h < 0 || h > 23)
                     || minimumGroup < 2 || minimumBlocks < 2 || minimumCoverage < 0 || minimumCoverage > 1)
                 throw new IllegalArgumentException("Invalid ALPHA research plan");
             symbols = List.copyOf(symbols);
@@ -62,6 +105,9 @@ public final class AlphaReplay {
             MarketRuleRegistry.requireClock(clock);
             MarketRuleRegistry.requireCalendar(calendar);
             MarketRuleRegistry.requireInstrumentType(instrumentType);
+            if (financingTripleDay != null) {
+                DayOfWeek.valueOf(financingTripleDay);
+            }
         }
 
         String universeScope() {
@@ -70,6 +116,24 @@ public final class AlphaReplay {
 
         FeeModel resolvedFeeModel() {
             return FeeModel.valueOf(feeModel);
+        }
+
+        DayOfWeek resolvedTripleDay() {
+            return financingTripleDay == null ? null : DayOfWeek.valueOf(financingTripleDay);
+        }
+
+        boolean requireExplicitFinancing() {
+            return Boolean.TRUE.equals(requireExplicitFinancingOnRollover);
+        }
+
+        BigDecimal financingRateForDirection(int direction) {
+            return direction > 0 ? financingLongPerLotPerDayUsd : financingShortPerLotPerDayUsd;
+        }
+
+        boolean hasExplicitTaxesOrFinancing() {
+            return taxBps.signum() != 0
+                    || (financingLongPerLotPerDayUsd != null && financingLongPerLotPerDayUsd.signum() != 0)
+                    || (financingShortPerLotPerDayUsd != null && financingShortPerLotPerDayUsd.signum() != 0);
         }
 
         String resolveFxSymbol(String quoteCurrency) {
@@ -126,6 +190,7 @@ public final class AlphaReplay {
             versions.put(file, hash(config.resolve(file)));
         var sources = new TreeMap<String, Object>();
         var specs = new TreeMap<String, InstrumentSpec>();
+        var tradingDays = new TreeSet<Long>();
         long trainStart = 0, trainEnd = 0;
         Files.createDirectory(out);
         for (String symbol : plan.symbols()) {
@@ -178,6 +243,7 @@ public final class AlphaReplay {
                         quotes.writeDouble(t.bid());
                         quotes.writeDouble(t.ask());
                     } catch (IOException ex) { throw new UncheckedIOException(ex); }
+                    tradingDays.add(Math.floorDiv(t.utcTimestampMs(), 86_400_000L));
                     sampler.onTick(t);
                 });
             }
@@ -204,6 +270,7 @@ public final class AlphaReplay {
         manifest.put("config", versions);
         manifest.put("specs", specs);
         manifest.put("session", calendarRule.name());
+        manifest.put("trading_days", List.copyOf(tradingDays));
         manifest.put("sources", sources);
         manifest.put("files", files);
         JSON.writeValue(out.resolve("manifest.json").toFile(), manifest);

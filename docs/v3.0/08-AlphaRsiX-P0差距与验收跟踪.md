@@ -14,7 +14,7 @@
 |---|---|---|
 | B01～B03 · AT01/05/06/15 | Java 六模块、核心独立样例、150 个旧接口组合、4 个研究接口组合、[OpenAPI](../../alpharsix/contracts/openapi.json)、[合成样例](../../alpharsix-research/evidence/demo) | 补全逐版本 JSON Schema、Parquet 类型与兼容读者、SSE 和原始下载夹具。因子已通过三个核心 JAR 的独立编译。常规 Maven 仍与结算同制品，须保留独立编译检查 |
 | D01～D02 · AT03～06 | 规格时段、旧版与研究版日切、输入声明、摘要及合成反例 | 按 [07 §1](07-AlphaRsiX-数据准入与实验预登记.md) 取得来源证明。核对真实时钟、夏冬令时、提前收市、节假日、无 Bar 分区、修订与祖先家族。串联行情源和报告准入 |
-| D03～D04 · AT06～08/10/11 | 284 个合成事件、568 条标签、1,704 行台账；逐笔对账和重复运行一致 | 见 §2。补完整费用、连续有效 Bar、正式基线和功效方案。对账失败须定位第一条样本并禁止发布 |
+| D03～D04 · AT06～08/10/11 | 284 个合成事件、568 条标签、1,704 行台账；逐笔对账和重复运行一致；**P0-2 代码侧口径已补齐**（节假日/提前收市、3 根有效 M5、税费与跨日融资、零事件日历、双基线、方向无关 `REV-01`、四结论夹具与 `power_alpha.py`） | 待导入合规真实双边报价后用真实行情复核，并执行真实训练区功效与 C 组样本统计。对账失败须定位第一条样本并禁止发布 |
 | S01～S03 · AT02/05/09/16 | 隔离空库 V1～V4，研究增量当前包含 17 张 ah 表。100 次并发提交、租约过期、撤权、取消和重复发布演练 | 脱敏 V1 副本升级、迁移与运行账户分离、制品由服务端逐文件验证、Java 受管回放、复跑编号和任务恢复。目标模型不能直接视为已建库 |
 | S04 · AT10/11 | 有合成家族重叠拒绝测试，DEV 工作流可复核 | 真实保留区继续关闭。补齐因子版本、完整计划摘要、独立验证身份、受限挂载、首次读取证明、跨空间及多祖先消耗和独立归档 |
 | S05 · AT07/12～14 | 原提醒、AI、MT5 相关测试回归 | 通知、AI 缓存、配置审计与 MT5 归档逐域迁移和影子核对。仅隔离模拟器验证断线、重启、回执及已有持仓保护，禁止自动恢复许可 |
@@ -29,10 +29,10 @@
 |---|---|---|
 | 阻断真实输入 | [ResearchPartition](../../alpharsix/backtest/src/main/java/com/quant/alpharsix/backtest/research/ResearchPartition.java) 校验声明和摘要；[ProductionEvidenceGate](../../alpharsix/backtest/src/main/java/com/quant/alpharsix/backtest/report/ProductionEvidenceGate.java) 对未证明来源保持拒绝 | 对同格式重建与原始文件分别核准来源链。伪造类型、改动原件、缺证明要隔离，不通过放宽旧准入解决 |
 | 阻断真实盲测 | [任务函数](../../alpharsix/server/src/main/resources/research/V3__research_tasks.sql) 在 claim 写 holdout_use，[执行器](../../alpharsix-research/worker.py) 的 handle 只允许 TRAIN 和 SYNTHETIC | 用合成家族演练审批后未读、已授权未回执、重复申请、崩溃恢复和撤权。禁止向开发执行器下发 BLIND |
-| 高 · 结果偏差 | [AlphaSettlement.evaluate](../../alpharsix/backtest/src/main/java/com/quant/alpharsix/backtest/research/AlphaSettlement.java) 用时间终点及 Tick 缺口检查，当前账本税费和融资固定零 | 增加交易日历、三根有效 M5 和跨日费用核对，提前收市及缺汇率不产生正常结算 |
-| 高 · 结论误读 | [analyze](../../alpharsix-research/statistics_alpha.py) 当前结论固定为证据不足，按 B、C 数量和日期块计算推断；[配置](../../alpharsix/test-fixtures/config/alpha-001.yaml) 中的 minimumCoverage 尚未形成正式准入 | 保留开发限制。正式版独立实现输入无效、样本不足、条件失败、通过四种夹具。B−C 为正而 B 为负应拒绝 |
-| 高 · 标签定义 | [check](../../alpharsix-research/research.py) 将按 M5 方向选边的成交价变化作为 market_return；[continuous](../../alpharsix-research/statistics_alpha.py) 以三分位分层 | 对 REV-01 建立方向无关的价格变动标签，另保留成交成本检验。正式五分层用训练切点，验证极值不改变训练参数，重复切点显式标记 |
-| 高 · 可执行性 | [analyze 与 walk_forward](../../alpharsix-research/statistics_alpha.py) 以观测事件日划块，全体事件共用一条单持仓曲线 | 日期表纳入零事件交易日。构造先 C 后 B 的重叠事件，B 专属曲线需独立选择 B。补简单动量、静态时段和每组覆盖率 |
+| 已关闭（代码侧 · 2026-12-14）· 结果偏差 | [AlphaSettlement.evaluate](../../alpharsix/backtest/src/main/java/com/quant/alpharsix/backtest/research/AlphaSettlement.java) 与 [MarketRuleRegistry](../../alpharsix/backtest/src/main/java/com/quant/alpharsix/backtest/research/MarketRuleRegistry.java) 已补齐 `MarketClosure` 节假日/提前收市（`MARKET_CLOSED`）、连续 3 根有效 M5 Bar 校验（`MISSING_M5_BAR`）、`taxBps` 税费及按会话日切计数的带符号跨日融资（含周三三倍隔夜费与 `MISSING_FINANCING` 拒算），`linear-v1`/`linear-v2` 区分 | 代码与双语反例夹具已通过（见 [alpha-p0-acceptance.md](../alpha-p0-acceptance.md)）；导入真实报价后配置真实券商隔夜费率与节假日清单复验 |
+| 已关闭（代码侧 · 2026-12-14）· 结论误读 | [statistics_alpha.py](../../alpharsix-research/statistics_alpha.py) 已新增严格优先级四结论判定器 `evaluate_verdict()`（`INVALID_INPUT → INSUFFICIENT_EVIDENCE → FAILED → PASSED`），接入 `minimumCoverage`、`minEconomicDeltaBp`、`alphaLevel`、压力滑点与可执行 B 曲线校验；新增 [power_alpha.py](../../alpharsix-research/power_alpha.py) 同步分块功效与误报率估算脚本 | 四类夹具及 B<0 拒绝反例均已单测覆盖；开发/合成数据仍强制保持 `INSUFFICIENT_EVIDENCE`，待真实训练区导入后运行功效脚本冻结正式门槛 |
+| 已关闭（代码侧 · 2026-12-14）· 标签定义 | [research.py](../../alpharsix-research/research.py) 为 `REV-01` 独立计算方向无关统一中间价前瞻收益 `mid_return`（`MID_PRICE_UNIFIED`），与按 M5 方向选边的 `market_return`（`EXECUTION_SIDE`）分列（`rev` vs `rev_exec`）；[statistics_alpha.py](../../alpharsix-research/statistics_alpha.py) 五分层（20/40/60/80%）用训练切点并显式标记 `duplicate_cuts` | 双语单测与端到端回归通过 |
+| 已关闭（代码侧 · 2026-12-14）· 可执行性 | [AlphaReplay](../../alpharsix/backtest/src/main/java/com/quant/alpharsix/backtest/research/AlphaReplay.java) 输出 `trading_days` 接入 `analyze(..., all_days=...)` 纳入零事件交易日；[research.py](../../alpharsix-research/research.py) 与 [statistics_alpha.py](../../alpharsix-research/statistics_alpha.py) 接线 `momentum_filter_baseline`、`static_session_filter_baseline` 及 A/B/动量/静态时段四路独立单持仓曲线 | 双语单测与 4 品种/XAUUSD 端到端报告均已验证 |
 | 高 · 授权和制品 | [研究控制器](../../alpharsix/server/src/main/java/com/quant/alpharsix/server/controller/ResearchController.java) 与 V3 函数接收摘要，聚合投影不能单独证明原件完整 | 服务端先验证不可变制品及内容摘要，再用短事务核对身份、任务及租约。替换文件、伪造汇总或过期回写均不得生成发布记录 |
 
 ## 3. 还需补齐哪些文档
@@ -53,8 +53,11 @@
 
 > 详细优先级与分期暂缓策略见 [04 §1.3 实施顺序与优先级总表](04-AlphaRsiX-项目实施与验收方案.md#execution-priority) 与 [10 §3](10-AlphaRsiX-XAUUSD单品种先行与多市场扩展实施方案.md)。
 
-1. **P0-1（已关闭 · 2026-12-14）**：已完成构建修复、工作区清理、研究链路 5 处硬编码消除（`1..N` 品种 + 按需 `fxPairs` + 声明式 `MarketRuleRegistry` + 可插拔 `FeeModel`）、`xauusd-pilot.yaml` 单品种试点配置、L1/L2 极速验证脚本（`verify_l1.sh` / `verify_l2.sh`）及 Java/Python 新增单测；`check_sdk.sh`、L1/L2、`XAUUSD` 双次对账与完整 `verify.sh`（110 JUnit / 17 Vitest / 17 pytest / PG 恢复）全部通过，旧 4 品种 `alpha-001.yaml` 逐字节兼容。下一步按 P0-2 补齐 `D03/D04` 真实交易日历、跨日费用与正式双基线/功效脚本。
-2. **P0-2～P0-3（优先跑通 `XAUUSD` 全链路）**：先导入合规 `XAUUSD` 原始双边报价并物理封存末 2 月保留区，完成 `XAUUSD` 六环节贯通（8 周期回放与三维评分 → 真实结算双语对账 → 基础特征宽表/预物化标签导出 → 看板复盘 → 本机 MT5 隔离模拟器护盾与回测存档），标注 `SINGLE_INSTRUMENT_PILOT`。
+1. **P0-1（已关闭 · 2026-12-14）**：已完成构建修复、工作区清理、研究链路 5 处硬编码消除（`1..N` 品种 + 按需 `fxPairs` + 声明式 `MarketRuleRegistry` + 可插拔 `FeeModel`）、`xauusd-pilot.yaml` 单品种试点配置、L1/L2 极速验证脚本及双语单测；旧 4 品种 `alpha-001.yaml` 逐字节兼容。
+2. **P0-2～P0-3 代码侧底座（已关闭 · 2026-12-14）与真实数据贯通（待数据）**：
+   * **P0-2 代码侧**：已完成交易日历节假日/提前收市（`MARKET_CLOSED`）、连续 3 根有效 M5 Bar、税费（`taxBps`）与按会话日切计数的带符号跨日融资（含周三三倍隔夜费与 `MISSING_FINANCING`）、`trading_days` 零事件日历接线、简单动量 + 静态时段双基线与四路独立单持仓曲线、`REV-01` 方向无关统一中间价标签（`MID_PRICE_UNIFIED`）、四结论正式判定器（`evaluate_verdict`）及同步分块功效脚本（`power_alpha.py`）。
+   * **P0-3 代码侧（极速探索底座）**：已完成纯核心隔离宽表采样器 [BaseFeatureSampler](../../alpharsix/backtest/src/main/java/com/quant/alpharsix/backtest/research/BaseFeatureSampler.java)（通过 `check_sdk.sh` 仅依赖 `common/engine/indicator` 编译与前缀不变性测试）、一次导出全精度宽表 + 预物化 4 视界×双向真实 Tick 标签器 [BaseTableExporter](../../alpharsix/backtest/src/main/java/com/quant/alpharsix/backtest/research/BaseTableExporter.java)（与 `AlphaReplay` 逐笔零差异对账）以及 L1 宽表物化与插件因子脚手架 [factor_harness.py](../../alpharsix-research/factor_harness.py)（含 `HOLDOUT` 防火墙、AST 静态安检、3 切点自动未来扰动自检与只追加 `trials_log.jsonl`，单次评估 ~170 ms）；`116` JUnit / `17` Vitest / `28` pytest / 完整 `verify.sh` 全绿。
+   * **剩余 P0-2/P0-3 真实数据闭环卡点**：导入合规 `XAUUSD` 原始双边报价并物理封存末 2 月保留区，随后用真实报价跑通 `XAUUSD` 六环节闭环（8 周期回放与三维评分 → 真实结算双语对账 → 真实宽表导出与 L1 探索 → 看板复盘 → 本机 MT5 隔离模拟器护盾与回测存档）。
 3. **P0-4（扩展 4 品种家族与盲测闭环）**：补齐 `EURUSD / USDJPY / GBPJPY` 真实双边报价，激活跨品种同步分块重采样与 Holm 校正；逐项核对 S01～S04 与 AT02/09/11，完成服务端逐文件校验后再冻结正式版本申请一次性盲测。独立保留区不得用于调参或修复后的再次验收。
 4. **P1～P3（按价值与实测瓶颈分期推进）**：先推进剩余 10 因子与离线受控自进化 MVP（`E01 / E06`）及多市场逐个接入（`E03`）；在真实 Alpha 证实前，暂缓剩余 26 张 `ah.*` 表、旧域 M2～M4 迁库与多租户 OIDC；正式上线或开源前再补齐 `S05 / W01 / O01～O03` 全量压测、WAL 恢复与合规扫描。真实账户、部署或仓库迁移不随文档更新自动执行。
 
