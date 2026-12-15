@@ -96,6 +96,9 @@ public final class Mt5StrategyControlService implements StrategyRouter, AutoClos
     private volatile Mt5StrategiesConfig config;
     private final Map<String, AccountRuntimeState> accounts = new ConcurrentHashMap<>();
     private final Map<String, MultiTimeframeSnapshot> latestSnapshotsBySymbol = new ConcurrentHashMap<>();
+    private volatile Map<String, SyncedSnapshot> autoSnapshotsBySymbol = Map.of();
+
+    private record SyncedSnapshot(MultiTimeframeSnapshot snapshot, long lastBarUtcMs) {}
     private final Deque<AuditEntry> auditLog = new ArrayDeque<>();
     private final Map<String, List<EquityPoint>> equityCurvesByAccount = new ConcurrentHashMap<>();
     private final Map<String, Long> lastEquitySampleMs = new ConcurrentHashMap<>();
@@ -165,6 +168,29 @@ public final class Mt5StrategyControlService implements StrategyRouter, AutoClos
             if (e.getValue() != null) {
                 onMultiTimeframeUpdate(e.getValue(), List.of());
             }
+        }
+    }
+
+    /**
+     * Only a successful online sync paired with its evaluated snapshot can grant AUTO.
+     * Refreshes from historical files can update the dashboard and HALT view, but not grant AUTO.
+     */
+    public void updateSyncedSnapshots(List<String> scope, Map<String, MultiTimeframeSnapshot> snapshots,
+                                      Map<String, Long> lastBarsUtcMs) {
+        synchronized (stateLock) {
+            Map<String, SyncedSnapshot> next = new LinkedHashMap<>(autoSnapshotsBySymbol);
+            for (String symbol : scope) {
+                if (symbol != null && !symbol.isBlank()) next.remove(normalizeSymbol(symbol));
+            }
+            updateSnapshots(snapshots);
+            snapshots.forEach((symbol, snapshot) -> {
+                Long barUtcMs = lastBarsUtcMs.get(symbol);
+                if (snapshot != null && barUtcMs != null && barUtcMs > 0
+                        && symbol.equalsIgnoreCase(snapshot.symbol())) {
+                    next.put(normalizeSymbol(symbol), new SyncedSnapshot(snapshot, barUtcMs));
+                }
+            });
+            autoSnapshotsBySymbol = Map.copyOf(next);
         }
     }
 
@@ -1056,11 +1082,14 @@ public final class Mt5StrategyControlService implements StrategyRouter, AutoClos
                 effective = MODE_PAUSE_NEW;
                 reason = "行情源陈旧保护（" + (marketDataStaleReason.isBlank() ? "数据滞后" : marketDataStaleReason) + "）";
             } else {
-                MultiTimeframeSnapshot snap = latestSnapshotsBySymbol.get(st.getSymbol());
-                if (snap == null) {
+                SyncedSnapshot synced = autoSnapshotsBySymbol.get(st.getSymbol());
+                long nowMs = System.currentTimeMillis();
+                if (synced == null || synced.lastBarUtcMs() > nowMs
+                        || nowMs - synced.lastBarUtcMs() >= 1000L * config.getStaleMarketDataSec()) {
                     effective = MODE_PAUSE_NEW;
-                    reason = "行情联动待命（暂无最新快照）";
+                    reason = "行情联动待命（该品种暂无已验证的新鲜行情）";
                 } else {
+                    MultiTimeframeSnapshot snap = synced.snapshot();
                     Timeframe tf = parseTimeframe(st.getAlpharsixTimeframe());
                     TimeframeAlpharsixState tfState = snap.states() != null ? snap.states().get(tf) : null;
                     if (tfState == null || tfState.alpharsix() == null) {

@@ -729,7 +729,7 @@ public final class KlineDataSourceManager {
         }
 
         // 2. Per-symbol partial fallback when primary succeeded on some symbols but failed on others
-        if (okCount > 0 && okCount < totalCount
+        if (okCount > 0 && okCount < totalCount && !"LOCAL_CSV".equals(primary.getType())
                 && (overrideSourceId == null || overrideSourceId.isBlank())
                 && snap.isPerSymbolFallbackEnabled()
                 && primaryReport.get("symbols") instanceof Map<?, ?> rawSymMap) {
@@ -810,7 +810,7 @@ public final class KlineDataSourceManager {
         if ("LOCAL_CSV".equals(source.getType())) {
             for (String sym : normalized) {
                 Map<String, Object> info = new LinkedHashMap<>();
-                Path csv = targetTickDir != null ? targetTickDir.resolve(sym + ".csv") : null;
+                Path csv = tickDir != null ? tickDir.resolve(sym + ".csv") : null;
                 if (csv != null && Files.exists(csv)) {
                     try {
                         long size = Files.size(csv);

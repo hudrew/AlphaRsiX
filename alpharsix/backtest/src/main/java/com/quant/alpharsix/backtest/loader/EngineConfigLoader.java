@@ -9,6 +9,7 @@ import com.quant.alpharsix.engine.config.AlpharsixEngineConfig;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.util.UUID;
 
 /**
  * Loads AlpharsixEngineConfig YAML and produces auditable EngineRunMeta with SHA-256 configHash.
@@ -22,11 +23,16 @@ public final class EngineConfigLoader {
     }
 
     public static EngineRunMeta createRunMeta(AlpharsixEngineConfig config, String mode) {
+        return createRunMeta(config, mode, System.currentTimeMillis());
+    }
+
+    static EngineRunMeta createRunMeta(AlpharsixEngineConfig config, String mode, long now) {
         try {
             String json = JsonYamlMappers.orderedJson().writeValueAsString(config);
             String hash = CryptoHashUtils.sha256Hex(json);
-            long now = System.currentTimeMillis();
-            String runId = "run_" + UtcFormatters.UTC_COMPACT_SEC.format(Instant.ofEpochMilli(now)) + "_" + hash.substring(0, 8);
+            // The config hash aids comparison, not uniqueness. Two tasks can start in the same millisecond.
+            String runId = "run_" + UtcFormatters.UTC_COMPACT_SEC.format(Instant.ofEpochMilli(now))
+                    + "_" + hash.substring(0, 8) + "_" + UUID.randomUUID().toString().replace("-", "");
             return new EngineRunMeta(runId, mode, config.getEngineVersion(), hash, json, now);
         } catch (IOException e) {
             throw new IllegalStateException("Failed to build EngineRunMeta", e);

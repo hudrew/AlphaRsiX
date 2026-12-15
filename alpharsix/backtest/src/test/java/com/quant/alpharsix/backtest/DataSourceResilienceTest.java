@@ -293,8 +293,9 @@ class DataSourceResilienceTest {
             states.put(Timeframe.H1, new TimeframeAlpharsixState(
                     Timeframe.H1, MarketAlpharsix.HIGH_VOL_TREND, MarketDirection.BULLISH, StrategyBias.TREND_FOLLOWING,
                     0.88, true, true, nowMs, 1.3, 0.75, 0.65, 0.82, 31.0, 35.0, 0.25, "TEST"));
-            mt5Svc.onMultiTimeframeUpdate(new MultiTimeframeSnapshot(
-                    "XAUUSD", nowMs, 3730.0, 2.0, false, "", states, 60, 70, 65, 66, "TEST"), List.of());
+            var snapshot = new MultiTimeframeSnapshot(
+                    "XAUUSD", nowMs, 3730.0, 2.0, false, "", states, 60, 70, 65, 66, "TEST");
+            mt5Svc.updateSyncedSnapshots(List.of("XAUUSD"), Map.of("XAUUSD", snapshot), Map.of("XAUUSD", nowMs));
 
             Mt5StrategyControlService.HeartbeatPayload hb = new Mt5StrategyControlService.HeartbeatPayload();
             hb.setAccountId("LIVE_10086");

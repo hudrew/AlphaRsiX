@@ -114,6 +114,9 @@ public class AlpharsixPortalContext {
     @Getter private Path aiConfigPath;
     @Getter private Path tickDir;
     @Getter private Path warmupDir;
+    // Only generated LIVE data lives in this writable cache. CSV simulations use uploaded inputs.
+    private Path liveTickDir;
+    private Path liveWarmupDir;
     @Getter private Path outputDir;
     @Getter private Path sqlSchemaPath;
 
@@ -207,6 +210,15 @@ public class AlpharsixPortalContext {
 
         Files.createDirectories(outputDir);
         Files.createDirectories(outputDir.resolve("runs"));
+        Path liveInputDir = canonicalPath(outputDir.resolve("live_inputs"));
+        for (Path historical : List.of(tickDir, warmupDir)) {
+            Path canonical = canonicalPath(historical);
+            if (liveInputDir.startsWith(canonical) || canonical.startsWith(liveInputDir)) {
+                throw new IOException("LIVE 缓存与历史行情目录不得重叠: " + canonical);
+            }
+        }
+        this.liveTickDir = checkLiveInputChild(liveInputDir, "ticks");
+        this.liveWarmupDir = checkLiveInputChild(liveInputDir, "warmup");
 
         this.klineDataSourceManager.setSwitchListener((from, to, mode, reason) -> {
             externalDataSourceHub.notifyDataSourceFailoverAsync("KLINE", from, to, mode, reason);
@@ -400,6 +412,22 @@ public class AlpharsixPortalContext {
         return rec;
     }
 
+    private static Path canonicalPath(Path path) throws IOException {
+        Path normalized = path.toAbsolutePath().normalize();
+        if (Files.exists(normalized, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            return normalized.toRealPath();
+        }
+        return canonicalPath(normalized.getParent()).resolve(normalized.getFileName());
+    }
+
+    private static Path checkLiveInputChild(Path root, String name) throws IOException {
+        Path expected = root.resolve(name);
+        if (!canonicalPath(expected).equals(expected)) {
+            throw new IOException("LIVE 缓存目录不得重定向: " + expected);
+        }
+        return expected;
+    }
+
     public Map<String, Object> executeLiveSyncAndRefreshInternal(
             List<String> requestedSymbols,
             int totalMinutes,
@@ -421,9 +449,29 @@ public class AlpharsixPortalContext {
                 busy.put("message", "另一实例正在执行实时行情同步，本次调度跳过");
                 return busy;
             }
-            Map<String, Object> syncReport = klineDataSourceManager.syncSymbols(
-                    requestedSymbols, tickDir, warmupDir, totalMinutes, warmupCacheSec, overrideSourceId);
-            Map<String, Object> refreshReport = executeLiveRefreshInternal(requestedSymbols, aiMode, threads, forceRefresh);
+            Map<String, Object> syncReport;
+            Map<String, Object> refreshReport;
+            long started = System.nanoTime();
+            try {
+                syncReport = klineDataSourceManager.syncSymbols(
+                        requestedSymbols, liveTickDir, liveWarmupDir, totalMinutes, warmupCacheSec, overrideSourceId);
+                boolean local = "LOCAL_CSV".equals(syncReport.get("sourceType"));
+                Map<String, Long> quoteTimes = onlineBarTimes(syncReport);
+                if (!local && quoteTimes.isEmpty()) {
+                    throw new BizException(ErrorCode.TICK_DATA_MISSING, "本轮没有成功同步的在线行情");
+                }
+                List<String> liveSymbols = local ? requestedSymbols : List.copyOf(quoteTimes.keySet());
+                refreshReport = refreshLiveData(liveSymbols, aiMode, threads, forceRefresh || !local,
+                        local ? tickDir : liveTickDir, local ? warmupDir : liveWarmupDir,
+                        requestedSymbols, quoteTimes);
+            } catch (IOException | RuntimeException ex) {
+                if (mt5ControlService != null) {
+                    mt5ControlService.updateSyncedSnapshots(requestedSymbols, Map.of(), Map.of());
+                }
+                throw ex;
+            } finally {
+                liveRefreshTimer.record(System.nanoTime() - started, TimeUnit.NANOSECONDS);
+            }
 
             Map<String, Object> resp = new LinkedHashMap<>();
             resp.put("synced", true);
@@ -439,6 +487,24 @@ public class AlpharsixPortalContext {
         }
     }
 
+    private static Map<String, Long> onlineBarTimes(Map<String, Object> report) {
+        Map<String, Long> times = new LinkedHashMap<>();
+        if (!"LOCAL_CSV".equals(report.get("sourceType")) && report.get("symbols") instanceof Map<?, ?> details) {
+            details.forEach((key, value) -> {
+                if (key instanceof String symbol && value instanceof Map<?, ?> info
+                        && Boolean.TRUE.equals(info.get("ok")) && !Boolean.TRUE.equals(info.get("localReuse"))
+                        && info.get("lastUtcIso") instanceof String iso) {
+                    try {
+                        times.put(symbol, Instant.parse(iso).toEpochMilli());
+                    } catch (java.time.format.DateTimeParseException ignored) {
+                        // Unverifiable timestamps cannot authorize AUTO.
+                    }
+                }
+            });
+        }
+        return times;
+    }
+
     public Map<String, Object> executeLiveRefreshInternal(
             List<String> requestedSymbols,
             String aiMode,
@@ -448,14 +514,18 @@ public class AlpharsixPortalContext {
         liveSyncLock.lock();
         long started = System.nanoTime();
         try {
-            return refreshLiveData(requestedSymbols, aiMode, threads, force);
+            boolean generated = Files.isDirectory(liveTickDir);
+            return refreshLiveData(requestedSymbols, aiMode, threads, force,
+                    generated ? liveTickDir : tickDir, generated ? liveWarmupDir : warmupDir, null, Map.of());
         } finally {
             liveSyncLock.unlock();
             liveRefreshTimer.record(System.nanoTime() - started, TimeUnit.NANOSECONDS);
         }
     }
 
-    private Map<String, Object> refreshLiveData(List<String> requestedSymbols, String aiMode, int threads, boolean force)
+    private Map<String, Object> refreshLiveData(List<String> requestedSymbols, String aiMode, int threads,
+                                                boolean force, Path inputTicks, Path inputWarmup,
+                                                List<String> syncScope, Map<String, Long> onlineBarTimes)
             throws IOException {
         long t0 = System.currentTimeMillis();
         AlpharsixEngineConfig engineConfig = loadEngineConfigSafe();
@@ -465,8 +535,8 @@ public class AlpharsixPortalContext {
         aiConfig.setCacheFilePath(outputDir.resolve("ai_cache.jsonl").toString());
 
         List<String> symbols = new ArrayList<>(requestedSymbols);
-        if (symbols.isEmpty() && Files.isDirectory(tickDir)) {
-            try (Stream<Path> s = Files.list(tickDir)) {
+        if (symbols.isEmpty() && Files.isDirectory(inputTicks)) {
+            try (Stream<Path> s = Files.list(inputTicks)) {
                 for (Path p : s.filter(Files::isRegularFile).sorted().toList()) {
                     String fn = p.getFileName().toString();
                     if (fn.toLowerCase(Locale.ROOT).endsWith(".csv") && !fn.toLowerCase(Locale.ROOT).contains("news")) {
@@ -479,11 +549,11 @@ public class AlpharsixPortalContext {
             }
         }
         if (symbols.isEmpty()) {
-            throw new BizException(ErrorCode.TICK_DATA_MISSING, "未在 " + tickDir + " 找到可用于实时刷新的品种 CSV 文件");
+            throw new BizException(ErrorCode.TICK_DATA_MISSING, "未在 " + inputTicks + " 找到可用于实时刷新的品种 CSV 文件");
         }
 
         EngineRunMeta runMeta = EngineConfigLoader.createRunMeta(engineConfig, "LIVE_POLL");
-        String fingerprint = computeLiveInputFingerprint(runMeta.configHash(), symbols, aiMode);
+        String fingerprint = computeLiveInputFingerprint(runMeta.configHash(), symbols, aiMode, inputTicks, inputWarmup);
         if (!force && !fingerprint.isEmpty() && fingerprint.equals(lastLiveRefreshFingerprint) && !lastLiveLatestSnapshots.isEmpty()) {
             if (customAlertService != null) {
                 List<AlertSignal> customFired = customAlertService.evaluateAgainstSnapshots(lastLiveLatestSnapshots);
@@ -493,6 +563,9 @@ public class AlpharsixPortalContext {
                         externalDataSourceHub.dispatchIndicatorAlertToChannels(sig, 0L, indCfg.getAlerts());
                     }
                 }
+            }
+            if (syncScope != null && mt5ControlService != null) {
+                mt5ControlService.updateSyncedSnapshots(syncScope, Map.of(), Map.of());
             }
             Map<String, Object> skipped = new LinkedHashMap<>();
             skipped.put("refreshed", true);
@@ -511,9 +584,10 @@ public class AlpharsixPortalContext {
         List<BatchExperimentRunner.SymbolTask> symbolTasks = new ArrayList<>();
         for (String sym : symbols) {
             InstrumentSpec spec = registry.require(sym);
-            Path csv = findCsvForSymbol(tickDir, sym);
-            if (csv == null) continue;
-            List<Bar> warmupBars = loadWarmupBarsForSymbol(sym, timeConverter);
+            // The online receipt describes only the exact file generated for that symbol.
+            Path csv = onlineBarTimes.containsKey(sym) ? inputTicks.resolve(sym + ".csv") : findCsvForSymbol(inputTicks, sym);
+            if (csv == null || !Files.isRegularFile(csv)) continue;
+            List<Bar> warmupBars = runArchiveService.loadWarmupBarsForSymbol(sym, timeConverter, inputWarmup);
             List<CalendarEvent> symNews = NewsCalendarCsvReader.filterForInstrument(allNews, spec);
             symbolTasks.add(new BatchExperimentRunner.SymbolTask(
                     spec,
@@ -548,7 +622,11 @@ public class AlpharsixPortalContext {
             this.lastLiveRefreshFingerprint = fingerprint;
             mirrorLiveSnapshotsToHotStore(latestBySym, fingerprint);
             if (mt5ControlService != null) {
-                mt5ControlService.updateSnapshots(latestBySym);
+                if (syncScope == null) {
+                    mt5ControlService.updateSnapshots(latestBySym);
+                } else {
+                    mt5ControlService.updateSyncedSnapshots(syncScope, latestBySym, onlineBarTimes);
+                }
             }
             if (customAlertService != null) {
                 customTriggered = customAlertService.evaluateAgainstSnapshots(latestBySym);
@@ -814,15 +892,20 @@ public class AlpharsixPortalContext {
         }
     }
 
-    private String computeLiveInputFingerprint(String engineConfigHash, List<String> symbols, String aiMode) throws IOException {
+    private String computeLiveInputFingerprint(String engineConfigHash, List<String> symbols, String aiMode,
+                                               Path inputTicks, Path inputWarmup) throws IOException {
         StringBuilder sb = new StringBuilder();
-        sb.append(engineConfigHash).append('|').append(aiMode).append('|');
+        sb.append(engineConfigHash).append('|').append(aiMode).append('|')
+                .append(inputTicks).append('|').append(inputWarmup).append('|');
         appendFileSig(sb, indicatorConfigPath);
         appendFileSig(sb, instrumentsPath);
         appendFileSig(sb, tickDir.resolve("news_calendar.csv"));
         for (String sym : symbols) {
             sb.append(sym).append(':');
-            appendFileSig(sb, findCsvForSymbol(tickDir, sym));
+            appendFileSig(sb, findCsvForSymbol(inputTicks, sym));
+            for (Timeframe tf : List.of(Timeframe.H1, Timeframe.H4, Timeframe.D1)) {
+                appendFileSig(sb, inputWarmup.resolve(sym + "_" + tf.name() + ".csv"));
+            }
         }
         return sb.toString();
     }

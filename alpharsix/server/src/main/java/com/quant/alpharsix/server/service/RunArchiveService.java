@@ -148,7 +148,10 @@ public class RunArchiveService {
     }
 
     public List<Bar> loadWarmupBarsForSymbol(String symbol, BrokerTimeConverter conv) throws IOException {
-        Path warmupDir = properties.resolveWarmupDir();
+        return loadWarmupBarsForSymbol(symbol, conv, properties.resolveWarmupDir());
+    }
+
+    List<Bar> loadWarmupBarsForSymbol(String symbol, BrokerTimeConverter conv, Path warmupDir) throws IOException {
         if (warmupDir == null || !Files.isDirectory(warmupDir)) return List.of();
         List<Bar> all = new ArrayList<>();
         for (Timeframe tf : List.of(Timeframe.H1, Timeframe.H4, Timeframe.D1)) {

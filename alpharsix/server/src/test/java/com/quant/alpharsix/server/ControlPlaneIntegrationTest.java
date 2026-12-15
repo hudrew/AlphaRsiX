@@ -12,6 +12,7 @@ import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
 import tools.jackson.databind.JsonNode;
 import com.quant.alpharsix.backtest.admin.AdminEventBus;
+import com.quant.alpharsix.backtest.datasource.Mt5LocalQuoteStore;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.io.BufferedReader;
@@ -25,6 +26,9 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
 import java.util.Base64;
 import java.util.Set;
 import java.util.TreeSet;
@@ -51,6 +55,9 @@ class ControlPlaneIntegrationTest {
 
     @Autowired
     AdminEventBus eventBus;
+
+    @Autowired
+    Mt5LocalQuoteStore quoteStore;
 
     @Autowired
     @Qualifier("requestMappingHandlerMapping")
@@ -113,6 +120,53 @@ class ControlPlaneIntegrationTest {
                 assertEquals(expected, actual);
             }
         }
+    }
+
+    @Test
+    void liveSyncKeepsGeneratedTicksAndWarmupOutOfHistoricalInputs() throws Exception {
+        Path brokerTick = ROOT.resolve("ticks/XAUUSD.csv");
+        Path brokerWarmup = ROOT.resolve("warmup/XAUUSD_H1.csv");
+        Files.createDirectories(brokerTick.getParent());
+        Files.createDirectories(brokerWarmup.getParent());
+        String tick = "<DATE>\t<TIME>\t<BID>\t<ASK>\t<LAST>\t<VOLUME>\n"
+                + "2026.12.14\t12:00:00.000\t2650.00\t2650.15\t\t1\n";
+        String warmup = "<DATE>\t<TIME>\t<OPEN>\t<HIGH>\t<LOW>\t<CLOSE>\t<TICKVOL>\t<VOL>\t<SPREAD>\n"
+                + "2026.12.14\t10:00:00\t2649.00\t2651.00\t2648.50\t2650.00\t25\t0\t0\n";
+        Files.writeString(brokerTick, tick);
+        Files.writeString(brokerWarmup, warmup);
+        long minute = Instant.now().getEpochSecond() / 60 * 60;
+        var fixture = quoteStore.ingest(Map.of("accountId", "TEST_QUOTES", "server", "ISOLATED",
+                "symbols", List.of(Map.of("symbol", "XAUUSD", "bid", 3730.1, "ask", 3730.35,
+                        "m1", List.of(List.of(minute - 120, 3728.0, 3731.0, 3727.5, 3729.5, 180),
+                                      List.of(minute - 60, 3729.5, 3730.8, 3729.0, 3730.2, 210)),
+                        "h1", List.of(List.of(minute - 7200, 3720.0, 3732.0, 3718.0, 3729.5, 4500)),
+                        "d1", List.of(List.of(minute - 172800, 3700.0, 3740.0, 3690.0, 3729.5, 10000))))));
+        assertEquals(true, fixture.get("ok"));
+
+        var synced = http.send(request("/api/live/sync").header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(
+                        """
+                        {"symbols":["XAUUSD"],"sourceId":"mt5-local","totalMinutes":120,
+                         "warmupCacheSec":0,"threads":1,"aiMode":"off"}
+                        """)).build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, synced.statusCode(), synced.body());
+        assertTrue(json(synced).path("data").path("refresh").path("refreshed").asBoolean(), synced.body());
+
+        Path live = ROOT.resolve("output/live_inputs");
+        assertTrue(Files.readString(live.resolve("ticks/XAUUSD.csv")).contains("3730."));
+        assertTrue(Files.isRegularFile(live.resolve("warmup/XAUUSD_H1.csv")));
+        assertEquals(tick, Files.readString(brokerTick));
+        assertEquals(warmup, Files.readString(brokerWarmup));
+
+        var historical = http.send(request("/api/live/sync").header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(
+                        """
+                        {"symbols":["XAUUSD"],"sourceId":"local-csv","totalMinutes":120,"threads":1,"aiMode":"off"}
+                        """)).build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, historical.statusCode(), historical.body());
+        assertTrue(json(historical).path("data").path("sync").path("symbols").path("XAUUSD")
+                .path("localReuse").asBoolean(), historical.body());
+        assertEquals(tick, Files.readString(brokerTick));
     }
 
     @Test
