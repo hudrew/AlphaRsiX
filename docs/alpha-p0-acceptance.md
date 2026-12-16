@@ -218,3 +218,5 @@ L3 镜像构建的 `mvn clean verify` 和前端构建步骤复用同源缓存，
 | DEV 打包 | `package_dev_bundle.py <合成试点 replay> --dev-root <隔离根> --expected-manifest-sha256 <原清单摘要>` | 退出 0；精确摘要目录、4 个回放制品经独立复算，`ARTIFACTS_READY`，且 `registered=false`。 |
 
 静态复核：依赖锁文件、Java 生产准入、控制面生产端点和 V1 表未改；不包含真实行情、账户、私钥或临时制品。停用新增可选入口即可回退。真实采集、许可留证、合约时钟和成本核验、独立盲测均未验收。
+
+**Docker L3（复验退出 0）**：`UV_OFFLINE=1 ALPHA_OFFLINE=1 bash alpharsix-research/verify.sh`。Java 174 项通过、2 项跳过；两次合成回放和 Parquet 逐字节一致，独立补跑 Java 微结构导出到 Python 读取用例通过。18 条 SPA 路径、DEV 提交和复跑、篡改拦截、隔离 PostgreSQL 并发租约和恢复哈希均通过。首次红灯是已有 DEV 四条路由没有写入测试的预期集合；本轮只补齐测试预期，150 条旧路由清单和实际生产路由均未改。L3 使用合成夹具，不关闭真实盲测退出条件。
