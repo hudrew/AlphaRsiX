@@ -138,8 +138,8 @@ python sweep_validation.py /path/to/new-parquet /path/to/fold-plan.json /path/to
 
 1. `make_frozen_blind_plan.py DEV_REPORT DEV_LEDGER FREEZE_SHA HOLDOUT_DATASET_SHA HOLDOUT_COST_SHA START_MS END_MS PLAN.json` 从确切 TRAIN 开发冻结记录生成计划。保留区范围必须晚于所有开发样本外区间；最后三个身份字段由独立登记方提供，不由训练进程读取保留数据获知。程序只访问开发报告和开发账本。
 2. 独立登记方在数据库注册 `HOLDOUT`、批准 XAUUSD 实验并排队，其数据/计划摘要必须分别和清单一致。另准备仅私下固定的批准文档 `{schema:1,kind:"BLIND_FROZEN_SWEEP_APPROVAL",workspace,task,plan_sha256,input_sha256}`，将文档 SHA-256 独立分发给执行器。文件哈希与独立登记共同约束使用范围，不替代权限。
-3. 独立 Linux 执行进程需设置 `ALPHARSIX_BLIND_EXECUTION_ENABLED=true`、`ALPHARSIX_BLIND_APPROVAL_SHA256`、`ALPHARSIX_BLIND_VALIDATOR_FINGERPRINT`、`ALPHARSIX_BLIND_JDBC_URL`、`ALPHARSIX_BLIND_DB_USER`、`ALPHARSIX_BLIND_DB_PASSWORD`、`ALPHARSIX_BLIND_JAVA` 和 `ALPHARSIX_BLIND_CLASSPATH`。数据库连接使用证书校验，服务角色仅授予 `ah.request` 调用所需权限，不授予业务表访问。账号、信任根和凭证由独立运行环境注入，不写文件到仓库。
-4. 执行 `python run_claimed_blind.py APPROVAL.json PLAN.json READONLY_PARTITION`。先领取准确的数据库任务并提交，再检查只读挂载、材料精确摘要、冻结规则和已固定成本。错领回滚；领取后即占用区间，评分失败不得自动重试消费。在当前租约预算内仅输出私有汇总，不写行情、成交行或自动发布。保留区由独立保管方离线提供已物化的兼容只读 Parquet 分区，生产部署、保管方物化与结果核验/签发渠道并未启动。
+3. 独立 Linux 执行进程需设置 `ALPHARSIX_BLIND_EXECUTION_ENABLED=true`、`ALPHARSIX_BLIND_APPROVAL_SHA256`、`ALPHARSIX_BLIND_VALIDATOR_FINGERPRINT`、`ALPHARSIX_BLIND_JDBC_URL`、`ALPHARSIX_BLIND_DB_USER`、`ALPHARSIX_BLIND_DB_PASSWORD`、`ALPHARSIX_BLIND_JAVA` 和 `ALPHARSIX_BLIND_CLASSPATH`。数据库连接使用证书校验，服务角色仅授予 `ah.claim_bound_blind` 调用所需权限，不授予业务表访问。账号、信任根和凭证由独立运行环境注入，不写文件到仓库。
+4. 执行 `python run_claimed_blind.py APPROVAL.json PLAN.json READONLY_PARTITION --custody-declaration CUSTODY.json --custody-signature CUSTODY.sig --custody-public-key CUSTODIAN.der`。先领取准确的数据库任务并提交，再检查只读挂载、材料精确摘要、冻结规则和已固定成本。错领回滚；领取后即占用区间，评分失败不得自动重试消费。在当前租约预算内仅输出私有汇总，不写行情、成交行或自动发布。保留区由独立保管方离线提供已物化的兼容只读 Parquet 分区，生产部署、保管方物化与结果核验/签发渠道并未启动。
 
 已用一次性临时 PostgreSQL 验证 V2–V9 的错领回滚、正确领取一次、无制品和发布副作用；用完全生成的样本验证已领取回执到汇总评分，未读任何真实保留区。
 
@@ -150,3 +150,11 @@ python sweep_validation.py /path/to/new-parquet /path/to/fold-plan.json /path/to
 1. 验证方在隔离环境检查批准记录及汇总后，设置独立分发的 `ALPHARSIX_BLIND_APPROVAL_SHA256` 和 `ALPHARSIX_BLIND_REVIEWER_ID`。运行 `python verify_blind_attestation.py prepare private_review.json claim.json attestation.json REVIEWED_PRIVATE_ONLY`；拒绝时使用 `REJECTED_PRIVATE_ONLY`。程序保存待签文档，不读取签名私钥或原始盲区。
 2. 验证方在密钥环境用 Ed25519 对 ASCII 域 `AlphaRsiX/PRIVATE-BLIND-AGGREGATE-REVIEW/v1` 加一个换行、再拼接原始 `attestation.json` 字节签署，保存 64 字节分离签名。接收方从独立通道固定 DER 公钥摘要 `ALPHARSIX_BLIND_REVIEWER_KEY_SHA256`，再执行 `python verify_blind_attestation.py verify private_review.json claim.json attestation.json attestation.sig reviewer.der`。
 3. 验签绑定批准、领取、数据、规则、成本和原始汇总字节，只返回签署状态和摘要。它不代替正式的发布审批，也不表示策略盈利、可实盘或签名人独立复跑过策略。测试只用生成的数据和临时密钥；未配置生产签名人，未开启数据库或公开结果发布。
+
+### 独立保管方登记与 V10 领取绑定
+
+`register_blind_custody.py PARTITION FAMILY_UUID CUSTODIAN SOURCE_PROOF_SHA256 NEW_CUSTODY.json` 在独立保管环境核对已物化分区的确切三文件摘要、时间范围与成本证据，只生成清单，不改写分区、不把 TRAIN 或 SYNTHETIC 改标真实盲区。正式模式需 `ALPHARSIX_BLIND_CUSTODY_ENABLED=true` 以及只读 Linux 挂载；`--synthetic-fixture` 只用于明确标记的测试夹具，不能通过正式执行入口。
+
+由保管方用 Ed25519 签署 ASCII 域 `AlphaRsiX/BLIND-PARTITION-CUSTODY/v1` 加一个换行，再拼接原始登记 JSON。执行器使用独立分发的 `ALPHARSIX_BLIND_CUSTODIAN_ID` 与 `ALPHARSIX_BLIND_CUSTODIAN_KEY_SHA256`，并在上节命令追加 `--custody-declaration CUSTODY.json --custody-signature CUSTODY.sig --custody-public-key CUSTODIAN.der`。签名或计划范围不符时不会请求数据库领取。
+
+应用 V10 后，低权限私有执行角色只授予 `ah.claim_bound_blind(text,uuid,uuid,uuid,bigint,bigint,text,text)` 所需权限，不给业务表读取或通用领取权限。数据库在同一事务内核对保留区家族、实际登记的 UTC 范围、任务与计划摘要；任何不符均回滚，避免消耗登记错的保留区。全局家族 ID 必须由保管方统一登记，禁止按策略或运行重复创建家族。登记工具校验的是已物化制品；没有实现从原始券商 Tick 自动生成真实 HOLDOUT，也没有在生产库应用迁移。

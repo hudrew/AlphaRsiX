@@ -126,11 +126,12 @@ def _archive(archive_dir, receipt, result):
 
 
 def run(approval_file, frozen_plan_file, root, *, env=None, claim=None, scorer=None, readonly=None,
-        archive_dir=None):
+        archive_dir=None, custody_files=None):
     env = os.environ if env is None else env
     if env.get('ALPHARSIX_BLIND_EXECUTION_ENABLED') != 'true':
         raise ValueError('Private BLIND executor is disabled')
-    claim = _claim if claim is None else claim
+    production_claim = claim is None
+    claim = _claim if production_claim else claim
     scorer = _scorer if scorer is None else scorer
     readonly = _readonly_partition if readonly is None else readonly
     if archive_dir is not None and (sys.platform != 'linux' or archive_dir.exists()
@@ -138,6 +139,15 @@ def run(approval_file, frozen_plan_file, root, *, env=None, claim=None, scorer=N
         raise ValueError('Require an unused private Linux archive directory')
     expected_approval = env.get('ALPHARSIX_BLIND_APPROVAL_SHA256')
     approval, plan = _check_plan(_read(approval_file), _read(frozen_plan_file), expected_approval)
+    if production_claim or custody_files is not None:
+        if custody_files is None or len(custody_files) != 3:
+            raise ValueError('Independent signed custody declaration is required before registry claim')
+        from register_blind_custody import verify
+        d = verify(*custody_files, custodian=env.get('ALPHARSIX_BLIND_CUSTODIAN_ID'),
+                   key_pin=env.get('ALPHARSIX_BLIND_CUSTODIAN_KEY_SHA256'), plan=plan)
+        env = {**env, 'ALPHARSIX_BLIND_CUSTODY_FAMILY_ID': d['family_id'],
+               'ALPHARSIX_BLIND_CUSTODY_START_MS': str(d['start_ms']),
+               'ALPHARSIX_BLIND_CUSTODY_END_MS': str(d['end_ms'])}
     # Consume the global registry interval before even asking the scorer to inspect the data.
     began = time.monotonic()
     receipt_raw = claim(approval_file, env)
@@ -167,9 +177,13 @@ def main(argv=None):
     p.add_argument('holdout_mount', type=Path)
     p.add_argument('--private-archive', type=Path,
                    help='New private directory to preserve claim bytes and aggregate for independent review')
+    p.add_argument('--custody-declaration', type=Path, required=True)
+    p.add_argument('--custody-signature', type=Path, required=True)
+    p.add_argument('--custody-public-key', type=Path, required=True)
     a = p.parse_args(argv)
     try:
-        result = run(a.approval, a.frozen_plan, a.holdout_mount, archive_dir=a.private_archive)
+        result = run(a.approval, a.frozen_plan, a.holdout_mount, archive_dir=a.private_archive,
+                     custody_files=(a.custody_declaration, a.custody_signature, a.custody_public_key))
         if a.private_archive is not None:
             print(json.dumps({'status': 'PRIVATE_BLIND_ARCHIVED', 'publishable': False}, sort_keys=True))
         else:
