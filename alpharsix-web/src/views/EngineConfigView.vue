@@ -12,13 +12,21 @@
           </div>
           <div>
             <el-button size="small" @click="loadConfig">重新加载</el-button>
-            <el-button size="small" type="primary" :loading="saving" @click="saveForm">保存表单配置</el-button>
+            <el-button
+              v-if="activeTab !== 'yaml'"
+              size="small"
+              type="primary"
+              :loading="saving"
+              @click="saveForm"
+            >
+              保存表单配置
+            </el-button>
           </div>
         </div>
       </template>
 
       <el-tabs v-if="cfg" v-model="activeTab">
-        <el-tab-pane label="1. 基础与风控" name="core">
+        <el-tab-pane label="基础与风控" name="core">
           <el-form label-position="top" size="small" class="cfg-grid">
             <el-form-item label="经纪商时区模式">
               <el-select v-model="cfg.brokerTimeZoneMode" style="width: 100%">
@@ -45,7 +53,7 @@
           </el-form>
         </el-tab-pane>
 
-        <el-tab-pane label="2. L1 M1 全局默认" name="micro">
+        <el-tab-pane label="L1 M1 全局默认" name="micro">
           <el-form label-position="top" size="small" class="cfg-grid">
             <el-form-item label="H1 基线托底系数 α_floor"><el-input-number v-model="cfg.micro.h1AtrFloorAlpha" :step="0.05" :precision="2" style="width: 100%" /></el-form-item>
             <el-form-item label="最小驻留锁 (秒)"><el-input-number v-model="cfg.micro.minDwellSec" style="width: 100%" /></el-form-item>
@@ -62,7 +70,7 @@
           </el-form>
         </el-tab-pane>
 
-        <el-tab-pane label="3. L2/L3 Bar 全局默认" name="bar">
+        <el-tab-pane label="L2/L3 Bar 全局默认" name="bar">
           <el-form label-position="top" size="small" class="cfg-grid">
             <el-form-item label="冷启动预热 Bar 数"><el-input-number v-model="cfg.bar.warmupBars" style="width: 100%" /></el-form-item>
             <el-form-item label="最小驻留 Bar 数"><el-input-number v-model="cfg.bar.minDwellBars" style="width: 100%" /></el-form-item>
@@ -79,7 +87,7 @@
           </el-form>
         </el-tab-pane>
 
-        <el-tab-pane label="4. 四类品种画像 (Profiles)" name="profiles">
+        <el-tab-pane label="四类品种画像 (Profiles)" name="profiles">
           <div class="profile-grid">
             <div v-for="prof in PROFILE_KEYS" :key="prof" class="profile-card">
               <div class="profile-title">{{ prof }}</div>
@@ -97,7 +105,7 @@
           </div>
         </el-tab-pane>
 
-        <el-tab-pane label="5. 单品种覆写 (symbolOverrides)" name="overrides">
+        <el-tab-pane label="单品种覆写 (symbolOverrides)" name="overrides">
           <div style="display: flex; gap: 8px; margin-bottom: 12px">
             <el-select v-model="newOverrideSymbol" size="small" placeholder="选择品种添加覆写" style="width: 160px">
               <el-option v-for="i in store.instruments" :key="i.symbol" :label="i.symbol" :value="i.symbol" />
@@ -122,7 +130,7 @@
           </div>
         </el-tab-pane>
 
-        <el-tab-pane label="6. 完整 YAML 源码" name="yaml">
+        <el-tab-pane label="完整 YAML 源码" name="yaml">
           <el-input v-model="rawYaml" type="textarea" :rows="22" class="mono" />
           <div style="margin-top: 10px; text-align: right">
             <el-button type="primary" :loading="saving" @click="saveYaml">校验并保存 YAML 源码</el-button>

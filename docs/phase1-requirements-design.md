@@ -189,7 +189,7 @@ flowchart TD
 * **在线控制面**由 `alpharsix-server` 启动。Spring MVC、Jackson 3、Actuator 和 OpenAPI 位于在线模块。离线 CLI 通过 `alpharsix-lab.jar` 启动，既有 AI 与 YAML 组件使用 Jackson 2。
 * **Web 协议**保留既有方法、路径和业务载荷字段。管理端 JSON 使用 `{code,message,data,traceId,timestamp}`。SSE、ZIP 下载、K 线直推、Tester Agent 和自动归档沿用原协议。新版 MT5 桥接通过 `X-MT5-Control-Protocol: 2` 协商开关确认协议，旧版 JSON 心跳保留遥测。Swagger UI 与健康探活位于本机 `:8089/swagger-ui.html` 与 `:8089/actuator/health`。
 * **独立 MT5 测试器实时净值与原件**：接入 `AlpharsixBacktestCurve.mqh` 的本机单次回测可选采集模拟账户余额和净值，经 `FILE_COMMON` 与 Windows Tester Agent 按任务、序号分批上送，模拟时间通过 `BrokerTimeConverter` 转 UTC。任务页按游标读取并绘制余额、净值，断线后补传。网页发起的普通、前向、优化任务保留 MT5 原始报告、实际使用的 `.set` 与已生成的图表，保存原文件名和 SHA-256。归档可同时提供采样曲线 CSV，历史存档继续使用现有导出。相关路由为 `POST /api/mt5/backtest/agent/jobs/{jobId}/curve`、`GET /api/mt5/backtest/jobs/{jobId}/curve`、`GET /api/mt5/backtest/jobs/{jobId}/files`、`GET /api/mt5/backtest/jobs/{jobId}/files/{fileId}`。
-* **可选 PostgreSQL**由 `ALPHARSIX_DB_ENABLED=true` 与 `ALPHARSIX_DB_URL`、`ALPHARSIX_DB_USER`、`ALPHARSIX_DB_PASSWORD` 启用。Flyway 从打包的 `alpharsix/server/src/main/resources/db/schema.sql` 建立 8 张表，在线探活复用 HikariCP 和 `JdbcClient`。
+* **可选 PostgreSQL**由 `ALPHARSIX_DB_ENABLED=true` 与 `ALPHARSIX_DB_URL`、`ALPHARSIX_DB_USER`、`ALPHARSIX_DB_PASSWORD` 启用。Flyway 从打包的 `alpharsix/server/src/main/resources/db/schema.sql` 建立 8 张基线表，再执行普通库的 `db/migration/` 增量。在线探活复用 HikariCP 和 `JdbcClient`。
 
 #### 2.2.1 本机与远程访问迁移
 
@@ -293,16 +293,18 @@ market-alpharsix-web/
 │   ├── restart-dev.{ps1,cmd,sh}             # 本地开发一键重启脚本
 │   └── mql5/                                # 本机 Windows MT5 零 DLL 桥接脚本 (AlpharsixBridgeEA.mq5, AlpharsixSwitchClient.mqh, README.md)
 ├── alpharsix-server/                   # Spring Boot 4.2.0 REST/SSE、虚拟线程、Quartz 与 MT5 控制面
-└── alpharsix-dashboard/                        # Vue 3 + TypeScript + Vite + Element Plus + ECharts 5 17 模块企业级后台管理系统（离线零CDN，深浅双主题）
+└── alpharsix-web/                              # Vue 3 + TypeScript + Vite 8 + Element Plus + ECharts 5 18 主路由 6 域三级后台管理系统（离线零CDN，深浅双主题）
     ├── Dockerfile                           # 多阶段构建：node:24-alpine -> nginx:alpine
     ├── nginx.conf                           # SPA history fallback + /data/ 映射 + /api/ 与无缓冲 SSE /api/stream/events 反代至 127.0.0.1:8089
     └── src/
         ├── api/                             # 统一 REST & JSON 数据客户端（含 BJT UTC+8 格式化与 MICRO->M1 展示映射）
-        ├── stores/                          # Pinia 全局状态库 (alpharsixStore: SSE 实时推流、MT5 盈亏与开关状态、LIVE 轮询、提醒中心; themeStore: 深浅主题)
-        ├── router/                          # Vue Router 5 懒加载路由 (17 大后台页面)
-        ├── layout/                          # AdminLayout (可折叠侧边栏/顶栏LIVE数据源胶囊与MT5浮盈胶囊/批次切换/提醒抽屉/AI抽屉/新建任务弹窗)
-        ├── components/                      # MacroWindBar, SessionBriefingPanel, CrossSymbolRadarPanel, CustomAlertDialog, MultiTfSplitModal, chart/(keyLevelsOverlay, orderFlowLayer)
-        └── views/                           # Dashboard, Mt5Trading, IntelBriefing, Matrix, Chart, Indicators, Calendar, Alerts, Scorecard, Tasks, DataFiles, ExternalSources, Instruments, EngineConfig, AiCenter, System
+        ├── stores/                          # Pinia 全局状态库 (alpharsixStore: SSE 实时推流、MT5 盈亏与开关状态、宏观风向缓存、LIVE 轮询、提醒中心; themeStore: 深浅主题)
+        ├── router/                          # Vue Router 5 懒加载路由 (17 原有 + /research 共 18 主路由，通过 ?tab= 映射三级子视图)
+        ├── layout/                          # AdminLayout (6 大域可折叠三级 el-menu / 三级动态面包屑 / TagsView 多页签 / Ctrl+K 全局搜索 / 瘦身顶栏状态胶囊与提醒·AI 双抽屉)
+        ├── config/                          # adminMenu.ts (三级菜单单一真源配置、面包屑解析、Ctrl+K 索引)
+        ├── composables/                     # useECharts, usePolling, useUrlTab (Tab 与 URL query 双向同步), latestRequest
+        ├── components/                      # AdminPageHeader, MacroWindBar, SessionBriefingPanel, CrossSymbolRadarPanel, CustomAlertDialog, MultiTfSplitModal, chart/, external-sources/, mt5-backtest/, ai-center/, alerts/
+        └── views/                           # Dashboard, Mt5Trading, Mt5Backtest, IntelBriefing, Matrix, Chart, Indicators, Calendar, Alerts, Scorecard, Research, Tasks, RunReplay, DataFiles, ExternalSources, Instruments, EngineConfig, AiCenter, System
 ```
 
 </details>
@@ -576,10 +578,10 @@ public record AlertSignal(
 ```
 
 ### 3.5 冷热分层存储与 8 张核心持久化表蓝图（`alpharsix/server/src/main/resources/db/schema.sql`）
-第一阶段默认以**纯流式文件 + 标准化 JSON/CSV** 运行（零数据库启动负担）；同时固化以下**冷热分层存储模型与 8 张核心表蓝图**，一期可按需开关落库（SQLite / PostgreSQL），二期实盘直接复用无需改表：
+第一阶段默认以**纯流式文件 + 标准化 JSON/CSV**运行。PostgreSQL 可选归档以以下 8 张核心表为基线。普通库 V3 记录批次输入、规格快照、K 线版本和 AI 使用，并将 IS 与 OOS 一同归档。普通库 V4 支持直接配置的 Webhook URL 加密。历史输入缺少证据时保留未知标记。
 
 * **高频原始 Tick（冷/流式层）**：严禁写入 MySQL/PostgreSQL；一期使用压缩 CSV / Parquet，二期实盘落盘使用 **QuestDB / ClickHouse / TimescaleDB** 或按日滚动 Parquet。
-* **低频结构化与前端查询层（PostgreSQL / SQLite，共 8 张表）**：
+* **低频结构化存储基线（PostgreSQL，8 张表）**：
 
 | 表名 | 业务职责 | 核心主键 / 索引 |
 | :--- | :--- | :--- |
@@ -829,29 +831,29 @@ global defaults（全局默认阈值）
 运行 `BacktestRunner` 后，在指定输出目录生成标准化报告、数据文件与开箱即用的**多品种 × 全周期前端交互工作台**：
 
 ### 8.1 前端后台管理系统（`alpharsix-web`：Vue 3 + Element Plus + ECharts 5）功能设计
-基于 **Vue 3 + TypeScript + Vite 8 + Vue Router 5 + Pinia 4 + Element Plus + ECharts 5** 实现企业级量化后台管理系统（支持 Apple HIG **深空石墨暗黑 / 霜白浅色双主题**），采用**可折叠左侧多级导航 + 顶栏 LIVE 数据源胶囊与 MT5 实时浮盈胶囊 + 全局批次切换 + 实时指标提醒抽屉 + 右侧 AI 研判抽屉**布局，打包后零外部 CDN 依赖，经 Nginx `/api/` 与无缓冲 SSE `/api/stream/events` 联动 Java 25 `alpharsix-admin`（共 **17 大后台模块**，UI 层将 `MICRO` 直观展示为 `M1` 并统一提供北京时间 `UTC+8` 辅助读数）：
+基于 **Vue 3 + TypeScript + Vite 8 + Vue Router 5 + Pinia 4 + Element Plus + ECharts 5** 实现企业级量化后台管理系统（支持 Apple HIG **深空石墨暗黑 / 霜白浅色双主题**），采用 **6 大业务域可折叠三级树形侧栏（`el-menu`）+ 三级动态面包屑 + 多页签栏（TagsView）+ `Ctrl+K` 全局快捷搜索 + 精简顶栏实时状态胶囊（LIVE 数据源 / MT5 浮盈）与右侧提醒/AI 轻量收件箱抽屉** 布局，打包后零外部 CDN 依赖，经 Nginx `/api/` 与无缓冲 SSE `/api/stream/events` 联动 Java 25 `alpharsix-admin`（保留 **17 原有业务页 + `/research` 共 18 个主路由**，通过 `query.tab` 精准同步三级子视图，UI 层将 `MICRO` 直观展示为 `M1` 并统一提供北京时间 `UTC+8` 辅助读数；严格遵循 **监控与配置分离** 与 **功能单一真源去重** 原则）：
 
-1. **工作台与监控（9 大核心视图）**：
-   * **工作台总览（`/dashboard`）**：顶部跨资产宏观风向条（`MacroWindBar`）、三盘前瞻作战面板（`SessionBriefingPanel`）、跨品种机会雷达（`CrossSymbolRadarPanel`）、活跃批次 KPI、已配置/运行品种数、全 8 周期切态总数、AI 缓存统计、Java 25 堆内存状态与快捷任务入口；
-   * **MT5 策略与实盘盈亏（`/mt5-trading`）**：面向本机 Windows MT5 零 DLL 桥接（`AlpharsixBridgeEA.mq5` + `AlpharsixSwitchClient.mqh`），提供账户连接状态与 `DEMO/LIVE` 强标识、全局总开关（`全部运行 / 全局只平不开 / 全局关闭`）、5 项账户净值/浮盈/今日已实现/保证金/持仓手数 KPI、**策略开关控制矩阵**（`ON / PAUSE_NEW / OFF / AUTO_ALPHARSIX` 四档模式、期望态 ↔ MT5 实际态双确认、实时 `M1/M15/H1` 行情徽标、`MICRO HALT` 自动只平不开护盾、单策略与账户日亏熔断配置及策略 CRUD）、**实时开单持仓与品种净敞口条（严格只读、不提供远程下单/强平）**、ECharts 日内净值与盈亏曲线、今日已平仓记录、开关风控审计日志、一键内置本地模拟器与 MQL5 接入指南抽屉；
-   * **盘前瞻与宏观情报（`/intel`）**：亚/欧/美三盘 AI 作战前瞻生成与复盘、跨资产宏观避险风向（DXY/US10Y/VIX/WTI）与跨品种货币相对强弱/滚动相关性热力矩阵；
-   * **全景状态矩阵（`/matrix`）**：支持 **`● LIVE 实时趋势`（含盘中未收盘预览）** 与 **`⏱ 历史时间轴回放`** 双模式；表格行 = 品种、列 = `M1(MICRO) | M5 | M10 | M15 | M30 | H1 | H4 | D1 | 多空共振 | 执行风控`，支持 5 状态色块、`▲/▼/—` 方向、悬停特征浮窗、立即拉取最新行情及点击直达 K 线；
-   * **全周期 K 线深度复盘终端（`/chart`）**：多网格单实例 ECharts 5 终端（主图 + 右侧 VPVR 筹码分布柱 + 副图 100% 同步缩放锁定），支持主图叠加开关（`EMA 9/21/55/200`、`BOLL`、`VWAP`、`VPVR 筹码 POC/VAH/VAL`、智能关键位共振带 `keyLevelsOverlay`、近似订单流与资金炸弹 `orderFlowLayer`、`状态底色`、`切态与 AI 信号`、随 `dataZoom` 联动的 `M15/H1/H4 高周期带`），5 组可切换副图（`MACD`、`RSI`、`KDJ`、`VOL`、`量化状态特征`），支持双/四分屏联动（`MultiTfSplitModal`）、主图复盘标注图钉持久化、高清 PNG 导出、北京时间 `UTC+8` 坐标及**点击任意 K 线实时触发 `POST /api/ai/diagnose` 按需 AI 诊断**；`M1/MICRO` 按日期切片懒加载；
-   * **技术指标雷达（`/indicators`）**：多品种 × 8 周期指标扫描雷达（综合摘要 / 超买超卖 / 趋势均线 / 量价筹码 4 种透视视图，点击单元格直达对应周期 K 线）与指标参数配置；
-   * **财经日历与大事件（`/calendar`）**：高危财经事件管理、实时同步、历史冲击振幅基线对照与事件前瞻预判；
-   * **消息提醒管理（`/alerts`）**：实时提醒事件流（确认/忽略生命周期）、自定义价位/共振/切态/熔断解除预警规则管理（`CustomAlertDialog`）、11 类提醒规则历史胜率排行榜（`AlertQualityEvaluator`）、提醒参数配置与多通道 Webhook/Telegram/SMTP 连通性测试；
-   * **评估与红线中心（`/scorecard`）**：ECharts 5×5 混淆矩阵热力图、$\Delta_{\text{TC}}$ 与 H1 共振柱状图、三档滑点净期望与 Quant vs Quant+AI A/B 对比表、UTC 四大盘口切片图、双批次 A/B Diff、2D 参数敏感性高原热力图、Walk-Forward 滚动验证、红线 PASS/FAIL 清单与在线 Markdown 报告预览弹窗。
-2. **任务与数据（2 大管理页）**：
-   * **回测任务与批次（`/tasks`）**：弹窗提交多品种异步回测任务（支持 `MT5 CSV` 与 `Synthetic` 数据源、AI 模式、线程数），实时轮询日志并持久化至 `tasks_history.json`；支持历史归档批次**原子一键切换活跃视图**（保护 Docker 卷挂载目录 inode）、查看汇总报告与删除；
-   * **数据文件管理（`/data`）**：扫描 `/data/ticks` 与 `/data/warmup` 目录 CSV 列表、支持在线上传 CSV、流式数据质量体检（`DataFileInspector`）并一键启动对应品种回测。
-3. **引擎与策略配置（4 大配置页）**：
-   * **外部接口与数据源中心（`/external-sources`）**：统一管理 K 线多源优先级/健康检查/故障自动切换、宏观与财经日历数据源、全局出站代理策略及钉钉/飞书/企微/Telegram/SMTP 通知通道；
-   * **品种规格管理（`/instruments`）**：搜索/画像筛选 + 弹窗增删改并实时写回 `config/instruments.yaml`；
-   * **三层参数配置（`/engine-config`）**：6 标签页可视化编辑 `基础与风控`、`L1 MICRO`、`L2/L3 Bar`、`4 类品种画像 (Profiles)`、`单品种覆写 (symbolOverrides)` 及 `完整 YAML 源码`，实时校验并计算 `ConfigHash`；
-   * **AI 认知与审计（`/ai-center`）**：提供 **AI 模型配置档案库**（多厂商预设模板、CRUD、一键激活、`POST /api/ai/models/discover` 远端模型目录拉取、`POST /api/ai/models/test` 连通性与 JSON 输出探活、本地隔离密钥托管）、三场景模型路由与备选降级配置、IS 实证 RAG 原型库管理、灰区否决归因审计表、查看/清空 SHA-256 缓存、内置 **财经新闻语义冲击评估器（`POST /api/ai/news-impact`）** 及全量 AI 研判审计明细表。
-4. **系统运维与全局交互（`/system` + 顶栏/双抽屉）**：
-   * 监控 Java 25 JVM 堆内存、Quartz 2.5.0 定时调度管理、9 份 YAML 配置快照历史 Diff 与一键回滚、内存环形实时日志流、PostgreSQL 8 表探活与 `alpharsix/server/src/main/resources/db/schema.sql` DDL 预览；
-   * 顶栏集成 **LIVE 数据源切换与自动轮询（`15s / 30s / 60s / 暂停`）**、**MT5 实时浮盈胶囊**、**深浅主题切换**、**实时技术指标提醒抽屉（未读角标 + 提示音 + 桌面通知 + 一键看图）** 及 **全局右侧 AI 认知抽屉**。
+1. **指挥总览（`/dashboard`）**：
+   * 高信噪比运营驾驶舱：4 项核心运营 KPI（系统与数据链路健康、MT5 实盘持仓与今日盈亏、待处理高优告警、24h 高危财经事件倒计时，均可点击下钻）、活跃品种与机会 Top-3 速览、三盘前瞻精简摘要卡、近期高危事件 Top-5、后台任务队列及高频快捷动作入口（新建引擎回测、新建 MT5 回测、同步行情、配置回滚）。不再堆叠完整三盘面板、完整相关性矩阵或静态架构宣传文案。
+2. **实时监控与行情（3 组二级模块）**：
+   * **行情态势**：全景状态矩阵（`/matrix?tab=matrix`，LIVE 实时含盘中未收盘预览 / 当前批次时间轴双模式）、跨品种机会与相关性（`/matrix?tab=radar`，独立三级视图，含结构机会雷达 Top-6、货币相对强弱与滚动相关性热力矩阵）、盘前瞻与宏观情报（`/intel?tab=briefing`，唯一承载 `MacroWindBar` 跨资产风向、`SessionBriefingPanel` 三盘作战计划与全品种关键点位共振带；Quartz Cron 调度已迁入配置域）；
+   * **图表与指标**：全周期 K 线深度复盘终端（`/chart`，单实例多网格 ECharts 5 + VPVR + 关键位/资金炸弹 + 5 组副图 + 多周期分屏 + 复盘标注 + 按需 AI 诊断，宏观风向条改为可按需展开以最大化画布空间；`M1/MICRO` 按日期切片懒加载）、技术指标扫描雷达（`/indicators?tab=radar`，纯监控视图，剥离 YAML 参数配置）；
+   * **财经日历**：财经事件日历（`/calendar?tab=calendar`）、事件前指标联动预判（`/calendar?tab=outlook`，统一承接 AI 新闻语义冲击评估）、冲击规律与事件模板（`/calendar?tab=guide`），多品种中性化展示（默认焦点 `XAUUSD`）。
+3. **MT5 实盘与策略回测（2 组二级模块）**：
+   * **实盘开关与盈亏监控（`/mt5-trading`）**：三级拆分策略开关与实时持仓（`?tab=control`，零 DLL 桥接双确认、全局/单策略四档开关、HALT 护盾、日亏熔断与严格只读持仓敞口）、日内净值与平仓记录（`?tab=deals`）、开关与风控审计日志（`?tab=audit`）；
+   * **MT5 策略回测工作台（`/mt5-backtest`）**：独立于三维评估，三级拆分回测任务控制台（`?tab=runner`）、回测存档库（`?tab=archives`，点击存档行下钻深度复盘报告与 AI 诊断详情，不再暴露依赖上下文的空 Tab，行内低频操作收纳至「更多」菜单）、多版本 A/B 对比（`?tab=compare`）、Agent 与自动存档配置（`?tab=settings`）。
+4. **提醒与预警中心（`/alerts`，2 组二级模块）**：
+   * **告警处置与分析**：实时提醒消息流（`?tab=history`，默认落点，支持确认/忽略生命周期）、自定义价位/条件预警（`?tab=custom`）、规则历史胜率榜（`?tab=quality`）；
+   * **提醒策略配置**：监控品种范围（`?tab=symbols`）、触发规则与免打扰（`?tab=rules`，移除旧版单 URL Webhook，链接至外部接入多通道配置；保存按钮仅在配置子视图呈现）。
+5. **量化评估与数据实验室（3 组二级模块）**：
+   * **引擎评估与调优**：三维评估与红线中心（`/scorecard?tab=overview`，5×5 混淆矩阵、$\Delta_{\text{TC}}$ 与 H1 共振、三档滑点 A/B、盘口切片与红线清单）、滚动 Walk-Forward 验证（`/scorecard?tab=walkforward`）、引擎任务与历史批次（`/tasks?tab=queue`，含新建引擎回测入口与只读批次回放 `/runs/:runId/replay`）、参数高原与双批次对比（`/tasks?tab=lab`，A/B Diff & 2D 参数敏感性高原热力图）；
+   * **Alpha 隔离研究（`/research`）**：研究任务与审批发布（`?tab=tasks`）、研究计划与离线报告（`?tab=plan`）；
+   * **行情数据管理（`/data`）**：Tick CSV 与质量体检（`?tab=tick`）、历史预热 Bar 种子（`?tab=warmup`）。
+6. **系统配置与运维（4 组二级模块 + 顶栏轻量双抽屉）**：
+   * **核心策略与调度配置**：品种规格管理（`/instruments`）、引擎三层参数配置（`/engine-config`，表单保存与 YAML 源码保存按上下文分离）、技术指标计算参数（`/indicators?tab=config`）、定时调度配置 Quartz（`/intel?tab=schedule`）；
+   * **外部数据源与通道（`/external-sources`）**：K 线行情数据源（`?tab=kline`）、宏观与日历数据源（`?tab=macro-cal`）、Webhook 推送通道（`?tab=webhooks`，唯一真源）、全局出网代理（`?tab=proxy`）；AI 模型管理卡片点击直达 `/ai-center?tab=models`；
+   * **AI 认知中心（`/ai-center`）**：模型档案与场景路由（`?tab=models`，唯一模型管理真源）、缓存与安全护栏（`?tab=guardrails`）、研判审计与灰区归因（`?tab=audit`，含全量研判审计明细、F5 灰区否决归因与 IS 实证 RAG 原型库；移除重复的三盘前瞻与孤立新闻模拟器）；
+   * **系统运维监控（`/system`）**：运行环境与数据库探活（`?tab=env`）、配置版本快照与回滚（`?tab=history`）、实时系统日志流（`?tab=logs`）。
 
 ### 8.2 标准化输出文件清单与管理 REST API 概览
 1. **`dashboard_data/`**：
@@ -904,7 +906,7 @@ global defaults（全局默认阈值）
 2. **`docker-compose.yml` 编排服务**：
    * **`alpharsix-admin`**（常驻后台管理 API，通过 `/app/alpharsix-server.jar` 启动，复用 `market-alpharsix-web:1.0.0` 镜像，`network_mode: host` 仅绑 `127.0.0.1:8089`，支持透传 `HTTP_PROXY`/`HTTPS_PROXY` 供外部行情数据源访问公网）提供 `/api/*` 任务提交、原子批次切换、品种/引擎/AI/指标配置 CRUD、数据扫描、`/api/live/sync` 准实时行情同步刷新、`/api/alerts/*` 提醒与 Webhook 测试以及按需 AI 诊断/新闻冲击接口。
    * **`alpharsix-dashboard`**（常驻服务，多阶段构建 `node:24-alpine` → `nginx:alpine`，`network_mode: host` 暴露 `http://localhost:8088`）：托管离线 Vue 3 + Element Plus + ECharts 5 **17 模块**后台管理系统，映射 `./output/dashboard_data` 至 `/data` 并通过 `/api/` 及无缓冲 `/api/stream/events` SSE 反向代理至 `127.0.0.1:8089`。
-   * **`alpharsix-lab`**（`profiles: ["backtest"]`）：执行离线多品种全周期 CLI 回测与批量参数网格实验，支持 `--db-url` 可选落库至 PostgreSQL 8 张表。
+   * **`alpharsix-lab`**（`profiles: ["backtest"]`）：执行离线多品种全周期 CLI 回测与批量参数网格实验，单次或多品种批次通过 `--db-url` 归档到已完成普通库 Flyway 迁移的 PostgreSQL。
    * **`postgres`**（`profiles: ["db"]`，`postgres:16-alpine`）：按需启用，首次启动自动加载 `alpharsix/server/src/main/resources/db/schema.sql` 初始化 8 张核心表（含 `t_ai_assessment`）。
 
 ### 10.3 WSL2 挂载与性能规范

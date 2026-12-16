@@ -184,7 +184,17 @@
       </div>
     </div>
 
-    <!-- STRATEGY SWITCH CONTROL MATRIX -->
+    <!-- LEVEL-3 SUB-VIEW SWITCHER -->
+    <div class="subview-bar">
+      <el-radio-group v-model="activeTab" size="small">
+        <el-radio-button value="control">策略开关与实时持仓</el-radio-button>
+        <el-radio-button value="deals">日内净值与平仓记录 ({{ closedDeals.length }})</el-radio-button>
+        <el-radio-button value="audit">开关与风控审计日志 ({{ auditLog.length }})</el-radio-button>
+      </el-radio-group>
+    </div>
+
+    <!-- LEVEL-3 VIEW 1: STRATEGY SWITCH CONTROL MATRIX + LIVE POSITIONS -->
+    <template v-if="activeTab === 'control'">
     <el-card shadow="never">
       <template #header>
         <div class="card-hdr">
@@ -438,76 +448,92 @@
         <el-table-column prop="comment" label="备注" min-width="115" show-overflow-tooltip />
       </el-table>
     </el-card>
+    </template>
 
-    <!-- BOTTOM ANALYTICS & AUDIT TABS -->
-    <el-card shadow="never">
-      <el-tabs v-model="bottomTab">
-        <el-tab-pane label="日内净值与盈亏曲线" name="curve">
-          <div v-if="equityCurve.length === 0" class="empty-chart-box">
-            <el-empty description="收到 MT5 实时心跳后将自动绘制当日浮动盈亏与累计盈亏曲线" />
+    <!-- LEVEL-3 VIEW 2: INTRADAY EQUITY CURVE + TODAY'S CLOSED DEALS -->
+    <template v-else-if="activeTab === 'deals'">
+      <el-card shadow="never">
+        <template #header>
+          <div class="card-hdr">
+            <span class="card-hdr-title">日内净值与盈亏曲线</span>
+            <span class="pnl-sub mono">{{ equityCurve.length }} 个心跳采样点</span>
           </div>
-          <div v-show="equityCurve.length > 0" ref="curveChartEl" class="equity-chart-box" />
-        </el-tab-pane>
+        </template>
+        <div v-if="equityCurve.length === 0" class="empty-chart-box">
+          <el-empty description="收到 MT5 实时心跳后将自动绘制当日浮动盈亏与累计盈亏曲线" />
+        </div>
+        <div v-show="equityCurve.length > 0" ref="curveChartEl" class="equity-chart-box" />
+      </el-card>
 
-        <el-tab-pane :label="`今日已平仓记录 (${closedDeals.length})`" name="deals">
-          <el-table :data="closedDeals" stripe size="small" empty-text="今日暂无已平仓成交记录">
-            <el-table-column label="平仓时间 (BJT)" width="135">
-              <template #default="{ row }"><span class="mono">{{ formatBjt(row.closeTimeUtcMs) }}</span></template>
-            </el-table-column>
-            <el-table-column prop="dealTicket" label="成交号" width="100">
-              <template #default="{ row }"><code class="mono">#{{ row.dealTicket }}</code></template>
-            </el-table-column>
-            <el-table-column prop="symbol" label="品种" width="88">
-              <template #default="{ row }"><b class="mono">{{ row.symbol }}</b></template>
-            </el-table-column>
-            <el-table-column label="策略 (Magic)" min-width="150">
-              <template #default="{ row }">{{ row.strategyName }} <span class="mono pnl-sub">({{ row.magicNumber }})</span></template>
-            </el-table-column>
-            <el-table-column label="方向" width="76">
-              <template #default="{ row }">
-                <el-tag :type="row.side === 'BUY' ? 'success' : 'danger'" size="small">{{ row.side }}</el-tag>
-              </template>
-            </el-table-column>
-            <el-table-column label="手数" width="75" align="right">
-              <template #default="{ row }"><span class="mono">{{ Number(row.volume).toFixed(2) }}</span></template>
-            </el-table-column>
-            <el-table-column label="平仓价" width="95" align="right">
-              <template #default="{ row }"><span class="mono">{{ row.closePrice }}</span></template>
-            </el-table-column>
-            <el-table-column label="净盈亏" width="125" align="right">
-              <template #default="{ row }">
-                <b class="mono" :class="pnlClass(row.netPnl)">{{ fmtSignedMoney(row.netPnl) }}</b>
-              </template>
-            </el-table-column>
-            <el-table-column prop="comment" label="备注" min-width="110" show-overflow-tooltip />
-          </el-table>
-        </el-tab-pane>
+      <el-card shadow="never">
+        <template #header>
+          <div class="card-hdr">
+            <span class="card-hdr-title">今日已平仓记录 ({{ closedDeals.length }})</span>
+          </div>
+        </template>
+        <el-table :data="closedDeals" stripe size="small" empty-text="今日暂无已平仓成交记录">
+          <el-table-column label="平仓时间 (BJT)" width="135">
+            <template #default="{ row }"><span class="mono">{{ formatBjt(row.closeTimeUtcMs) }}</span></template>
+          </el-table-column>
+          <el-table-column prop="dealTicket" label="成交号" width="100">
+            <template #default="{ row }"><code class="mono">#{{ row.dealTicket }}</code></template>
+          </el-table-column>
+          <el-table-column prop="symbol" label="品种" width="88">
+            <template #default="{ row }"><b class="mono">{{ row.symbol }}</b></template>
+          </el-table-column>
+          <el-table-column label="策略 (Magic)" min-width="150">
+            <template #default="{ row }">{{ row.strategyName }} <span class="mono pnl-sub">({{ row.magicNumber }})</span></template>
+          </el-table-column>
+          <el-table-column label="方向" width="76">
+            <template #default="{ row }">
+              <el-tag :type="row.side === 'BUY' ? 'success' : 'danger'" size="small">{{ row.side }}</el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="手数" width="75" align="right">
+            <template #default="{ row }"><span class="mono">{{ Number(row.volume).toFixed(2) }}</span></template>
+          </el-table-column>
+          <el-table-column label="平仓价" width="95" align="right">
+            <template #default="{ row }"><span class="mono">{{ row.closePrice }}</span></template>
+          </el-table-column>
+          <el-table-column label="净盈亏" width="125" align="right">
+            <template #default="{ row }">
+              <b class="mono" :class="pnlClass(row.netPnl)">{{ fmtSignedMoney(row.netPnl) }}</b>
+            </template>
+          </el-table-column>
+          <el-table-column prop="comment" label="备注" min-width="110" show-overflow-tooltip />
+        </el-table>
+      </el-card>
+    </template>
 
-        <el-tab-pane :label="`开关与风控审计日志 (${auditLog.length})`" name="audit">
-          <el-table :data="auditLog.slice(0, 80)" stripe size="small" empty-text="暂无开关控制与风控审计记录">
-            <el-table-column label="时间 (BJT)" width="135">
-              <template #default="{ row }"><span class="mono">{{ formatBjt(row.utcMs) }}</span></template>
-            </el-table-column>
-            <el-table-column prop="actor" label="触发来源" width="115">
-              <template #default="{ row }">
-                <el-tag size="small" :type="row.actor === 'SYSTEM_RISK' || row.actor === 'WATCHDOG' ? 'danger' : 'info'">
-                  {{ row.actor }}
-                </el-tag>
-              </template>
-            </el-table-column>
-            <el-table-column prop="action" label="动作" width="145">
-              <template #default="{ row }"><code class="mono">{{ row.action }}</code></template>
-            </el-table-column>
-            <el-table-column prop="target" label="目标对象" min-width="165" />
-            <el-table-column label="状态变更" width="170">
-              <template #default="{ row }">
-                <span class="mono">{{ row.beforeState }} → <b>{{ row.afterState }}</b></span>
-              </template>
-            </el-table-column>
-            <el-table-column prop="reason" label="原因说明" min-width="210" show-overflow-tooltip />
-          </el-table>
-        </el-tab-pane>
-      </el-tabs>
+    <!-- LEVEL-3 VIEW 3: SWITCH & RISK AUDIT LOG -->
+    <el-card v-else shadow="never">
+      <template #header>
+        <div class="card-hdr">
+          <span class="card-hdr-title">开关与风控审计日志 ({{ auditLog.length }})</span>
+        </div>
+      </template>
+      <el-table :data="auditLog.slice(0, 80)" stripe size="small" empty-text="暂无开关控制与风控审计记录">
+        <el-table-column label="时间 (BJT)" width="135">
+          <template #default="{ row }"><span class="mono">{{ formatBjt(row.utcMs) }}</span></template>
+        </el-table-column>
+        <el-table-column prop="actor" label="触发来源" width="115">
+          <template #default="{ row }">
+            <el-tag size="small" :type="row.actor === 'SYSTEM_RISK' || row.actor === 'WATCHDOG' ? 'danger' : 'info'">
+              {{ row.actor }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column prop="action" label="动作" width="145">
+          <template #default="{ row }"><code class="mono">{{ row.action }}</code></template>
+        </el-table-column>
+        <el-table-column prop="target" label="目标对象" min-width="165" />
+        <el-table-column label="状态变更" width="170">
+          <template #default="{ row }">
+            <span class="mono">{{ row.beforeState }} → <b>{{ row.afterState }}</b></span>
+          </template>
+        </el-table-column>
+        <el-table-column prop="reason" label="原因说明" min-width="210" show-overflow-tooltip />
+      </el-table>
     </el-card>
 
     <!-- DIALOG: ADD / EDIT STRATEGY MAPPING -->
@@ -682,6 +708,7 @@ import { ElMessage, ElMessageBox } from 'element-plus';
 import { useAlpharsixStore } from '@/stores/alpharsixStore';
 import { useThemeStore } from '@/stores/themeStore';
 import { apiRequest, TFS, tfLabel, ALPHARSIX_CN, DIR_ICON, formatBjt } from '@/api/client';
+import { useUrlTab } from '@/composables/useUrlTab';
 
 const store = useAlpharsixStore();
 const themeStore = useThemeStore();
@@ -690,7 +717,7 @@ const strategyKeyword = ref('');
 const posStrategyFilter = ref('ALL');
 const posSymbolFilter = ref('ALL');
 const posSideFilter = ref('ALL');
-const bottomTab = ref('curve');
+const { activeTab } = useUrlTab(['control', 'deals', 'audit'] as const, 'control');
 
 const savingGlobal = ref(false);
 const togglingMock = ref(false);
@@ -1079,10 +1106,19 @@ function renderEquityChart() {
   });
 }
 
-watch([equityCurve, () => themeStore.isDark, bottomTab], async () => {
-  if (bottomTab.value === 'curve') {
+watch([equityCurve, () => themeStore.isDark, activeTab], async () => {
+  if (activeTab.value === 'deals') {
     await nextTick();
+    if (curveChart && curveChartEl.value && curveChart.getDom() !== curveChartEl.value) {
+      curveChart.dispose();
+      curveChart = null;
+    }
     renderEquityChart();
+    if (curveChartEl.value && typeof ResizeObserver !== 'undefined') {
+      resizeObserver?.disconnect();
+      resizeObserver = new ResizeObserver(() => curveChart?.resize());
+      resizeObserver.observe(curveChartEl.value);
+    }
     curveChart?.resize();
   }
 });

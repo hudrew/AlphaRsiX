@@ -75,6 +75,12 @@ export const useAlpharsixStore = defineStore('alpharsix', () => {
   const mt5BtRunningCount = ref(0);
   const mt5BtVersion = ref(0);
 
+  // Shared macro context & latest briefing summary cache (prevents redundant cross-view fetches)
+  const macroContext = ref<any>(null);
+  const macroLoading = ref(false);
+  let macroFetchedAtMs = 0;
+  const latestBriefing = ref<any>(null);
+
   // Real-time alert drawer & notification preferences (persisted in localStorage)
   const alertDrawerOpen = ref(false);
   const unreadAlertCount = ref(0);
@@ -829,6 +835,32 @@ export const useAlpharsixStore = defineStore('alpharsix', () => {
     }
   }
 
+  async function refreshMacroContext(force = false) {
+    if (!force && macroContext.value && Date.now() - macroFetchedAtMs < 60_000) {
+      return macroContext.value;
+    }
+    macroLoading.value = true;
+    try {
+      macroContext.value = await apiRequest(force ? '/macro/refresh' : '/macro/context', force ? 'POST' : 'GET');
+      macroFetchedAtMs = Date.now();
+    } catch {
+      // Non-blocking
+    } finally {
+      macroLoading.value = false;
+    }
+    return macroContext.value;
+  }
+
+  async function refreshLatestBriefing() {
+    try {
+      const res = await apiRequest('/briefings');
+      const list = Array.isArray(res?.briefings) ? res.briefings : [];
+      latestBriefing.value = list[0] || null;
+    } catch {
+      // Non-blocking
+    }
+  }
+
   return {
     apiOnline,
     sysStatus,
@@ -874,6 +906,11 @@ export const useAlpharsixStore = defineStore('alpharsix', () => {
     mt5FloatingPnl,
     mt5BtRunningCount,
     mt5BtVersion,
+    macroContext,
+    macroLoading,
+    latestBriefing,
+    refreshMacroContext,
+    refreshLatestBriefing,
     refreshMt5BtBadge,
     alertDrawerOpen,
     unreadAlertCount,

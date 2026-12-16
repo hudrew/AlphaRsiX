@@ -15,6 +15,10 @@
           </el-select>
         </div>
         <el-button size="small" @click="store.openReport('active', store.selectedScoreSymbol)">查看该品种 Markdown 报告</el-button>
+        <el-radio-group v-model="activeTab" size="small">
+          <el-radio-button value="overview">三维评估与红线中心</el-radio-button>
+          <el-radio-button value="walkforward">滚动 Walk-Forward 验证</el-radio-button>
+        </el-radio-group>
         <el-tag
           v-if="m"
           size="default"
@@ -27,6 +31,7 @@
       </div>
     </el-card>
 
+    <template v-if="activeTab === 'overview'">
     <el-alert v-if="m" type="warning" :closable="false" show-icon title="实盘验收：未验证"
       :description="productionEvidenceReason" />
 
@@ -101,13 +106,14 @@
         </div>
       </el-card>
     </div>
+    </template>
 
     <!-- F4: CHRONOLOGICAL ROLLING WALK-FORWARD VALIDATION -->
-    <el-card shadow="never">
+    <el-card v-else shadow="never">
       <template #header>
         <div class="card-hdr" style="flex-wrap: wrap; gap: 8px">
           <div style="display: flex; align-items: center; gap: 8px">
-            <span class="card-hdr-title">📈 滚动 Walk-Forward 时间一致性验证（F4 · 拒绝单次切分偶然过拟合）</span>
+            <span class="card-hdr-title">滚动 Walk-Forward 时间一致性验证（F4 · 拒绝单次切分偶然过拟合）</span>
             <el-tag
               v-if="wfResult?.stabilityRating"
               size="small"
@@ -167,10 +173,12 @@ import { useAlpharsixStore } from '@/stores/alpharsixStore';
 import { useThemeStore } from '@/stores/themeStore';
 import { getChartPalette } from '@/styles/chartTheme';
 import { apiRequest, TFS, tfLabel, ALPHARSIX_CN } from '@/api/client';
+import { useUrlTab } from '@/composables/useUrlTab';
 import { ElMessage } from 'element-plus';
 
 const store = useAlpharsixStore();
 const themeStore = useThemeStore();
+const { activeTab } = useUrlTab(['overview', 'walkforward'] as const, 'overview');
 const m = ref<any>(null);
 const productionEvidenceReason = ref("");
 
@@ -353,6 +361,18 @@ const onResize = () => {
 
 watch(() => store.manifest, () => loadMetrics());
 watch(() => themeStore.isDark, () => { renderCharts(); renderWfChart(); });
+watch(activeTab, async (tab) => {
+  await nextTick();
+  if (tab === 'overview') {
+    cmChart?.dispose(); cmChart = null;
+    sepChart?.dispose(); sepChart = null;
+    sessChart?.dispose(); sessChart = null;
+    renderCharts();
+  } else {
+    wfChart?.dispose(); wfChart = null;
+    renderWfChart();
+  }
+});
 onMounted(async () => {
   window.addEventListener('resize', onResize);
   loadMetrics();

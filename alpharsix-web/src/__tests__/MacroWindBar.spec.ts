@@ -1,12 +1,16 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushPromises, mount } from '@vue/test-utils';
+import { createPinia, setActivePinia } from 'pinia';
 
 const { mockApiRequest } = vi.hoisted(() => ({
   mockApiRequest: vi.fn()
 }));
 
 vi.mock('@/api/client', () => ({
-  apiRequest: mockApiRequest
+  apiRequest: mockApiRequest,
+  loadJson: vi.fn(),
+  TFS: ['MICRO', 'M5', 'M10', 'M15', 'M30', 'H1', 'H4', 'D1'],
+  tfLabel: (tf: string) => tf
 }));
 
 import MacroWindBar from '@/components/MacroWindBar.vue';
@@ -14,6 +18,7 @@ import MacroWindBar from '@/components/MacroWindBar.vue';
 describe('components/MacroWindBar.vue', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    setActivePinia(createPinia());
   });
 
   it('renders macro alpharsix badge, filters out GOLD_REF, and triggers force refresh', async () => {

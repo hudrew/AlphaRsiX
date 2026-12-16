@@ -35,7 +35,9 @@ public final class ForwardSeparationAnalyzer {
             double conflictWithH1ReturnAtr,
             double conflictWithH1WinRate,
             int alignedWithH1Samples,
-            int conflictWithH1Samples
+            int conflictWithH1Samples,
+            int trendReturnSamples,
+            int chopReturnSamples
     ) {}
 
     public static SeparationResult analyze(CompactEvalSeries s, Timeframe tf, double priceEpsilon) {
@@ -158,7 +160,9 @@ public final class ForwardSeparationAnalyzer {
                 StatSignificanceCalc.mean(toArray(conflictRet)),
                 winRate(conflictRet),
                 alignedRet.size(),
-                conflictRet.size()
+                conflictRet.size(),
+                trendFwd.size(),
+                chopFwd.size()
         );
     }
 

@@ -6,6 +6,7 @@ import com.quant.alpharsix.backtest.loader.Mt5CsvTickFeed;
 import com.quant.alpharsix.common.model.DataQualityStats;
 import com.quant.alpharsix.common.model.InstrumentSpec;
 import com.quant.alpharsix.common.model.NormalizedTick;
+import com.quant.alpharsix.common.util.CryptoHashUtils;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -18,6 +19,23 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 class Mt5CsvTickFeedTest {
+
+    @Test
+    void archiveDigestCoversRawBytesIncludingSkippedRows(@TempDir Path dir) throws Exception {
+        Path csv = dir.resolve("quotes.csv");
+        Files.writeString(csv, "<DATE>,<TIME>,<BID>,<ASK>\r\n2026.01.05,02:00:00.100,2650.10,2650.30\r\ninvalid row\r\n");
+        var spec = InstrumentRegistry.builtInDefaults().require("XAUUSD");
+        var converter = BrokerTimeConverter.defaultUsDstEet();
+        var feed = new Mt5CsvTickFeed(csv, spec, converter, 300, true);
+        var prices = new ArrayList<NormalizedTick>();
+        assertNull(feed.contentSha256());
+        feed.streamTicks(prices::add);
+        assertEquals(1, prices.size());
+        assertEquals(CryptoHashUtils.sha256Hex(csv), feed.contentSha256());
+        var untracked = new Mt5CsvTickFeed(csv, spec, converter, 300);
+        untracked.streamTicks(tick -> {});
+        assertNull(untracked.contentSha256());
+    }
 
     @Test
     void streamsCleansForwardFillsAndDropsOutOfOrderRows(@TempDir Path tempDir) throws Exception {

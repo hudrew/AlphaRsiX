@@ -49,7 +49,7 @@
     <el-card shadow="never">
       <el-tabs v-model="activeTab" @tab-change="onTabChange">
         <!-- TAB 1: RUNTIME ENV, POSTGRESQL 8-TABLE PROBE & DDL -->
-        <el-tab-pane label="1. 运行环境 &amp; PostgreSQL 8 表状态" name="env">
+        <el-tab-pane label="运行环境 &amp; PostgreSQL 状态" name="env">
           <div class="grid-2">
             <el-card shadow="never" class="sub-card">
               <template #header>
@@ -63,14 +63,14 @@
                 <el-descriptions-item label="指标提醒配置"><code class="mono">{{ store.sysStatus.paths.indicatorConfig }}</code></el-descriptions-item>
                 <el-descriptions-item label="定时调度配置">
                   <code class="mono">{{ store.sysStatus.paths.schedulerConfig }}</code>
-                  <el-button link type="primary" size="small" style="margin-left: 8px" @click="$router.push('/intel')">前往调度设置</el-button>
+                  <el-button link type="primary" size="small" style="margin-left: 8px" @click="$router.push({ path: '/intel', query: { tab: 'schedule' } })">前往调度设置</el-button>
                 </el-descriptions-item>
                 <el-descriptions-item label="K 线数据源配置"><code class="mono">{{ store.sysStatus.paths.dataSourceConfig }}</code></el-descriptions-item>
                 <el-descriptions-item label="外部接口配置"><code class="mono">{{ store.sysStatus.paths.externalSourcesConfig }}</code></el-descriptions-item>
                 <el-descriptions-item label="品种规格文件"><code class="mono">{{ store.sysStatus.paths.instruments }}</code></el-descriptions-item>
                 <el-descriptions-item label="研究试点计划">
                   <code class="mono">{{ store.sysStatus.paths.researchPlan }}</code>
-                  <el-button link type="primary" size="small" style="margin-left: 8px" @click="$router.push('/research')">前往配置</el-button>
+                  <el-button link type="primary" size="small" style="margin-left: 8px" @click="$router.push({ path: '/research', query: { tab: 'plan' } })">前往配置</el-button>
                 </el-descriptions-item>
                 <el-descriptions-item label="AI 顾问配置"><code class="mono">{{ store.sysStatus.paths.aiConfig }}</code></el-descriptions-item>
                 <el-descriptions-item label="Tick / Warmup / Output">
@@ -127,7 +127,7 @@
         </el-tab-pane>
 
         <!-- TAB 2: CONFIG SNAPSHOT HISTORY & ONE-CLICK ROLLBACK -->
-        <el-tab-pane label="2. YAML 配置版本快照与一键回滚 (F9)" name="history">
+        <el-tab-pane label="YAML 配置版本快照与一键回滚" name="history">
           <div class="ops-bar">
             <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap">
               <span class="lbl">筛选配置文件:</span>
@@ -167,7 +167,7 @@
         </el-tab-pane>
 
         <!-- TAB 3: LIVE IN-MEMORY LOG STREAM -->
-        <el-tab-pane :label="`3. 实时系统日志流 (${logCounts.TOTAL || 0})`" name="logs">
+        <el-tab-pane :label="`实时系统日志流 (${logCounts.TOTAL || 0})`" name="logs">
           <div class="ops-bar">
             <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap">
               <el-select v-model="logLevel" size="small" style="width: 135px" @change="loadLogs">
@@ -242,9 +242,10 @@ import { ref, reactive, computed, onMounted } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { useAlpharsixStore } from '@/stores/alpharsixStore';
 import { apiRequest, formatBjt, formatBytes } from '@/api/client';
+import { useUrlTab } from '@/composables/useUrlTab';
 
 const store = useAlpharsixStore();
-const activeTab = ref<'env' | 'history' | 'logs'>('env');
+const { activeTab } = useUrlTab(['env', 'history', 'logs'] as const, 'env', (tab) => onTabChange(tab));
 const sqlText = ref('加载中...');
 
 const probingDb = ref(false);
@@ -347,6 +348,7 @@ function onTabChange(name: any) {
 
 onMounted(async () => {
   await refreshEnv();
+  onTabChange(activeTab.value);
 });
 </script>
 

@@ -10,6 +10,7 @@ import com.quant.alpharsix.backtest.loader.Mt5CsvTickFeed;
 import com.quant.alpharsix.backtest.loader.NewsCalendarCsvReader;
 import com.quant.alpharsix.backtest.loader.SyntheticTickFeed;
 import com.quant.alpharsix.backtest.report.DashboardDataExporter;
+import com.quant.alpharsix.backtest.report.JdbcPersistenceExporter;
 import com.quant.alpharsix.backtest.report.MarkdownReportWriter;
 import com.quant.alpharsix.backtest.report.MultiSymbolSummaryWriter;
 import com.quant.alpharsix.backtest.report.TimelineCsvExporter;
@@ -18,6 +19,8 @@ import com.quant.alpharsix.common.model.Bar;
 import com.quant.alpharsix.common.model.CalendarEvent;
 import com.quant.alpharsix.common.model.EngineRunMeta;
 import com.quant.alpharsix.common.model.InstrumentSpec;
+import com.quant.alpharsix.common.spi.MarketDataFeed;
+import com.quant.alpharsix.common.util.CryptoHashUtils;
 import com.quant.alpharsix.engine.config.AlpharsixEngineConfig;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -32,6 +35,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.TimeZone;
+import java.util.function.Supplier;
 import java.util.stream.Stream;
 
 /**
@@ -52,6 +56,7 @@ import java.util.stream.Stream;
  *   --batch-config-dir <dir>     (parameter grid sweep -> batch_comparison.csv)
  *   --demo-synthetic             (generate realistic multi-symbol demo dataset for XAUUSD,EURUSD,USDJPY,GBPJPY)
  *   --demo-hours <H>             (default 72 hours for synthetic demo)
+ *   --db-url <jdbc:postgresql:...> (optional archive in the migrated control-plane database)
  */
 public final class BacktestRunner {
     private static final Logger log = LoggerFactory.getLogger(BacktestRunner.class);
@@ -97,9 +102,11 @@ public final class BacktestRunner {
                 engineConfig.getNewsBlackoutBeforeSec(), engineConfig.getNewsBlackoutAfterSec())
                 : List.of();
         Path warmupDir = cli.containsKey("warmup-bars-dir") ? Path.of(cli.get("warmup-bars-dir")) : null;
+        var quoteDigests = cli.containsKey("db-url") && !cli.containsKey("batch-config-dir")
+                ? new HashMap<String, Supplier<String>>() : null;
 
         List<BatchExperimentRunner.SymbolTask> tasks = resolveTasks(
-                cli, registry, timeConverter, engineConfig, warmupDir, allNews, demoSynthetic, demoHours
+                cli, registry, timeConverter, engineConfig, warmupDir, allNews, demoSynthetic, demoHours, quoteDigests
         );
 
         if (tasks.isEmpty()) {
@@ -140,13 +147,20 @@ public final class BacktestRunner {
             MultiSymbolSummaryWriter.writeSummary(outputDir.resolve("multi_symbol_summary.md"), runMeta, results, aiConfig.getMode());
             DashboardDataExporter.exportAll(outputDir.resolve("dashboard_data"), runMeta, results, aiConfig.getMode());
 
-            if (cli.containsKey("db-url")) {
-                com.quant.alpharsix.backtest.report.JdbcPersistenceExporter.persistAll(
+            if (quoteDigests != null) {
+                var inputs = new HashMap<String, JdbcPersistenceExporter.ArchiveInput>();
+                for (var task : tasks) {
+                    String symbol = task.spec().symbol();
+                    inputs.put(symbol, JdbcPersistenceExporter.ArchiveInput.of(
+                            demoSynthetic ? "SYNTHETIC" : "CSV",
+                            quoteDigests.get(symbol).get(), task.warmupBars(), task.symbolNews()));
+                }
+                JdbcPersistenceExporter.persistAll(
                         cli.get("db-url"),
                         cli.getOrDefault("db-user", "quant"),
                         cli.getOrDefault("db-password", "quant_pass"),
                         runMeta,
-                        results
+                        results, inputs
                 );
             }
 
@@ -162,7 +176,8 @@ public final class BacktestRunner {
             Path warmupDir,
             List<CalendarEvent> allNews,
             boolean demoSynthetic,
-            int demoHours
+            int demoHours,
+            Map<String, Supplier<String>> quoteDigests
     ) throws IOException {
         List<BatchExperimentRunner.SymbolTask> tasks = new ArrayList<>();
 
@@ -174,6 +189,10 @@ public final class BacktestRunner {
                 String sym = raw.trim().toUpperCase(Locale.ROOT);
                 InstrumentSpec spec = registry.require(sym);
                 List<Bar> seedBars = SyntheticTickFeed.generateWarmupBars(spec);
+                if (quoteDigests != null) {
+                    registerQuoteDigest(quoteDigests, sym,
+                            () -> CryptoHashUtils.sha256Hex("synthetic-demo-v1|" + sym + "|" + demoHours));
+                }
                 tasks.add(new BatchExperimentRunner.SymbolTask(
                         spec,
                         () -> SyntheticTickFeed.defaultDemo(spec, demoHours),
@@ -188,12 +207,7 @@ public final class BacktestRunner {
             Path csv = Path.of(cli.get("tick-csv"));
             String sym = cli.getOrDefault("symbol", inferSymbolFromFilename(csv.getFileName().toString()));
             InstrumentSpec spec = registry.require(sym);
-            tasks.add(new BatchExperimentRunner.SymbolTask(
-                    spec,
-                    () -> new Mt5CsvTickFeed(csv, spec, timeConverter, cfg.getMarketGapResetSec()),
-                    loadWarmupBars(warmupDir, sym, timeConverter),
-                    NewsCalendarCsvReader.filterForInstrument(allNews, spec)
-            ));
+            tasks.add(csvTask(csv, spec, timeConverter, cfg, warmupDir, allNews, quoteDigests));
             return tasks;
         }
 
@@ -214,16 +228,32 @@ public final class BacktestRunner {
                         log.warn("Skipping tick CSV {} (unknown symbol '{}')", csv.getFileName(), sym);
                         continue;
                     }
-                    tasks.add(new BatchExperimentRunner.SymbolTask(
-                            spec,
-                            () -> new Mt5CsvTickFeed(csv, spec, timeConverter, cfg.getMarketGapResetSec()),
-                            loadWarmupBars(warmupDir, sym, timeConverter),
-                            NewsCalendarCsvReader.filterForInstrument(allNews, spec)
-                    ));
+                    tasks.add(csvTask(csv, spec, timeConverter, cfg, warmupDir, allNews, quoteDigests));
                 }
             }
         }
         return tasks;
+    }
+
+    private static BatchExperimentRunner.SymbolTask csvTask(
+            Path csv, InstrumentSpec spec, BrokerTimeConverter converter, AlpharsixEngineConfig config,
+            Path warmupDir, List<CalendarEvent> news, Map<String, Supplier<String>> quoteDigests
+    ) throws IOException {
+        Supplier<MarketDataFeed> feed =
+                () -> new Mt5CsvTickFeed(csv, spec, converter, config.getMarketGapResetSec());
+        if (quoteDigests != null) {
+            var tracked = new Mt5CsvTickFeed(csv, spec, converter, config.getMarketGapResetSec(), true);
+            registerQuoteDigest(quoteDigests, spec.symbol(), tracked::contentSha256);
+            feed = () -> tracked;
+        }
+        return new BatchExperimentRunner.SymbolTask(spec, feed, loadWarmupBars(warmupDir, spec.symbol(), converter),
+                NewsCalendarCsvReader.filterForInstrument(news, spec));
+    }
+
+    private static void registerQuoteDigest(Map<String, Supplier<String>> digests, String symbol, Supplier<String> sha) {
+        if (digests.putIfAbsent(symbol, sha) != null) {
+            throw new IllegalArgumentException("Database archive requires one quote input per symbol: " + symbol);
+        }
     }
 
     private static List<Bar> loadWarmupBars(Path warmupDir, String symbol, BrokerTimeConverter conv) throws IOException {

@@ -1,10 +1,32 @@
 <template>
   <div class="page-section">
+    <AdminPageHeader
+      :title="activeTab === 'config' ? '技术指标计算参数配置 (YAML)' : '技术指标扫描雷达'"
+      :subtitle="activeTab === 'config' ? '外置管理 EMA / MACD / BOLL / RSI / KDJ / VPVR / 关键位 / 订单流流式计算参数' : '全品种 × 8 周期多维度流式技术指标共振与超买超卖扫描'"
+      :icon="activeTab === 'config' ? 'SetUp' : 'DataLine'"
+    >
+      <template #actions>
+        <el-button
+          v-if="activeTab === 'radar'"
+          size="small"
+          plain
+          @click="setTab('config')"
+        >
+          指标参数配置 →
+        </el-button>
+        <template v-else>
+          <el-button size="small" plain @click="setTab('radar')">返回指标雷达</el-button>
+          <el-button size="small" type="primary" :loading="savingCfg" @click="saveConfig">保存指标参数</el-button>
+        </template>
+      </template>
+    </AdminPageHeader>
+
+    <template v-if="activeTab === 'radar'">
     <div class="kpi-grid">
       <div class="kpi-box">
         <div class="kpi-label">生效监控信号总数</div>
         <div class="kpi-val" style="color: var(--apple-blue)">{{ store.activeLiveAlerts.length }}</div>
-        <div class="kpi-sub">高优先级 {{ highCount }} 条 · <el-button link type="primary" size="small" style="padding: 0; height: auto" @click="router.push('/alerts')">配置提醒品种 →</el-button></div>
+        <div class="kpi-sub">高优先级 {{ highCount }} 条 · <el-button link type="primary" size="small" style="padding: 0; height: auto" @click="router.push({ path: '/alerts', query: { tab: 'symbols' } })">配置提醒品种 →</el-button></div>
       </div>
       <div class="kpi-box">
         <div class="kpi-label">超买 / 超卖警戒单元格</div>
@@ -28,9 +50,6 @@
     </div>
 
     <el-card shadow="never">
-      <el-tabs v-model="activeTab">
-        <!-- TAB 1: MULTI-SYMBOL x 8-TF INDICATOR RADAR -->
-        <el-tab-pane label="1. 多品种 × 8 周期指标扫描雷达" name="radar">
           <div class="radar-toolbar">
             <span class="hint-text">点击任意单元格直接跳转 K 线复盘终端查看对应周期的 EMA / BOLL / VPVR / MACD / RSI / KDJ</span>
             <el-select v-model="radarMetric" size="small" style="width: 195px">
@@ -41,7 +60,7 @@
             </el-select>
           </div>
 
-          <el-empty v-if="!radarSymbols.length" description="暂无指标雷达数据，请点击右上角「同步免费行情」" />
+          <el-empty v-if="!radarSymbols.length" description="暂无指标雷达数据，请点击顶栏「立即同步实时行情」" />
           <div v-else class="radar-scroll">
             <table class="radar-tbl">
               <thead>
@@ -110,15 +129,16 @@
               </tbody>
             </table>
           </div>
-        </el-tab-pane>
+    </el-card>
+    </template>
 
-        <!-- TAB 2: INDICATOR PARAMETERS CONFIG -->
-        <el-tab-pane label="2. 技术指标计算参数配置 (YAML)" name="config">
+    <!-- LEVEL-3 VIEW B: INDICATOR PARAMETERS CONFIG (SETTINGS DOMAIN) -->
+    <el-card v-else shadow="never">
           <div v-if="cfg" class="cfg-wrap">
             <div class="cfg-actions">
               <el-switch v-model="cfg.enabled" active-text="启用技术指标计算引擎" />
               <div style="margin-left: auto; display: flex; gap: 8px">
-                <el-button size="small" plain @click="router.push('/alerts')">前往消息提醒管理 →</el-button>
+                <el-button size="small" plain @click="router.push({ path: '/alerts', query: { tab: 'rules' } })">前往提醒规则配置 →</el-button>
                 <el-button size="small" type="primary" :loading="savingCfg" @click="saveConfig">保存指标参数</el-button>
               </div>
             </div>
@@ -180,7 +200,7 @@
               <el-card v-if="cfg.orderFlow" shadow="never" class="sub-card">
                 <template #header>
                   <div style="display: flex; justify-content: space-between; align-items: center">
-                    <span>⚡ 双模订单流 CVD &amp; 资金炸弹参数</span>
+                    <span>双模订单流 CVD &amp; 资金炸弹参数</span>
                     <el-switch v-model="cfg.orderFlow.enabled" size="small" active-text="启用" />
                   </div>
                 </template>
@@ -204,8 +224,6 @@
               </el-card>
             </div>
           </div>
-        </el-tab-pane>
-      </el-tabs>
     </el-card>
   </div>
 </template>
@@ -216,11 +234,13 @@ import { useRouter } from 'vue-router';
 import { ElMessage } from 'element-plus';
 import { useAlpharsixStore } from '@/stores/alpharsixStore';
 import { apiRequest, TFS, tfLabel } from '@/api/client';
+import { useUrlTab } from '@/composables/useUrlTab';
+import AdminPageHeader from '@/components/AdminPageHeader.vue';
 
 const router = useRouter();
 const store = useAlpharsixStore();
 
-const activeTab = ref('radar');
+const { activeTab, setTab } = useUrlTab(['radar', 'config'] as const, 'radar');
 const radarMetric = ref<'ALL' | 'OSC' | 'TREND' | 'VOL'>('ALL');
 
 const cfg = ref<any>(null);

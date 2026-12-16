@@ -1,70 +1,138 @@
 <template>
   <div class="page-section">
-    <MacroWindBar />
+    <AdminPageHeader
+      title="工作台总览"
+      subtitle="多品种全 8 周期行情监控、MT5 实盘风控与离线评估运行态势驾驶舱"
+      icon="Odometer"
+    >
+      <template #tags>
+        <el-tag size="small" :type="store.apiOnline ? 'success' : 'warning'" effect="plain">
+          {{ store.apiOnline ? '控制面在线' : '离线模式' }}
+        </el-tag>
+        <el-tag v-if="store.manifest?.runId" size="small" type="info" effect="plain" class="mono">
+          {{ store.manifest.runId }}
+        </el-tag>
+      </template>
+      <template #actions>
+        <el-button size="small" :loading="store.syncingLive" @click="store.syncFreeApiNow()">
+          立即同步行情
+        </el-button>
+        <el-button size="small" @click="router.push({ path: '/mt5-backtest', query: { tab: 'runner' } })">
+          新建 MT5 回测
+        </el-button>
+        <el-button size="small" type="primary" @click="store.newTaskDialogOpen = true">
+          新建引擎回测
+        </el-button>
+      </template>
+    </AdminPageHeader>
 
-    <div class="kpi-grid">
-      <div class="kpi-box">
-        <div class="kpi-label">当前活跃批次 (Active Run)</div>
-        <div class="kpi-val kpi-run-id">{{ store.manifest?.runId || '暂无数据' }}</div>
+    <!-- 1. TOP 4 CLICKABLE OPERATIONAL KPI CARDS -->
+    <div class="kpi-grid kpi-grid-4">
+      <div class="kpi-box kpi-clickable" @click="router.push({ path: '/external-sources', query: { tab: 'kline' } })">
+        <div class="kpi-head-row">
+          <span class="kpi-label">系统与数据链路健康</span>
+          <el-tag size="small" :type="dsHealthTagType" effect="plain">{{ dsHealthLabel }}</el-tag>
+        </div>
+        <div class="kpi-val kpi-val-sm">{{ activeDsName }}</div>
         <div class="kpi-sub">
-          ConfigHash: {{ store.manifest?.configHash?.slice(0, 12) || '--' }} · v{{ store.manifest?.engineVersion || '1.0.0' }}
+          API {{ store.apiOnline ? '在线' : '离线' }} · 运行品种 {{ symbols.length }} / {{ store.sysStatus?.instrumentCount ?? 12 }} · 点击排查 →
         </div>
       </div>
-      <div class="kpi-box">
-        <div class="kpi-label">已配置品种 / 当前运行品种</div>
-        <div class="kpi-val">
-          {{ store.sysStatus?.instrumentCount ?? 12 }}
-          <span class="kpi-val-muted">/ {{ symbols.length }} 运行</span>
+
+      <div class="kpi-box kpi-clickable" @click="router.push({ path: '/mt5-trading', query: { tab: 'control' } })">
+        <div class="kpi-head-row">
+          <span class="kpi-label">MT5 实盘概览</span>
+          <el-tag size="small" :type="store.mt5Online ? 'success' : 'info'" effect="plain">
+            {{ store.mt5ActiveAccount ? (store.mt5Online ? '桥接在线' : '桥接失联') : '未绑定账户' }}
+          </el-tag>
         </div>
-        <div class="kpi-sub">4 类波动画像 · 零硬编码驱动</div>
-      </div>
-      <div class="kpi-box">
-        <div class="kpi-label">全 8 周期切态事件总数</div>
-        <div class="kpi-val">{{ totalEvents.toLocaleString() }}</div>
-        <div class="kpi-sub">M1(L1) + M5~H1(L2) + H4/D1(L3)</div>
-      </div>
-      <div class="kpi-box">
-        <div class="kpi-label">AI 认知复核 / SHA-256 缓存</div>
-        <div class="kpi-val kpi-ai-val">
-          {{ store.totalAiCount }}
-          <span class="kpi-val-muted">/ {{ store.sysStatus?.aiCacheEntries ?? 0 }} 缓存</span>
+        <div class="kpi-val mono" :class="mt5PnlClass">
+          {{ store.mt5ActiveAccount ? `${store.mt5FloatingPnl >= 0 ? '+' : ''}${store.mt5FloatingPnl.toFixed(2)}` : '--' }}
         </div>
-        <div class="kpi-sub">模式: {{ store.manifest?.aiMode || store.sysStatus?.aiMode || 'mock' }} · 时间/绝对价脱敏</div>
-      </div>
-      <div class="kpi-box">
-        <div class="kpi-label">Java 25 运行态堆内存</div>
-        <div class="kpi-val">{{ store.sysStatus ? `${store.sysStatus.heapUsedMb} MB` : '--' }}</div>
         <div class="kpi-sub">
-          上限 {{ store.sysStatus?.heapMaxMb ?? 1024 }} MB · 时区 {{ store.sysStatus?.timezone || 'UTC' }}
+          当前持仓 {{ store.mt5OpenPositionsCount }} 单 · 活跃回测 {{ store.mt5BtRunningCount }} 任务 · 进入控制 →
+        </div>
+      </div>
+
+      <div class="kpi-box kpi-clickable" @click="router.push({ path: '/alerts', query: { tab: 'history' } })">
+        <div class="kpi-head-row">
+          <span class="kpi-label">待处理提醒与告警</span>
+          <el-tag size="small" :type="highAlertCount > 0 ? 'danger' : 'success'" effect="plain">
+            HIGH {{ highAlertCount }}
+          </el-tag>
+        </div>
+        <div class="kpi-val mono">
+          {{ store.unreadAlertCount }}
+          <span class="kpi-val-muted">/ {{ store.activeLiveAlerts.length }} 条</span>
+        </div>
+        <div class="kpi-sub">
+          实时流未读提醒 · AI 认知复核 {{ store.totalAiCount }} 条 · 进入处置 →
+        </div>
+      </div>
+
+      <div class="kpi-box kpi-clickable" @click="router.push({ path: '/calendar', query: { tab: 'calendar' } })">
+        <div class="kpi-head-row">
+          <span class="kpi-label">24h 高危财经事件</span>
+          <el-tag size="small" :type="store.imminent24hGoldCount > 0 ? 'danger' : 'info'" effect="plain">
+            {{ store.imminent24hGoldCount }} 个
+          </el-tag>
+        </div>
+        <div class="kpi-val kpi-val-sm" :title="nextEvent?.eventName || ''">
+          {{ nextEvent ? nextEvent.eventName : '未来 24h 无高危事件' }}
+        </div>
+        <div class="kpi-sub mono">
+          {{ nextEvent ? `${formatBjt(nextEvent.eventUtcMs)} BJT (${nextEventCountdown})` : '点击进入财经日历同步 →' }}
         </div>
       </div>
     </div>
 
-    <SessionBriefingPanel />
-
-    <CrossSymbolRadarPanel :compact="true" :max-opportunities="3" />
-
+    <!-- 2. MIDDLE 2-COLUMN OPERATIONAL SUMMARY -->
     <div class="grid-2">
+      <!-- Left: Top-3 High-Clarity Opportunities + Active Symbols Overview -->
       <el-card shadow="never">
         <template #header>
           <div class="card-hdr">
-            <span class="card-hdr-title">当前活跃批次品种表现快览</span>
-            <div>
-              <el-button size="small" @click="store.openReport('active', 'summary')">Markdown 汇总报告</el-button>
-              <el-button size="small" type="primary" @click="router.push('/matrix')">全景矩阵 →</el-button>
+            <span class="card-hdr-title">活跃品种与高清晰度机会</span>
+            <div class="hdr-btn-group">
+              <el-button size="small" @click="router.push({ path: '/matrix', query: { tab: 'radar' } })">
+                机会雷达 →
+              </el-button>
+              <el-button size="small" type="primary" @click="router.push({ path: '/matrix', query: { tab: 'matrix' } })">
+                全景矩阵 →
+              </el-button>
             </div>
           </div>
         </template>
-        <el-table :data="symbols" stripe size="small" empty-text="尚未生成回测批次，请点击右上角「新建回测任务」">
+
+        <div v-if="topOpportunities.length > 0" class="opp-strip">
+          <div
+            v-for="opp in topOpportunities"
+            :key="opp.symbol"
+            class="opp-chip"
+            @click="jumpChart(opp.symbol)"
+          >
+            <div class="opp-chip-top">
+              <b class="mono">{{ opp.symbol }}</b>
+              <el-tag size="small" :type="opp.direction === 'BULLISH' ? 'success' : (opp.direction === 'BEARISH' ? 'danger' : 'info')" effect="plain">
+                {{ opp.direction === 'BULLISH' ? '偏多' : (opp.direction === 'BEARISH' ? '偏空' : '中性') }}
+              </el-tag>
+            </div>
+            <div class="opp-chip-sub">
+              清晰度 <b class="mono">{{ opp.clarityScore ?? '--' }}</b> · {{ opp.headline || opp.alpharsix || '多周期共振' }}
+            </div>
+          </div>
+        </div>
+
+        <el-table :data="symbols" stripe size="small" empty-text="尚未生成活跃回测批次，可点击右上角「新建引擎回测」">
           <el-table-column prop="symbol" label="品种" width="95">
-            <template #default="{ row }"><b>{{ row.symbol }}</b></template>
+            <template #default="{ row }"><b class="mono">{{ row.symbol }}</b></template>
           </el-table-column>
-          <el-table-column prop="profile" label="波动画像" min-width="145">
-            <template #default="{ row }"><el-tag size="small" effect="dark">{{ row.profile }}</el-tag></template>
+          <el-table-column prop="profile" label="波动画像" min-width="135">
+            <template #default="{ row }"><el-tag size="small" effect="plain">{{ row.profile }}</el-tag></template>
           </el-table-column>
-          <el-table-column prop="totalEvents" label="切态事件" width="85" />
-          <el-table-column prop="aiAssessmentsCount" label="AI 复核" width="80" />
-          <el-table-column label="快捷联动" width="185">
+          <el-table-column prop="totalEvents" label="切态事件" width="88" align="right" />
+          <el-table-column prop="aiAssessmentsCount" label="AI 复核" width="80" align="right" />
+          <el-table-column label="快捷操作" width="165" align="right">
             <template #default="{ row }">
               <el-button link type="primary" size="small" @click="jumpChart(row.symbol)">K线</el-button>
               <el-button link type="success" size="small" @click="jumpScore(row.symbol)">评估</el-button>
@@ -74,153 +142,342 @@
         </el-table>
       </el-card>
 
+      <!-- Right: Latest Briefing Digest Card + Top-5 Upcoming High-Impact Events -->
+      <div class="right-col-stack">
+        <el-card shadow="never">
+          <template #header>
+            <div class="card-hdr">
+              <div class="hdr-title-group">
+                <span class="card-hdr-title">最新盘前瞻结论摘要</span>
+                <el-tag v-if="latestBrief?.sessionLabel" size="small" effect="plain">
+                  {{ latestBrief.sessionLabel }}
+                </el-tag>
+              </div>
+              <el-button size="small" type="primary" plain @click="router.push({ path: '/intel', query: { tab: 'briefing' } })">
+                进入完整作战计划 →
+              </el-button>
+            </div>
+          </template>
+
+          <div v-if="latestBrief" class="brief-digest">
+            <div class="bd-head">
+              <span class="bd-sym mono">{{ latestBrief.symbol || 'XAUUSD' }}</span>
+              <el-tag
+                size="small"
+                :type="briefDirectionTagType"
+                effect="dark"
+              >
+                {{ latestBrief.biasLabel || latestBrief.direction || '中性观望' }}
+              </el-tag>
+              <span v-if="latestBrief.generatedAtUtcMs" class="bd-time mono">
+                {{ formatBjt(latestBrief.generatedAtUtcMs) }} BJT
+              </span>
+            </div>
+            <div class="bd-title">{{ latestBrief.headline || latestBrief.title || '三盘前瞻已生成' }}</div>
+            <div class="bd-summary">
+              {{ latestBrief.executiveSummary || latestBrief.summary || latestBrief.riskNote || '点击右侧查看完整关键点位、情景推演与风控提示。' }}
+            </div>
+          </div>
+          <el-empty v-else :image-size="48" description="尚未生成盘前瞻简报，前往盘前瞻与宏观情报一键生成" />
+        </el-card>
+
+        <el-card shadow="never">
+          <template #header>
+            <div class="card-hdr">
+              <div class="hdr-title-group">
+                <span class="card-hdr-title">近期重点财经事件 Top-5</span>
+                <el-tag v-if="store.imminent24hGoldCount > 0" type="danger" size="small" effect="plain">
+                  24h 内 {{ store.imminent24hGoldCount }} 个
+                </el-tag>
+              </div>
+              <el-button size="small" @click="router.push({ path: '/calendar', query: { tab: 'calendar' } })">
+                财经日历 →
+              </el-button>
+            </div>
+          </template>
+          <el-table
+            :data="store.upcomingGoldEvents.slice(0, 5)"
+            stripe
+            size="small"
+            empty-text="暂无即将到来的重点财经事件"
+          >
+            <el-table-column label="北京时间" width="138">
+              <template #default="{ row }"><code class="mono">{{ formatBjt(row.eventUtcMs) }}</code></template>
+            </el-table-column>
+            <el-table-column label="级别" width="76">
+              <template #default="{ row }">
+                <el-tag size="small" effect="plain" :type="row.importance === 'HIGH' ? 'danger' : 'warning'">
+                  {{ row.importance }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column prop="eventName" label="事件名称" min-width="180" show-overflow-tooltip />
+            <el-table-column label="前值 / 预期" width="128" align="right">
+              <template #default="{ row }">
+                <span class="mono">{{ row.previous || '--' }} / <b class="forecast-val">{{ row.forecast || '--' }}</b></span>
+              </template>
+            </el-table-column>
+          </el-table>
+        </el-card>
+      </div>
+    </div>
+
+    <!-- 3. BOTTOM ROW: RECENT TASKS QUEUE + QUICK OPERATIONS -->
+    <div class="grid-bottom">
       <el-card shadow="never">
         <template #header>
           <div class="card-hdr">
-            <span class="card-hdr-title">最近回测任务队列</span>
-            <el-button size="small" @click="router.push('/tasks')">全部任务与批次 →</el-button>
+            <span class="card-hdr-title">最近后台任务队列</span>
+            <div class="hdr-btn-group">
+              <el-button size="small" @click="router.push({ path: '/mt5-backtest', query: { tab: 'runner' } })">
+                MT5 回测队列
+              </el-button>
+              <el-button size="small" @click="router.push({ path: '/tasks', query: { tab: 'queue' } })">
+                引擎任务与批次 →
+              </el-button>
+            </div>
           </div>
         </template>
-        <el-table :data="store.tasks.slice(0, 6)" stripe size="small" empty-text="当前无新建后台任务，已自动加载最新活跃批次">
-          <el-table-column prop="taskId" label="任务ID" width="120">
+        <el-table :data="store.tasks.slice(0, 6)" stripe size="small" empty-text="当前无新建引擎回测任务">
+          <el-table-column prop="taskId" label="任务 ID" width="140">
             <template #default="{ row }"><code class="mono">{{ row.taskId }}</code></template>
           </el-table-column>
-          <el-table-column label="状态" width="90">
+          <el-table-column label="状态" width="100">
             <template #default="{ row }">
               <el-tag
                 size="small"
-                effect="dark"
+                effect="plain"
                 :type="row.status === 'COMPLETED' ? 'success' : row.status === 'FAILED' ? 'danger' : 'warning'"
               >
                 {{ row.status }}
               </el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="品种">
+          <el-table-column label="品种" min-width="180" show-overflow-tooltip>
             <template #default="{ row }">{{ (row.symbols || []).join(', ') }}</template>
           </el-table-column>
-          <el-table-column prop="aiMode" label="AI模式" width="80" />
+          <el-table-column prop="aiMode" label="AI 模式" width="95" />
+          <el-table-column label="操作" width="90" align="right">
+            <template #default="{ row }">
+              <el-button
+                v-if="row.runId"
+                link
+                type="primary"
+                size="small"
+                @click="router.push({ name: 'run-replay', params: { runId: row.runId } })"
+              >
+                回放
+              </el-button>
+            </template>
+          </el-table-column>
         </el-table>
       </el-card>
-    </div>
 
-    <el-card shadow="never">
-      <template #header>
-        <div class="card-hdr">
-          <div style="display: flex; align-items: center; gap: 8px">
-            <span class="card-hdr-title">近期影响黄金 (XAUUSD) 的重磅财经日历</span>
-            <el-tag v-if="store.imminent24hGoldCount > 0" type="danger" size="small" effect="dark">
-              24h 内有 {{ store.imminent24hGoldCount }} 个高危事件
-            </el-tag>
+      <el-card shadow="never">
+        <template #header>
+          <div class="card-hdr">
+            <span class="card-hdr-title">常用快捷入口</span>
           </div>
-          <el-button size="small" type="warning" plain @click="router.push('/calendar')">
-            进入日历与指标联动预判 →
-          </el-button>
+        </template>
+        <div class="quick-actions-grid">
+          <button type="button" class="qa-tile" @click="store.newTaskDialogOpen = true">
+            <el-icon class="qa-icon"><VideoPlay /></el-icon>
+            <div>
+              <div class="qa-title">新建引擎回测</div>
+              <div class="qa-desc">多品种全 8 周期三维评估</div>
+            </div>
+          </button>
+          <button type="button" class="qa-tile" @click="router.push({ path: '/mt5-backtest', query: { tab: 'runner' } })">
+            <el-icon class="qa-icon"><Cpu /></el-icon>
+            <div>
+              <div class="qa-title">新建 MT5 回测</div>
+              <div class="qa-desc">调度本机策略测试与归档</div>
+            </div>
+          </button>
+          <button type="button" class="qa-tile" @click="store.syncFreeApiNow()">
+            <el-icon class="qa-icon"><Refresh /></el-icon>
+            <div>
+              <div class="qa-title">立即同步行情</div>
+              <div class="qa-desc">刷新实时 K 线与状态快照</div>
+            </div>
+          </button>
+          <button type="button" class="qa-tile" @click="router.push({ path: '/system', query: { tab: 'history' } })">
+            <el-icon class="qa-icon"><RefreshLeft /></el-icon>
+            <div>
+              <div class="qa-title">查看配置回滚</div>
+              <div class="qa-desc">YAML 快照比对与一键还原</div>
+            </div>
+          </button>
         </div>
-      </template>
-      <el-table
-        :data="store.upcomingGoldEvents.slice(0, 5)"
-        stripe
-        size="small"
-        empty-text="暂无即将到来的黄金高危事件，点击右上角进入财经日历同步"
-      >
-        <el-table-column label="北京时间 (BJT)" width="155">
-          <template #default="{ row }"><code class="mono">{{ formatBjt(row.eventUtcMs) }}</code></template>
-        </el-table-column>
-        <el-table-column label="级别" width="84">
-          <template #default="{ row }">
-            <el-tag size="small" effect="dark" :type="row.importance === 'HIGH' ? 'danger' : 'warning'">
-              {{ row.importance }}
-            </el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column prop="eventName" label="财经数据 / 大事件" min-width="240" />
-        <el-table-column label="前值 / 预期" width="150">
-          <template #default="{ row }">
-            <span class="mono">{{ row.previous || '--' }} / <b class="forecast-val">{{ row.forecast || '--' }}</b></span>
-          </template>
-        </el-table-column>
-        <el-table-column label="黄金敏感度" width="115">
-          <template #default="{ row }">
-            <el-tag size="small" effect="plain" :type="row.goldSensitivity === 'EXTREME' ? 'danger' : 'warning'">
-              {{ row.goldSensitivity }}
-            </el-tag>
-          </template>
-        </el-table-column>
-      </el-table>
-    </el-card>
-
-    <el-card shadow="never">
-      <template #header>
-        <div class="card-hdr">
-          <span class="card-hdr-title">系统工程红线与双速架构护栏</span>
-          <span class="hdr-sub">Vue 3 + Element Plus + ECharts · Java 25 模块化单体</span>
-        </div>
-      </template>
-      <div class="guard-grid">
-        <div class="guard-item">
-          <div class="guard-title">✓ 编译期物理隔离零未来函数</div>
-          <div class="guard-desc">alpharsix-engine 仅依赖 alpharsix-common，8 周期前缀不变性单测强制 bit-for-bit 一致</div>
-        </div>
-        <div class="guard-item">
-          <div class="guard-title">✓ 双速 AI 解耦与 HALT 不可解除锁</div>
-          <div class="guard-desc">onTick 零网络 IO；Spring AI Alibaba 2.0 + LangChain4j 异步复核，严禁解除量化 HALT</div>
-        </div>
-        <div class="guard-item">
-          <div class="guard-title">✓ Prompt 时间与绝对价脱敏</div>
-          <div class="guard-desc">仅传入相对步长 T-20..T0 与 ATR 归一化序列，阻断大模型记忆历史价格作弊</div>
-        </div>
-        <div class="guard-item">
-          <div class="guard-title">✓ 三层品种继承与防过拟合纪律</div>
-          <div class="guard-desc">global defaults → 4 类 InstrumentProfile → symbolOverrides，pipSize 与 rawTickSize 解耦</div>
-        </div>
-      </div>
-    </el-card>
+      </el-card>
+    </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, onMounted, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { useAlpharsixStore } from '@/stores/alpharsixStore';
-import { formatBjt } from '@/api/client';
-import MacroWindBar from '@/components/MacroWindBar.vue';
-import SessionBriefingPanel from '@/components/SessionBriefingPanel.vue';
-import CrossSymbolRadarPanel from '@/components/CrossSymbolRadarPanel.vue';
+import { apiRequest, formatBjt } from '@/api/client';
+import AdminPageHeader from '@/components/AdminPageHeader.vue';
 
 const router = useRouter();
 const store = useAlpharsixStore();
+const topOpportunities = ref<any[]>([]);
 
 const symbols = computed<any[]>(() => store.manifest?.symbols || []);
-const totalEvents = computed(() => symbols.value.reduce((acc, s) => acc + (s.totalEvents || 0), 0));
+const activeDs = computed(() => store.dataSourcesState?.activeSource || store.sysStatus?.activeKlineSource || null);
+const activeDsName = computed(() => activeDs.value?.name || 'Yahoo Finance 主节点');
+const dsHealthStatus = computed(() => String(activeDs.value?.status || 'UNKNOWN').toUpperCase());
+const dsHealthLabel = computed(() => {
+  if (dsHealthStatus.value === 'HEALTHY') return '链路健康';
+  if (dsHealthStatus.value === 'DEGRADED') return '部分降级';
+  if (dsHealthStatus.value === 'UNHEALTHY') return '异常告警';
+  return '待探测';
+});
+const dsHealthTagType = computed(() => {
+  if (dsHealthStatus.value === 'HEALTHY') return 'success';
+  if (dsHealthStatus.value === 'DEGRADED') return 'warning';
+  if (dsHealthStatus.value === 'UNHEALTHY') return 'danger';
+  return 'info';
+});
+
+const mt5PnlClass = computed(() => {
+  if (!store.mt5ActiveAccount) return '';
+  if (store.mt5FloatingPnl > 0) return 'pnl-pos';
+  if (store.mt5FloatingPnl < 0) return 'pnl-neg';
+  return '';
+});
+
+const highAlertCount = computed(() =>
+  store.activeLiveAlerts.filter((a) => a.severity === 'HIGH').length
+);
+
+const nextEvent = computed<any>(() => store.upcomingGoldEvents[0] || null);
+const nextEventCountdown = computed(() => {
+  const ms = Number(nextEvent.value?.eventUtcMs || 0) - Date.now();
+  if (!Number.isFinite(ms) || ms <= 0) return '即将公布';
+  const hrs = Math.floor(ms / 3_600_000);
+  const mins = Math.floor((ms % 3_600_000) / 60_000);
+  return hrs > 0 ? `${hrs}h ${mins}m 后` : `${mins}m 后`;
+});
+
+const latestBrief = computed(() => store.latestBriefing);
+const briefDirectionTagType = computed(() => {
+  const d = String(latestBrief.value?.direction || latestBrief.value?.bias || '').toUpperCase();
+  if (d.includes('BULL') || d.includes('LONG')) return 'success';
+  if (d.includes('BEAR') || d.includes('SHORT')) return 'danger';
+  return 'info';
+});
 
 function jumpChart(sym: string) {
   store.selectedChartSymbol = sym;
   store.selectedChartTf = 'MICRO';
-  router.push('/chart');
+  void router.push('/chart');
 }
 
 function jumpScore(sym: string) {
   store.selectedScoreSymbol = sym;
   store.selectedScoreTf = 'MICRO';
-  router.push('/scorecard');
+  void router.push({ path: '/scorecard', query: { tab: 'overview' } });
 }
+
+async function loadOverviewExtras() {
+  await store.refreshLatestBriefing();
+  try {
+    const res = await apiRequest('/cross-symbol/radar');
+    const opps = Array.isArray(res?.opportunities) ? res.opportunities : [];
+    topOpportunities.value = opps.slice(0, 3);
+  } catch {
+    topOpportunities.value = [];
+  }
+}
+
+onMounted(() => void loadOverviewExtras());
 </script>
 
 <style scoped>
-.grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(460px, 1fr)); gap: 14px; }
-.guard-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px; }
-.guard-item {
+.kpi-grid-4 {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+@media (max-width: 1180px) {
+  .kpi-grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 640px) {
+  .kpi-grid-4 { grid-template-columns: 1fr; }
+}
+.kpi-clickable { cursor: pointer; }
+.kpi-clickable:hover { transform: translateY(-1px); }
+.kpi-head-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.kpi-val-sm {
+  font-size: 16px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.kpi-val-muted { font-size: 13px; font-weight: 500; color: var(--text-tertiary); }
+.pnl-pos { color: var(--apple-green); }
+.pnl-neg { color: var(--apple-red); }
+
+.grid-2 { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 14px; }
+.grid-bottom { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr); gap: 14px; }
+@media (max-width: 1120px) {
+  .grid-2, .grid-bottom { grid-template-columns: 1fr; }
+}
+.right-col-stack { display: flex; flex-direction: column; gap: 14px; }
+.hdr-btn-group, .hdr-title-group { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+.opp-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.opp-chip {
+  padding: 9px 11px;
+  border-radius: 10px;
   background: var(--bg-subtle);
   border: 1px solid var(--border-hairline);
-  border-radius: 12px;
-  padding: 12px 14px;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background-color 0.14s ease;
 }
-.guard-title { color: var(--apple-green); font-weight: 600; font-size: 12.5px; margin-bottom: 4px; }
-.guard-desc { color: var(--text-secondary); font-size: 11.5px; line-height: 1.5; }
-.kpi-run-id { font-size: 15px; color: var(--apple-blue); word-break: break-all; }
-.kpi-ai-val { color: var(--apple-purple); }
-.kpi-val-muted { font-size: 13px; font-weight: 500; color: var(--text-tertiary); }
+.opp-chip:hover { border-color: var(--border-strong); background: var(--bg-hover); }
+.opp-chip-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px; }
+.opp-chip-sub { font-size: 11.5px; color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.brief-digest { display: flex; flex-direction: column; gap: 6px; }
+.bd-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.bd-sym { font-weight: 700; font-size: 13px; color: var(--text-primary); }
+.bd-time { margin-left: auto; font-size: 11px; color: var(--text-tertiary); }
+.bd-title { font-size: 13.5px; font-weight: 600; color: var(--text-primary); }
+.bd-summary { font-size: 12.5px; color: var(--text-secondary); line-height: 1.55; }
 .forecast-val { color: var(--apple-orange); }
-.hdr-sub { font-size: 12px; color: var(--text-tertiary); }
+
+.quick-actions-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.qa-tile {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-subtle);
+  text-align: left;
+  cursor: pointer;
+  color: var(--text-primary);
+  transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+.qa-tile:hover { background: var(--bg-hover); border-color: var(--border-strong); }
+.qa-icon { font-size: 18px; color: var(--apple-blue); flex-shrink: 0; }
+.qa-title { font-size: 13px; font-weight: 600; }
+.qa-desc { font-size: 11px; color: var(--text-tertiary); margin-top: 2px; }
 </style>

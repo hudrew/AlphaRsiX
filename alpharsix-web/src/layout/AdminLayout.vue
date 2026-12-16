@@ -1,56 +1,96 @@
 <template>
   <el-container class="admin-container">
-    <!-- MACOS SOURCE-LIST LEFT SIDEBAR -->
-    <el-aside :width="collapsed ? '66px' : '236px'" class="admin-aside">
-      <div class="aside-brand">
+    <!-- 3-LEVEL COLLAPSIBLE ENTERPRISE ADMIN SIDEBAR -->
+    <el-aside :width="collapsed ? '64px' : '252px'" class="admin-aside">
+      <div class="aside-brand" @click="router.push('/dashboard')">
         <div class="brand-logo">AX</div>
         <div v-if="!collapsed" class="brand-meta">
           <div class="brand-title">AlphaRsiX</div>
-          <div class="brand-sub">量化行情识别工作台</div>
+          <div class="brand-sub">量化行情与策略管理后台</div>
         </div>
       </div>
 
-      <nav class="aside-nav" aria-label="主导航">
-        <div v-for="(grp, gIdx) in navGroups" :key="grp.key" class="nav-group">
-          <div v-if="!collapsed" class="nav-group-label">{{ grp.label }}</div>
-          <div v-else-if="gIdx > 0" class="nav-group-sep" />
+      <div v-if="!collapsed" class="aside-search">
+        <el-input
+          v-model="menuFilter"
+          size="small"
+          clearable
+          placeholder="筛选菜单..."
+          prefix-icon="Search"
+        />
+      </div>
 
-          <el-tooltip
-            v-for="item in grp.items"
-            :key="item.path"
-            :content="item.label"
-            placement="right"
-            :disabled="!collapsed"
-          >
-            <router-link
-              :to="item.path"
-              class="nav-item"
-              :class="{ active: isActivePath(item.path), collapsed }"
-            >
-              <el-icon class="nav-icon"><component :is="item.icon" /></el-icon>
-              <span v-if="!collapsed" class="nav-label">{{ item.label }}</span>
-              <span
-                v-if="!collapsed && item.badge && item.badge() > 0"
-                class="nav-badge mono"
-                :class="item.badgeTone || 'primary'"
+      <div class="aside-nav" aria-label="主导航">
+        <el-menu
+          :default-active="activeMenuKey"
+          :default-openeds="openMenuKeys"
+          :collapse="collapsed"
+          :collapse-transition="false"
+          :unique-opened="!menuFilter.trim()"
+          class="admin-tree-menu"
+          @select="onMenuSelect"
+        >
+          <template v-for="domain in filteredMenuTree" :key="domain.key">
+            <!-- Single-level direct entry (Overview) -->
+            <el-menu-item v-if="domain.leaf" :index="domain.leaf.key">
+              <el-icon><component :is="domain.leaf.icon" /></el-icon>
+              <template #title>
+                <span class="menu-item-text">{{ domain.leaf.label }}</span>
+              </template>
+            </el-menu-item>
+
+            <!-- Level 1: Business Domain -->
+            <el-sub-menu v-else :index="domain.key">
+              <template #title>
+                <el-icon><component :is="domain.icon" /></el-icon>
+                <span class="menu-item-text">{{ domain.label }}</span>
+                <span
+                  v-if="!collapsed && getDomainBadge(domain) > 0"
+                  class="menu-badge mono"
+                  :class="getDomainBadgeTone(domain)"
+                >
+                  {{ formatBadge(getDomainBadge(domain)) }}
+                </span>
+              </template>
+
+              <!-- Level 2: Functional Module -->
+              <el-sub-menu
+                v-for="branch in domain.branches || []"
+                :key="branch.key"
+                :index="branch.key"
               >
-                {{ item.badge() > 99 ? '99+' : item.badge() }}
-              </span>
-              <span
-                v-else-if="collapsed && item.badge && item.badge() > 0"
-                class="nav-dot"
-                :class="item.badgeTone || 'primary'"
-              />
-            </router-link>
-          </el-tooltip>
-        </div>
-      </nav>
+                <template #title>
+                  <el-icon class="branch-icon"><component :is="branch.icon" /></el-icon>
+                  <span class="menu-item-text">{{ branch.label }}</span>
+                </template>
+
+                <!-- Level 3: Independent Sub-View -->
+                <el-menu-item
+                  v-for="leaf in branch.children"
+                  :key="leaf.key"
+                  :index="leaf.key"
+                >
+                  <span class="leaf-dot" />
+                  <span class="menu-item-text">{{ leaf.label }}</span>
+                  <span
+                    v-if="leaf.badgeKey && getBadge(leaf.badgeKey) > 0"
+                    class="menu-badge mono"
+                    :class="leaf.badgeTone || 'primary'"
+                  >
+                    {{ formatBadge(getBadge(leaf.badgeKey)) }}
+                  </span>
+                </el-menu-item>
+              </el-sub-menu>
+            </el-sub-menu>
+          </template>
+        </el-menu>
+      </div>
 
       <div class="aside-footer">
         <div class="aside-status-row">
           <span class="api-dot" :class="store.apiOnline ? 'up' : 'down'" />
           <span v-if="!collapsed" class="api-text">
-            {{ store.apiOnline ? `API 在线 · Java ${store.sysStatus?.javaVersion}` : '离线静态模式' }}
+            {{ store.apiOnline ? `API 在线 · Java ${store.sysStatus?.javaVersion || 25}` : '离线静态模式' }}
           </span>
         </div>
         <div v-if="!collapsed" class="aside-clock mono">{{ utcClock }}</div>
@@ -59,19 +99,37 @@
 
     <!-- RIGHT WORKSPACE -->
     <el-container class="right-shell">
+      <!-- SLIMMED GLOBAL HEADER -->
       <el-header class="admin-header">
         <div class="hdr-left">
-          <button class="icon-btn" :title="collapsed ? '展开侧边栏' : '收起侧边栏'" @click="collapsed = !collapsed">
+          <button
+            class="icon-btn"
+            :title="collapsed ? '展开侧边栏' : '收起侧边栏'"
+            @click="collapsed = !collapsed"
+          >
             <el-icon><Expand v-if="collapsed" /><Fold v-else /></el-icon>
           </button>
-          <el-breadcrumb separator="/">
-            <el-breadcrumb-item>{{ route.meta.group || '工作台' }}</el-breadcrumb-item>
-            <el-breadcrumb-item>{{ route.meta.title || '总览' }}</el-breadcrumb-item>
+
+          <el-breadcrumb separator="/" class="admin-breadcrumb">
+            <el-breadcrumb-item v-for="(crumb, idx) in breadcrumbs" :key="idx">
+              {{ crumb }}
+            </el-breadcrumb-item>
           </el-breadcrumb>
+
+          <button
+            type="button"
+            class="cmd-trigger-btn"
+            title="全局快捷搜索 (Ctrl+K / ⌘K)"
+            @click="cmdOpen = true"
+          >
+            <el-icon><Search /></el-icon>
+            <span class="cmd-trigger-text">快捷搜索</span>
+            <kbd class="cmd-trigger-kbd">Ctrl K</kbd>
+          </button>
         </div>
 
         <div class="hdr-right">
-          <!-- GROUP 1: UNIFIED LIVE & DATA SOURCE STATUS PILL + 1-CLICK SYNC -->
+          <!-- REAL-TIME K-LINE STREAM PILL + 1-CLICK SYNC -->
           <div class="status-cluster">
             <el-popover placement="bottom-end" :width="356" trigger="click">
               <template #reference>
@@ -97,7 +155,12 @@
                       <span v-if="activeDsLatency != null" class="mono"> · {{ activeDsLatency }}ms</span>
                     </div>
                   </div>
-                  <el-button link type="primary" size="small" @click="router.push('/external-sources')">
+                  <el-button
+                    link
+                    type="primary"
+                    size="small"
+                    @click="router.push({ path: '/external-sources', query: { tab: 'kline' } })"
+                  >
                     管理中心 →
                   </el-button>
                 </div>
@@ -203,7 +266,7 @@
                 pos: store.mt5Online && store.mt5FloatingPnl > 0,
                 neg: store.mt5Online && store.mt5FloatingPnl < 0
               }"
-              @click="router.push('/mt5-trading')"
+              @click="router.push({ path: '/mt5-trading', query: { tab: 'control' } })"
             >
               <span class="mt5-mini-dot" />
               <span>MT5</span>
@@ -215,36 +278,20 @@
             </button>
           </el-tooltip>
 
-          <!-- GROUP 2: RUN SELECTOR -->
-          <el-select
-            :model-value="replayRunId"
-            placeholder="打开历史回放"
-            size="small"
-            class="run-select"
-            @change="openReplay"
-          >
-            <el-option
-              v-for="r in store.runs"
-              :key="r.runId"
-              :label="`${r.runId} (${(r.symbols || []).length}品种 · ${r.aiMode})`"
-              :value="r.runId"
-            />
-          </el-select>
-
           <span class="hdr-sep" />
 
-          <!-- GROUP 3: THEME, ALERTS, AI & PRIMARY ACTION -->
+          <!-- THEME, ALERTS INBOX, AI INBOX -->
           <el-tooltip :content="themeStore.isDark ? '切换至霜白浅色模式' : '切换至深空石墨暗黑模式'" placement="bottom">
             <button class="icon-btn" @click="themeStore.toggleTheme()">
               <el-icon><Sunny v-if="themeStore.isDark" /><Moon v-else /></el-icon>
             </button>
           </el-tooltip>
 
-          <el-tooltip content="实时技术指标提醒中心" placement="bottom">
+          <el-tooltip content="实时提醒收件箱" placement="bottom">
             <button class="icon-btn badge-host" @click="openAlertDrawer">
               <el-icon><Bell /></el-icon>
               <span v-if="store.unreadAlertCount > 0" class="icon-badge mono">
-                {{ store.unreadAlertCount > 99 ? '99+' : store.unreadAlertCount }}
+                {{ formatBadge(store.unreadAlertCount) }}
               </span>
             </button>
           </el-tooltip>
@@ -254,18 +301,59 @@
             <span>AI</span>
             <span class="ai-count mono">{{ store.totalAiCount }}</span>
           </button>
-
-          <el-button type="primary" size="small" :icon="Plus" @click="openNewTask">新建回测</el-button>
         </div>
       </el-header>
+
+      <!-- COMPACT TAGSVIEW MULTI-TAB BAR -->
+      <div class="tags-view-bar" role="tablist" aria-label="已打开视图页签">
+        <div class="tags-scroll">
+          <button
+            v-for="tag in visitedTabs"
+            :key="tag.key"
+            type="button"
+            role="tab"
+            class="tag-tab"
+            :class="{ active: tag.key === activeTabKey }"
+            @click="activateVisitedTab(tag)"
+            @click.middle.prevent="!tag.pinned && closeTab(tag.key)"
+          >
+            <span class="tag-tab-dot" />
+            <span class="tag-tab-label">{{ tag.label }}</span>
+            <span
+              v-if="!tag.pinned"
+              class="tag-tab-close"
+              title="关闭页签"
+              @click.stop="closeTab(tag.key)"
+            >
+              ×
+            </span>
+          </button>
+        </div>
+
+        <el-dropdown trigger="click" size="small" @command="onTagAction">
+          <button type="button" class="tags-more-btn" title="页签操作">
+            <el-icon><ArrowDown /></el-icon>
+          </button>
+          <template #dropdown>
+            <el-dropdown-menu>
+              <el-dropdown-item command="close-others">关闭其他页签</el-dropdown-item>
+              <el-dropdown-item command="close-right">关闭右侧页签</el-dropdown-item>
+              <el-dropdown-item command="close-all">关闭全部非固定页签</el-dropdown-item>
+            </el-dropdown-menu>
+          </template>
+        </el-dropdown>
+      </div>
 
       <el-main class="admin-main">
         <router-view />
       </el-main>
     </el-container>
 
-    <!-- GLOBAL MODAL: SUBMIT NEW BACKTEST TASK -->
-    <el-dialog v-model="store.newTaskDialogOpen" title="提交多品种全周期回测任务" width="620px">
+    <!-- CTRL+K COMMAND PALETTE -->
+    <CommandPalette v-model="cmdOpen" />
+
+    <!-- GLOBAL MODAL: SUBMIT NEW ENGINE BACKTEST TASK -->
+    <el-dialog v-model="store.newTaskDialogOpen" title="提交引擎离线评估任务（全 8 周期）" width="620px">
       <el-form :model="taskForm" label-width="130px" label-position="top">
         <el-form-item label="选择回测品种（可多选）">
           <el-checkbox-group v-model="taskForm.symbols">
@@ -307,8 +395,8 @@
       </template>
     </el-dialog>
 
-    <!-- GLOBAL DRAWER: LIVE INDICATOR ALERTS -->
-    <el-drawer v-model="store.alertDrawerOpen" title="实时技术指标提醒中心" size="460px">
+    <!-- GLOBAL DRAWER: LIGHTWEIGHT REAL-TIME ALERTS INBOX (TOP 20) -->
+    <el-drawer v-model="store.alertDrawerOpen" title="实时提醒收件箱（最近 20 条）" size="440px">
       <div class="alert-pref-bar">
         <el-switch v-model="store.alertSoundEnabled" size="small" active-text="提示音" />
         <el-switch
@@ -318,7 +406,7 @@
           @change="(v: any) => store.toggleDesktopNotify(Boolean(v))"
         />
         <el-button size="small" link type="primary" style="margin-left: auto" @click="goToAlertManager">
-          提醒管理 →
+          完整处置与胜率 →
         </el-button>
       </div>
       <div class="drawer-scope-note">
@@ -341,9 +429,9 @@
         </el-select>
       </div>
       <div class="drawer-list">
-        <el-empty v-if="filteredAlertList.length === 0" description="暂无符合条件的实时指标提醒" />
+        <el-empty v-if="filteredAlertList.length === 0" description="暂无符合条件的实时提醒" />
         <div
-          v-for="sig in filteredAlertList.slice(0, 80)"
+          v-for="sig in filteredAlertList.slice(0, 20)"
           :key="sig.alertId"
           class="alert-card"
           :class="`sev-${sig.severity}`"
@@ -370,8 +458,14 @@
       </div>
     </el-drawer>
 
-    <!-- GLOBAL DRAWER: AI INSIGHTS -->
-    <el-drawer v-model="store.aiDrawerOpen" title="AI 认知研判与结构复盘" size="440px">
+    <!-- GLOBAL DRAWER: LIGHTWEIGHT AI INSIGHTS INBOX (TOP 20) -->
+    <el-drawer v-model="store.aiDrawerOpen" title="AI 研判动态（最近 20 条）" size="440px">
+      <div class="alert-pref-bar">
+        <span class="drawer-scope-note" style="margin: 0">快速预览近期 AI 灰区复核与结构结论</span>
+        <el-button size="small" link type="primary" style="margin-left: auto" @click="goToAiAudit">
+          完整审计与归因 →
+        </el-button>
+      </div>
       <div class="drawer-filters">
         <el-select v-model="aiFilterSym" size="small" style="flex: 1">
           <el-option label="全部品种" value="ALL" />
@@ -385,7 +479,7 @@
       <div class="drawer-list">
         <el-empty v-if="filteredAiList.length === 0" description="暂无符合条件的 AI 研判记录" />
         <div
-          v-for="(item, idx) in filteredAiList.slice(0, 80)"
+          v-for="(item, idx) in filteredAiList.slice(0, 20)"
           :key="idx"
           class="ai-card"
           :class="{ veto: item.vetoRecommended }"
@@ -419,13 +513,29 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed, onMounted, onUnmounted } from 'vue';
+import { ref, reactive, computed, watch, onMounted, onUnmounted } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage } from 'element-plus';
-import { Plus } from '@element-plus/icons-vue';
 import { useAlpharsixStore } from '@/stores/alpharsixStore';
 import { useThemeStore } from '@/stores/themeStore';
 import { apiRequest, TFS, tfLabel, DIR_ICON, formatUtc, formatBjt } from '@/api/client';
+import {
+  ADMIN_MENU_TREE,
+  buildMenuTarget,
+  flattenMenuLeaves,
+  resolveActiveMenu,
+  type MenuBadgeKey,
+  type MenuDomain
+} from '@/config/adminMenu';
+import CommandPalette from '@/components/CommandPalette.vue';
+
+interface VisitedTab {
+  key: string;
+  label: string;
+  path: string;
+  tab?: string;
+  pinned?: boolean;
+}
 
 const route = useRoute();
 const router = useRouter();
@@ -433,6 +543,8 @@ const store = useAlpharsixStore();
 const themeStore = useThemeStore();
 
 const collapsed = ref(false);
+const menuFilter = ref('');
+const cmdOpen = ref(false);
 const utcClock = ref('--:--:-- UTC');
 const submittingTask = ref(false);
 const aiFilterSym = ref('ALL');
@@ -440,61 +552,177 @@ const aiFilterTf = ref('ALL');
 const alertSymFilter = ref('ALL');
 const alertSevFilter = ref('ALL');
 
-interface NavItem {
-  path: string;
-  label: string;
-  icon: string;
-  badge?: () => number;
-  badgeTone?: 'danger' | 'primary';
+const leafIndexMap = new Map(flattenMenuLeaves().map((leaf) => [leaf.key, leaf]));
+
+const rawQueryTab = computed(() => {
+  const t = route.query.tab;
+  return Array.isArray(t) ? (t[0] || null) : (typeof t === 'string' ? t : null);
+});
+
+const resolvedMenu = computed(() => resolveActiveMenu(route.path, rawQueryTab.value));
+
+const activeMenuKey = computed(() => {
+  if (route.name === 'run-replay') return '/tasks?tab=queue';
+  return resolvedMenu.value?.leaf.key || '/dashboard';
+});
+
+const breadcrumbs = computed<string[]>(() => {
+  if (route.name === 'run-replay') {
+    return ['量化评估与数据', '引擎评估与调优', `历史回放 (${String(route.params.runId || '')})`];
+  }
+  const m = resolvedMenu.value;
+  if (!m) return [String(route.meta.group || '工作台'), String(route.meta.title || '总览')];
+  return m.branch ? [m.domain.label, m.branch.label, m.leaf.label] : [m.domain.label, m.leaf.label];
+});
+
+const filteredMenuTree = computed<MenuDomain[]>(() => {
+  const q = menuFilter.value.trim().toLowerCase();
+  if (!q) return ADMIN_MENU_TREE;
+  const out: MenuDomain[] = [];
+  for (const domain of ADMIN_MENU_TREE) {
+    if (domain.leaf) {
+      const hay = `${domain.label} ${domain.leaf.label} ${(domain.leaf.keywords || []).join(' ')}`.toLowerCase();
+      if (hay.includes(q)) out.push(domain);
+      continue;
+    }
+    const branches = (domain.branches || [])
+      .map((branch) => {
+        const children = branch.children.filter((leaf) => {
+          const hay = `${domain.label} ${branch.label} ${leaf.label} ${(leaf.keywords || []).join(' ')}`.toLowerCase();
+          return hay.includes(q);
+        });
+        return children.length ? { ...branch, children } : null;
+      })
+      .filter((b): b is NonNullable<typeof b> => Boolean(b));
+    if (branches.length) {
+      out.push({ ...domain, branches });
+    }
+  }
+  return out;
+});
+
+const openMenuKeys = computed<string[]>(() => {
+  if (menuFilter.value.trim()) {
+    const keys: string[] = [];
+    for (const d of filteredMenuTree.value) {
+      if (!d.leaf) keys.push(d.key);
+      for (const b of d.branches || []) keys.push(b.key);
+    }
+    return keys;
+  }
+  const m = resolvedMenu.value;
+  if (!m || !m.branch) return [];
+  return [m.domain.key, m.branch.key];
+});
+
+function getBadge(key?: MenuBadgeKey): number {
+  if (!key) return 0;
+  switch (key) {
+    case 'mt5Positions': return store.mt5OpenPositionsCount;
+    case 'mt5BtRunning': return store.mt5BtRunningCount;
+    case 'imminentGold': return store.imminent24hGoldCount;
+    case 'unreadAlerts': return store.unreadAlertCount;
+    case 'runningTasks': return store.runningTaskCount;
+    default: return 0;
+  }
 }
 
-const navGroups: Array<{ key: string; label: string; items: NavItem[] }> = [
-  {
-    key: 'monitor',
-    label: '工作台与监控',
-    items: [
-      { path: '/dashboard', label: '工作台总览', icon: 'Odometer' },
-      { path: '/mt5-trading', label: 'MT5 策略与实盘盈亏', icon: 'SwitchButton', badge: () => store.mt5OpenPositionsCount, badgeTone: 'primary' },
-      { path: '/mt5-backtest', label: 'MT5 策略回测与存档', icon: 'Cpu', badge: () => store.mt5BtRunningCount, badgeTone: 'primary' },
-      { path: '/intel', label: '盘前瞻与宏观情报', icon: 'Compass' },
-      { path: '/matrix', label: '全景状态矩阵', icon: 'Grid' },
-      { path: '/chart', label: '全周期 K 线复盘', icon: 'TrendCharts' },
-      { path: '/indicators', label: '技术指标雷达', icon: 'DataLine' },
-      { path: '/calendar', label: '财经日历与大事件', icon: 'Calendar', badge: () => store.imminent24hGoldCount, badgeTone: 'danger' },
-      { path: '/alerts', label: '消息提醒管理', icon: 'Bell', badge: () => store.unreadAlertCount, badgeTone: 'danger' },
-      { path: '/scorecard', label: '评估与红线中心', icon: 'DataAnalysis' },
-    ],
-  },
-  {
-    key: 'data',
-    label: '任务与数据',
-    items: [
-      { path: '/research', label: 'Alpha 研究中心', icon: 'DataAnalysis' },
-      { path: '/tasks', label: '回测任务与批次', icon: 'VideoPlay', badge: () => store.runningTaskCount, badgeTone: 'primary' },
-      { path: '/data', label: '数据文件管理', icon: 'FolderOpened' },
-    ],
-  },
-  {
-    key: 'config',
-    label: '引擎与策略配置',
-    items: [
-      { path: '/external-sources', label: '外部接口与数据源', icon: 'Connection' },
-      { path: '/instruments', label: '品种规格管理', icon: 'Coin' },
-      { path: '/engine-config', label: '三层参数配置', icon: 'Setting' },
-      { path: '/ai-center', label: 'AI 认知与审计', icon: 'MagicStick' },
-    ],
-  },
-  {
-    key: 'ops',
-    label: '系统运维',
-    items: [
-      { path: '/system', label: '系统运行监控', icon: 'Monitor' },
-    ],
-  },
-];
+function getDomainBadge(domain: MenuDomain): number {
+  let total = 0;
+  for (const b of domain.branches || []) {
+    for (const leaf of b.children) {
+      total += getBadge(leaf.badgeKey);
+    }
+  }
+  return total;
+}
 
-function isActivePath(path: string) {
-  return route.path === path;
+function getDomainBadgeTone(domain: MenuDomain): 'danger' | 'primary' {
+  for (const b of domain.branches || []) {
+    for (const leaf of b.children) {
+      if (leaf.badgeTone === 'danger' && getBadge(leaf.badgeKey) > 0) return 'danger';
+    }
+  }
+  return 'primary';
+}
+
+function formatBadge(n: number): string {
+  return n > 99 ? '99+' : String(n);
+}
+
+function onMenuSelect(index: string) {
+  const leaf = leafIndexMap.get(index);
+  if (leaf) {
+    void router.push(buildMenuTarget(leaf));
+  }
+}
+
+// TagsView state
+const visitedTabs = ref<VisitedTab[]>([
+  { key: '/dashboard', label: '工作台总览', path: '/dashboard', pinned: true }
+]);
+
+const activeTabKey = computed(() => {
+  if (route.name === 'run-replay') return route.fullPath;
+  return resolvedMenu.value?.leaf.key || route.path;
+});
+
+function recordCurrentTab() {
+  if (route.name === 'run-replay') {
+    const key = route.fullPath;
+    if (!visitedTabs.value.some((t) => t.key === key)) {
+      visitedTabs.value.push({
+        key,
+        label: `回放 ${String(route.params.runId || '').slice(0, 14)}`,
+        path: route.path
+      });
+    }
+    return;
+  }
+  const m = resolvedMenu.value;
+  if (!m) return;
+  const leaf = m.leaf;
+  if (!visitedTabs.value.some((t) => t.key === leaf.key)) {
+    visitedTabs.value.push({
+      key: leaf.key,
+      label: leaf.label,
+      path: leaf.path,
+      tab: leaf.tab,
+      pinned: leaf.pinned
+    });
+  }
+}
+
+watch(() => [route.path, route.query.tab, route.params.runId], recordCurrentTab, { immediate: true });
+
+function activateVisitedTab(tag: VisitedTab) {
+  void router.push(tag.tab ? { path: tag.path, query: { tab: tag.tab } } : { path: tag.path });
+}
+
+function closeTab(key: string) {
+  const idx = visitedTabs.value.findIndex((t) => t.key === key);
+  if (idx < 0 || visitedTabs.value[idx].pinned) return;
+  const closingActive = activeTabKey.value === key;
+  visitedTabs.value.splice(idx, 1);
+  if (closingActive) {
+    const fallback = visitedTabs.value[Math.max(0, idx - 1)] || visitedTabs.value[0];
+    if (fallback) activateVisitedTab(fallback);
+  }
+}
+
+function onTagAction(cmd: string) {
+  const currKey = activeTabKey.value;
+  const currIdx = visitedTabs.value.findIndex((t) => t.key === currKey);
+  if (cmd === 'close-others') {
+    visitedTabs.value = visitedTabs.value.filter((t) => t.pinned || t.key === currKey);
+  } else if (cmd === 'close-right' && currIdx >= 0) {
+    visitedTabs.value = visitedTabs.value.filter((t, i) => t.pinned || i <= currIdx);
+  } else if (cmd === 'close-all') {
+    visitedTabs.value = visitedTabs.value.filter((t) => t.pinned);
+    if (visitedTabs.value[0] && activeTabKey.value !== visitedTabs.value[0].key) {
+      activateVisitedTab(visitedTabs.value[0]);
+    }
+  }
 }
 
 const taskForm = reactive({
@@ -506,7 +734,6 @@ const taskForm = reactive({
   exportFeatures: false
 });
 
-const replayRunId = computed(() => route.name === 'run-replay' ? String(route.params.runId) : '');
 const activeDs = computed(() => store.dataSourcesState?.activeSource || store.sysStatus?.activeKlineSource || null);
 const activeDsName = computed(() => activeDs.value?.name || 'Yahoo Finance 主节点');
 const activeDsShortName = computed(() => {
@@ -544,14 +771,19 @@ function openAlertDrawer() {
 
 function goToAlertManager() {
   store.alertDrawerOpen = false;
-  router.push('/alerts');
+  void router.push({ path: '/alerts', query: { tab: 'history' } });
+}
+
+function goToAiAudit() {
+  store.aiDrawerOpen = false;
+  void router.push({ path: '/ai-center', query: { tab: 'audit' } });
 }
 
 function jumpFromAlert(sig: any) {
   store.selectedChartSymbol = sig.symbol;
   store.selectedChartTf = sig.timeframe;
   store.alertDrawerOpen = false;
-  router.push('/chart');
+  void router.push('/chart');
 }
 
 const filteredAiList = computed(() => {
@@ -567,6 +799,13 @@ const filteredAiList = computed(() => {
   return rows.sort((a, b) => b.utcTimestampMs - a.utcTimestampMs);
 });
 
+function onGlobalKeydown(e: KeyboardEvent) {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+    e.preventDefault();
+    cmdOpen.value = !cmdOpen.value;
+  }
+}
+
 let clockTimer: number | null = null;
 onMounted(() => {
   store.bootstrap();
@@ -575,19 +814,14 @@ onMounted(() => {
   };
   updateClock();
   clockTimer = window.setInterval(updateClock, 1000);
+  window.addEventListener('keydown', onGlobalKeydown);
 });
+
 onUnmounted(() => {
   if (clockTimer) clearInterval(clockTimer);
+  window.removeEventListener('keydown', onGlobalKeydown);
   store.dispose();
 });
-
-function openReplay(runId: string) {
-  if (runId) void router.push({ name: 'run-replay', params: { runId } });
-}
-
-function openNewTask() {
-  store.newTaskDialogOpen = true;
-}
 
 async function submitTask() {
   if (taskForm.symbols.length === 0) {
@@ -601,7 +835,7 @@ async function submitTask() {
     store.newTaskDialogOpen = false;
     store.markTasksSubmitted();
     await store.refreshRunsAndTasks();
-    router.push('/tasks');
+    void router.push({ path: '/tasks', query: { tab: 'queue' } });
   } catch (e: any) {
     ElMessage.error(`提交失败: ${e.message}`);
   } finally {
@@ -618,7 +852,7 @@ async function submitTask() {
   background: var(--bg-canvas);
 }
 
-/* macOS Translucent Source-List Sidebar */
+/* Enterprise 3-Level Collapsible Sidebar */
 .admin-aside {
   background: var(--bg-sidebar);
   backdrop-filter: var(--blur-vibrancy);
@@ -626,168 +860,170 @@ async function submitTask() {
   border-right: 1px solid var(--border-hairline);
   display: flex;
   flex-direction: column;
-  transition: width 0.22s cubic-bezier(0.25, 0.8, 0.25, 1), background-color 0.2s ease;
+  transition: width 0.2s cubic-bezier(0.25, 0.8, 0.25, 1), background-color 0.2s ease;
   user-select: none;
 }
 
 .aside-brand {
-  height: 54px;
-  padding: 0 15px;
+  height: 52px;
+  padding: 0 14px;
   display: flex;
   align-items: center;
-  gap: 11px;
+  gap: 10px;
   flex-shrink: 0;
+  border-bottom: 1px solid var(--border-hairline);
+  cursor: pointer;
 }
 
 .brand-logo {
-  width: 32px;
-  height: 32px;
-  border-radius: 9px;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
   flex-shrink: 0;
   background: linear-gradient(145deg, var(--apple-blue), var(--apple-indigo));
   color: #ffffff;
   font-weight: 700;
-  font-size: 12.5px;
+  font-size: 12px;
   letter-spacing: -0.02em;
   display: flex;
   align-items: center;
   justify-content: center;
-  box-shadow: 0 2px 8px rgba(10, 132, 255, 0.30);
+  box-shadow: 0 2px 6px rgba(10, 132, 255, 0.28);
 }
 
-.brand-meta {
-  min-width: 0;
-}
-
+.brand-meta { min-width: 0; }
 .brand-title {
   font-size: 13.5px;
-  font-weight: 600;
+  font-weight: 700;
   letter-spacing: -0.015em;
   color: var(--text-primary);
   white-space: nowrap;
 }
-
 .brand-sub {
-  font-size: 11px;
+  font-size: 10.5px;
   color: var(--text-tertiary);
   white-space: nowrap;
   margin-top: 1px;
 }
 
-/* Flat macOS Grouped Navigation */
+.aside-search {
+  padding: 8px 10px 4px;
+  flex-shrink: 0;
+}
+
 .aside-nav {
   flex: 1;
   overflow-y: auto;
-  padding: 6px 10px 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
+  overflow-x: hidden;
+  padding: 4px 0 10px;
 }
 
-.nav-group {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
+.admin-tree-menu {
+  border-right: none !important;
+  background: transparent !important;
+  --el-menu-bg-color: transparent;
+  --el-menu-hover-bg-color: var(--bg-hover);
+  --el-menu-text-color: var(--text-secondary);
+  --el-menu-active-color: var(--apple-blue);
+  --el-menu-item-height: 38px;
+  --el-menu-sub-item-height: 34px;
+  --el-menu-base-level-padding: 14px;
+  --el-menu-level-padding: 14px;
 }
 
-.nav-group-label {
-  padding: 2px 10px 4px;
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.02em;
-  color: var(--text-tertiary);
-  white-space: nowrap;
-}
-
-.nav-group-sep {
-  height: 1px;
-  margin: 4px 10px 6px;
-  background: var(--border-hairline);
-}
-
-.nav-item {
-  position: relative;
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  height: 34px;
-  padding: 0 10px;
-  border-radius: 9px;
-  color: var(--text-secondary);
-  text-decoration: none;
+.admin-tree-menu :deep(.el-sub-menu__title) {
   font-size: 13px;
-  font-weight: 500;
-  letter-spacing: -0.005em;
-  transition: background-color 0.14s ease, color 0.14s ease;
-}
-
-.nav-item.collapsed {
-  justify-content: center;
-  padding: 0;
-}
-
-.nav-item:hover {
-  background: var(--bg-hover);
+  font-weight: 600;
   color: var(--text-primary);
+  height: 38px;
+  line-height: 38px;
 }
 
-.nav-item.active {
+.admin-tree-menu :deep(.el-sub-menu .el-sub-menu__title) {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  height: 34px;
+  line-height: 34px;
+}
+
+.admin-tree-menu :deep(.el-menu-item) {
+  font-size: 12.5px;
+  font-weight: 500;
+  position: relative;
+  height: 34px;
+  line-height: 34px;
+}
+
+.admin-tree-menu :deep(.el-menu-item.is-active) {
   background: var(--bg-active);
   color: var(--apple-blue);
   font-weight: 600;
 }
 
-.nav-icon {
-  font-size: 15px;
+.admin-tree-menu :deep(.el-menu-item.is-active::before) {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 6px;
+  bottom: 6px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--apple-blue);
+}
+
+.branch-icon {
+  font-size: 14px !important;
+  opacity: 0.85;
+}
+
+.leaf-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.45;
+  margin-right: 8px;
   flex-shrink: 0;
 }
 
-.nav-label {
+.admin-tree-menu :deep(.el-menu-item.is-active) .leaf-dot {
+  opacity: 1;
+}
+
+.menu-item-text {
   flex: 1;
-  white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.nav-badge {
-  font-size: 10.5px;
+.menu-badge {
+  font-size: 10px;
   font-weight: 600;
   line-height: 1;
-  padding: 3px 6px;
+  padding: 2px 6px;
   border-radius: 999px;
+  margin-left: 6px;
+  margin-right: 14px;
 }
-
-.nav-badge.danger {
+.menu-badge.danger {
   background: var(--tint-red);
   color: var(--apple-red);
 }
-
-.nav-badge.primary {
+.menu-badge.primary {
   background: var(--tint-blue);
   color: var(--apple-blue);
 }
 
-.nav-dot {
-  position: absolute;
-  top: 7px;
-  right: 10px;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-}
-
-.nav-dot.danger { background: var(--apple-red); }
-.nav-dot.primary { background: var(--apple-blue); }
-
 .aside-footer {
-  padding: 10px 14px 12px;
+  padding: 9px 14px 11px;
   border-top: 1px solid var(--border-hairline);
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 3px;
   flex-shrink: 0;
 }
-
 .aside-status-row {
   display: flex;
   align-items: center;
@@ -795,36 +1031,25 @@ async function submitTask() {
   font-size: 11.5px;
   color: var(--text-secondary);
 }
-
 .aside-clock {
   font-size: 11px;
   color: var(--text-tertiary);
   padding-left: 16px;
 }
-
 .api-dot {
   width: 8px;
   height: 8px;
   border-radius: 50%;
   flex-shrink: 0;
 }
-
 .api-dot.up {
   background: var(--apple-green);
   box-shadow: 0 0 8px var(--tint-green-border);
 }
+.api-dot.down { background: var(--apple-red); }
+.api-text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
-.api-dot.down {
-  background: var(--apple-red);
-}
-
-.api-text {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-/* Right Workspace & Translucent macOS Toolbar */
+/* Right Workspace & Header */
 .right-shell {
   min-width: 0;
   display: flex;
@@ -833,7 +1058,7 @@ async function submitTask() {
 }
 
 .admin-header {
-  height: 54px;
+  height: 52px;
   background: var(--bg-toolbar);
   backdrop-filter: var(--blur-vibrancy);
   -webkit-backdrop-filter: var(--blur-vibrancy);
@@ -842,7 +1067,7 @@ async function submitTask() {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 0 18px;
+  padding: 0 16px;
   z-index: 20;
 }
 
@@ -851,6 +1076,41 @@ async function submitTask() {
   align-items: center;
   gap: 10px;
   min-width: 0;
+}
+
+.admin-breadcrumb {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cmd-trigger-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 8px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-subtle);
+  color: var(--text-tertiary);
+  font-size: 12px;
+  cursor: pointer;
+  margin-left: 4px;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+.cmd-trigger-btn:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+.cmd-trigger-kbd {
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-hairline);
+  color: var(--text-tertiary);
 }
 
 .hdr-right {
@@ -865,6 +1125,91 @@ async function submitTask() {
   height: 18px;
   background: var(--border-hairline);
   margin: 0 2px;
+}
+
+/* TagsView Bar */
+.tags-view-bar {
+  height: 34px;
+  background: var(--bg-card);
+  border-bottom: 1px solid var(--border-hairline);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 12px;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.tags-scroll {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  flex: 1;
+  min-width: 0;
+}
+.tags-scroll::-webkit-scrollbar { display: none; }
+.tag-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+.tag-tab:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.tag-tab.active {
+  background: var(--tint-blue);
+  border-color: var(--tint-blue-border);
+  color: var(--apple-blue);
+  font-weight: 600;
+}
+.tag-tab-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: transparent;
+}
+.tag-tab.active .tag-tab-dot {
+  background: var(--apple-blue);
+}
+.tag-tab-close {
+  font-size: 13px;
+  line-height: 1;
+  opacity: 0.6;
+  padding: 0 2px;
+  border-radius: 4px;
+}
+.tag-tab-close:hover {
+  opacity: 1;
+  background: var(--bg-hover);
+}
+.tags-more-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.tags-more-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
 }
 
 .icon-btn {
@@ -882,25 +1227,14 @@ async function submitTask() {
   font-size: 15px;
   transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease, transform 0.1s ease;
 }
-
 .icon-btn:hover {
   background: var(--bg-hover);
   color: var(--text-primary);
   border-color: var(--border-strong);
 }
-
-.icon-btn:active {
-  transform: scale(0.95);
-}
-
-.sync-btn.spinning .el-icon {
-  animation: spin360 0.9s linear infinite;
-}
-
-@keyframes spin360 {
-  from { transform: rotate(0deg); }
-  to { transform: rotate(360deg); }
-}
+.icon-btn:active { transform: scale(0.95); }
+.sync-btn.spinning .el-icon { animation: spin360 0.9s linear infinite; }
+@keyframes spin360 { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
 
 .icon-badge {
   position: absolute;
@@ -920,13 +1254,7 @@ async function submitTask() {
   line-height: 1;
 }
 
-/* Unified Stream Status Pill */
-.status-cluster {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
+.status-cluster { display: inline-flex; align-items: center; gap: 6px; }
 .stream-pill {
   height: 30px;
   display: inline-flex;
@@ -941,65 +1269,22 @@ async function submitTask() {
   cursor: pointer;
   transition: background-color 0.15s ease, border-color 0.15s ease;
 }
-
-.stream-pill:hover {
-  background: var(--bg-hover);
-  border-color: var(--border-strong);
-}
-
+.stream-pill:hover { background: var(--bg-hover); border-color: var(--border-strong); }
 .stream-pill.ds-healthy { border-color: var(--tint-green-border); }
 .stream-pill.ds-degraded { border-color: var(--tint-orange-border); }
 .stream-pill.ds-unhealthy { border-color: var(--tint-red-border); }
 
-.live-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--text-tertiary);
-  flex-shrink: 0;
-}
-
+.live-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text-tertiary); flex-shrink: 0; }
 .live-dot.pulsing {
   background: var(--apple-green);
   box-shadow: 0 0 8px var(--tint-green-border);
   animation: livePulse 1.8s ease-in-out infinite;
 }
-
-@keyframes livePulse {
-  0%, 100% { opacity: 1; transform: scale(1); }
-  50% { opacity: 0.4; transform: scale(0.84); }
-}
-
-.stream-state {
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.03em;
-  color: var(--apple-green);
-}
-
-.stream-sep {
-  width: 1px;
-  height: 12px;
-  background: var(--border-color);
-}
-
-.ds-name {
-  font-weight: 500;
-  max-width: 118px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--text-primary);
-}
-
-.stream-rate {
-  font-size: 10.5px;
-  color: var(--text-tertiary);
-}
-
-.run-select {
-  width: 205px;
-}
+@keyframes livePulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.4; transform: scale(0.84); } }
+.stream-state { font-size: 11px; font-weight: 700; letter-spacing: 0.03em; color: var(--apple-green); }
+.stream-sep { width: 1px; height: 12px; background: var(--border-color); }
+.ds-name { font-weight: 500; max-width: 118px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-primary); }
+.stream-rate { font-size: 10.5px; color: var(--text-tertiary); }
 
 .ai-pill-btn {
   height: 30px;
@@ -1016,27 +1301,14 @@ async function submitTask() {
   cursor: pointer;
   transition: filter 0.15s ease, transform 0.1s ease;
 }
-
-.ai-pill-btn:hover {
-  filter: brightness(1.1);
-}
-
-.ai-pill-btn:active {
-  transform: scale(0.97);
-}
-
-.ai-spark {
-  font-size: 12px;
-}
-
-.ai-count {
-  font-size: 11px;
-  opacity: 0.85;
-}
+.ai-pill-btn:hover { filter: brightness(1.1); }
+.ai-pill-btn:active { transform: scale(0.97); }
+.ai-spark { font-size: 12px; }
+.ai-count { font-size: 11px; opacity: 0.85; }
 
 .admin-main {
   background: var(--bg-canvas);
-  padding: 18px 22px;
+  padding: 16px 20px;
   overflow-y: auto;
 }
 
@@ -1051,12 +1323,7 @@ async function submitTask() {
 }
 .ds-pop-title { font-weight: 600; font-size: 13.5px; color: var(--text-primary); }
 .ds-pop-sub { font-size: 11.5px; color: var(--text-secondary); margin-top: 2px; }
-.ds-pop-section {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 8px;
-}
+.ds-pop-section { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 .ds-pop-lbl { font-size: 12px; color: var(--text-secondary); font-weight: 500; }
 .ds-pop-toggle {
   display: flex;
@@ -1080,10 +1347,7 @@ async function submitTask() {
   background: var(--bg-subtle);
   border: 1px solid var(--border-hairline);
 }
-.ds-pop-row.active {
-  border-color: var(--tint-green-border);
-  background: var(--tint-green);
-}
+.ds-pop-row.active { border-color: var(--tint-green-border); background: var(--tint-green); }
 .ds-pop-row-left { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .ds-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; background: var(--text-tertiary); }
 .dot-HEALTHY { background: var(--apple-green); box-shadow: 0 0 6px var(--tint-green-border); }
@@ -1145,11 +1409,7 @@ async function submitTask() {
   cursor: pointer;
   transition: border-color 0.14s ease, background-color 0.14s ease, transform 0.12s ease;
 }
-.alert-card:hover {
-  background: var(--bg-hover);
-  border-color: var(--border-strong);
-  transform: translateY(-1px);
-}
+.alert-card:hover { background: var(--bg-hover); border-color: var(--border-strong); transform: translateY(-1px); }
 .alert-card.sev-HIGH { border-left-color: var(--apple-red); }
 .alert-card.sev-MEDIUM { border-left-color: var(--apple-orange); }
 .alert-card-title-row { display: flex; align-items: center; gap: 7px; color: var(--text-primary); }
@@ -1169,26 +1429,16 @@ async function submitTask() {
   cursor: pointer;
   transition: background-color 0.14s ease, border-color 0.14s ease;
 }
-.mt5-mini-pill:hover {
-  background: var(--bg-hover);
-  border-color: var(--border-strong);
-}
-.mt5-mini-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--apple-green);
-}
-.mt5-mini-pill.offline {
-  border-color: var(--tint-red-border);
-  background: var(--tint-red);
-}
+.mt5-mini-pill:hover { background: var(--bg-hover); border-color: var(--border-strong); }
+.mt5-mini-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--apple-green); }
+.mt5-mini-pill.offline { border-color: var(--tint-red-border); background: var(--tint-red); }
 .mt5-mini-pill.offline .mt5-mini-dot { background: var(--apple-red); }
-.mt5-mini-sep {
-  width: 1px;
-  height: 11px;
-  background: var(--border-strong);
-}
+.mt5-mini-sep { width: 1px; height: 11px; background: var(--border-strong); }
 .mt5-mini-pill.pos .mt5-mini-pnl { color: var(--apple-green); }
 .mt5-mini-pill.neg .mt5-mini-pnl { color: var(--apple-red); }
+
+@media (max-width: 1180px) {
+  .cmd-trigger-text,
+  .cmd-trigger-kbd { display: none; }
+}
 </style>

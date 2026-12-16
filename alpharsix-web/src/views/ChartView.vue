@@ -1,7 +1,7 @@
 <template>
   <div class="chart-terminal" :class="{ fullscreen: isFullscreen, 'canvas-light': !themeStore.chartCanvasDark }">
-    <!-- 0. CROSS-ASSET MACRO WIND BAR -->
-    <MacroWindBar v-if="!isFullscreen" style="margin-bottom: 8px" />
+    <!-- 0. OPTIONAL COLLAPSIBLE CROSS-ASSET MACRO WIND BAR (DEFAULT COLLAPSED TO MAXIMIZE CANVAS) -->
+    <MacroWindBar v-if="!isFullscreen && showMacroBar" style="margin-bottom: 8px" />
 
     <!-- 1. APPLE STOCKS PRO TOP TICKER BAR -->
     <div class="terminal-shell">
@@ -62,9 +62,18 @@
       </div>
 
       <div class="ticker-right">
-        <el-button size="small" @click="multiTfModalRef?.open()">⊞ 多周期同屏</el-button>
+        <button
+          v-if="!isFullscreen"
+          class="ct-btn"
+          :class="{ active: showMacroBar }"
+          title="展开或折叠跨资产宏观风向条"
+          @click="showMacroBar = !showMacroBar"
+        >
+          {{ showMacroBar ? '收起宏观' : '宏观风向' }}
+        </button>
+        <el-button size="small" @click="multiTfModalRef?.open()">多周期同屏</el-button>
         <el-button v-if="store.apiOnline" size="small" @click="openNotesDrawer">
-          📝 复盘标注{{ chartNotes.length ? ` (${chartNotes.length})` : '' }}
+          复盘标注{{ chartNotes.length ? ` (${chartNotes.length})` : '' }}
         </el-button>
         <el-button v-if="store.apiOnline" size="small" :type="pickingAlertPrice ? 'primary' : 'default'"
           :disabled="!latestBar" @click="pickingAlertPrice = !pickingAlertPrice">
@@ -83,13 +92,13 @@
           :title="themeStore.chartCanvasDark ? '切换 K 线画布为霜白浅色' : '恢复 K 线画布为深空黑'"
           @click="themeStore.toggleChartCanvasDark()"
         >
-          {{ themeStore.chartCanvasDark ? '🌙 深空黑' : '☀️ 霜白图' }}
+          {{ themeStore.chartCanvasDark ? '深空黑' : '霜白图' }}
         </button>
         <button class="ct-btn" title="导出当前 K 线复盘高清 PNG 图" @click="exportChartPng">
-          📷 导出PNG
+          导出PNG
         </button>
         <button class="ct-btn" @click="toggleFullscreen">
-          {{ isFullscreen ? '退出全屏' : '⛶ 全屏' }}
+          {{ isFullscreen ? '退出全屏' : '全屏' }}
         </button>
       </div>
     </div>
@@ -378,6 +387,7 @@ const themeStore = useThemeStore();
 const chartRef = ref<HTMLElement | null>(null);
 const pal = computed(() => getChartPalette(themeStore.chartCanvasDark));
 const MONO_FONT = '"SF Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+const showMacroBar = ref(false);
 const selectedSlice = ref('');
 const pickingAlertPrice = ref(false);
 const customAlertDialog = ref<InstanceType<typeof CustomAlertDialog> | null>(null);

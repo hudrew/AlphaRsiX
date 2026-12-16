@@ -43,7 +43,17 @@
       </div>
     </div>
 
-    <!-- MODEL PROFILES REGISTRY -->
+    <!-- LEVEL-3 SUB-VIEW TABS (REPLACES 1275-LINE WATERFALL & DEDUPLICATES BRIEFING/NEWS) -->
+    <div class="subview-switcher">
+      <el-radio-group v-model="activeTab" size="small">
+        <el-radio-button value="models">模型档案与场景路由</el-radio-button>
+        <el-radio-button value="guardrails">缓存与安全护栏</el-radio-button>
+        <el-radio-button value="audit">研判审计与灰区归因 ({{ auditRows.length }})</el-radio-button>
+      </el-radio-group>
+    </div>
+
+    <!-- LEVEL-3 TAB 1: MODEL PROFILES REGISTRY + SCENARIO ROUTING -->
+    <template v-if="activeTab === 'models'">
     <el-card shadow="never">
       <template #header>
         <div class="card-hdr" style="flex-wrap: wrap; gap: 8px">
@@ -181,8 +191,7 @@
       </el-table>
     </el-card>
 
-    <!-- ROUTING + POLICY + CACHE / YAML -->
-    <div class="grid-2">
+    <!-- ROUTING & POLICY -->
       <el-card shadow="never">
         <template #header>
           <div class="card-hdr">
@@ -272,8 +281,10 @@
           </el-form-item>
         </el-form>
       </el-card>
+    </template>
 
-      <el-card shadow="never">
+    <!-- LEVEL-3 TAB 2: CACHE, GUARDRAILS & SECRET-FREE YAML -->
+    <el-card v-else-if="activeTab === 'guardrails'" shadow="never">
         <template #header>
           <div class="card-hdr">
             <span class="card-hdr-title">缓存、安全护栏与 YAML 源码</span>
@@ -327,44 +338,14 @@
             />
           </el-tab-pane>
         </el-tabs>
-      </el-card>
-    </div>
-
-    <SessionBriefingPanel />
-
-    <el-card shadow="never">
-      <template #header>
-        <div class="card-hdr">
-          <span class="card-hdr-title">财经新闻语义冲击评估器（AI News Impact Simulator）</span>
-          <el-button size="small" type="primary" :loading="evalNewsLoading" @click="runNewsImpact">评估冲击等级与黑窗建议</el-button>
-        </div>
-      </template>
-      <div class="news-bar">
-        <el-select v-model="newsForm.symbol" size="small" style="width: 115px">
-          <el-option v-for="i in store.instruments" :key="i.symbol" :label="i.symbol" :value="i.symbol" />
-        </el-select>
-        <el-select v-model="newsForm.currency" size="small" style="width: 90px">
-          <el-option v-for="c in ['USD', 'EUR', 'GBP', 'JPY', 'AUD', 'CAD', 'CHF']" :key="c" :label="c" :value="c" />
-        </el-select>
-        <el-input v-model="newsForm.eventName" size="small" placeholder="输入财经事件名，如 US Non-Farm Payrolls (NFP) / CPI" style="flex: 1; min-width: 240px" />
-        <el-input v-model="newsForm.actual" size="small" placeholder="实值(可选)" style="width: 100px" />
-        <el-input v-model="newsForm.forecast" size="small" placeholder="预期(可选)" style="width: 100px" />
-      </div>
-      <div v-if="newsResult" class="news-result">
-        <el-tag :type="newsResult.severity === 'EXTREME' ? 'danger' : 'warning'" effect="dark" size="small">
-          冲击等级: {{ newsResult.severity }}
-        </el-tag>
-        <el-tag effect="dark" type="info" size="small" class="mono">
-          建议黑窗: 前 {{ newsResult.recommendedBlackoutBeforeSec }}s / 后 {{ newsResult.recommendedBlackoutAfterSec }}s
-        </el-tag>
-        <span style="font-size: 12.5px; color: var(--text-primary)">{{ newsResult.impactSummary }}</span>
-      </div>
     </el-card>
 
+    <!-- LEVEL-3 TAB 3: COGNITION AUDIT TABLE + F5 ATTRIBUTION & RAG ARCHETYPES -->
+    <template v-else>
     <el-card shadow="never">
       <template #header>
         <div class="card-hdr">
-          <span class="card-hdr-title">AI 认知研判审计明细表 (Spring AI Alibaba 2.0 Graph + LangChain4j)</span>
+          <span class="card-hdr-title">AI 认知研判审计明细表 (Spring AI Alibaba Graph + LangChain4j)</span>
           <div style="display: flex; gap: 8px">
             <el-select v-model="symFilter" size="small" style="width: 120px">
               <el-option label="全部品种" value="ALL" />
@@ -416,7 +397,7 @@
       <template #header>
         <div class="card-hdr" style="flex-wrap: wrap; gap: 8px">
           <div style="display: flex; align-items: center; gap: 8px">
-            <span class="card-hdr-title">🧠 AI 灰区否决归因审计 &amp; In-Sample 实证 RAG 原型库（F5 · 零 OOS 泄露）</span>
+            <span class="card-hdr-title">AI 灰区否决归因审计 &amp; In-Sample 实证 RAG 原型库（F5 · 零 OOS 泄露）</span>
             <el-tag size="small" type="success" effect="plain">
               IS 实证原型 {{ ragState.empiricalCount }} / 总计 {{ ragState.totalCount }}
             </el-tag>
@@ -478,6 +459,7 @@
         </el-table-column>
       </el-table>
     </el-card>
+    </template>
 
     <!-- MODAL: ADD / EDIT MODEL PROFILE -->
     <el-dialog
@@ -644,9 +626,10 @@ import { ref, reactive, computed, onMounted } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { useAlpharsixStore } from '@/stores/alpharsixStore';
 import { apiRequest, formatBytes, formatUtc, tfLabel, DIR_ICON } from '@/api/client';
-import SessionBriefingPanel from '@/components/SessionBriefingPanel.vue';
+import { useUrlTab } from '@/composables/useUrlTab';
 
 const store = useAlpharsixStore();
+const { activeTab } = useUrlTab(['models', 'guardrails', 'audit'] as const, 'models');
 const loading = ref(false);
 const saving = ref(false);
 const savingYaml = ref(false);
@@ -693,18 +676,6 @@ const modelForm = reactive<any>({
 const secretDraft = reactive({
   apiKeyInput: '',
   clearExisting: false
-});
-
-const evalNewsLoading = ref(false);
-const newsResult = ref<any>(null);
-const newsForm = reactive({
-  symbol: 'XAUUSD',
-  currency: 'USD',
-  importance: 'HIGH',
-  eventName: 'US Non-Farm Payrolls (NFP)',
-  actual: '265K',
-  forecast: '190K',
-  previous: '180K'
 });
 
 const presets = computed<any[]>(() => meta.value?.presets || []);
@@ -1089,17 +1060,6 @@ async function clearCache() {
     await store.refreshSystemStatus();
   } catch (e: any) {
     if (e !== 'cancel') ElMessage.error(e.message);
-  }
-}
-
-async function runNewsImpact() {
-  evalNewsLoading.value = true;
-  try {
-    newsResult.value = await apiRequest('/ai/news-impact', 'POST', { ...newsForm });
-  } catch (e: any) {
-    ElMessage.error(`新闻冲击评估失败: ${e.message}`);
-  } finally {
-    evalNewsLoading.value = false;
   }
 }
 

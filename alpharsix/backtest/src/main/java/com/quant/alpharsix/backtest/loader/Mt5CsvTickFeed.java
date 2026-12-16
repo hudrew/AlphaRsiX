@@ -5,13 +5,18 @@ import com.quant.alpharsix.common.model.DataQualityStats;
 import com.quant.alpharsix.common.model.InstrumentSpec;
 import com.quant.alpharsix.common.model.NormalizedTick;
 import com.quant.alpharsix.common.spi.MarketDataFeed;
+import com.quant.alpharsix.common.util.CryptoHashUtils;
 
 import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.DigestInputStream;
+import java.security.MessageDigest;
 import java.time.LocalDateTime;
+import java.util.HexFormat;
 import java.util.function.Consumer;
 
 /**
@@ -28,8 +33,10 @@ public final class Mt5CsvTickFeed implements MarketDataFeed {
     private final InstrumentSpec spec;
     private final BrokerTimeConverter timeConverter;
     private final int gapThresholdSec;
+    private final boolean captureContentSha256;
 
     private DataQualityStats lastStats;
+    private String contentSha256;
 
     public Mt5CsvTickFeed(
             Path csvPath,
@@ -37,7 +44,12 @@ public final class Mt5CsvTickFeed implements MarketDataFeed {
             BrokerTimeConverter timeConverter,
             int gapThresholdSec
     ) {
-        this("MT5_CSV", csvPath, spec, timeConverter, gapThresholdSec);
+        this(csvPath, spec, timeConverter, gapThresholdSec, false);
+    }
+
+    public Mt5CsvTickFeed(Path csvPath, InstrumentSpec spec, BrokerTimeConverter timeConverter,
+                          int gapThresholdSec, boolean captureContentSha256) {
+        this("MT5_CSV", csvPath, spec, timeConverter, gapThresholdSec, captureContentSha256);
     }
 
     public Mt5CsvTickFeed(
@@ -47,11 +59,17 @@ public final class Mt5CsvTickFeed implements MarketDataFeed {
             BrokerTimeConverter timeConverter,
             int gapThresholdSec
     ) {
+        this(sourceId, csvPath, spec, timeConverter, gapThresholdSec, false);
+    }
+
+    private Mt5CsvTickFeed(String sourceId, Path csvPath, InstrumentSpec spec,
+                           BrokerTimeConverter timeConverter, int gapThresholdSec, boolean captureContentSha256) {
         this.sourceId = sourceId;
         this.csvPath = csvPath;
         this.spec = spec;
         this.timeConverter = timeConverter;
         this.gapThresholdSec = gapThresholdSec;
+        this.captureContentSha256 = captureContentSha256;
     }
 
     @Override
@@ -84,7 +102,9 @@ public final class Mt5CsvTickFeed implements MarketDataFeed {
         double maxSpreadPips = 0.0;
         double sumSpreadPips = 0.0;
 
-        try (BufferedReader reader = Files.newBufferedReader(csvPath, StandardCharsets.UTF_8)) {
+        contentSha256 = null;
+        MessageDigest digest = captureContentSha256 ? CryptoHashUtils.newSha256() : null;
+        try (BufferedReader reader = openReader(digest)) {
             String line;
             boolean headerChecked = false;
             String delimiter = "\t";
@@ -196,6 +216,9 @@ public final class Mt5CsvTickFeed implements MarketDataFeed {
             throw new IllegalStateException("Failed streaming MT5 tick CSV: " + csvPath, e);
         }
 
+        if (digest != null) {
+            contentSha256 = HexFormat.of().formatHex(digest.digest());
+        }
         double inferredTickSize = maxDecimals > 0 ? Math.pow(10.0, -maxDecimals) : spec.pipSize() * 0.1;
         this.lastStats = new DataQualityStats(
                 sourceId,
@@ -214,6 +237,18 @@ public final class Mt5CsvTickFeed implements MarketDataFeed {
                 maxSpreadPips,
                 validTicks == 0 ? 0.0 : sumSpreadPips / validTicks
         );
+    }
+
+    private BufferedReader openReader(MessageDigest digest) throws IOException {
+        if (digest == null) {
+            return Files.newBufferedReader(csvPath, StandardCharsets.UTF_8);
+        }
+        return new BufferedReader(new InputStreamReader(
+                new DigestInputStream(Files.newInputStream(csvPath), digest), StandardCharsets.UTF_8.newDecoder()));
+    }
+
+    public String contentSha256() {
+        return contentSha256;
     }
 
     public DataQualityStats dataQualityStats() {

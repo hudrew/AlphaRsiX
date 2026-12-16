@@ -1,14 +1,114 @@
 <template>
   <div class="page-section">
-    <!-- 1. CROSS-ASSET SAFE-HAVEN MACRO WIND BAR -->
-    <MacroWindBar />
+    <AdminPageHeader
+      :title="activeTab === 'schedule' ? '定时调度配置 (Quartz Cron)' : '盘前瞻与宏观情报'"
+      :subtitle="activeTab === 'schedule' ? '配置亚盘 / 欧盘 / 美盘三盘前瞻自动生成时间与 Webhook 推送' : '跨资产宏观风向、三盘前瞻作战计划与全品种关键点位共振矩阵'"
+      :icon="activeTab === 'schedule' ? 'Timer' : 'Compass'"
+    >
+      <template #tags>
+        <el-tag :type="briefSched.enabled ? 'success' : 'info'" size="small" effect="plain">
+          {{ briefSched.enabled ? '自动定时运行中' : '自动定时已关闭' }}
+        </el-tag>
+      </template>
+      <template #actions>
+        <el-button
+          v-if="activeTab === 'briefing'"
+          size="small"
+          plain
+          @click="setTab('schedule')"
+        >
+          配置定时调度 →
+        </el-button>
+        <el-button
+          v-else
+          size="small"
+          plain
+          @click="setTab('briefing')"
+        >
+          返回盘前瞻情报
+        </el-button>
+      </template>
+    </AdminPageHeader>
 
-    <!-- 2. AUTOMATED 3-SESSION QUARTZ SCHEDULE CONTROL -->
-    <el-card shadow="never">
+    <!-- LEVEL-3 VIEW A: BRIEFING & MACRO INTELLIGENCE (MONITORING DOMAIN) -->
+    <template v-if="activeTab === 'briefing'">
+      <MacroWindBar />
+
+      <SessionBriefingPanel />
+
+      <el-card shadow="never">
+        <template #header>
+          <div class="card-hdr">
+            <span class="card-hdr-title">全品种关键点位共振与止损扫损区一览（H1 主结构基准）</span>
+            <span class="hint-text">融合 Pivot / PDH-PDL / 心理整数关口 / VWAP / VPVR / EQH-EQL 等高扫损区</span>
+          </div>
+        </template>
+
+      <el-table :data="keyLevelRows" stripe size="small" empty-text="暂无关键点位快照，请先执行一次行情同步或回测刷新">
+        <el-table-column prop="symbol" label="品种" width="95">
+          <template #default="{ row }"><b class="mono">{{ row.symbol }}</b></template>
+        </el-table-column>
+        <el-table-column label="现价 / 分水岭" width="175">
+          <template #default="{ row }">
+            <div class="mono">
+              <span>{{ fmt(row.symbol, row.referencePrice) }}</span>
+              <span style="color: var(--text-tertiary)"> / </span>
+              <span style="color: var(--apple-purple)">{{ fmt(row.symbol, row.bullBearPivot) }}</span>
+            </div>
+          </template>
+        </el-table-column>
+        <el-table-column label="最近上方强阻力带" min-width="240">
+          <template #default="{ row }">
+            <div v-if="row.topResistance" class="mono">
+              <span style="color: var(--apple-red); font-weight: 700">{{ fmt(row.symbol, row.topResistance.centerPrice) }}</span>
+              <span style="color: var(--text-secondary); margin-left: 6px; font-size: 11.5px">{{ row.topResistance.summary }}</span>
+              <el-tag size="small" type="danger" effect="plain" style="margin-left: 6px">强度 {{ row.topResistance.strength }}</el-tag>
+            </div>
+            <span v-else class="hint-text">--</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="最近下方强支撑带" min-width="240">
+          <template #default="{ row }">
+            <div v-if="row.topSupport" class="mono">
+              <span style="color: var(--apple-green); font-weight: 700">{{ fmt(row.symbol, row.topSupport.centerPrice) }}</span>
+              <span style="color: var(--text-secondary); margin-left: 6px; font-size: 11.5px">{{ row.topSupport.summary }}</span>
+              <el-tag size="small" type="success" effect="plain" style="margin-left: 6px">强度 {{ row.topSupport.strength }}</el-tag>
+            </div>
+            <span v-else class="hint-text">--</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="高概率扫损位" min-width="190">
+          <template #default="{ row }">
+            <div v-if="row.sweeps.length" style="display: flex; gap: 4px; flex-wrap: wrap">
+              <el-tag
+                v-for="sw in row.sweeps.slice(0, 2)"
+                :key="sw.code + sw.price"
+                size="small"
+                :type="sw.role === 'SWEEP_HIGH' ? 'warning' : 'primary'"
+                effect="dark"
+                class="mono"
+              >
+                {{ sw.code.replace('SWEEP_', '') }} {{ fmt(row.symbol, sw.price) }}
+              </el-tag>
+            </div>
+            <span v-else class="hint-text">--</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="95" fixed="right">
+          <template #default="{ row }">
+            <el-button link type="primary" size="small" @click="jumpChart(row.symbol)">K线看位 →</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+      </el-card>
+    </template>
+
+    <!-- LEVEL-3 VIEW B: QUARTZ CRON SCHEDULER (SETTINGS DOMAIN) -->
+    <el-card v-else shadow="never">
       <template #header>
         <div class="card-hdr" style="flex-wrap: wrap; gap: 8px">
           <div style="display: flex; align-items: center; gap: 8px">
-            <span class="card-hdr-title">⏰ 三盘前瞻全自动定时生成与推送（Quartz Cron · 北京时间）</span>
+            <span class="card-hdr-title">三盘前瞻全自动定时生成与推送（Quartz Cron · 北京时间）</span>
             <el-tag :type="briefSched.enabled ? 'success' : 'info'" size="small" effect="dark">
               {{ briefSched.enabled ? '自动定时运行中' : '已关闭自动定时' }}
             </el-tag>
@@ -68,76 +168,6 @@
         </div>
       </div>
     </el-card>
-
-    <!-- 3. AI / QUANT 3-SESSION BRIEFING WORKSPACE -->
-    <SessionBriefingPanel />
-
-    <!-- 4. MULTI-SYMBOL KEY LEVELS & LIQUIDITY SWEEP CONFLUENCE TABLE -->
-    <el-card shadow="never">
-      <template #header>
-        <div class="card-hdr">
-          <span class="card-hdr-title">🎯 全品种关键点位共振与止损扫损区一览（H1 主结构基准）</span>
-          <span class="hint-text">融合 Pivot / PDH-PDL / 心理整数关口 / VWAP / VPVR / EQH-EQL 等高扫损区</span>
-        </div>
-      </template>
-
-      <el-table :data="keyLevelRows" stripe size="small" empty-text="暂无关键点位快照，请先执行一次行情同步或回测刷新">
-        <el-table-column prop="symbol" label="品种" width="95">
-          <template #default="{ row }"><b class="mono">{{ row.symbol }}</b></template>
-        </el-table-column>
-        <el-table-column label="现价 / 分水岭" width="175">
-          <template #default="{ row }">
-            <div class="mono">
-              <span>{{ fmt(row.symbol, row.referencePrice) }}</span>
-              <span style="color: var(--text-tertiary)"> / </span>
-              <span style="color: var(--apple-purple)">{{ fmt(row.symbol, row.bullBearPivot) }}</span>
-            </div>
-          </template>
-        </el-table-column>
-        <el-table-column label="最近上方强阻力带" min-width="240">
-          <template #default="{ row }">
-            <div v-if="row.topResistance" class="mono">
-              <span style="color: var(--apple-red); font-weight: 700">{{ fmt(row.symbol, row.topResistance.centerPrice) }}</span>
-              <span style="color: var(--text-secondary); margin-left: 6px; font-size: 11.5px">{{ row.topResistance.summary }}</span>
-              <el-tag size="small" type="danger" effect="plain" style="margin-left: 6px">强度 {{ row.topResistance.strength }}</el-tag>
-            </div>
-            <span v-else class="hint-text">--</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="最近下方强支撑带" min-width="240">
-          <template #default="{ row }">
-            <div v-if="row.topSupport" class="mono">
-              <span style="color: var(--apple-green); font-weight: 700">{{ fmt(row.symbol, row.topSupport.centerPrice) }}</span>
-              <span style="color: var(--text-secondary); margin-left: 6px; font-size: 11.5px">{{ row.topSupport.summary }}</span>
-              <el-tag size="small" type="success" effect="plain" style="margin-left: 6px">强度 {{ row.topSupport.strength }}</el-tag>
-            </div>
-            <span v-else class="hint-text">--</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="高概率扫损位" min-width="190">
-          <template #default="{ row }">
-            <div v-if="row.sweeps.length" style="display: flex; gap: 4px; flex-wrap: wrap">
-              <el-tag
-                v-for="sw in row.sweeps.slice(0, 2)"
-                :key="sw.code + sw.price"
-                size="small"
-                :type="sw.role === 'SWEEP_HIGH' ? 'warning' : 'primary'"
-                effect="dark"
-                class="mono"
-              >
-                ⚡{{ sw.code.replace('SWEEP_', '') }} {{ fmt(row.symbol, sw.price) }}
-              </el-tag>
-            </div>
-            <span v-else class="hint-text">--</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="操作" width="95" fixed="right">
-          <template #default="{ row }">
-            <el-button link type="primary" size="small" @click="jumpChart(row.symbol)">K线看位 →</el-button>
-          </template>
-        </el-table-column>
-      </el-table>
-    </el-card>
   </div>
 </template>
 
@@ -147,11 +177,14 @@ import { useRouter } from 'vue-router';
 import { ElMessage } from 'element-plus';
 import { useAlpharsixStore } from '@/stores/alpharsixStore';
 import { apiRequest, formatBjt } from '@/api/client';
+import { useUrlTab } from '@/composables/useUrlTab';
+import AdminPageHeader from '@/components/AdminPageHeader.vue';
 import MacroWindBar from '@/components/MacroWindBar.vue';
 import SessionBriefingPanel from '@/components/SessionBriefingPanel.vue';
 
 const router = useRouter();
 const store = useAlpharsixStore();
+const { activeTab, setTab } = useUrlTab(['briefing', 'schedule'] as const, 'briefing');
 
 const loadingSched = ref(false);
 const savingSched = ref(false);

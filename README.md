@@ -21,6 +21,8 @@ bash alpharsix-research/verify.sh
 
 Java 镜像从工作区根目录构建，前端镜像从 `alpharsix-web/` 构建。打开 `alpharsix/pom.xml` 导入 Java 六个模块。命令行构建使用 `mvn -f alpharsix/pom.xml verify`。数据库基线位于 [服务端标准资源目录](alpharsix/server/src/main/resources/db/schema.sql)，应用打包和 PostgreSQL 初始化使用同一份文件。
 
+使用回测 CLI 的 `--db-url` 时，先用同一个 PostgreSQL 库启动开启 `ALPHARSIX_DB_ENABLED=true` 的控制面，等 Flyway 完成普通库迁移。Compose 的 `db` profile 只负责初始化 V1 基线。升级、历史数据识别及 Webhook 密钥要求见[数据库设计说明书](docs/v3.0/03-AlphaRsiX-数据库与表字段设计说明书.md#phase1-archive)。
+
 ```bash
 docker build -f alpharsix/Dockerfile .
 docker build ./alpharsix-web

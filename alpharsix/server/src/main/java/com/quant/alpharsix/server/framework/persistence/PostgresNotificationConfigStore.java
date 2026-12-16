@@ -70,9 +70,10 @@ public final class PostgresNotificationConfigStore implements NotificationConfig
 
     @Override
     public Optional<WebhookStorePayload> loadWebhookConfig() {
+        encryptLegacyWebhookUrls();
         Optional<ConfigRow> settingsRow = readConfigRow(KEY_WEBHOOKS_SETTINGS);
         List<ChannelRow> rows = db.sql("""
-                        SELECT channel_id, name, provider, enabled, url, url_env,
+                        SELECT channel_id, name, provider, enabled, url_ciphertext, url_env,
                                secret_ciphertext, secret_env, notify_alerts,
                                notify_briefings, notify_failover, description, updated_at_utc_ms
                         FROM t_notification_channel
@@ -83,7 +84,7 @@ public final class PostgresNotificationConfigStore implements NotificationConfig
                         rs.getString("name"),
                         rs.getString("provider"),
                         rs.getBoolean("enabled"),
-                        rs.getString("url"),
+                        rs.getString("url_ciphertext"),
                         rs.getString("url_env"),
                         rs.getString("secret_ciphertext"),
                         rs.getString("secret_env"),
@@ -115,7 +116,7 @@ public final class PostgresNotificationConfigStore implements NotificationConfig
             recordTimestamp(r.updatedAtUtcMs());
             ExternalSourcesConfig.WebhookChannelEntry entry = ExternalSourcesConfig.WebhookChannelEntry.of(
                     r.channelId(), r.name(), r.provider(), r.enabled(),
-                    r.url(), r.urlEnv(), r.secretEnv(),
+                    decryptUrl(r.urlCiphertext()), r.urlEnv(), r.secretEnv(),
                     r.notifyAlerts(), r.notifyBriefings(), r.notifyFailover(),
                     r.description()
             );
@@ -128,6 +129,40 @@ public final class PostgresNotificationConfigStore implements NotificationConfig
         cfg.setChannels(channels);
         cfg.validateAndNormalize();
         return Optional.of(new WebhookStorePayload(cfg, secrets));
+    }
+
+    private void encryptLegacyWebhookUrls() {
+        tx.executeWithoutResult(status -> {
+            var legacyUrls = db.sql("""
+                            SELECT channel_id, url FROM t_notification_channel
+                            WHERE url <> '' ORDER BY channel_id FOR UPDATE
+                            """)
+                    .query((rs, row) -> new LegacyUrl(rs.getString("channel_id"), rs.getString("url")))
+                    .list();
+            for (var legacy : legacyUrls) {
+                String ciphertext = encryptUrl(legacy.url());
+                decryptUrl(ciphertext);
+                db.sql("UPDATE t_notification_channel SET url = '', url_ciphertext = :ciphertext WHERE channel_id = :id")
+                        .param("ciphertext", ciphertext)
+                        .param("id", legacy.channelId())
+                        .update();
+            }
+        });
+    }
+
+    private String encryptUrl(String url) {
+        if (!url.isBlank() && "FALLBACK_LOCAL".equals(cipher.keySource())) {
+            throw new IllegalStateException("A persistent notification master key is required to store a literal webhook URL");
+        }
+        return cipher.encrypt(url);
+    }
+
+    private String decryptUrl(String ciphertext) {
+        String url = cipher.decrypt(ciphertext);
+        if (!ciphertext.isBlank() && url.isBlank()) {
+            throw new IllegalStateException("Cannot decrypt webhook URL with the configured notification master key");
+        }
+        return url;
     }
 
     @Override
@@ -154,12 +189,12 @@ public final class PostgresNotificationConfigStore implements NotificationConfig
                 String encrypted = cipher.encrypt(plainSecret);
                 db.sql("""
                                 INSERT INTO t_notification_channel (
-                                    channel_id, name, provider, enabled, url, url_env,
+                                    channel_id, name, provider, enabled, url_ciphertext, url_env,
                                     secret_ciphertext, secret_env, notify_alerts,
                                     notify_briefings, notify_failover, description,
                                     sort_order, updated_at_utc_ms
                                 ) VALUES (
-                                    :id, :name, :provider, :enabled, :url, :urlEnv,
+                                    :id, :name, :provider, :enabled, :urlCiphertext, :urlEnv,
                                     :secretCiphertext, :secretEnv, :notifyAlerts,
                                     :notifyBriefings, :notifyFailover, :description,
                                     :sortOrder, :updatedAt
@@ -168,7 +203,8 @@ public final class PostgresNotificationConfigStore implements NotificationConfig
                                     name = EXCLUDED.name,
                                     provider = EXCLUDED.provider,
                                     enabled = EXCLUDED.enabled,
-                                    url = EXCLUDED.url,
+                                    url = '',
+                                    url_ciphertext = EXCLUDED.url_ciphertext,
                                     url_env = EXCLUDED.url_env,
                                     secret_ciphertext = EXCLUDED.secret_ciphertext,
                                     secret_env = EXCLUDED.secret_env,
@@ -183,7 +219,7 @@ public final class PostgresNotificationConfigStore implements NotificationConfig
                         .param("name", ch.getName())
                         .param("provider", ch.getProvider())
                         .param("enabled", ch.isEnabled())
-                        .param("url", ch.getUrl())
+                        .param("urlCiphertext", encryptUrl(ch.getUrl()))
                         .param("urlEnv", ch.getUrlEnv())
                         .param("secretCiphertext", encrypted)
                         .param("secretEnv", ch.getSecretEnv())
@@ -278,12 +314,14 @@ public final class PostgresNotificationConfigStore implements NotificationConfig
 
     private record ConfigRow(String payloadJson, long updatedAtUtcMs) {}
 
+    private record LegacyUrl(String channelId, String url) {}
+
     private record ChannelRow(
             String channelId,
             String name,
             String provider,
             boolean enabled,
-            String url,
+            String urlCiphertext,
             String urlEnv,
             String secretCiphertext,
             String secretEnv,

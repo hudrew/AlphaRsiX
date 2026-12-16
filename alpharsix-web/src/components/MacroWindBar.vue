@@ -32,11 +32,12 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue';
-import { apiRequest } from '@/api/client';
+import { computed, onMounted } from 'vue';
+import { useAlpharsixStore } from '@/stores/alpharsixStore';
 
-const ctx = ref<any>(null);
-const loading = ref(false);
+const store = useAlpharsixStore();
+const ctx = computed(() => store.macroContext);
+const loading = computed(() => store.macroLoading);
 
 const displayFactors = computed(() => {
   const list: any[] = ctx.value?.factors || [];
@@ -58,17 +59,10 @@ function formatVal(f: any) {
 }
 
 async function load(force = false) {
-  loading.value = true;
-  try {
-    ctx.value = await apiRequest(force ? '/macro/refresh' : '/macro/context', force ? 'POST' : 'GET');
-  } catch {
-    // Non-blocking: macro wind bar never interrupts core dashboard
-  } finally {
-    loading.value = false;
-  }
+  await store.refreshMacroContext(force);
 }
 
-onMounted(() => load(false));
+onMounted(() => void load(false));
 </script>
 
 <style scoped>

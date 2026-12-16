@@ -4,7 +4,7 @@
     <div class="hero-banner" :class="heroToneClass">
       <div class="hero-left">
         <div class="hero-badges">
-          <el-tag effect="dark" type="danger" size="small">黄金核心驱动日历</el-tag>
+          <el-tag effect="dark" type="danger" size="small">宏观核心驱动日历</el-tag>
           <el-tag v-if="nextEvent" effect="dark" :type="sensitivityTagType(nextEvent.goldSensitivity)" size="small">
             {{ sensitivityLabel(nextEvent.goldSensitivity) }}
           </el-tag>
@@ -12,7 +12,7 @@
             {{ categoryLabel(nextEvent.category) }} · {{ nextEvent.currency }}
           </el-tag>
           <el-tag v-if="isBlackoutNow" effect="dark" type="danger" size="small">
-            ⚡ 正在黑窗熔断保护期内
+            正在黑窗熔断保护期内
           </el-tag>
         </div>
         <div class="hero-title">
@@ -55,7 +55,7 @@
     <!-- 2. KPI SUMMARY STRIP -->
     <div class="kpi-grid">
       <div class="kpi-box">
-        <div class="kpi-label">7日内黄金高危事件</div>
+        <div class="kpi-label">7日内重点高危事件</div>
         <div class="kpi-val" style="color: var(--apple-orange)">{{ upcoming7dGoldHighCount }}</div>
         <div class="kpi-sub">
           24小时内临近 {{ store.imminent24hGoldCount }} 条 · 总计 {{ store.calendarEvents.length }} 条日历记录
@@ -105,7 +105,7 @@
     <el-card shadow="never">
       <el-tabs v-model="activeTab">
         <!-- TAB 1: INDICATOR x CALENDAR LINKAGE & PRE-EVENT OUTLOOK -->
-        <el-tab-pane label="1. 黄金指标联动与走势预判" name="outlook">
+        <el-tab-pane label="事件前指标联动预判" name="outlook">
           <div class="outlook-toolbar">
             <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap">
               <span class="lbl">联动品种：</span>
@@ -136,8 +136,27 @@
                 ✦ AI 语义冲击深度评估
               </el-button>
               <el-button size="small" plain @click="jumpToChart(selectedSymbol, 'H1')">看 H1 K线 →</el-button>
-              <el-button size="small" plain @click="router.push('/indicators')">指标雷达 →</el-button>
+              <el-button size="small" plain @click="router.push({ path: '/indicators', query: { tab: 'radar' } })">指标雷达 →</el-button>
             </div>
+          </div>
+
+          <!-- Manual AI News Semantic Impact Simulator (migrated from AiCenterView for single source of truth) -->
+          <div class="manual-sim-box">
+            <span class="lbl">手动事件冲击模拟：</span>
+            <el-select v-model="simForm.currency" size="small" style="width: 86px">
+              <el-option v-for="c in ['USD', 'EUR', 'GBP', 'JPY', 'AUD', 'CAD', 'CHF']" :key="c" :label="c" :value="c" />
+            </el-select>
+            <el-input
+              v-model="simForm.eventName"
+              size="small"
+              placeholder="输入任意事件名，如 US Non-Farm Payrolls (NFP) / CPI"
+              style="flex: 1; min-width: 220px"
+            />
+            <el-input v-model="simForm.actual" size="small" placeholder="实值(可选)" style="width: 96px" />
+            <el-input v-model="simForm.forecast" size="small" placeholder="预期(可选)" style="width: 96px" />
+            <el-button size="small" type="primary" plain :loading="aiLoading" @click="runManualNewsImpact">
+              模拟冲击与黑窗
+            </el-button>
           </div>
 
           <!-- Post-event actual vs technical verification banner -->
@@ -205,7 +224,7 @@
                 class="hist-impact-box"
               >
                 <div class="hist-impact-hdr">
-                  <b class="hist-impact-title">📊 历史冲击参考 · {{ outlook.historicalImpact.profileName }}</b>
+                  <b class="hist-impact-title">历史冲击参考 · {{ outlook.historicalImpact.profileName }}</b>
                   <span class="mono hist-impact-nums">
                     15m均幅 ~{{ outlook.historicalImpact.avg15mPips }}p ({{ outlook.historicalImpact.avg15mPriceMove }}) ·
                     1h均幅 ~{{ outlook.historicalImpact.avg1hPips }}p ({{ outlook.historicalImpact.avg1hPriceMove }}) ·
@@ -309,10 +328,10 @@
         </el-tab-pane>
 
         <!-- TAB 2: FULL ECONOMIC CALENDAR & MAJOR EVENTS TABLE -->
-        <el-tab-pane :label="`2. 财经数据与大事件日历 (${filteredEvents.length})`" name="calendar">
+        <el-tab-pane :label="`财经事件日历 (${filteredEvents.length})`" name="calendar">
           <div class="filter-bar">
             <div class="filter-left">
-              <el-switch v-model="goldOnlyFilter" active-text="仅看影响黄金 (XAUUSD)" />
+              <el-switch v-model="goldOnlyFilter" active-text="仅看影响当前默认品种 (XAUUSD)" />
               <el-radio-group v-model="timeScope" size="small">
                 <el-radio-button value="upcoming">即将到来</el-radio-button>
                 <el-radio-button value="week">前后7天</el-radio-button>
@@ -434,8 +453,8 @@
           </el-table>
         </el-tab-pane>
 
-        <!-- TAB 3: GOLD MACRO PLAYBOOK & QUICK PRESETS -->
-        <el-tab-pane label="3. 黄金大事件影响规律与快捷模板" name="guide">
+        <!-- TAB 3: MACRO PLAYBOOK & QUICK PRESETS -->
+        <el-tab-pane label="冲击规律与事件模板" name="guide">
           <div class="guide-grid">
             <div v-for="p in PRESETS" :key="p.key" class="guide-card">
               <div class="guide-top">
@@ -457,7 +476,7 @@
     </el-card>
 
     <!-- CREATE / EDIT EVENT MODAL -->
-    <el-dialog v-model="dialogOpen" :title="editingId ? '编辑财经事件 / 录入实值' : '新增黄金影响数据或大事件'" width="640px">
+    <el-dialog v-model="dialogOpen" :title="editingId ? '编辑财经事件 / 录入实值' : '新增宏观数据或大事件'" width="640px">
       <div v-if="!editingId" class="preset-bar">
         <span style="font-size: 12px; color: var(--text-secondary)">快捷模板：</span>
         <el-button v-for="p in PRESETS" :key="p.key" size="small" @click="applyPreset(p)">
@@ -560,6 +579,7 @@ import { useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { useAlpharsixStore } from '@/stores/alpharsixStore';
 import { apiRequest, tfLabel, ALPHARSIX_CN, DIR_ICON, DIR_CN, formatUtc } from '@/api/client';
+import { useUrlTab } from '@/composables/useUrlTab';
 
 interface EventPreset {
   key: string;
@@ -666,12 +686,18 @@ const PRESETS: EventPreset[] = [
 const router = useRouter();
 const store = useAlpharsixStore();
 
-const activeTab = ref('outlook');
+const { activeTab } = useUrlTab(['calendar', 'outlook', 'guide'] as const, 'calendar');
 const selectedSymbol = ref('XAUUSD');
 const selectedEventId = ref('');
 const outlook = ref<any>(null);
 const aiNewsResult = ref<any>(null);
 const aiLoading = ref(false);
+const simForm = reactive({
+  currency: 'USD',
+  eventName: 'US Non-Farm Payrolls (NFP)',
+  actual: '',
+  forecast: ''
+});
 
 const syncingFeed = ref(false);
 const seedingMacro = ref(false);
@@ -940,6 +966,20 @@ async function runAiNewsImpact(ev: any) {
   }
 }
 
+async function runManualNewsImpact() {
+  if (!simForm.eventName.trim()) {
+    ElMessage.warning('请输入要评估的财经事件名称');
+    return;
+  }
+  await runAiNewsImpact({
+    currency: simForm.currency,
+    eventName: simForm.eventName.trim(),
+    actual: simForm.actual,
+    forecast: simForm.forecast,
+    importance: 'HIGH'
+  });
+}
+
 function selectEventForOutlook(ev: any) {
   selectedEventId.value = ev.eventId;
   activeTab.value = 'outlook';
@@ -1157,7 +1197,18 @@ onUnmounted(() => {
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.manual-sim-box {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 9px 12px;
   margin-bottom: 12px;
+  border-radius: 10px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-hairline);
 }
 .lbl { font-size: 12px; color: var(--text-secondary); font-weight: 500; }
 .muted-xs { font-size: 11.5px; color: var(--text-secondary); }

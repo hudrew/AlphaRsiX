@@ -43,6 +43,7 @@
 * `StreamingIndicatorEngine`/`KeyLevelCalculator`/`OrderFlowTracker` 增量计算全 8 周期指标、关键位共振带与近似订单流，参数外置 `indicators-default.yaml`；`AlertRuleEvaluator`（11 类规则，突破/扫损仅消费收盘前 `prevKeyLevels`）在 `HALT` 时强制静默，外推通知按 `channelId|alertId` 去重、遵循 BJT 免打扰且异常不中断指标流。
 * 多源 K 线切换（`KlineDataSourceManager`）+ Quartz 2.5.0 防重复重算；`AdminEventBus` → `SseEventGateway` 推送实时事件；YAML 保存前由 `ConfigHistoryService` 归档 `config/.history/` 支持回滚。
 * **冷热分层**：严禁将原始 Tick 写入关系库；V1 基线 8 表统一在 `alpharsix/server/src/main/resources/db/schema.sql`（禁止根目录建 `sql/`），研究增量 Flyway `V2~V8` 位于 `alpharsix/server/src/main/resources/research/` 仅在隔离研究库运行。
+* 普通库增量位于 `db/migration/`。CLI 落库前须完成普通库迁移。归档批次绑定实际读取的报价摘要和品种规格快照，K 线按输入版本与聚合口径区分，存量来源未知时保留未知标记。PostgreSQL 的 Webhook URL 复用通知密钥加密，环境变量引用可直接保存。
 
 ### 2.7 本机 MT5 策略开关、实盘只读监控与独立回测工作台
 1. **严格边界**：`Mt5StrategyControlService` 经 SPI `StrategyRouter` 单向消费 `MultiTimeframeSnapshot`，严禁污染 `engine`/`indicator` 或三维评估，严禁远程下单/改单/强平。
@@ -147,8 +148,8 @@ docker compose --profile db up -d postgres              # 可选启动 PostgreSQ
 默认回环绑定看板与 Java；远程访问按设计 §2.2.1 显式启用并分离查看、管理与桥接凭据，SSE 用同源鉴权。
 
 * **离线零 CDN**：Vue 3 + TS + Vite 8（Rolldown 分包 + 路由懒加载）+ Pinia 4 + Element Plus + ECharts 5（深空石墨/霜白双主题），`node:24-alpine` → `nginx:alpine` 反代 `/api/` 与无缓冲 SSE `/api/stream/events` 至 `127.0.0.1:8089`。
-* **17 原有业务页 + `/research`（共 18 主路由）**：工作台与监控（`/dashboard`、`/mt5-trading`、`/mt5-backtest`、`/intel`、`/matrix`、`/chart`、`/indicators`、`/calendar`、`/alerts`、`/scorecard`）、任务与数据（`/research`、`/tasks`、`/data`，`/datasources` 重定向至 `/external-sources`）、配置（`/external-sources`、`/instruments`、`/engine-config`、`/ai-center`）、运维（`/system` + 顶栏胶囊与提醒/AI 双抽屉）。
-* **切片与复用**：`M1/MICRO` 按日期切片懒加载；严格复用 `api/client.ts`、`utils/echarts.ts`、`components/` 与 `composables/`。
+* **6 大业务域三级后台导航（保留 17 原有业务页 + `/research` 共 18 主路由）**：通过 `config/adminMenu.ts` 统一驱动可折叠三级 `el-menu`、三级动态面包屑、多页签栏（TagsView）与 `Ctrl+K` 全局搜索；主路由保持不变并通过 `query.tab` 精准映射三级子视图（`/datasources` 重定向至 `/external-sources`）。6 大业务域为：指挥总览（`/dashboard`）、实时监控与行情（`/matrix`、`/intel`、`/chart`、`/indicators`、`/calendar`）、MT5 实盘与策略回测（`/mt5-trading`、`/mt5-backtest`）、提醒与预警中心（`/alerts`）、量化评估与数据实验室（`/scorecard`、`/tasks`、`/research`、`/data`）、系统配置与运维（`/instruments`、`/engine-config`、`/indicators?tab=config`、`/intel?tab=schedule`、`/external-sources`、`/ai-center`、`/system` + 精简顶栏实时胶囊与提醒/AI 双抽屉）。
+* **单一真源与监控/配置解耦**：禁止跨页重复挂载完整业务面板（三盘前瞻归 `/intel`、AI 模型配置归 `/ai-center`、Webhook 通道归 `/external-sources`、宏观风向走 Pinia 缓存）；巨型页面拆分子组件至 `src/components/<domain>/`，`M1/MICRO` 按日期切片懒加载；严格复用 `api/client.ts`、`utils/echarts.ts`、`components/` 与 `composables/`。
 
 ---
 

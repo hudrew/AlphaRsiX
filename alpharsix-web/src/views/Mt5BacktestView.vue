@@ -22,17 +22,16 @@
 
       <div class="bt-toolbar-right">
         <el-button size="small" type="primary" @click="openImportDialog">手动上传存档</el-button>
-        <el-button size="small" @click="openAutoCfgDrawer">自动存档规则</el-button>
         <el-button size="small" plain type="primary" @click="agentGuideVisible = true">Windows Agent 指南</el-button>
-        <el-button size="small" @click="$router.push('/mt5-trading')">实盘开关控制</el-button>
+        <el-button size="small" @click="$router.push({ path: '/mt5-trading', query: { tab: 'control' } })">实盘开关控制</el-button>
         <el-button size="small" :loading="loadingAll" @click="refreshAll">刷新</el-button>
       </div>
     </div>
 
-    <!-- MAIN 5-WORKSPACE TABS -->
+    <!-- MAIN 4-LEVEL-3 WORKSPACE TABS -->
     <el-tabs v-model="activeTab" class="bt-main-tabs">
       <!-- ==================== TAB 1: MT5 STRATEGY TESTER RUNNER ==================== -->
-      <el-tab-pane label="1. MT5 回测控制台" name="runner">
+      <el-tab-pane label="回测任务控制台" name="runner">
         <div class="runner-grid">
           <el-card shadow="never">
             <template #header>
@@ -323,7 +322,7 @@
       </el-tab-pane>
 
       <!-- ==================== TAB 2: ARCHIVE LIBRARY (MANUAL & AUTO) ==================== -->
-      <el-tab-pane :label="`2. 回测存档库 (${archives.length})`" name="archives">
+      <el-tab-pane :label="`回测存档库 (${archives.length})`" name="archives">
         <el-card shadow="never">
           <template #header>
             <div class="archive-filter-bar">
@@ -432,416 +431,35 @@
             <el-table-column label="归档时间 (BJT)" width="135">
               <template #default="{ row }"><span class="mono">{{ formatBjt(row.createdAtUtcMs) }}</span></template>
             </el-table-column>
-            <el-table-column label="操作" width="235" fixed="right">
+            <el-table-column label="操作" width="175" fixed="right" align="right">
               <template #default="{ row }">
                 <el-button link type="primary" size="small" @click="openArchiveReport(row.archiveId)">复盘</el-button>
-                <el-button link type="success" size="small" @click="openArchiveAi(row.archiveId)">AI建议</el-button>
-                <el-button v-if="row.status === 'STAGING' || row.archiveMode === 'AUTO'" link type="warning" size="small" @click="promoteArchive(row)">
-                  转永久档
-                </el-button>
-                <el-button link size="small" @click="openEditDialog(row)">编辑</el-button>
-                <el-button link size="small" @click="exportArchiveZip(row.archiveId)">ZIP</el-button>
-                <el-button link type="danger" size="small" @click="deleteArchive(row)">删</el-button>
+                <el-button link type="success" size="small" @click="openArchiveAi(row.archiveId)">AI诊断</el-button>
+                <el-dropdown trigger="click" size="small" @command="(cmd: string) => onArchiveMoreCmd(cmd, row)">
+                  <el-button link size="small" style="margin-left: 6px">
+                    更多 <el-icon style="margin-left: 2px"><ArrowDown /></el-icon>
+                  </el-button>
+                  <template #dropdown>
+                    <el-dropdown-menu>
+                      <el-dropdown-item v-if="row.status === 'STAGING' || row.archiveMode === 'AUTO'" command="promote">
+                        转为永久存档
+                      </el-dropdown-item>
+                      <el-dropdown-item command="edit">编辑元数据与源码</el-dropdown-item>
+                      <el-dropdown-item command="zip">导出归档 ZIP</el-dropdown-item>
+                      <el-dropdown-item divided command="delete" style="color: var(--apple-red)">
+                        删除存档
+                      </el-dropdown-item>
+                    </el-dropdown-menu>
+                  </template>
+                </el-dropdown>
               </template>
             </el-table-column>
           </el-table>
         </el-card>
       </el-tab-pane>
 
-      <!-- ==================== TAB 3: DEEP REPORT DETAIL ==================== -->
-      <el-tab-pane label="3. 深度复盘报告" name="report">
-        <div v-if="!currentDetail" class="empty-hint">
-          <el-empty description="请先在「回测存档库」中选择一条存档查看深度复盘报告">
-            <el-button type="primary" @click="activeTab = 'archives'">前往存档库</el-button>
-          </el-empty>
-        </div>
-
-        <div v-else class="detail-stack">
-          <div class="detail-banner">
-            <div>
-              <div class="detail-title">
-                {{ currentDetail.summary.name }}
-                <el-tag size="small" :type="currentDetail.summary.archiveMode === 'MANUAL' ? 'primary' : 'success'" style="margin-left: 8px">
-                  {{ currentDetail.summary.archiveMode === 'MANUAL' ? '手动存档' : '自动存档' }} · {{ currentDetail.summary.source }}
-                </el-tag>
-              </div>
-              <div class="detail-meta mono">
-                EA: {{ currentDetail.summary.eaName }} · {{ currentDetail.summary.symbol }} {{ currentDetail.summary.timeframe }}
-                · {{ currentDetail.summary.periodRange || '--' }} · {{ currentDetail.summary.modelingMode }}
-              </div>
-            </div>
-            <div class="hdr-actions">
-              <el-button size="small" type="success" @click="activeTab = 'ai'">进入 AI 诊断与建议</el-button>
-              <el-button size="small" @click="cloneArchiveToRunner">复用参数复跑</el-button>
-              <el-button size="small" @click="exportArchiveZip(currentDetail.summary.archiveId)">导出归档 ZIP</el-button>
-            </div>
-          </div>
-
-          <!-- KPI STRIP -->
-          <div class="kpi-grid">
-            <div class="kpi-card">
-              <div class="kpi-lbl">总净利润</div>
-              <div class="kpi-val mono" :class="currentDetail.summary.metrics.netProfit >= 0 ? 'pos' : 'neg'">
-                {{ fmtUsd(currentDetail.summary.metrics.netProfit) }}
-              </div>
-              <div class="kpi-sub mono">毛利 {{ fmtUsd(currentDetail.summary.metrics.grossProfit) }} / 毛损 {{ fmtUsd(currentDetail.summary.metrics.grossLoss) }}</div>
-            </div>
-            <div class="kpi-card">
-              <div class="kpi-lbl">盈利因子 (PF) / 期望</div>
-              <div class="kpi-val mono">{{ currentDetail.summary.metrics.profitFactor.toFixed(2) }}</div>
-              <div class="kpi-sub mono">单笔期望 {{ fmtUsd(currentDetail.summary.metrics.expectedPayoff) }}</div>
-            </div>
-            <div class="kpi-card">
-              <div class="kpi-lbl">最大净值回撤 / MC 95%</div>
-              <div class="kpi-val mono neg">{{ currentDetail.summary.metrics.maxEquityDrawdownPct.toFixed(1) }}%</div>
-              <div class="kpi-sub mono">蒙特卡洛 95% 分位: {{ (currentDetail.diagnostics?.monteCarloDd95Pct || 0).toFixed(1) }}%</div>
-            </div>
-            <div class="kpi-card">
-              <div class="kpi-lbl">恢复因子 / 夏普比率</div>
-              <div class="kpi-val mono">{{ currentDetail.summary.metrics.recoveryFactor.toFixed(2) }} / {{ currentDetail.summary.metrics.sharpeRatio.toFixed(2) }}</div>
-              <div class="kpi-sub mono">LR 相关性: {{ currentDetail.summary.metrics.lrCorrelation.toFixed(2) }}</div>
-            </div>
-            <div class="kpi-card">
-              <div class="kpi-lbl">胜率 / 盈亏比</div>
-              <div class="kpi-val mono">{{ currentDetail.summary.metrics.winRatePct.toFixed(1) }}% · {{ currentDetail.summary.metrics.payoffRatio.toFixed(2) }}</div>
-              <div class="kpi-sub mono">总交易 {{ currentDetail.summary.metrics.totalTrades }} 笔 · 最大连亏 {{ currentDetail.summary.metrics.maxConsecutiveLosses }}</div>
-            </div>
-            <div class="kpi-card">
-              <div class="kpi-lbl">尾部亏损 / 持仓处置比</div>
-              <div class="kpi-val mono">{{ (currentDetail.diagnostics?.top5LossSharePct || 0).toFixed(1) }}%</div>
-              <div class="kpi-sub mono">亏/赢持仓时长比: {{ (currentDetail.diagnostics?.holdTimeDispositionRatio || 1).toFixed(2) }}x</div>
-            </div>
-          </div>
-
-          <!-- CHARTS -->
-          <Mt5BacktestReportCharts
-            :initial-deposit="currentDetail.summary.metrics.initialDeposit"
-            :equity-curve="currentDetail.equityCurve || []"
-            :diagnostics="currentDetail.diagnostics || {}"
-            :optimization-passes="currentDetail.optimizationPasses || []"
-          />
-
-          <!-- ALPHARSIX ATTRIBUTION + LONG/SHORT DIAGNOSTICS -->
-          <div class="two-col">
-            <el-card shadow="never">
-              <template #header>
-                <div class="card-hdr">
-                  <span class="card-hdr-title">跨引擎联动：平台 5 状态行情归因（只读对齐）</span>
-                  <el-tag size="small" :type="currentDetail.alpharsixAttribution?.available ? 'success' : 'info'">
-                    {{ currentDetail.alpharsixAttribution?.available
-                      ? `已匹配 ${currentDetail.alpharsixAttribution.matchedTrades} 笔 (${currentDetail.alpharsixAttribution.sourceTimeframe})`
-                      : '当前时间段无平台历史行情快照' }}
-                  </el-tag>
-                </div>
-              </template>
-              <el-table :data="alpharsixAttributionRows" size="small" stripe empty-text="同步或回测该时间段行情数据后可自动展示五态盈亏归因">
-                <el-table-column prop="label" label="行情状态" width="115" />
-                <el-table-column prop="trades" label="交易数" width="75" align="right" />
-                <el-table-column label="胜率" width="80" align="right">
-                  <template #default="{ row }"><span class="mono">{{ row.winRatePct }}%</span></template>
-                </el-table-column>
-                <el-table-column label="PF" width="75" align="right">
-                  <template #default="{ row }"><span class="mono">{{ row.profitFactor }}</span></template>
-                </el-table-column>
-                <el-table-column label="净盈亏" align="right">
-                  <template #default="{ row }">
-                    <b class="mono" :class="row.netProfit >= 0 ? 'pos' : 'neg'">{{ fmtUsd(row.netProfit) }}</b>
-                  </template>
-                </el-table-column>
-              </el-table>
-            </el-card>
-
-            <el-card shadow="never">
-              <template #header>
-                <span class="card-hdr-title">多空绩效对比与 .set 参数快照</span>
-              </template>
-              <div class="ls-grid mono">
-                <div class="ls-box">
-                  <div class="muted">多头 BUY ({{ currentDetail.diagnostics?.longTrades || 0 }} 笔)</div>
-                  <div>胜率 <b>{{ currentDetail.diagnostics?.longWinRatePct || 0 }}%</b> · PF <b>{{ currentDetail.diagnostics?.longProfitFactor || 0 }}</b></div>
-                  <div :class="(currentDetail.diagnostics?.longNetProfit || 0) >= 0 ? 'pos' : 'neg'">
-                    净利 {{ fmtUsd(currentDetail.diagnostics?.longNetProfit) }}
-                  </div>
-                </div>
-                <div class="ls-box">
-                  <div class="muted">空头 SELL ({{ currentDetail.diagnostics?.shortTrades || 0 }} 笔)</div>
-                  <div>胜率 <b>{{ currentDetail.diagnostics?.shortWinRatePct || 0 }}%</b> · PF <b>{{ currentDetail.diagnostics?.shortProfitFactor || 0 }}</b></div>
-                  <div :class="(currentDetail.diagnostics?.shortNetProfit || 0) >= 0 ? 'pos' : 'neg'">
-                    净利 {{ fmtUsd(currentDetail.diagnostics?.shortNetProfit) }}
-                  </div>
-                </div>
-              </div>
-
-              <el-table :data="currentDetail.parameters || []" size="small" max-height="190" style="margin-top: 10px" empty-text="未附带 .set 参数">
-                <el-table-column prop="name" label="参数名" min-width="150"><template #default="{ row }"><code class="mono">{{ row.name }}</code></template></el-table-column>
-                <el-table-column prop="value" label="值" width="110"><template #default="{ row }"><b class="mono">{{ row.value }}</b></template></el-table-column>
-                <el-table-column label="优化区间" width="140">
-                  <template #default="{ row }">
-                    <span class="mono" v-if="row.start || row.stop">{{ row.start }} ~ {{ row.stop }} ({{ row.step }})</span>
-                    <span class="muted" v-else>--</span>
-                  </template>
-                </el-table-column>
-              </el-table>
-            </el-card>
-          </div>
-
-          <!-- PAGINATED TRADES -->
-          <el-card shadow="never">
-            <template #header>
-              <div class="card-hdr">
-                <span class="card-hdr-title">逐笔成交明细（共 {{ tradesPage.total }} 笔）</span>
-                <div class="hdr-actions">
-                  <el-select v-model="tradesFilter.side" size="small" style="width: 100px" @change="loadTradesPage(1)">
-                    <el-option label="多空全部" value="ALL" />
-                    <el-option label="仅多单" value="BUY" />
-                    <el-option label="仅空单" value="SELL" />
-                  </el-select>
-                  <el-select v-model="tradesFilter.outcome" size="small" style="width: 100px" @change="loadTradesPage(1)">
-                    <el-option label="盈亏全部" value="ALL" />
-                    <el-option label="仅盈利" value="WIN" />
-                    <el-option label="仅亏损" value="LOSS" />
-                  </el-select>
-                </div>
-              </div>
-            </template>
-
-            <el-table :data="tradesPage.items" size="small" stripe>
-              <el-table-column prop="ticket" label="订单号" width="95" />
-              <el-table-column label="方向" width="72">
-                <template #default="{ row }">
-                  <el-tag size="small" :type="row.side === 'BUY' ? 'success' : 'danger'" effect="plain">{{ row.side }}</el-tag>
-                </template>
-              </el-table-column>
-              <el-table-column prop="volume" label="手数" width="70" align="right" />
-              <el-table-column label="开仓时间 (UTC)" width="155"><template #default="{ row }"><span class="mono">{{ formatUtc(row.openTimeUtcMs) }}</span></template></el-table-column>
-              <el-table-column label="平仓时间 (UTC)" width="155"><template #default="{ row }"><span class="mono">{{ formatUtc(row.closeTimeUtcMs) }}</span></template></el-table-column>
-              <el-table-column label="开/平价" width="155"><template #default="{ row }"><span class="mono">{{ row.openPrice }} → {{ row.closePrice }}</span></template></el-table-column>
-              <el-table-column label="净盈亏" width="105" align="right">
-                <template #default="{ row }"><b class="mono" :class="row.netProfit >= 0 ? 'pos' : 'neg'">{{ fmtUsd(row.netProfit) }}</b></template>
-              </el-table-column>
-              <el-table-column label="结余" width="105" align="right"><template #default="{ row }"><span class="mono">{{ fmtUsd(row.balanceAfter) }}</span></template></el-table-column>
-              <el-table-column prop="comment" label="备注" min-width="110" />
-            </el-table>
-
-            <div class="pager-wrap">
-              <el-pagination
-                small
-                background
-                layout="prev, pager, next, total"
-                :current-page="tradesPage.page"
-                :page-size="tradesPage.pageSize"
-                :total="tradesPage.total"
-                @current-change="loadTradesPage"
-              />
-            </div>
-          </el-card>
-        </div>
-      </el-tab-pane>
-
-      <!-- ==================== TAB 4: AI DIAGNOSIS & ACTIONABLE SUGGESTIONS ==================== -->
-      <el-tab-pane label="4. AI 诊断与修改建议" name="ai">
-        <div v-if="!currentDetail" class="empty-hint">
-          <el-empty description="请先选择一条 MT5 回测存档进行 AI 深度诊断">
-            <el-button type="primary" @click="activeTab = 'archives'">选择存档</el-button>
-          </el-empty>
-        </div>
-
-        <div v-else class="detail-stack">
-          <el-card shadow="never">
-            <div class="ai-control-bar">
-              <div class="ai-ctrl-left">
-                <b>当前存档：</b>{{ currentDetail.summary.name }}
-                <span class="mono muted">({{ currentDetail.summary.symbol }} {{ currentDetail.summary.timeframe }})</span>
-              </div>
-              <div class="ai-ctrl-right">
-                <el-select v-model="aiReq.modelId" size="small" clearable placeholder="遵循 AI 场景路由" style="width: 210px">
-                  <el-option label="默认（遵循 AI 中心路由）" value="" />
-                  <el-option v-for="m in aiModels" :key="m.id" :label="`${m.name} (${m.modelName})`" :value="m.id" />
-                </el-select>
-                <el-input
-                  v-model="aiReq.customFocus"
-                  size="small"
-                  clearable
-                  placeholder="可选聚焦方向：如 压低最大回撤 / 排查美盘假突破"
-                  style="width: 280px"
-                />
-                <el-button size="small" type="primary" :loading="runningAi" @click="triggerAiReview(false)">
-                  立即 AI 诊断
-                </el-button>
-                <el-button size="small" :loading="runningAi" @click="triggerAiReview(true)">
-                  强制重跑
-                </el-button>
-              </div>
-            </div>
-          </el-card>
-
-          <el-empty v-if="!activeAiReview" description="该存档尚未生成 AI 诊断建议，点击右上角「立即 AI 诊断」开始分析">
-            <el-button type="primary" :loading="runningAi" @click="triggerAiReview(false)">开始 AI 深度诊断</el-button>
-          </el-empty>
-
-          <template v-else>
-            <!-- SUMMARY & VERDICT CARD -->
-            <el-card shadow="never">
-              <div class="verdict-hdr">
-                <div class="verdict-badges">
-                  <el-tag size="large" effect="dark" :type="gradeTagType(activeAiReview.review.overallGrade)">
-                    综合评级 {{ activeAiReview.review.overallGrade }}
-                  </el-tag>
-                  <el-tag size="default" :type="activeAiReview.review.overfittingRisk === 'LOW' ? 'success' : activeAiReview.review.overfittingRisk === 'HIGH' ? 'danger' : 'warning'">
-                    过拟合风险: {{ activeAiReview.review.overfittingRisk }}
-                  </el-tag>
-                  <el-tag size="default" :type="activeAiReview.review.liveReadiness === 'READY' ? 'success' : activeAiReview.review.liveReadiness === 'NOT_RECOMMENDED' ? 'danger' : 'warning'">
-                    实盘就绪度: {{ activeAiReview.review.liveReadiness }}
-                  </el-tag>
-                  <span class="mono muted">
-                    模型: {{ activeAiReview.provider }} / {{ activeAiReview.model }} ({{ activeAiReview.modeUsed }} · {{ activeAiReview.latencyMs }}ms{{ activeAiReview.fromCache ? ' · 缓存命中' : '' }})
-                  </span>
-                </div>
-
-                <el-select
-                  v-if="(currentDetail.aiReviews || []).length > 1"
-                  v-model="selectedReviewIdx"
-                  size="small"
-                  style="width: 210px"
-                >
-                  <el-option
-                    v-for="(rv, idx) in currentDetail.aiReviews"
-                    :key="rv.reviewId"
-                    :value="idx"
-                    :label="`#${idx + 1} · 评级 ${rv.review.overallGrade} · ${formatBjt(rv.createdAtUtcMs)}`"
-                  />
-                </el-select>
-              </div>
-
-              <p class="exec-summary">{{ activeAiReview.review.executiveSummaryCn }}</p>
-
-              <div class="two-col">
-                <div class="list-box good">
-                  <div class="list-title">策略核心优势</div>
-                  <ul>
-                    <li v-for="(s, i) in activeAiReview.review.strengths" :key="i">{{ s }}</li>
-                  </ul>
-                </div>
-                <div class="list-box warn">
-                  <div class="list-title">核心短板与风险源头</div>
-                  <ul>
-                    <li v-for="(w, i) in activeAiReview.review.weaknesses" :key="i">{{ w }}</li>
-                  </ul>
-                </div>
-              </div>
-            </el-card>
-
-            <!-- PARAMETER SUGGESTIONS + ONE-CLICK APPLY -->
-            <el-card shadow="never">
-              <template #header>
-                <div class="card-hdr">
-                  <span class="card-hdr-title">可执行参数修改建议（勾选后可一键生成新 .set 并复跑验证）</span>
-                  <div class="hdr-actions">
-                    <el-button size="small" type="primary" @click="applySelectedAiParams(true)">
-                      采纳选中并回填复跑
-                    </el-button>
-                    <el-button size="small" @click="applySelectedAiParams(false)">
-                      下载修改后 .set
-                    </el-button>
-                  </div>
-                </div>
-              </template>
-
-              <el-table
-                :data="activeAiReview.review.parameterSuggestions || []"
-                size="small"
-                stripe
-                @selection-change="(rows: any[]) => selectedAiParamNames = rows.map(r => r.paramName)"
-              >
-                <el-table-column type="selection" width="42" />
-                <el-table-column label="优先级" width="76" align="center">
-                  <template #default="{ row }">
-                    <el-tag size="small" effect="dark" :type="row.priority === 'P0' ? 'danger' : row.priority === 'P1' ? 'warning' : 'info'">
-                      {{ row.priority }}
-                    </el-tag>
-                  </template>
-                </el-table-column>
-                <el-table-column prop="paramName" label="参数名" width="180">
-                  <template #default="{ row }"><code class="mono">{{ row.paramName }}</code></template>
-                </el-table-column>
-                <el-table-column label="当前 → 建议值" width="160">
-                  <template #default="{ row }">
-                    <span class="mono muted">{{ row.currentValue }}</span> → <b class="mono pos">{{ row.suggestedValue }}</b>
-                  </template>
-                </el-table-column>
-                <el-table-column prop="suggestedOptRange" label="建议优化区间" width="165">
-                  <template #default="{ row }"><span class="mono">{{ row.suggestedOptRange }}</span></template>
-                </el-table-column>
-                <el-table-column prop="expectedImpact" label="预期改善" min-width="190" />
-                <el-table-column prop="rationaleCn" label="量化依据" min-width="230" />
-              </el-table>
-            </el-card>
-
-            <!-- ALPHARSIX SHIELD SYNC + RISK & CODE SUGGESTIONS -->
-            <div class="two-col">
-              <el-card shadow="never" v-if="activeAiReview.review.alpharsixFilterSuggestion">
-                <template #header>
-                  <div class="card-hdr">
-                    <span class="card-hdr-title">行情护盾联动建议（同步至 /mt5-trading）</span>
-                    <el-tag size="small" type="success">AUTO_ALPHARSIX</el-tag>
-                  </div>
-                </template>
-                <div class="shield-box">
-                  <div><b>建议观察周期：</b><code class="mono">{{ activeAiReview.review.alpharsixFilterSuggestion.recommendedTimeframe }}</code></div>
-                  <div>
-                    <b>建议允许行情：</b>
-                    <el-tag
-                      v-for="r in activeAiReview.review.alpharsixFilterSuggestion.recommendedAllowedAlpharsixs"
-                      :key="r"
-                      size="small"
-                      style="margin-right: 4px"
-                    >
-                      {{ ALPHARSIX_CN[r] || r }}
-                    </el-tag>
-                  </div>
-                  <div><b>MICRO HALT 自动只平不开：</b>{{ activeAiReview.review.alpharsixFilterSuggestion.enableHaltAutoPause ? '强烈建议开启' : '可选' }}</div>
-                  <div><b>建议单策略日亏红线：</b><b class="mono">${{ activeAiReview.review.alpharsixFilterSuggestion.recommendedDailyLossUsd }}</b></div>
-                  <p class="muted">{{ activeAiReview.review.alpharsixFilterSuggestion.rationaleCn }}</p>
-
-                  <div class="shield-sync-row">
-                    <el-select v-model="shieldSyncStrategyId" size="small" placeholder="选择要同步的实盘策略" style="width: 230px">
-                      <el-option
-                        v-for="s in mt5LiveStrategies"
-                        :key="s.strategyId"
-                        :label="`${s.name} (Magic ${s.magicNumber})`"
-                        :value="s.strategyId"
-                      />
-                    </el-select>
-                    <el-checkbox v-model="shieldSwitchToAuto">同时切换为 AUTO_ALPHARSIX</el-checkbox>
-                    <el-button size="small" type="primary" :loading="syncingShield" @click="syncAlpharsixShieldToLive">
-                      一键同步护盾配置
-                    </el-button>
-                  </div>
-                </div>
-              </el-card>
-
-              <el-card shadow="never">
-                <template #header><span class="card-hdr-title">风控纪律、MQL5 代码改造与下一步实验计划</span></template>
-                <div class="advice-block">
-                  <div class="sub-t">风控改进建议</div>
-                  <ul>
-                    <li v-for="(x, i) in activeAiReview.review.riskControlSuggestions" :key="i">{{ x }}</li>
-                  </ul>
-                  <div class="sub-t">策略逻辑 / MQL5 代码建议</div>
-                  <ul>
-                    <li v-for="(x, i) in activeAiReview.review.codeLogicSuggestions" :key="i">{{ x }}</li>
-                  </ul>
-                  <div class="sub-t">下一步验证路线</div>
-                  <p class="next-plan">{{ activeAiReview.review.nextExperimentPlanCn }}</p>
-                </div>
-              </el-card>
-            </div>
-          </template>
-        </div>
-      </el-tab-pane>
-
-      <!-- ==================== TAB 5: MULTI-ARCHIVE A/B COMPARE ==================== -->
-      <el-tab-pane label="5. 多版本 A/B 对比" name="compare">
+      <!-- ==================== TAB 3: MULTI-ARCHIVE A/B COMPARE ==================== -->
+      <el-tab-pane label="多版本 A/B 对比" name="compare">
         <el-card shadow="never">
           <div class="cmp-bar">
             <el-select
@@ -934,7 +552,36 @@
           </el-card>
         </div>
       </el-tab-pane>
+
+      <!-- ==================== TAB 4: AGENT & AUTO ARCHIVE SETTINGS ==================== -->
+      <el-tab-pane label="Agent 与自动存档配置" name="settings">
+        <Mt5BacktestSettingsPanel :cfg-form="cfgForm" :saving="savingCfg" @save="saveAutoCfg" />
+      </el-tab-pane>
     </el-tabs>
+
+    <!-- MASTER-DETAIL DRAWER: DEEP REPORT & AI DIAGNOSIS -->
+    <Mt5BacktestDetailDrawer
+      v-model:visible="detailDrawerVisible"
+      v-model:mode="detailDrawerMode"
+      v-model:selected-review-idx="selectedReviewIdx"
+      v-model:shield-sync-strategy-id="shieldSyncStrategyId"
+      v-model:shield-switch-to-auto="shieldSwitchToAuto"
+      :detail="currentDetail"
+      :trades-page="tradesPage"
+      :trades-filter="tradesFilter"
+      :ai-models="aiModels"
+      :ai-req="aiReq"
+      :running-ai="runningAi"
+      :mt5-live-strategies="mt5LiveStrategies"
+      :syncing-shield="syncingShield"
+      @update:selected-ai-param-names="(v) => selectedAiParamNames = v"
+      @clone-runner="cloneArchiveToRunner"
+      @export-zip="exportArchiveZip"
+      @load-trades="loadTradesPage"
+      @trigger-ai="triggerAiReview"
+      @apply-ai-params="applySelectedAiParams"
+      @sync-shield="syncAlpharsixShieldToLive"
+    />
 
     <!-- ==================== DIALOG: MANUAL UPLOAD ARCHIVE ==================== -->
     <el-dialog v-model="importDialogVisible" title="手动上传 MT5 回测报告建档" width="640px">
@@ -1011,99 +658,6 @@
       </template>
     </el-dialog>
 
-    <!-- ==================== DRAWER: AUTO ARCHIVE POLICY ==================== -->
-    <el-drawer v-model="autoCfgVisible" title="MT5 回测、Agent 与曲线时区配置 (config/mt5-backtest.yaml)" size="min(520px, 94vw)">
-      <el-form v-if="cfgForm" :model="cfgForm" label-position="top" size="small">
-        <el-tabs v-model="cfgDrawerTab">
-          <el-tab-pane label="1. 自动存档" name="archive">
-            <el-form-item label="开启自动存档总开关">
-              <el-switch v-model="cfgForm.autoArchiveEnabled" />
-            </el-form-item>
-            <el-form-item label="平台发起的 MT5 回测完成后自动存档">
-              <el-switch v-model="cfgForm.autoArchiveFromAgentRuns" :disabled="!cfgForm.autoArchiveEnabled" />
-            </el-form-item>
-            <el-form-item label="Windows Agent 目录监听（MT5 GUI 手动测试自动归档）">
-              <el-switch v-model="cfgForm.autoArchiveFromWatcher" :disabled="!cfgForm.autoArchiveEnabled" />
-            </el-form-item>
-            <el-form-item label="自动归档完成后后台自动触发 AI 初诊">
-              <el-switch v-model="cfgForm.autoTriggerAiReview" :disabled="!cfgForm.autoArchiveEnabled" />
-            </el-form-item>
-            <el-form-item label="自动转正最小交易笔数（低于此值进入草稿区 STAGING）">
-              <el-input-number v-model="cfgForm.autoArchiveMinTrades" :min="0" :max="1000" style="width: 100%" />
-            </el-form-item>
-            <el-form-item label="自动转正最小盈利因子 PF（0 表示不限）">
-              <el-input-number v-model="cfgForm.autoArchiveMinProfitFactor" :min="0" :max="10" :step="0.1" :precision="2" style="width: 100%" />
-            </el-form-item>
-            <el-form-item label="非星标自动存档最大保留份数（星标与手动档永不清理）">
-              <el-input-number v-model="cfgForm.maxAutoArchivesRetained" :min="10" :max="2000" style="width: 100%" />
-            </el-form-item>
-            <el-form-item label="非星标自动存档保留天数（0=永久保留）">
-              <el-input-number v-model="cfgForm.autoArchiveRetentionDays" :min="0" :max="3650" style="width: 100%" />
-            </el-form-item>
-          </el-tab-pane>
-
-          <el-tab-pane label="2. Agent 与曲线时区" name="agent">
-            <el-form-item label="本机 Tester Agent 鉴权 Token (agentToken，留空则不校验或回退环境变量)">
-              <el-input v-model="cfgForm.agentToken" type="password" show-password clearable placeholder="与 start-agent.ps1 的 -Token 一致" />
-            </el-form-item>
-            <el-form-item label="Agent 心跳超时判定 (秒)">
-              <el-input-number v-model="cfgForm.agentHeartbeatTimeoutSec" :min="5" :max="300" style="width: 100%" />
-            </el-form-item>
-            <el-form-item label="实时净值曲线采样间隔 (秒)">
-              <el-input-number v-model="cfgForm.curveSampleIntervalSec" :min="1" :max="3600" style="width: 100%" />
-            </el-form-item>
-            <el-form-item label="实时曲线券商时区模式 (curveTimeZoneMode)">
-              <el-select v-model="cfgForm.curveTimeZoneMode" style="width: 100%">
-                <el-option v-for="m in ['US_DST_EET', 'EU_DST_EET', 'UTC', 'FIXED_OFFSET', 'CUSTOM_ZONE_ID']" :key="m" :label="m" :value="m" />
-              </el-select>
-            </el-form-item>
-            <el-form-item v-if="cfgForm.curveTimeZoneMode === 'FIXED_OFFSET'" label="固定 UTC 偏移小时 (curveFixedOffsetHours)">
-              <el-input-number v-model="cfgForm.curveFixedOffsetHours" :min="-12" :max="14" style="width: 100%" />
-            </el-form-item>
-            <el-form-item v-if="cfgForm.curveTimeZoneMode === 'CUSTOM_ZONE_ID'" label="自定义 IANA 时区 ID (curveZoneId)">
-              <el-input v-model="cfgForm.curveZoneId" placeholder="Europe/Helsinki" />
-            </el-form-item>
-          </el-tab-pane>
-
-          <el-tab-pane label="3. 回测默认模板" name="defaults">
-            <template v-if="cfgForm.defaults">
-              <el-form-item label="默认回测品种 (symbol)">
-                <el-input v-model="cfgForm.defaults.symbol" placeholder="XAUUSD" />
-              </el-form-item>
-              <el-form-item label="默认周期 (timeframe)">
-                <el-select v-model="cfgForm.defaults.timeframe" style="width: 100%">
-                  <el-option v-for="tf in ['M1', 'M5', 'M15', 'M30', 'H1', 'H4', 'D1']" :key="tf" :label="tf" :value="tf" />
-                </el-select>
-              </el-form-item>
-              <el-form-item label="Tick 建模模式 (model)">
-                <el-select v-model="cfgForm.defaults.model" style="width: 100%">
-                  <el-option :value="4" label="4 — 基于真实报价的每次报价 (推荐)" />
-                  <el-option :value="0" label="0 — 每次报价" />
-                  <el-option :value="1" label="1 — 仅 1 分钟 OHLC" />
-                  <el-option :value="2" label="2 — 仅开盘价" />
-                </el-select>
-              </el-form-item>
-              <el-form-item label="默认初始入金 (deposit)">
-                <el-input-number v-model="cfgForm.defaults.deposit" :min="100" :step="1000" style="width: 100%" />
-              </el-form-item>
-              <el-form-item label="账户币种 (currency)">
-                <el-input v-model="cfgForm.defaults.currency" placeholder="USD" />
-              </el-form-item>
-              <el-form-item label="默认杠杆 (leverage)">
-                <el-input v-model="cfgForm.defaults.leverage" placeholder="1:100" />
-              </el-form-item>
-              <el-form-item label="点差设置 (spread，0=使用当前/历史真实点差)">
-                <el-input-number v-model="cfgForm.defaults.spread" :min="0" :max="500" style="width: 100%" />
-              </el-form-item>
-              <el-form-item label="可视化模式 (visual)">
-                <el-switch v-model="cfgForm.defaults.visual" />
-              </el-form-item>
-            </template>
-          </el-tab-pane>
-        </el-tabs>
-        <el-button type="primary" :loading="savingCfg" @click="saveAutoCfg" style="width: 100%; margin-top: 8px">保存 MT5 回测配置</el-button>
-      </el-form>
-    </el-drawer>
     <el-drawer v-model="jobDrawerVisible" :title="jobDrawerTitle" size="min(760px, 96vw)" destroy-on-close>
       <template v-if="selectedJob">
         <Mt5BacktestLiveCurve v-if="jobDrawerMode === 'curve' && jobDrawerVisible"
@@ -1167,15 +721,23 @@ void OnTesterDeinit()
 <script setup lang="ts">
 import { ref, reactive, computed, watch, onMounted } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
-import { apiRequest, downloadApiFile, downloadTextFile, formatBjt, formatUtc, ALPHARSIX_CN } from '@/api/client';
+import { apiRequest, downloadApiFile, downloadTextFile, formatBjt } from '@/api/client';
 import { useAlpharsixStore } from '@/stores/alpharsixStore';
-import Mt5BacktestReportCharts from '@/components/mt5-backtest/Mt5BacktestReportCharts.vue';
+import { useUrlTab } from '@/composables/useUrlTab';
 import Mt5BacktestCompareChart from '@/components/mt5-backtest/Mt5BacktestCompareChart.vue';
 import Mt5BacktestLiveCurve from '@/components/mt5-backtest/Mt5BacktestLiveCurve.vue';
+import Mt5BacktestDetailDrawer from '@/components/mt5-backtest/Mt5BacktestDetailDrawer.vue';
+import Mt5BacktestSettingsPanel from '@/components/mt5-backtest/Mt5BacktestSettingsPanel.vue';
 
 const store = useAlpharsixStore();
 
-const activeTab = ref('runner');
+const { activeTab } = useUrlTab(['runner', 'archives', 'compare', 'settings'] as const, 'runner', (tab) => {
+  if (tab === 'settings' && !cfgForm.value) {
+    syncCfgFormFromOverview();
+  }
+});
+const detailDrawerVisible = ref(false);
+const detailDrawerMode = ref<'report' | 'ai'>('report');
 const loadingAll = ref(false);
 const overview = ref<any>(null);
 const jobs = ref<any[]>([]);
@@ -1296,8 +858,6 @@ const editForm = reactive<any>({
   eaSourceSnippet: '',
 });
 
-const autoCfgVisible = ref(false);
-const cfgDrawerTab = ref<'archive' | 'agent' | 'defaults'>('archive');
 const cfgForm = ref<any>(null);
 const savingCfg = ref(false);
 const agentGuideVisible = ref(false);
@@ -1415,6 +975,7 @@ async function loadOverview() {
   if (overview.value?.agentOnline && jobForm.mockRun) {
     jobForm.mockRun = false;
   }
+  syncCfgFormFromOverview();
 }
 
 async function loadJobs() {
@@ -1499,12 +1060,21 @@ async function fetchArchiveDetail(archiveId: string) {
 
 async function openArchiveReport(archiveId: string) {
   await fetchArchiveDetail(archiveId);
-  activeTab.value = 'report';
+  detailDrawerMode.value = 'report';
+  detailDrawerVisible.value = true;
 }
 
 async function openArchiveAi(archiveId: string) {
   await fetchArchiveDetail(archiveId);
-  activeTab.value = 'ai';
+  detailDrawerMode.value = 'ai';
+  detailDrawerVisible.value = true;
+}
+
+function onArchiveMoreCmd(cmd: string, row: any) {
+  if (cmd === 'promote') void promoteArchive(row);
+  else if (cmd === 'edit') void openEditDialog(row);
+  else if (cmd === 'zip') void exportArchiveZip(row.archiveId);
+  else if (cmd === 'delete') void deleteArchive(row);
 }
 
 async function loadTradesPage(page: number) {
@@ -1645,7 +1215,7 @@ async function saveEditArchive() {
   }
 }
 
-function openAutoCfgDrawer() {
+function syncCfgFormFromOverview() {
   const raw = JSON.parse(JSON.stringify(overview.value?.config || {}));
   raw.defaults = {
     symbol: 'XAUUSD',
@@ -1663,8 +1233,6 @@ function openAutoCfgDrawer() {
     ...(raw.defaults || {}),
   };
   cfgForm.value = raw;
-  cfgDrawerTab.value = 'archive';
-  autoCfgVisible.value = true;
 }
 
 async function saveAutoCfg() {
@@ -1672,7 +1240,6 @@ async function saveAutoCfg() {
   try {
     await apiRequest('/mt5/backtest/config', 'PUT', cfgForm.value);
     ElMessage.success('MT5 回测配置已保存（已归档配置版本快照）');
-    autoCfgVisible.value = false;
     await loadOverview();
   } catch (e: any) {
     ElMessage.error(e.message);
@@ -1710,6 +1277,7 @@ function cloneArchiveToRunner() {
   jobForm.parentArchiveId = s.archiveId;
   jobForm.name = `${s.eaName} · ${s.symbol} ${s.timeframe} 复跑`;
   jobForm.parameters = JSON.parse(JSON.stringify(currentDetail.value.parameters || []));
+  detailDrawerVisible.value = false;
   activeTab.value = 'runner';
   ElMessage.info('已将该存档参数回填至控制台');
 }
@@ -1731,6 +1299,7 @@ async function applySelectedAiParams(fillRunner: boolean) {
       jobForm.name = `${s.eaName} · AI调优复跑`;
       jobForm.parameters = res.parameters || [];
       jobForm.notes = `采纳 AI 参数建议: ${(res.appliedChanges || []).map((c: any) => `${c.paramName}:${c.oldValue}->${c.newValue}`).join('; ')}`;
+      detailDrawerVisible.value = false;
       activeTab.value = 'runner';
       ElMessage.success(`已采纳 ${res.appliedChanges?.length || 0} 项参数建议并回填复跑表单`);
     } else {

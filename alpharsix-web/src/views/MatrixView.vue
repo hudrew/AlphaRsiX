@@ -1,5 +1,19 @@
 <template>
   <div class="page-section">
+    <AdminPageHeader
+      :title="activeTab === 'radar' ? '跨品种机会与相关性雷达' : '全景状态矩阵'"
+      :subtitle="activeTab === 'radar' ? '全市场多品种强弱对比、机会清晰度评分与相关性过滤' : '多品种 × 全 8 周期实时行情状态与批次时间轴回放'"
+      :icon="activeTab === 'radar' ? 'Aim' : 'Grid'"
+    >
+      <template #actions>
+        <el-radio-group v-model="activeTab" size="small">
+          <el-radio-button value="matrix">全景状态矩阵</el-radio-button>
+          <el-radio-button value="radar">跨品种机会与相关性</el-radio-button>
+        </el-radio-group>
+      </template>
+    </AdminPageHeader>
+
+    <template v-if="activeTab === 'matrix'">
     <el-card shadow="never">
       <div class="playback-row">
         <el-radio-group v-model="viewMode" size="small" @change="onModeChange">
@@ -65,7 +79,7 @@
         </div>
       </template>
 
-      <el-empty v-if="!hasMatrixData" description="暂无全景矩阵数据，请点击右上角「同步免费行情」" />
+      <el-empty v-if="!hasMatrixData" description="暂无全景矩阵数据，请点击顶栏「立即同步实时行情」" />
       <div v-else class="matrix-scroll">
         <table class="matrix-tbl">
           <thead>
@@ -156,8 +170,9 @@
         </table>
       </div>
     </el-card>
+    </template>
 
-    <CrossSymbolRadarPanel :compact="false" :max-opportunities="6" />
+    <CrossSymbolRadarPanel v-else :compact="false" :max-opportunities="8" />
   </div>
 </template>
 
@@ -166,10 +181,13 @@ import { ref, computed, watch, onUnmounted } from 'vue';
 import { useRouter } from 'vue-router';
 import { useAlpharsixStore } from '@/stores/alpharsixStore';
 import { TFS, tfLabel, DIR_ICON, DIR_CN, ALPHARSIX_CN, formatBjt } from '@/api/client';
+import { useUrlTab } from '@/composables/useUrlTab';
+import AdminPageHeader from '@/components/AdminPageHeader.vue';
 import CrossSymbolRadarPanel from '@/components/CrossSymbolRadarPanel.vue';
 
 const router = useRouter();
 const store = useAlpharsixStore();
+const { activeTab } = useUrlTab(['matrix', 'radar'] as const, 'matrix');
 
 const viewMode = ref<'LIVE' | 'REPLAY'>('LIVE');
 const frameIdx = ref(0);

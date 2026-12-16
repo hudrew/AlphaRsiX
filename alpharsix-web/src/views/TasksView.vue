@@ -1,5 +1,22 @@
 <template>
   <div class="page-section">
+    <AdminPageHeader
+      :title="activeTab === 'lab' ? '参数高原与双批次对比实验室' : '引擎任务与历史批次'"
+      :subtitle="activeTab === 'lab' ? 'F4 双批次 A/B 指标/配置 Diff 与 2D 参数敏感性高原扫描' : '管理多品种全 8 周期 Java 引擎异步评估任务与历史批次归档回放'"
+      :icon="activeTab === 'lab' ? 'Compass' : 'VideoPlay'"
+    >
+      <template #actions>
+        <el-radio-group v-model="activeTab" size="small">
+          <el-radio-button value="queue">引擎任务与历史批次</el-radio-button>
+          <el-radio-button value="lab">参数高原与双批次对比</el-radio-button>
+        </el-radio-group>
+        <el-button size="small" type="primary" @click="store.newTaskDialogOpen = true">
+          + 新建引擎回测
+        </el-button>
+      </template>
+    </AdminPageHeader>
+
+    <template v-if="activeTab === 'queue'">
     <!-- 1. TASK QUEUE -->
     <el-card shadow="never">
       <template #header>
@@ -85,16 +102,17 @@
         </el-table-column>
       </el-table>
     </el-card>
+    </template>
 
     <!-- 3. F4 RESEARCH LAB: DUAL-RUN A/B DIFF & 2D PARAMETER SENSITIVITY GRID -->
-    <el-card shadow="never">
+    <el-card v-else shadow="never">
       <template #header>
-        <span class="card-hdr-title">🔬 量化调优实验室（F4：双批次 A/B 对比 &amp; 2D 参数敏感性高原热力图）</span>
+        <span class="card-hdr-title">量化调优实验室（双批次 A/B 对比 &amp; 2D 参数敏感性高原热力图）</span>
       </template>
 
       <el-tabs v-model="labTab">
         <!-- TAB A: DUAL-RUN A/B DIFF -->
-        <el-tab-pane label="1. 双批次 A/B 指标与配置 Diff" name="diff">
+        <el-tab-pane label="双批次 A/B 指标与配置 Diff" name="diff">
           <div class="lab-bar">
             <span class="lbl">基准批次 (Base):</span>
             <el-select v-model="diffBase" size="small" style="width: 220px">
@@ -172,7 +190,7 @@
         </el-tab-pane>
 
         <!-- TAB B: 2D PARAMETER SENSITIVITY GRID HEATMAP -->
-        <el-tab-pane label="2. 2D 参数敏感性高原扫描 (防过拟合)" name="grid">
+        <el-tab-pane label="2D 参数敏感性高原扫描 (防过拟合)" name="grid">
           <div class="lab-bar">
             <el-select v-model="gridForm.symbol" size="small" style="width: 115px">
               <el-option v-for="s in symbolOptions" :key="s" :label="s" :value="s" />
@@ -220,10 +238,13 @@ import { useThemeStore } from '@/stores/themeStore';
 import { getChartPalette } from '@/styles/chartTheme';
 import { apiRequest, formatUtc, TFS, tfLabel } from '@/api/client';
 import { useECharts } from '@/composables/useECharts';
+import { useUrlTab } from '@/composables/useUrlTab';
+import AdminPageHeader from '@/components/AdminPageHeader.vue';
 
 const store = useAlpharsixStore();
 const themeStore = useThemeStore();
 
+const { activeTab } = useUrlTab(['queue', 'lab'] as const, 'queue');
 const labTab = ref<'diff' | 'grid'>('diff');
 const diffBase = ref('active');
 const diffTarget = ref('active');

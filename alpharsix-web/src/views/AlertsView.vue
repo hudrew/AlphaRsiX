@@ -81,30 +81,36 @@
             </el-tag>
           </div>
           <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap">
-            <el-switch
-              v-model="form.enabled"
-              active-text="启用消息提醒"
-              inactive-text="暂停全部提醒"
-            />
-            <el-button size="small" :loading="saving" type="primary" @click="saveConfig(false)">
-              保存提醒配置
-            </el-button>
-            <el-button
-              size="small"
-              type="success"
-              plain
-              :loading="savingAndSyncing"
-              @click="saveConfig(true)"
-            >
-              保存并立即刷新行情
-            </el-button>
+            <template v-if="activeTab === 'symbols' || activeTab === 'rules'">
+              <el-switch
+                v-model="form.enabled"
+                active-text="启用消息提醒"
+                inactive-text="暂停全部提醒"
+              />
+              <el-button size="small" :loading="saving" type="primary" @click="saveConfig(false)">
+                保存提醒配置
+              </el-button>
+              <el-button
+                size="small"
+                type="success"
+                plain
+                :loading="savingAndSyncing"
+                @click="saveConfig(true)"
+              >
+                保存并立即刷新行情
+              </el-button>
+            </template>
+            <template v-else-if="activeTab === 'custom'">
+              <el-button size="small" @click="store.refreshCustomAlerts()">刷新规则</el-button>
+              <el-button size="small" type="primary" @click="openCreateCustomRule">+ 新建自定义预警</el-button>
+            </template>
           </div>
         </div>
       </template>
 
       <el-tabs v-model="activeTab">
-        <!-- TAB 1: PER-SYMBOL ALERT MANAGEMENT -->
-        <el-tab-pane :label="`1. 提醒品种管理 (${enabledSymbolCount}/${allInstrumentRows.length})`" name="symbols">
+        <!-- TAB 1: MONITROED SYMBOLS SCOPE -->
+        <el-tab-pane :label="`监控品种范围 (${enabledSymbolCount}/${allInstrumentRows.length})`" name="symbols">
           <div class="scope-bar">
             <div class="scope-left">
               <span class="scope-lbl">提醒范围模式：</span>
@@ -252,8 +258,8 @@
           </el-table>
         </el-tab-pane>
 
-        <!-- TAB 2: ALERT RULES, TIMEFRAMES & DELIVERY CHANNELS -->
-        <el-tab-pane label="2. 提醒规则与推送渠道" name="rules">
+        <!-- TAB 2: ALERT RULES, TIMEFRAMES & QUIET HOURS -->
+        <el-tab-pane label="触发规则与免打扰" name="rules">
           <div class="rules-grid">
             <el-card shadow="never" class="sub-card">
               <template #header><span>浏览器端实时提醒偏好（即时生效并自动记住）</span></template>
@@ -355,35 +361,40 @@
           <el-card shadow="never" class="sub-card" style="margin-top: 12px">
             <template #header>
               <div class="card-hdr">
-                <span>Webhook 外部消息推送（基础兼容通道 · 推荐使用多渠道管理）</span>
-                <div style="display: flex; align-items: center; gap: 8px">
-                  <el-button size="small" type="primary" plain @click="router.push('/external-sources')">
-                    管理多渠道 Webhook / SMTP →
-                  </el-button>
-                  <el-button size="small" :loading="testingWebhook" @click="testWebhook">测试 Webhook 推送</el-button>
-                </div>
+                <span>外部 Webhook 推送通道（单一真源：外部数据源与通道中心）</span>
+                <el-button
+                  size="small"
+                  type="primary"
+                  plain
+                  @click="router.push({ path: '/external-sources', query: { tab: 'webhooks' } })"
+                >
+                  去管理 Webhook 通道 →
+                </el-button>
               </div>
             </template>
-            <el-form label-position="top" size="small" class="webhook-form">
-              <el-form-item label="启用外部 Webhook 推送" style="width: 170px">
-                <el-switch v-model="form.webhookEnabled" active-text="开启" inactive-text="关闭" />
-              </el-form-item>
-              <el-form-item label="Webhook URL" style="flex: 1">
-                <el-input
-                  v-model="form.webhookUrl"
-                  placeholder="https://oapi.dingtalk.com/robot/send?access_token=..."
-                  clearable
-                />
-              </el-form-item>
-            </el-form>
+            <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px">
+              <el-tag :type="form.webhookEnabled ? 'success' : 'info'" size="small" effect="plain">
+                基础通道: {{ form.webhookEnabled ? '已启用' : '未启用' }}
+              </el-tag>
+              <el-tag
+                v-for="ch in webhookChannels"
+                :key="ch.id"
+                size="small"
+                :type="ch.enabled ? 'success' : 'info'"
+                effect="plain"
+              >
+                {{ ch.name }} ({{ ch.type || 'WEBHOOK' }} · {{ ch.enabled ? '已启用' : '已停用' }})
+              </el-tag>
+              <span v-if="webhookChannels.length === 0" class="hint-text">尚未在外部接入中心配置多渠道 Webhook</span>
+            </div>
             <div class="hint-text">
-              Webhook 推送同样严格遵循「已开启提醒品种」「监控周期」「最低提醒级别」与去重冷却规则，且自动受 HALT 硬熔断保护。
+              所有外部推送均统一由「系统配置与运维 → 外部数据源与通道 → Webhook 推送通道」维护，并自动遵循监控品种、冷却去重、BJT 免打扰与 HALT 熔断静默红线。
             </div>
           </el-card>
         </el-tab-pane>
 
         <!-- TAB 3: ALERT MESSAGE LOG -->
-        <el-tab-pane :label="`3. 提醒消息记录 (${filteredAlertLog.length})`" name="history">
+        <el-tab-pane :label="`实时提醒消息流 (${filteredAlertLog.length})`" name="history">
           <div class="filter-bar">
             <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center">
               <el-select v-model="logSym" size="small" style="width: 120px">
@@ -499,7 +510,7 @@
         </el-tab-pane>
 
         <!-- TAB 4: CUSTOM USER PRICE / CONDITION ALERTS -->
-        <el-tab-pane :label="`4. 自定义价位/条件预警 (${store.customAlertRules.length})`" name="custom">
+        <el-tab-pane :label="`自定义价位/条件预警 (${store.customAlertRules.length})`" name="custom">
           <div class="filter-bar">
             <span class="hint-text">
               支持价格突破/跌破、8 周期共振分达标、进入特定状态或解除 HALT 熔断预警（也可在 K 线图顶部点击「设置价位预警」一键落点）
@@ -551,7 +562,7 @@
         </el-tab-pane>
 
         <!-- TAB 5: ALERT RULE HISTORICAL QUALITY LEADERBOARD -->
-        <el-tab-pane label="5. 规则历史胜率榜" name="quality">
+        <el-tab-pane label="规则历史胜率榜" name="quality">
           <div v-if="!qualityReport || qualityReport.totalAlertsEvaluated === 0">
             <el-empty description="当前活跃批次尚无已评估的历史提醒统计，请执行一次回测或行情同步后刷新" />
           </div>
@@ -648,12 +659,14 @@ import { useRouter } from 'vue-router';
 import { ElMessage } from 'element-plus';
 import { useAlpharsixStore } from '@/stores/alpharsixStore';
 import { apiRequest, TFS, tfLabel, formatBjt } from '@/api/client';
+import { useUrlTab } from '@/composables/useUrlTab';
 import CustomAlertDialog from '@/components/CustomAlertDialog.vue';
 
 const router = useRouter();
 const store = useAlpharsixStore();
 
-const activeTab = ref<'symbols' | 'rules' | 'history' | 'custom' | 'quality'>('symbols');
+const { activeTab } = useUrlTab(['history', 'custom', 'quality', 'symbols', 'rules'] as const, 'history');
+const webhookChannels = ref<any[]>([]);
 const customAlertDialogRef = ref<InstanceType<typeof CustomAlertDialog> | null>(null);
 const qualityReport = computed(() => store.alertQuality);
 const scopeMode = ref<'all' | 'custom'>('all');
@@ -670,7 +683,6 @@ const logOnlyMonitored = ref(true);
 
 const saving = ref(false);
 const savingAndSyncing = ref(false);
-const testingWebhook = ref(false);
 const savedSnapshot = ref('');
 
 const form = reactive({
@@ -984,20 +996,12 @@ async function saveConfig(andSync: boolean) {
   }
 }
 
-async function testWebhook() {
-  if (!form.webhookUrl.trim()) {
-    ElMessage.warning('请先填写 Webhook URL');
-    return;
-  }
-  testingWebhook.value = true;
+async function loadWebhookChannelsSummary() {
   try {
-    const res = await apiRequest('/alerts/test-webhook', 'POST', { webhookUrl: form.webhookUrl.trim() });
-    if (res.sent) ElMessage.success(`Webhook 测试推送成功 (HTTP ${res.httpStatus})`);
-    else ElMessage.warning(`Webhook 返回状态码 ${res.httpStatus}`);
-  } catch (e: any) {
-    ElMessage.error(`测试失败: ${e.message}`);
-  } finally {
-    testingWebhook.value = false;
+    const res = await apiRequest('/external-sources/overview');
+    webhookChannels.value = Array.isArray(res?.webhooks?.channels) ? res.webhooks.channels : [];
+  } catch {
+    webhookChannels.value = [];
   }
 }
 
@@ -1057,7 +1061,7 @@ onMounted(async () => {
   if (store.instruments.length === 0) {
     await store.refreshInstruments();
   }
-  await Promise.all([loadAlertConfig(), store.refreshCustomAlerts()]);
+  await Promise.all([loadAlertConfig(), store.refreshCustomAlerts(), loadWebhookChannelsSummary()]);
 });
 </script>
 

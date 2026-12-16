@@ -37,54 +37,50 @@
           </div>
         </div>
 
-        <div class="domain-card" :class="{ active: activeTab === 'macro' }" @click="activeTab = 'macro'">
+        <div class="domain-card" :class="{ active: activeTab === 'macro-cal' }" @click="activeTab = 'macro-cal'">
           <div class="dc-hdr">
             <span class="dc-dot" :class="dotClass(activeMacroSource?.health?.status)" />
-            <span class="dc-name">跨资产宏观风向源</span>
-            <el-tag v-if="overview?.macro?.autoSwitchEnabled" size="small" type="primary" effect="plain">自动切</el-tag>
+            <span class="dc-name">宏观与财经日历源</span>
+            <el-tag v-if="overview?.macro?.autoSwitchEnabled || overview?.calendar?.autoSwitchEnabled" size="small" type="primary" effect="plain">自动切</el-tag>
           </div>
-          <div class="dc-val">{{ activeMacroSource?.name || '--' }}</div>
+          <div class="dc-val">{{ activeMacroSource?.name || activeCalendarSource?.name || '--' }}</div>
           <div class="dc-meta mono">
-            TTL {{ overview?.macro?.cacheTtlSec ?? 180 }}s · {{ macroSources.length }} 个源
+            宏观 {{ macroSources.length }} 个 · 日历 {{ calendarSources.length }} 个
           </div>
         </div>
 
-        <div class="domain-card" :class="{ active: activeTab === 'calendar' }" @click="activeTab = 'calendar'">
-          <div class="dc-hdr">
-            <span class="dc-dot" :class="dotClass(activeCalendarSource?.health?.status)" />
-            <span class="dc-name">财经日历外部源</span>
-            <el-tag v-if="overview?.calendar?.autoSwitchEnabled" size="small" type="primary" effect="plain">自动切</el-tag>
-          </div>
-          <div class="dc-val">{{ activeCalendarSource?.name || '--' }}</div>
-          <div class="dc-meta mono">
-            {{ overview?.calendar?.fallbackToSeedOnFailure ? '失败自动模板兜底' : '仅远程同步' }} · {{ calendarSources.length }} 个源
-          </div>
-        </div>
-
-        <div class="domain-card" :class="{ active: activeTab === 'ai' }" @click="activeTab = 'ai'">
+        <div class="domain-card" @click="router.push({ path: '/ai-center', query: { tab: 'models' } })">
           <div class="dc-hdr">
             <span class="dc-dot" :class="overview?.ai?.mode === 'off' ? 'dot-DISABLED' : 'dot-HEALTHY'" />
-            <span class="dc-name">AI 大模型推理接口</span>
+            <span class="dc-name">AI 大模型接口 (前往中心 →)</span>
             <el-tag size="small" effect="dark" :type="overview?.ai?.mode === 'live' ? 'success' : 'info'">
               {{ overview?.ai?.mode || 'mock' }}
             </el-tag>
           </div>
           <div class="dc-val">{{ overview?.ai?.activeModelId || '--' }}</div>
           <div class="dc-meta mono">
-            备选: {{ overview?.ai?.fallbackModelId || '未设置' }} · {{ aiModels.length }} 个档案
+            单一真源管理 · {{ aiModels.length }} 个模型档案
           </div>
         </div>
 
         <div class="domain-card" :class="{ active: activeTab === 'webhooks' }" @click="activeTab = 'webhooks'">
           <div class="dc-hdr">
             <span class="dc-dot" :class="enabledWebhookCount > 0 ? 'dot-HEALTHY' : 'dot-UNKNOWN'" />
-            <span class="dc-name">Webhook & 出网代理</span>
+            <span class="dc-name">Webhook 推送通道</span>
+            <el-tag size="small" effect="plain" type="info">{{ enabledWebhookCount }}/{{ webhookChannels.length }}</el-tag>
+          </div>
+          <div class="dc-val">{{ enabledWebhookCount }} 个通道已启用</div>
+          <div class="dc-meta mono">多渠道告警 / 简报 / 切换推送</div>
+        </div>
+
+        <div class="domain-card" :class="{ active: activeTab === 'proxy' }" @click="activeTab = 'proxy'">
+          <div class="dc-hdr">
+            <span class="dc-dot dot-HEALTHY" />
+            <span class="dc-name">全局出网代理</span>
             <el-tag size="small" effect="plain" type="info">{{ overview?.proxy?.mode || 'ENV' }}</el-tag>
           </div>
-          <div class="dc-val">{{ enabledWebhookCount }} / {{ webhookChannels.length }} 通道启用</div>
-          <div class="dc-meta mono">
-            代理: {{ overview?.proxy?.effectiveProxyUrl || 'DIRECT 直连' }}
-          </div>
+          <div class="dc-val">{{ overview?.proxy?.effectiveProxyUrl || 'DIRECT 直连' }}</div>
+          <div class="dc-meta mono">连接超时 {{ overview?.proxy?.connectTimeoutSec ?? 8 }}s</div>
         </div>
       </div>
 
@@ -98,16 +94,17 @@
       </div>
     </el-card>
 
-    <!-- 6-DOMAIN UNIFIED TABS -->
+    <!-- 4-DOMAIN UNIFIED TABS (AI MODELS SINGLE SOURCE OF TRUTH LIVES IN /ai-center) -->
     <el-tabs v-model="activeTab" type="border-card" class="hub-tabs">
       <!-- TAB 1: K-LINE DATA SOURCES -->
       <el-tab-pane label="K 线行情数据源" name="kline">
         <KlineSourcesTab />
       </el-tab-pane>
 
-      <!-- TAB 2: MACRO FACTOR SOURCES -->
-      <el-tab-pane label="跨资产宏观风向源" name="macro">
+      <!-- TAB 2: MACRO & ECONOMIC CALENDAR SOURCES -->
+      <el-tab-pane label="宏观与日历数据源" name="macro-cal">
         <div class="tab-body">
+          <div class="section-sub-hdr">跨资产宏观风向源</div>
           <div class="toolbar-row">
             <div class="toolbar-left">
               <el-switch
@@ -179,12 +176,9 @@
               </template>
             </el-table-column>
           </el-table>
-        </div>
-      </el-tab-pane>
 
-      <!-- TAB 3: ECONOMIC CALENDAR SOURCES -->
-      <el-tab-pane label="财经日历数据源" name="calendar">
-        <div class="tab-body">
+          <el-divider style="margin: 14px 0" />
+          <div class="section-sub-hdr">财经日历外部数据源</div>
           <div class="toolbar-row">
             <div class="toolbar-left">
               <el-switch
@@ -259,70 +253,7 @@
         </div>
       </el-tab-pane>
 
-      <!-- TAB 4: AI LLM ENDPOINTS QUICK CONTROL -->
-      <el-tab-pane label="AI 大模型接口" name="ai">
-        <div class="tab-body">
-          <div class="toolbar-row">
-            <div class="toolbar-left">
-              <span class="lbl">运行模式</span>
-              <el-select v-model="aiQuick.mode" size="small" style="width: 115px">
-                <el-option v-for="m in ['mock', 'live', 'cache-only', 'off']" :key="m" :label="m" :value="m" />
-              </el-select>
-              <span class="lbl">主力模型</span>
-              <el-select v-model="aiQuick.activeModelId" size="small" style="width: 190px">
-                <el-option v-for="m in aiModels" :key="m.id" :label="`${m.name} (${m.id})`" :value="m.id" />
-              </el-select>
-              <span class="lbl">降级备选</span>
-              <el-select v-model="aiQuick.fallbackModelId" size="small" clearable placeholder="无" style="width: 175px">
-                <el-option v-for="m in aiModels" :key="m.id" :label="m.name" :value="m.id" />
-              </el-select>
-              <el-button size="small" type="primary" :loading="savingAiQuick" @click="saveAiQuick">应用切换</el-button>
-            </div>
-            <div class="toolbar-right">
-              <el-button size="small" plain @click="router.push('/ai-center')">完整模型与密钥配置 →</el-button>
-            </div>
-          </div>
-
-          <el-table :data="aiModels" stripe size="small" row-key="id">
-            <el-table-column label="模型档案" min-width="210">
-              <template #default="{ row }">
-                <div style="display: flex; align-items: center; gap: 6px">
-                  <b>{{ row.name }}</b>
-                  <el-tag v-if="row.active" size="small" type="success" effect="dark">主力</el-tag>
-                  <el-tag v-if="row.fallback" size="small" type="warning" effect="dark">降级备选</el-tag>
-                </div>
-                <div class="sub-mono mono">{{ row.id }} · {{ row.modelName }}</div>
-              </template>
-            </el-table-column>
-            <el-table-column label="协议 / 厂商" width="155">
-              <template #default="{ row }">
-                <el-tag size="small" effect="plain">{{ row.protocol }}</el-tag>
-                <span class="sub-mono" style="margin-left: 6px">{{ row.vendor }}</span>
-              </template>
-            </el-table-column>
-            <el-table-column label="Endpoint URL" min-width="220">
-              <template #default="{ row }"><code class="mono" style="font-size: 11px">{{ row.baseUrl }}</code></template>
-            </el-table-column>
-            <el-table-column label="凭证状态" width="150">
-              <template #default="{ row }">
-                <el-tag size="small" :type="row.apiKeyConfigured ? 'success' : 'warning'" effect="plain">
-                  {{ row.protocol === 'OLLAMA' ? '本地免 Key' : (row.apiKeyConfigured ? `已配置 (${row.maskedApiKey})` : `缺 ${row.apiKeyEnv || 'Key'}`) }}
-                </el-tag>
-              </template>
-            </el-table-column>
-            <el-table-column label="操作" width="190" fixed="right">
-              <template #default="{ row }">
-                <div style="display: flex; gap: 6px">
-                  <el-button v-if="!row.active" size="small" type="primary" @click="quickSelectAiModel(row.id)">设为主力</el-button>
-                  <el-button size="small" :loading="probingKey === `ai:${row.id}`" @click="probeAiModel(row.id)">连通测试</el-button>
-                </div>
-              </template>
-            </el-table-column>
-          </el-table>
-        </div>
-      </el-tab-pane>
-
-      <!-- TAB 5: MULTI-CHANNEL WEBHOOKS -->
+      <!-- TAB 3: MULTI-CHANNEL WEBHOOKS -->
       <el-tab-pane label="Webhook 推送通道" name="webhooks">
         <div class="tab-body">
           <el-alert
@@ -661,18 +592,18 @@
 
 <script setup lang="ts">
 import { ref, reactive, computed, onMounted } from 'vue';
-import { useRoute, useRouter } from 'vue-router';
+import { useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { apiRequest, formatBjt } from '@/api/client';
 import { useAlpharsixStore } from '@/stores/alpharsixStore';
+import { useUrlTab } from '@/composables/useUrlTab';
 import KlineSourcesTab from '@/components/external-sources/KlineSourcesTab.vue';
 import { healthDotClass as dotClass, healthTagType, healthLabel as healthText } from '@/utils/healthStatus';
 
-const route = useRoute();
 const router = useRouter();
 const store = useAlpharsixStore();
 
-const activeTab = ref(String(route.query.tab || 'kline'));
+const { activeTab } = useUrlTab(['kline', 'macro-cal', 'webhooks', 'proxy'] as const, 'kline');
 const overview = ref<any>(null);
 const fullChecking = ref(false);
 const probingKey = ref('');
@@ -681,13 +612,11 @@ const savingMacroPolicy = ref(false);
 const refreshingMacro = ref(false);
 const savingCalPolicy = ref(false);
 const syncingCal = ref(false);
-const savingAiQuick = ref(false);
 const savingProxy = ref(false);
 const testingProxy = ref(false);
 
 const macroPolicy = reactive({ autoSwitchEnabled: true, cacheTtlSec: 180 });
 const calendarPolicy = reactive({ autoSwitchEnabled: true, fallbackToSeedOnFailure: true });
-const aiQuick = reactive({ mode: 'mock', activeModelId: '', fallbackModelId: '' });
 const proxyForm = reactive({
   mode: 'ENV',
   proxyUrl: '',
@@ -732,11 +661,6 @@ function applyOverview(data: any) {
   if (data?.calendar) {
     calendarPolicy.autoSwitchEnabled = Boolean(data.calendar.autoSwitchEnabled);
     calendarPolicy.fallbackToSeedOnFailure = Boolean(data.calendar.fallbackToSeedOnFailure);
-  }
-  if (data?.ai) {
-    aiQuick.mode = data.ai.mode || 'mock';
-    aiQuick.activeModelId = data.ai.activeModelId || '';
-    aiQuick.fallbackModelId = data.ai.fallbackModelId || '';
   }
   if (data?.proxy) {
     proxyForm.mode = data.proxy.mode || 'ENV';
@@ -929,30 +853,6 @@ async function deleteCalendar(row: any) {
   } catch (e: any) { if (e !== 'cancel') ElMessage.error(e.message); }
 }
 
-// --- AI quick actions ---
-async function saveAiQuick() {
-  savingAiQuick.value = true;
-  try {
-    const res = await apiRequest('/external-sources/ai/switch', 'POST', { ...aiQuick });
-    applyOverview(res);
-    await store.refreshSystemStatus();
-    ElMessage.success('AI 运行模式与模型切换已保存生效');
-  } catch (e: any) { ElMessage.error(e.message); } finally { savingAiQuick.value = false; }
-}
-async function quickSelectAiModel(id: string) {
-  aiQuick.activeModelId = id;
-  await saveAiQuick();
-}
-async function probeAiModel(id: string) {
-  probingKey.value = `ai:${id}`;
-  try {
-    const res = await apiRequest(`/external-sources/ai/models/${encodeURIComponent(id)}/test`, 'POST');
-    res.ok
-      ? ElMessage.success(`[${id}] 模型连通正常 · ${res.latencyMs}ms`)
-      : ElMessage.warning(`[${id}] 测试未通过: ${res.errorMessage || res.message || '未知错误'}`);
-  } catch (e: any) { ElMessage.error(e.message); } finally { probingKey.value = ''; }
-}
-
 // --- Webhook actions ---
 async function toggleFailoverWebhook(enabled: boolean) {
   try {
@@ -1135,6 +1035,7 @@ onMounted(loadOverview);
   padding: 13px 15px;
 }
 .proxy-info-title { font-size: 13px; font-weight: 600; color: var(--text-primary); margin-bottom: 10px; }
+.section-sub-hdr { font-size: 13px; font-weight: 600; color: var(--text-primary); }
 @media (max-width: 960px) {
   .proxy-grid { grid-template-columns: 1fr; }
 }
