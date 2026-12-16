@@ -142,3 +142,11 @@ python sweep_validation.py /path/to/new-parquet /path/to/fold-plan.json /path/to
 4. 执行 `python run_claimed_blind.py APPROVAL.json PLAN.json READONLY_PARTITION`。先领取准确的数据库任务并提交，再检查只读挂载、材料精确摘要、冻结规则和已固定成本。错领回滚；领取后即占用区间，评分失败不得自动重试消费。在当前租约预算内仅输出私有汇总，不写行情、成交行或自动发布。保留区由独立保管方离线提供已物化的兼容只读 Parquet 分区，生产部署、保管方物化与结果核验/签发渠道并未启动。
 
 已用一次性临时 PostgreSQL 验证 V2–V9 的错领回滚、正确领取一次、无制品和发布副作用；用完全生成的样本验证已领取回执到汇总评分，未读任何真实保留区。
+
+### 独立签署盲测私有汇总
+
+执行器添加 `--private-archive NEW_DIR` 时，Linux 新目录使用 0700 权限，文件使用 0600 权限，只保存经数据库确认的 `claim.json` 和 `private_review.json`。标准输出仅显示已归档状态，不显示收益指标。私有目录必须由独立执行方保管，不能同步到开发目录或公开日志。
+
+1. 验证方在隔离环境检查批准记录及汇总后，设置独立分发的 `ALPHARSIX_BLIND_APPROVAL_SHA256` 和 `ALPHARSIX_BLIND_REVIEWER_ID`。运行 `python verify_blind_attestation.py prepare private_review.json claim.json attestation.json REVIEWED_PRIVATE_ONLY`；拒绝时使用 `REJECTED_PRIVATE_ONLY`。程序保存待签文档，不读取签名私钥或原始盲区。
+2. 验证方在密钥环境用 Ed25519 对 ASCII 域 `AlphaRsiX/PRIVATE-BLIND-AGGREGATE-REVIEW/v1` 加一个换行、再拼接原始 `attestation.json` 字节签署，保存 64 字节分离签名。接收方从独立通道固定 DER 公钥摘要 `ALPHARSIX_BLIND_REVIEWER_KEY_SHA256`，再执行 `python verify_blind_attestation.py verify private_review.json claim.json attestation.json attestation.sig reviewer.der`。
+3. 验签绑定批准、领取、数据、规则、成本和原始汇总字节，只返回签署状态和摘要。它不代替正式的发布审批，也不表示策略盈利、可实盘或签名人独立复跑过策略。测试只用生成的数据和临时密钥；未配置生产签名人，未开启数据库或公开结果发布。

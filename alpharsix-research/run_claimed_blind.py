@@ -116,13 +116,26 @@ def _scorer(root, plan, approval, receipt_sha):
     return score_claimed_partition(root, grant, enable_real_holdout=True)
 
 
-def run(approval_file, frozen_plan_file, root, *, env=None, claim=None, scorer=None, readonly=None):
+def _archive(archive_dir, receipt, result):
+    archive_dir.mkdir(mode=0o700, exist_ok=False)
+    for name, data in [('claim.json', receipt),
+                       ('private_review.json', (json.dumps(result, sort_keys=True, allow_nan=False) + '\n').encode())]:
+        fd = os.open(archive_dir / name, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, 'wb') as handle:
+            handle.write(data)
+
+
+def run(approval_file, frozen_plan_file, root, *, env=None, claim=None, scorer=None, readonly=None,
+        archive_dir=None):
     env = os.environ if env is None else env
     if env.get('ALPHARSIX_BLIND_EXECUTION_ENABLED') != 'true':
         raise ValueError('Private BLIND executor is disabled')
     claim = _claim if claim is None else claim
     scorer = _scorer if scorer is None else scorer
     readonly = _readonly_partition if readonly is None else readonly
+    if archive_dir is not None and (sys.platform != 'linux' or archive_dir.exists()
+                                    or archive_dir.is_symlink()):
+        raise ValueError('Require an unused private Linux archive directory')
     expected_approval = env.get('ALPHARSIX_BLIND_APPROVAL_SHA256')
     approval, plan = _check_plan(_read(approval_file), _read(frozen_plan_file), expected_approval)
     # Consume the global registry interval before even asking the scorer to inspect the data.
@@ -140,8 +153,11 @@ def run(approval_file, frozen_plan_file, root, *, env=None, claim=None, scorer=N
     if time.monotonic() - began >= 45:
         raise TimeoutError('Blind lease margin exhausted; no result emitted and interval remains consumed')
     # The scorer returns aggregates only. Keep it private and require a separate sealed publication flow.
-    return {'kind': 'PRIVATE_BLIND_REVIEW_ONLY', 'publishable': False, 'task': approval['task'],
-            'claim_receipt_sha256': _sha(receipt_raw), 'review': score}
+    result = {'kind': 'PRIVATE_BLIND_REVIEW_ONLY', 'publishable': False, 'task': approval['task'],
+              'claim_receipt_sha256': _sha(receipt_raw), 'review': score}
+    if archive_dir is not None:
+        _archive(archive_dir, receipt_raw, result)
+    return result
 
 
 def main(argv=None):
@@ -149,10 +165,15 @@ def main(argv=None):
     p.add_argument('approval', type=Path)
     p.add_argument('frozen_plan', type=Path)
     p.add_argument('holdout_mount', type=Path)
+    p.add_argument('--private-archive', type=Path,
+                   help='New private directory to preserve claim bytes and aggregate for independent review')
     a = p.parse_args(argv)
     try:
-        result = run(a.approval, a.frozen_plan, a.holdout_mount)
-        print(json.dumps(result, sort_keys=True, allow_nan=False))
+        result = run(a.approval, a.frozen_plan, a.holdout_mount, archive_dir=a.private_archive)
+        if a.private_archive is not None:
+            print(json.dumps({'status': 'PRIVATE_BLIND_ARCHIVED', 'publishable': False}, sort_keys=True))
+        else:
+            print(json.dumps(result, sort_keys=True, allow_nan=False))
     except Exception as error:
         print(f'Private BLIND review unavailable ({type(error).__name__}); check restricted operator logs.',
               file=sys.stderr)
