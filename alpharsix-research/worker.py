@@ -132,7 +132,7 @@ def verify_assignment(doc, lease):
         raise ValueError('wrong registered universe')
 
 
-def handle(root: Path, staging: Path, key: str):
+def handle(root: Path, staging: Path, key: str, *, sealed_handoff: bool = False):
     lease = request(key, 'claim', queue='DEV')
     if not lease:
         return 'idle'
@@ -158,6 +158,12 @@ def handle(root: Path, staging: Path, key: str):
         except (OSError, RuntimeError, http.client.HTTPException) as reporting_error:
             exc.add_note(f'Could not report failure: {reporting_error}')
         raise
+    if sealed_handoff:
+        # No summary/digests/files or credentials are sent to a public route. An independent
+        # registrar must seal and sign a complete immutable version before the lease expires.
+        request(key, 'renew', **ref)
+        return dict(state='pending_independent_receipt', workspace=str(uuid.UUID(lease['workspace'])),
+                    task=ref['id'], epoch=ref['epoch'])
     # A lost completion receipt can only retry the exact same fenced request.
     for n in range(3):
         try:
@@ -169,4 +175,9 @@ def handle(root: Path, staging: Path, key: str):
 
 
 if __name__=='__main__':
-    print(handle(Path(sys.argv[1]),Path(sys.argv[2]),os.environ.pop('ALPHA_WORKER_KEY')))
+    flag = os.environ.get('ALPHA_WORKER_SEALED_HANDOFF', '0')
+    if flag not in {'0', '1'}:
+        raise ValueError('expected ALPHA_WORKER_SEALED_HANDOFF=0 or 1')
+    result = handle(Path(sys.argv[1]), Path(sys.argv[2]), os.environ.pop('ALPHA_WORKER_KEY'),
+                    sealed_handoff=flag == '1')
+    print(json.dumps(result) if flag == '1' else result)

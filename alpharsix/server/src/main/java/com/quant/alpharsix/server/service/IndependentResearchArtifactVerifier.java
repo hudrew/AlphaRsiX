@@ -30,6 +30,10 @@ public final class IndependentResearchArtifactVerifier {
     private static final Set<String> EXPECTED = Set.of("checksums.json", "folds.json", "features.parquet",
             "labels.parquet", "ledger.parquet", "groups.parquet", "curves.parquet", SUMMARY, "report.md");
 
+    private static final Set<String> WORKER_INVENTORY = java.util.stream.Stream.concat(
+            EXPECTED.stream(), java.util.stream.Stream.of("manifest.json"))
+            .collect(java.util.stream.Collectors.toUnmodifiableSet());
+
     private final Path root;
     private final long maxTotalBytes;
 
@@ -106,7 +110,7 @@ public final class IndependentResearchArtifactVerifier {
     }
 
     static boolean validInventory(Map<String, String> digests) {
-        return digests != null && digests.keySet().equals(EXPECTED)
+        return digests != null && (digests.keySet().equals(EXPECTED) || digests.keySet().equals(WORKER_INVENTORY))
                 && digests.values().stream().allMatch(value -> value != null && SHA256.matcher(value).matches());
     }
 
@@ -116,16 +120,16 @@ public final class IndependentResearchArtifactVerifier {
         for (Path entry : dir) {
             guard.check();
             String name = entry.getFileName().toString();
-            if (!EXPECTED.contains(name)) throw new IOException("unexpected artifact");
+            if (!expected.containsKey(name)) throw new IOException("unexpected artifact");
             found.add(name);
         }
-        if (!found.equals(EXPECTED)) throw new IOException("missing artifact");
+        if (!found.equals(expected.keySet())) throw new IOException("missing artifact");
 
         var buffer = ByteBuffer.allocate(16_384);
         var summary = new ByteArrayOutputStream();
         Map<String, String> verified = new HashMap<>();
         long remaining = maxTotalBytes;
-        for (String name : EXPECTED.stream().sorted().toList()) {
+        for (String name : expected.keySet().stream().sorted().toList()) {
             guard.check();
             Path relative = Path.of(name);
             var view = dir.getFileAttributeView(relative, BasicFileAttributeView.class, LinkOption.NOFOLLOW_LINKS);
