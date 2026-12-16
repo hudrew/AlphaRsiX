@@ -12,6 +12,7 @@ import com.quant.alpharsix.common.model.TimeframeAlpharsixState;
 import com.quant.alpharsix.common.spi.MultiTimeframeAlpharsixDetector;
 import com.quant.alpharsix.engine.buffer.MultiTimeframeBarAggregator;
 import com.quant.alpharsix.engine.config.AlpharsixEngineConfig;
+import com.quant.alpharsix.engine.feature.MicroFeatureSnapshot;
 
 import java.util.ArrayList;
 import java.util.EnumMap;
@@ -215,6 +216,10 @@ public final class DefaultMultiTimeframeEngine implements MultiTimeframeAlpharsi
     public double currentMicroAtrBase() {
         BarAlpharsixDetector h1 = barDetectors.get(Timeframe.H1);
         return microDetector.currentAtrBase(h1.currentAtr20(), h1.isWarmedUp());
+    }
+
+    public MicroFeatureSnapshot currentMicroFeatures() {
+        return microDetector.latestFeatures();
     }
 
     public double currentBarAtr20(Timeframe tf) {

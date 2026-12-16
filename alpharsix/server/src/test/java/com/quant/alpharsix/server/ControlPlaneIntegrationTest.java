@@ -896,6 +896,11 @@ class ControlPlaneIntegrationTest {
                 .POST(HttpRequest.BodyPublishers.ofString(hbBody)).build(), HttpResponse.BodyHandlers.ofString());
         assertEquals(200, v2.statusCode(), v2.body());
         assertTrue(v2.body().startsWith("MR2|") && v2.body().endsWith("|END"), v2.body());
+        var v3 = http.send(request("/api/mt5/bridge/heartbeat")
+                .header("X-MT5-Control-Protocol", "3").header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(hbBody)).build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, v3.statusCode(), v3.body());
+        assertTrue(v3.body().startsWith("MR3|") && v3.body().endsWith("|END") && v3.body().contains("3001=1:0:0"), v3.body());
 
         // 4. Switch strategy mode via REST
         HttpResponse<String> swResp = http.send(

@@ -210,6 +210,41 @@ class Mt5StrategyControlTest {
         }
     }
 
+    @Test
+    @SuppressWarnings("unchecked")
+    void protocolV3RiskPackScalesByVolatilityDrawdownAndDirectionBiasAndZerosOnPause(@TempDir Path tempDir) throws Exception {
+        try (AdminEventBus bus = new AdminEventBus();
+             Mt5StrategyControlService svc = new Mt5StrategyControlService(tempDir.resolve("mt5-strategies.yaml"), tempDir, bus)) {
+            var hb = new Mt5StrategyControlService.HeartbeatPayload();
+            hb.setAccountId("DEMO_V3");
+            hb.setBalance(10000.0);
+            hb.setEquity(10000.0);
+            var first = svc.processHeartbeat(hb);
+            acknowledge(hb, first);
+            var second = svc.processHeartbeat(hb);
+            svc.updateGlobalSettings(Map.of("globalMode", "ON"));
+            acknowledge(hb, second);
+
+            // Inject bullish H1 HIGH_VOL_TREND with atrRatio = 1.3 -> mult ~ 0.77, dirBias = 1 (LONG_ONLY)
+            svc.onMultiTimeframeUpdate(buildSnapshot("XAUUSD", MarketAlpharsix.NORMAL_MOMENTUM, MarketAlpharsix.HIGH_VOL_TREND, false), List.of());
+            var open = svc.processHeartbeat(hb);
+            Map<String, Double> mults = (Map<String, Double>) open.get("effectiveRiskMultipliers");
+            Map<String, Integer> biases = (Map<String, Integer>) open.get("effectiveDirectionBiases");
+            assertTrue(mults.get("1001") > 0.70 && mults.get("1001") < 0.85, "Volatility targeting should scale down atrRatio=1.3");
+            assertEquals(1, biases.get("1001"), "Bullish H1 HIGH_VOL_TREND should set LONG_ONLY (1)");
+            assertEquals(0.0, mults.get("1002"), "Paused strategy 1002 must have zero risk multiplier");
+            assertTrue(String.valueOf(open.get("effectiveRiskPackCsv")).contains("1001=2:"));
+            assertTrue(String.valueOf(open.get("effectiveRiskPackCsv")).contains("1002=1:0:0"));
+
+            // Trigger HALT -> mode degrades to PAUSE_NEW and risk multiplier MUST drop to 0.0
+            svc.onMultiTimeframeUpdate(buildSnapshot("XAUUSD", MarketAlpharsix.HALT, MarketAlpharsix.HIGH_VOL_TREND, true), List.of());
+            acknowledge(hb, open);
+            var halted = svc.processHeartbeat(hb);
+            Map<String, Double> haltedMults = (Map<String, Double>) halted.get("effectiveRiskMultipliers");
+            assertEquals(0.0, haltedMults.get("1001"), "HALT must zero out risk multiplier");
+        }
+    }
+
     @SuppressWarnings("unchecked")
     static void acknowledge(Mt5StrategyControlService.HeartbeatPayload hb, Map<String, Object> response) {
         hb.setControlAck((Long) response.get("controlId"));

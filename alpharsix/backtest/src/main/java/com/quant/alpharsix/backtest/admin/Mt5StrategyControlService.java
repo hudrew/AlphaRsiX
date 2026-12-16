@@ -377,10 +377,14 @@ public final class Mt5StrategyControlService implements StrategyRouter, AutoClos
                 dailyLossTriggeredByAccount.put(accountId, false);
             }
 
-            // Build effective modes for every configured strategy matching this account
+            // Build effective modes & read-only Protocol v3 risk guidance for every strategy matching this account
             Map<String, Integer> effectiveCodeMap = new LinkedHashMap<>();
             Map<String, String> effectiveNameMap = new LinkedHashMap<>();
+            Map<String, Integer> effectiveRiskBpsMap = new LinkedHashMap<>();
+            Map<String, Double> effectiveRiskMultMap = new LinkedHashMap<>();
+            Map<String, Integer> effectiveDirBiasMap = new LinkedHashMap<>();
             StringBuilder csv = new StringBuilder();
+            StringBuilder riskPackCsv = new StringBuilder();
 
             for (StrategyConfig st : config.getStrategies()) {
                 if (!matchesAccount(st, accountId)) continue;
@@ -388,6 +392,10 @@ public final class Mt5StrategyControlService implements StrategyRouter, AutoClos
                 String magicKey = String.valueOf(st.getMagicNumber());
                 int code = modeToCode(res.effectiveMode());
                 effectiveCodeMap.merge(magicKey, code, Math::min);
+
+                Mt5ModeResolver.RiskGuidance guidance = resolveRiskGuidance(st, acc, res.effectiveMode());
+                effectiveRiskBpsMap.merge(magicKey, guidance.riskBps(), Math::min);
+                effectiveDirBiasMap.putIfAbsent(magicKey, guidance.dirBias());
 
                 String nowActual = acc.reportedActualModes.get(st.getMagicNumber());
                 String oldActual = prevActual.get(st.getMagicNumber());
@@ -398,6 +406,12 @@ public final class Mt5StrategyControlService implements StrategyRouter, AutoClos
                 if (!csv.isEmpty()) csv.append(';');
                 csv.append(magic).append('=').append(code);
                 effectiveNameMap.put(magic, normalizeEffectiveMode(code));
+                int riskBps = code == 2 ? effectiveRiskBpsMap.getOrDefault(magic, 100) : 0;
+                int dirBias = code == 2 ? effectiveDirBiasMap.getOrDefault(magic, 0) : 0;
+                effectiveRiskMultMap.put(magic, riskBps / 100.0);
+                effectiveDirBiasMap.put(magic, dirBias);
+                if (!riskPackCsv.isEmpty()) riskPackCsv.append(';');
+                riskPackCsv.append(magic).append('=').append(code).append(':').append(riskBps).append(':').append(dirBias);
             });
 
             // Record intraday equity curve point (throttled)
@@ -423,6 +437,9 @@ public final class Mt5StrategyControlService implements StrategyRouter, AutoClos
             response.put("effectiveModes", effectiveCodeMap);
             response.put("effectiveModeNames", effectiveNameMap);
             response.put("effectiveModesCsv", csv.toString());
+            response.put("effectiveRiskMultipliers", effectiveRiskMultMap);
+            response.put("effectiveDirectionBiases", effectiveDirBiasMap);
+            response.put("effectiveRiskPackCsv", riskPackCsv.toString());
             response.put("controlId", acc.issuedControlId);
             response.put("controlTtlSec", config.getHeartbeatTimeoutSec());
         }
@@ -952,6 +969,17 @@ public final class Mt5StrategyControlService implements StrategyRouter, AutoClos
         Mt5ModeResolver.Resolution res = Mt5ModeResolver.resolve(
                 st, config, latestSnapshotsBySymbol, freshAuto, marketDataStale, marketDataStaleReason, accCtx);
         return new EffectiveResolution(res.effectiveMode(), res.reason());
+    }
+
+    private Mt5ModeResolver.RiskGuidance resolveRiskGuidance(StrategyConfig st, AccountRuntimeState acc, String effectiveMode) {
+        Mt5ModeResolver.AccountGuardContext accCtx = acc == null ? null : new Mt5ModeResolver.AccountGuardContext(
+                acc.balance,
+                acc.todayRealizedPnl,
+                acc.floatingPnl,
+                acc.rearmRequired,
+                computeStrategyDailyPnl(acc, st.getMagicNumber())
+        );
+        return Mt5ModeResolver.resolveRiskGuidance(st, config, effectiveMode, latestSnapshotsBySymbol, accCtx);
     }
 
     private boolean isAccountDailyLossBreached(AccountRuntimeState acc, double dailyTotalPnl) {

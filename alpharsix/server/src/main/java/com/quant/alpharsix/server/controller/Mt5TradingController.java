@@ -45,14 +45,18 @@ public class Mt5TradingController {
         Mt5StrategyControlService.HeartbeatPayload payload =
                 jsonMapper.readValue(rawBody, Mt5StrategyControlService.HeartbeatPayload.class);
         boolean controlV2 = "2".equals(protocol);
-        if (payload != null && !controlV2) payload.setControlAck(null);
+        boolean controlV3 = "3".equals(protocol);
+        boolean wireProtocol = controlV2 || controlV3;
+        if (payload != null && !wireProtocol) payload.setControlAck(null);
         Map<String, Object> state = ctx.getMt5ControlService().processHeartbeat(payload);
-        if (!controlV2) return state;
+        if (!wireProtocol) return state;
 
         Map<?, ?> modes = (Map<?, ?>) state.get("effectiveModes");
-        String body = "MR2|%s|%s|%s|%s|%d|%s|END".formatted(state.get("controlId"),
+        String prefix = controlV3 ? "MR3" : "MR2";
+        Object payloadCsv = controlV3 ? state.get("effectiveRiskPackCsv") : state.get("effectiveModesCsv");
+        String body = "%s|%s|%s|%s|%s|%d|%s|END".formatted(prefix, state.get("controlId"),
                 state.get("configVersion"), state.get("controlTtlSec"), state.get("globalModeCode"),
-                modes.size(), modes.isEmpty() ? "-" : state.get("effectiveModesCsv"));
+                modes.size(), modes.isEmpty() ? "-" : payloadCsv);
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).contentType(MediaType.TEXT_PLAIN).body(body);
     }
 

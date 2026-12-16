@@ -7,7 +7,7 @@
 //|   安全边界：本 EA 不执行任何下单/平仓操作，仅做只读上报与开关同步     |
 //+------------------------------------------------------------------+
 #property copyright "market-alpharsix-web"
-#property version   "1.20"
+#property version   "1.30"
 #property strict
 
 #include "AlpharsixSwitchClient.mqh"
@@ -282,7 +282,8 @@ bool ApplyServerResponse(const string response, const long login, const ulong re
 {
    string fields[];
    long controlId, cfgVer, ttl, globalCode, count;
-   if(StringSplit(response, '|', fields) != 8 || fields[0] != "MR2" || fields[7] != "END"
+   if(StringSplit(response, '|', fields) != 8
+      || (fields[0] != "MR2" && fields[0] != "MR3") || fields[7] != "END"
       || !ParseUnsigned(fields[1], controlId) || controlId <= sentAck
       || !ParseUnsigned(fields[2], cfgVer) || cfgVer == 0
       || !ParseUnsigned(fields[3], ttl) || ttl < 4 || ttl > 120
@@ -290,22 +291,41 @@ bool ApplyServerResponse(const string response, const long login, const ulong re
       || !ParseUnsigned(fields[5], count) || (sentAck == 0 && globalCode == ALPHARSIX_MODE_ON))
       return false;
 
+   bool isV3 = (fields[0] == "MR3");
    string pairs[];
    if(count == 0 ? fields[6] != "-" : StringSplit(fields[6], ';', pairs) != count)
       return false;
    string canonical = "";
    long magics[];
    long modes[];
-   if(count > 0 && (ArrayResize(magics, (int)count) != count || ArrayResize(modes, (int)count) != count))
+   long riskBps[];
+   long dirBiases[];
+   if(count > 0 && (ArrayResize(magics, (int)count) != count || ArrayResize(modes, (int)count) != count
+      || ArrayResize(riskBps, (int)count) != count || ArrayResize(dirBiases, (int)count) != count))
       return false;
    for(int i = 0; i < count; i++)
    {
       string pair[];
-      if(StringSplit(pairs[i], '=', pair) != 2
-         || !ParseUnsigned(pair[0], magics[i]) || magics[i] == 0
-         || !ParseUnsigned(pair[1], modes[i]) || modes[i] > globalCode)
+      if(StringSplit(pairs[i], '=', pair) != 2 || !ParseUnsigned(pair[0], magics[i]) || magics[i] == 0)
          return false;
-      if(pairs[i] != pair[0] + "=" + pair[1]) return false;
+      if(isV3)
+      {
+         string vals[];
+         if(StringSplit(pair[1], ':', vals) != 3
+            || !ParseUnsigned(vals[0], modes[i]) || modes[i] > globalCode
+            || !ParseUnsigned(vals[1], riskBps[i]) || riskBps[i] > 150
+            || !ParseUnsigned(vals[2], dirBiases[i]) || dirBiases[i] > ALPHARSIX_DIR_SHORT_ONLY)
+            return false;
+         if(modes[i] < ALPHARSIX_MODE_ON && riskBps[i] != 0) return false;
+         if(pairs[i] != pair[0] + "=" + vals[0] + ":" + vals[1] + ":" + vals[2]) return false;
+      }
+      else
+      {
+         if(!ParseUnsigned(pair[1], modes[i]) || modes[i] > globalCode) return false;
+         if(pairs[i] != pair[0] + "=" + pair[1]) return false;
+         riskBps[i] = (modes[i] >= ALPHARSIX_MODE_ON) ? 100 : 0;
+         dirBiases[i] = ALPHARSIX_DIR_BOTH;
+      }
       for(int j = 0; j < i; j++)
       {
          if(magics[i] == magics[j]) return false;
@@ -329,11 +349,17 @@ bool ApplyServerResponse(const string response, const long login, const ulong re
    for(int i = GlobalVariablesTotal() - 1; i >= 0; i--)
    {
       string name = GlobalVariableName(i);
-      if(StringFind(name, ALPHARSIX_GV_PREFIX) == 0 && !GlobalVariableDel(name)) return false;
+      if((StringFind(name, ALPHARSIX_GV_PREFIX) == 0
+          || StringFind(name, ALPHARSIX_GV_RISK_PREFIX) == 0
+          || StringFind(name, ALPHARSIX_GV_BIAS_PREFIX) == 0) && !GlobalVariableDel(name))
+         return false;
    }
    for(int i = 0; i < count; i++)
    {
-      if(GlobalVariableSet(ALPHARSIX_GV_PREFIX + IntegerToString(magics[i]), (double)modes[i]) == 0)
+      string mKey = IntegerToString(magics[i]);
+      if(GlobalVariableSet(ALPHARSIX_GV_PREFIX + mKey, (double)modes[i]) == 0
+         || GlobalVariableSet(ALPHARSIX_GV_RISK_PREFIX + mKey, (double)riskBps[i] / 100.0) == 0
+         || GlobalVariableSet(ALPHARSIX_GV_BIAS_PREFIX + mKey, (double)dirBiases[i]) == 0)
          return false;
    }
    if(GlobalVariableSet(ALPHARSIX_GV_GLOBAL_MODE, (double)globalCode) == 0
@@ -397,7 +423,7 @@ void SendHeartbeatNow()
       "\"accountMode\":\"%s\",\"currency\":\"%s\",\"balance\":%.2f,\"equity\":%.2f,"
       "\"margin\":%.2f,\"freeMargin\":%.2f,\"marginLevel\":%.2f,\"floatingPnl\":%.2f,"
       "\"todayRealizedPnl\":%.2f,\"todayTrades\":%d,\"todayWinCount\":%d,"
-      "\"tradeAllowed\":%s,\"bridgeVersion\":\"MQL5-1.20\","
+      "\"tradeAllowed\":%s,\"bridgeVersion\":\"MQL5-1.30\","
       "\"controlAck\":%I64d,\"reportedGlobalMode\":%d,\"reportedModes\":%s,"
       "\"positions\":%s,\"closedDealsToday\":%s}",
       EscapeJson(accId), login, EscapeJson(server), EscapeJson(broker),
@@ -414,7 +440,7 @@ void SendHeartbeatNow()
    if(bodyLen > 0 && postData[bodyLen - 1] == 0)
       ArrayResize(postData, bodyLen - 1);
 
-   string headers = "Content-Type: application/json\r\nX-MT5-Control-Protocol: 2\r\n";
+   string headers = "Content-Type: application/json\r\nX-MT5-Control-Protocol: 3\r\n";
    if(StringLen(InpBridgeToken) > 0)
       headers += "X-MT5-Bridge-Token: " + InpBridgeToken + "\r\n";
 

@@ -48,6 +48,7 @@
 | 发布前 | 运维手册、容量报告、发布及许可证清单 | 04 §5～6 与 [现有证据目录](../../alpharsix-research/evidence) | 压测、告警、值守、敏感信息扫描、再分发许可、版本与签署，无证据项保持未通过 |
 | P1/P2 演进前 | 受控自进化与自适应策略方案（R19 / E06 / AT19） | [09 受控自进化方案](09-AlphaRsiX-受控自进化研究与自适应策略方案.md) | 须先完成 P0 真实合规数据闭环与结算口径修复；落地前补齐宽表/预物化标签对账、未来扰动自检、试错账本与隔离路由反例（不改变当前 P0 退出条件） |
 | 已关闭（P0-1 · 2026-12-14） | XAUUSD 单品种先行与多市场泛化方案 | [10 XAUUSD 先行方案](10-AlphaRsiX-XAUUSD单品种先行与多市场扩展实施方案.md) | **已实施并验收**（见 [alpha-p0-acceptance.md](../alpha-p0-acceptance.md) 2026-12-14 节）：消除 `AlphaReplay`/`ResearchPartition`/`AlphaSettlement`/`research.py` 5 处硬编码，支持 `1..N` 品种、按需 `fxPairs`、`FeeModel`（`PER_LOT`/`BPS_OF_NOTIONAL`）与声明式 `MarketRuleRegistry`；补齐 `xauusd-pilot.yaml`、L1/L2 极速验证脚本与双语单测；旧 4 品种 `alpha-001.yaml` 与 `verify.sh` 全绿兼容 |
+| 已关闭（代码侧 · 2026-12-16） | XAUUSD 短线/超短线原生策略挖掘与 MT5 只读风控包 | [11 短线/超短线原生策略挖掘方案](11-AlphaRsiX-XAUUSD短线与超短线原生策略挖掘方案.md) | 已落地纯核心 `MicroEventSampler`（M1 + 微结构事件双轨 + Tick 报价失衡/吸收/点差比/扫损）、`MicroTableExporter`（30s～60m E-Ratio + 非对称追踪退出 + 穿透式 Limit 撮合）、`strategy_miner.py`（四元组挖掘机 + 邻域平滑 + Top-5% 极端日剔除 + 正交相关性惩罚）、`slippage_calibrator.py` 与 MT5 协议 v3 只读风控包（`MR_RISK_MULT`/`MR_DIR_BIAS`）；待导入真实 MT5 XAUUSD 双边 Tick 跑首轮真实挖掘与盲测 |
 
 ## 4. 下一轮实施顺序
 

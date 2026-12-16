@@ -18,8 +18,8 @@
 
 ### 2.1 零未来函数与严格因果（最高优先级）
 1. **编译期物理隔离**：`alpharsix-common` 零非测试依赖；`alpharsix-engine` 与 `alpharsix-indicator` **仅允许依赖 `alpharsix-common`**，严禁依赖 `backtest`/`extensions`/`server`/Spring/LangChain4j/Hutool/Lombok/DB/网络 IO（`check_contracts.py` 强制校验）。
-2. **采样器边界**：`AlphaSampler` 与 `BaseFeatureSampler` 仅用 `common+engine+indicator` 核心 JAR 独立编译（`check_sdk.sh` 校验），严禁引用 `AlphaReplay`/`AlphaSettlement`/`BaseTableExporter`/`.labeler.`/`.metrics.`。
-3. **前缀不变性与预热校验**：修改特征、聚合、FSM、指标或采样器必须通过 `PrefixInvarianceTest`（`[0..T]` 与 `[0..T+N]`、`N>=5000` 全 8 周期 bit-for-bit 一致）、`StreamingIndicatorEngineTest`（Bar 前缀不变、`VAL<=POC<=VAH`、`HALT` 静默）与 `BaseTableExporterTest`；`seedHistoricalBar(Bar)` 必须断言 `closeTimeUtcMs <= firstTickUtcMs`，预热期禁发提醒。
+2. **采样器边界**：`AlphaSampler`、`BaseFeatureSampler` 与 `MicroEventSampler` 仅用 `common+engine+indicator` 核心 JAR 独立编译（`check_sdk.sh` 校验），严禁引用 `AlphaReplay`/`AlphaSettlement`/`BaseTableExporter`/`MicroTableExporter`/`.labeler.`/`.metrics.`。
+3. **前缀不变性与预热校验**：修改特征、聚合、FSM、指标或采样器必须通过 `PrefixInvarianceTest`（`[0..T]` 与 `[0..T+N]`、`N>=5000` 全 8 周期 bit-for-bit 一致）、`StreamingIndicatorEngineTest`（Bar 前缀不变、`VAL<=POC<=VAH`、`HALT` 静默）、`BaseTableExporterTest` 与 `MicroTableExporterTest`；`seedHistoricalBar(Bar)` 必须断言 `closeTimeUtcMs <= firstTickUtcMs`，预热期禁发提醒。
 
 ### 2.2 模块依赖与可插拔 SPI
 * **单向依赖锁死**：`alpharsix-common` ← `engine` / `indicator` / `extensions`（AI 认知层，`com.quant.alpharsix.ai`）← `backtest`（评估/数据适配/研究/MT5 领域）← `server`（Spring Boot 4.2.0 控制面）。
@@ -46,7 +46,7 @@
 
 ### 2.7 本机 MT5 策略开关、实盘只读监控与独立回测工作台
 1. **严格边界**：`Mt5StrategyControlService` 经 SPI `StrategyRouter` 单向消费 `MultiTimeframeSnapshot`，严禁污染 `engine`/`indicator` 或三维评估，严禁远程下单/改单/强平。
-2. **零 DLL 心跳与双确认**：`scripts/mql5/AlpharsixBridgeEA.mq5` 调 `POST /api/mt5/bridge/heartbeat`（`X-MT5-Bridge-Token`）上报账户/持仓/平仓与 `MR_MODE_<Magic>` 实际态并写 `GlobalVariable`，业务 EA 经 `AlpharsixSwitchClient.mqh` 读取。开仓许可须完整校验响应后提交，首连/无效响应/超时自动进入只平不开，恢复后在线重授权；模式优先级 `全局总开关 → MICRO HALT 护盾 → 日亏熔断 → 单策略/AUTO_ALPHARSIX`，配置外置 `config/mt5-strategies.yaml`，审计写 `output/mt5_audit.jsonl`，由 `Mt5StrategyControlTest` 覆盖。
+2. **零 DLL 心跳与双确认**：`scripts/mql5/AlpharsixBridgeEA.mq5` 调 `POST /api/mt5/bridge/heartbeat`（`X-MT5-Bridge-Token`）上报账户/持仓/平仓与 `MR_MODE_<Magic>` 实际态并写 `GlobalVariable`（协议 v2 保持兼容，协议 v3 原子附带只读 `MR_RISK_MULT_<Magic>` 波动率仓位乘数与 `MR_DIR_BIAS_<Magic>` 大周期方向偏置），业务 EA 经 `AlpharsixSwitchClient.mqh` 读取。开仓许可须完整校验响应后提交，首连/无效响应/超时自动进入只平不开（风险乘数归零），恢复后在线重授权；模式优先级 `全局总开关 → MICRO HALT 护盾 → 日亏熔断 → 单策略/AUTO_ALPHARSIX`，配置外置 `config/mt5-strategies.yaml`，审计写 `output/mt5_audit.jsonl`，由 `Mt5StrategyControlTest` 覆盖。
 3. **独立 MT5 回测与存档**：`Mt5BacktestService` + `Mt5BacktestAiService` 隔离于三维评估；`scripts/mt5-tester-agent/mt5_tester_agent.py` 调度本机 `terminal64.exe` 与报告归档，实时净值仅采集接入 `AlpharsixBacktestCurve.mqh` 的本机单次回测（按任务隔离转 UTC），原件保留文件名/字节/SHA-256，配置外置 `config/mt5-backtest.yaml`，由 `Mt5BacktestServiceTest` 覆盖。
 
 ---
@@ -99,7 +99,7 @@ Java 源码严格归入六模块标准 `src/main` 与 `src/test`（禁止自定�
 | **控制面基座**<br>`common` + `server/framework` | `ApiResponse`、`PageResult`、`ErrorCode`、`BizAssert`、`BizException`/`AuthException`/`ExternalServiceException`、`ApiResponseBodyAdvice`、`@RawResponse`、`GlobalExceptionHandler`、`@AuditLog`、`ApiAuthFilter`、`TraceIdFilter`、`SseEventGateway` | Controller 直接返回 DTO（自动包装，仅文件流/原协议加 `@RawResponse`），禁止手拼 `Map.of("code",0,...)` 或重复 `try-catch`；校验统一用 `BizAssert`。 |
 | **后端工具与依赖**<br>`extensions/ai/util` + `backtest` + `server/framework/util` + `pom.xml` | `JsonYamlMappers`、`JsonYamlUtils`、`SafePathUtils`、`SecretMaskUtils`、`UtcTimeUtils`、`OutboundHttpClientFactory`、`ConfigHistoryService`、`AdminEventBus`；已引入 `Hutool`、`commons-io`、`Resilience4j`、`Caffeine`、Spring `RestClient` | 禁止各处 `new ObjectMapper()`、手写路径防穿越/原子写/SHA-256/脱敏/UTC 格式化；`server` 优先复用工具类与已有库（**严禁**反向引入零依赖内核模块）。 |
 | **前端共用资产**<br>`alpharsix-web/src` | `api/client.ts`（`apiRequest`/`downloadApiFile`/`downloadTextFile`/`TFS`/`tfLabel`/`ALPHARSIX_CN`/`DIR_CN`/`DIR_ICON`）、`composables/`（`useECharts`/`usePolling`）、`utils/`（`echarts.ts`/`format.ts`/`healthStatus.ts`）、`stores/`（`alpharsixStore`/`themeStore`）、`components/`（`chart/`、`mt5-backtest/`、`external-sources/` 等） | 禁止散落裸 `fetch('/api/...')`、重复错误解包或复制中文映射；图表统一从 `utils/echarts.ts` 按需引入（禁全量 `import * as echarts from 'echarts'`）；跨页块下沉共用组件。 |
-| **研究与验证**<br>`backtest/research` + `alpharsix-research` | `MarketRuleRegistry`、`AlphaSettlement`、`BaseFeatureSampler`、`BaseTableExporter`、`io_utils.py`、`research.py`、`statistics_alpha.py`、`power_alpha.py`、`factor_harness.py` | 规则、结算、统计与评估以共用模块为单一真源；禁止为单品种或单次实验拷贝整份回放/统计脚本，新因子按插件或配置接入。 |
+| **研究与验证**<br>`backtest/research` + `alpharsix-research` | `MarketRuleRegistry`、`AlphaSettlement`、`BaseFeatureSampler`、`BaseTableExporter`、`MicroEventSampler`、`MicroTableExporter`、`io_utils.py`、`research.py`、`statistics_alpha.py`、`power_alpha.py`、`factor_harness.py`、`strategy_miner.py`、`slippage_calibrator.py` | 规则、结算、统计与评估以共用模块为单一真源；禁止为单品种或单次实验拷贝整份回放/统计脚本，新因子按插件或配置接入。 |
 
 ### 4.3 合理使用设计模式（只解真实变化点、拒绝炫技）
 
@@ -154,7 +154,7 @@ docker compose --profile db up -d postgres              # 可选启动 PostgreSQ
 
 ## 7. AlphaRsiX 研究增量（隔离验收）
 
-* 导航自 [docs/v3.0/README.md](docs/v3.0/README.md)（`04 §1.3` 优先级、`05` 目录、`06` 盈利因子、`07` 预登记、`08` P0 跟踪、`09` 受控自进化提案 `R19/E06/AT19`、`10` XAUUSD 先行与多市场扩展）。提案与待评审参数不代表已实施或批准。
+* 导航自 [docs/v3.0/README.md](docs/v3.0/README.md)（`04 §1.3` 优先级、`05` 目录、`06` 盈利因子、`07` 预登记、`08` P0 跟踪、`09` 受控自进化提案 `R19/E06/AT19`、`10` XAUUSD 先行与多市场扩展、`11` XAUUSD 短线与超短线原生策略挖掘方案）。提案与待评审参数不代表已实施或批准。
 * 保留原 17 页面、6 模块、150 旧路由与 8 张 V1 表；增量含 `/research`、离线 `AlphaReplay`/`BaseTableExporter`（配套 `AlphaSampler`/`BaseFeatureSampler`）、`alpharsix-research`（`research.py`/`statistics_alpha.py`/`power_alpha.py`/`factor_harness.py`）与隔离库 Flyway `V2~V8`。受管研究默认关闭；严禁将 `HOLDOUT`、原始分区或凭据放入 `dashboard_data`；旧实验与 MT5 授权不随研究服务重放；合成样本仅用于流程验收。任何 P1/P2 自进化扩展均不得突破零未来泄露、保留区隔离、人工审批、禁盘中改参、禁远程下单与禁解 `HALT` 红线。
 * 受管开发执行器只能领取 `DEV`。研究完成和发布前由服务端从受限只读制品挂载逐文件核验，V5 封存尝试的校验清单摘要。文件 I/O 在数据库事务外执行，最终状态写入在短事务内重新检查凭据、审批和租约。原始报价、保留区和执行器凭据均不得挂载到制品目录。
 

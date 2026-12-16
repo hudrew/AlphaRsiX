@@ -14,8 +14,14 @@
 #define ALPHARSIX_MODE_PAUSE_NEW 1
 #define ALPHARSIX_MODE_ON        2
 
+#define ALPHARSIX_DIR_BOTH       0
+#define ALPHARSIX_DIR_LONG_ONLY  1
+#define ALPHARSIX_DIR_SHORT_ONLY 2
+
 #define ALPHARSIX_GV_GLOBAL_MODE "MR_GLOBAL_MODE"
 #define ALPHARSIX_GV_PREFIX      "MR_MODE_"
+#define ALPHARSIX_GV_RISK_PREFIX "MR_RISK_MULT_"
+#define ALPHARSIX_GV_BIAS_PREFIX "MR_DIR_BIAS_"
 #define ALPHARSIX_GV_COMMIT      "MR_BRIDGE_COMMIT_V2"
 #define ALPHARSIX_GV_SYNC_START  "MR_BRIDGE_SYNC_START_V2"
 #define ALPHARSIX_GV_DEADLINE    "MR_BRIDGE_DEADLINE_V2"
@@ -77,6 +83,50 @@ bool AlpharsixCanOpenNewTrade(const long magicNumber,
                            const int maxStaleSec = 0)
 {
    return AlpharsixGetEffectiveMode(magicNumber, defaultModeIfUnbound, maxStaleSec) >= ALPHARSIX_MODE_ON;
+}
+
+//+------------------------------------------------------------------+
+//| 读取策略只读波动率/回撤仓位乘数 (0.0 ~ 1.5)。                      |
+//| 租约过期、未授权或非 ON 状态强制返回 0.0。                         |
+//+------------------------------------------------------------------+
+double AlpharsixGetRiskMultiplier(const long magicNumber,
+                                  const double defaultMult = 1.0,
+                                  const int maxStaleSec = 0)
+{
+   if(AlpharsixGetEffectiveMode(magicNumber, ALPHARSIX_MODE_PAUSE_NEW, maxStaleSec) < ALPHARSIX_MODE_ON)
+      return 0.0;
+   double commit, finalCommit, mult;
+   string key = ALPHARSIX_GV_RISK_PREFIX + IntegerToString(magicNumber);
+   if(!AlpharsixReadLease(commit, maxStaleSec)
+      || !GlobalVariableGet(key, mult)
+      || !AlpharsixReadLease(finalCommit, maxStaleSec) || finalCommit != commit)
+      return MathMax(0.0, MathMin(1.5, defaultMult));
+   if(mult < 0.0 || mult > 1.5)
+      return 0.0;
+   return mult;
+}
+
+//+------------------------------------------------------------------+
+//| 判断指定方向 (+1=BUY, -1=SELL) 是否被大周期方向偏置放行。          |
+//| 非 ON 或租约过期强制返回 false；BOTH(0) 双向放行。                 |
+//+------------------------------------------------------------------+
+bool AlpharsixIsDirectionAllowed(const long magicNumber,
+                                 const int directionSign,
+                                 const int maxStaleSec = 0)
+{
+   if(directionSign == 0) return false;
+   if(AlpharsixGetEffectiveMode(magicNumber, ALPHARSIX_MODE_PAUSE_NEW, maxStaleSec) < ALPHARSIX_MODE_ON)
+      return false;
+   double commit, finalCommit, bias;
+   string key = ALPHARSIX_GV_BIAS_PREFIX + IntegerToString(magicNumber);
+   if(!AlpharsixReadLease(commit, maxStaleSec)
+      || !GlobalVariableGet(key, bias)
+      || !AlpharsixReadLease(finalCommit, maxStaleSec) || finalCommit != commit)
+      return true;
+   int code = (int)bias;
+   if(code == ALPHARSIX_DIR_LONG_ONLY)  return directionSign > 0;
+   if(code == ALPHARSIX_DIR_SHORT_ONLY) return directionSign < 0;
+   return code == ALPHARSIX_DIR_BOTH;
 }
 
 //+------------------------------------------------------------------+
