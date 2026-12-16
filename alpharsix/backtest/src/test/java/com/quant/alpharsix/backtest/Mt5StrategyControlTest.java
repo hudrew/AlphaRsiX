@@ -95,13 +95,15 @@ class Mt5StrategyControlTest {
 
             // Clear HALT -> AUTO_ALPHARSIX matches H1 HIGH_VOL_TREND -> ON (2), rejects LOW_VOL_RANGE -> PAUSE_NEW (1)
             svc.updateStrategyMode("xau-trend-1001", "AUTO_ALPHARSIX", "auto test");
-            svc.onMultiTimeframeUpdate(buildSnapshot("XAUUSD", MarketAlpharsix.NORMAL_MOMENTUM, MarketAlpharsix.HIGH_VOL_TREND, false), List.of());
+            var trending = buildSnapshot("XAUUSD", MarketAlpharsix.NORMAL_MOMENTUM, MarketAlpharsix.HIGH_VOL_TREND, false);
+            svc.updateSyncedSnapshots(List.of("XAUUSD"), Map.of("XAUUSD", trending), Map.of("XAUUSD", trending.utcTimestampMs()));
             acknowledge(hb, respHalt);
             Map<String, Object> autoOn = svc.processHeartbeat(hb);
             Map<String, Integer> effAutoOn = (Map<String, Integer>) autoOn.get("effectiveModes");
             assertEquals(2, effAutoOn.get("1001"));
 
-            svc.onMultiTimeframeUpdate(buildSnapshot("XAUUSD", MarketAlpharsix.LOW_VOL_RANGE, MarketAlpharsix.LOW_VOL_RANGE, false), List.of());
+            var ranging = buildSnapshot("XAUUSD", MarketAlpharsix.LOW_VOL_RANGE, MarketAlpharsix.LOW_VOL_RANGE, false);
+            svc.updateSyncedSnapshots(List.of("XAUUSD"), Map.of("XAUUSD", ranging), Map.of("XAUUSD", ranging.utcTimestampMs()));
             acknowledge(hb, autoOn);
             Map<String, Object> autoPause = svc.processHeartbeat(hb);
             Map<String, Integer> effAutoPause = (Map<String, Integer>) autoPause.get("effectiveModes");
@@ -164,6 +166,47 @@ class Mt5StrategyControlTest {
             acknowledge(hb, opening);
             assertEquals(1, svc.processHeartbeat(hb).get("globalModeCode"));
             assertNotEquals("SYNCED", findStrategyRow(svc.getOverview("DEMO_TIMEOUT_FIXTURE"), 1001).get("syncStatus"));
+        }
+    }
+
+    @Test
+    void autoUsesSourceBarTimeForEachSymbolAndRejectsUnverifiedSnapshots(@TempDir Path tempDir) throws Exception {
+        try (AdminEventBus bus = new AdminEventBus();
+             Mt5StrategyControlService svc = new Mt5StrategyControlService(tempDir.resolve("mt5-strategies.yaml"), tempDir, bus)) {
+            var hb = new Mt5StrategyControlService.HeartbeatPayload();
+            hb.setAccountId("DEMO_QUOTE_FRESHNESS");
+            svc.updateStrategyMode("xau-trend-1001", "AUTO_ALPHARSIX", "test");
+            svc.updateStrategyMode("usdjpy-swing-2001", "AUTO_ALPHARSIX", "test");
+            acknowledge(hb, svc.processHeartbeat(hb));
+            var paused = svc.processHeartbeat(hb);
+            svc.updateGlobalSettings(Map.of("globalMode", "ON", "staleMarketDataSec", 60));
+            acknowledge(hb, paused);
+            svc.updateMarketDataFreshness(false, 0L, "另一品种有新行情");
+            var gold = buildSnapshot("XAUUSD", MarketAlpharsix.NORMAL_MOMENTUM, MarketAlpharsix.HIGH_VOL_TREND, false);
+            var yen = buildSnapshot("USDJPY", MarketAlpharsix.NORMAL_MOMENTUM, MarketAlpharsix.HIGH_VOL_TREND, false);
+            long now = System.currentTimeMillis();
+            svc.updateSyncedSnapshots(List.of("XAUUSD", "USDJPY"), Map.of("XAUUSD", gold, "USDJPY", yen),
+                    Map.of("XAUUSD", now - 120_000L, "USDJPY", now - 1_000L));
+            var mixed = svc.processHeartbeat(hb);
+            assertEquals("PAUSE_NEW", ((Map<?, ?>) mixed.get("effectiveModeNames")).get("1001"));
+            assertEquals("ON", ((Map<?, ?>) mixed.get("effectiveModeNames")).get("2001"));
+            acknowledge(hb, mixed);
+
+            svc.updateSyncedSnapshots(List.of("XAUUSD"), Map.of("XAUUSD", gold), Map.of("XAUUSD", now + 120_000L));
+            var future = svc.processHeartbeat(hb);
+            assertEquals("PAUSE_NEW", ((Map<?, ?>) future.get("effectiveModeNames")).get("1001"));
+            acknowledge(hb, future);
+
+            svc.updateSyncedSnapshots(List.of("XAUUSD"), Map.of("XAUUSD", gold), Map.of("XAUUSD", now));
+            var recovered = svc.processHeartbeat(hb);
+            assertEquals("ON", ((Map<?, ?>) recovered.get("effectiveModeNames")).get("1001"));
+            acknowledge(hb, recovered);
+
+            svc.updateSyncedSnapshots(List.of("XAUUSD"), Map.of(), Map.of());
+            svc.updateSnapshots(Map.of("XAUUSD", gold)); // CSV/manual dashboard refresh cannot reauthorize.
+            var offline = svc.processHeartbeat(hb);
+            assertEquals("PAUSE_NEW", ((Map<?, ?>) offline.get("effectiveModeNames")).get("1001"));
+            assertEquals("ON", ((Map<?, ?>) offline.get("effectiveModeNames")).get("2001"));
         }
     }
 

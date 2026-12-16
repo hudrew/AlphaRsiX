@@ -53,6 +53,10 @@ export const useAlpharsixStore = defineStore('alpharsix', () => {
   const livePollSec = ref(15);
   const syncingLive = ref(false);
   const lastLiveSyncUtcMs = ref(0);
+  const liveDatasetRefreshFailed = ref(false);
+  let liveDatasetRequest = 0;
+  let latestDatasetCommit = 0;
+  let datasetPollPending = false;
   const sseConnected = ref(false);
   let sseSource: EventSource | null = null;
 
@@ -329,70 +333,83 @@ export const useAlpharsixStore = defineStore('alpharsix', () => {
     }
   }
 
-  async function refreshActiveDataset() {
+  async function refreshActiveDataset(onlyIfChanged = false) {
+    const request = ++liveDatasetRequest;
     try {
       const m = await fetchDataJson<any>('manifest.json');
-      manifest.value = m;
-      lastManifestStamp = `${m?.runId || ''}_${m?.updatedAtUtcMs || m?.createdAtUtcMs || ''}`;
-      lastLiveSyncUtcMs.value = m?.updatedAtUtcMs || m?.createdAtUtcMs || Date.now();
-      matrixData.value = await fetchDataJson('matrix_snapshots.json');
-      metricsCache.value = {};
-
-      // Fetch indicator radar, live alerts, alert quality & cross-symbol analytics in parallel
-      const [radarRes, alertRes, qualityRes, crossRes] = await Promise.all([
-        fetchDataJson<any>('indicators_radar.json').catch(() => null),
-        (apiOnline.value
-          ? apiRequest('/alerts').catch(() => fetchDataJson<any>('alerts_live.json').catch(() => null))
-          : fetchDataJson<any>('alerts_live.json').catch(() => null)),
-        fetchDataJson<any>('alert_quality.json').catch(() => null),
-        fetchDataJson<any>('cross_symbol_analytics.json').catch(() => null)
-      ]);
-      indicatorRadar.value = radarRes;
-      alertQuality.value = qualityRes?.report || null;
-      crossAnalytics.value = crossRes?.analytics || null;
-      if (alertRes) {
-        if (alertRes.alertStates && typeof alertRes.alertStates === 'object') {
-          alertStates.value = alertRes.alertStates;
-        }
-        if (Array.isArray(alertRes.alerts)) {
-          processIncomingAlerts(alertRes.alerts);
-        }
+      if (request !== liveDatasetRequest) return false;
+      const publishedMs = m?.updatedAtUtcMs ?? m?.createdAtUtcMs;
+      if (typeof m?.runId !== 'string' || !m.runId || !Array.isArray(m.symbols)
+          || !Number.isFinite(publishedMs) || publishedMs <= 0 || publishedMs < lastLiveSyncUtcMs.value) {
+        throw new Error('Invalid or older LIVE manifest');
       }
+      const stamp = `${m.runId}_${publishedMs}`;
+      if (onlyIfChanged && stamp === lastManifestStamp && !liveDatasetRefreshFailed.value) return false;
+
+      const matrix = await fetchDataJson<any>('matrix_snapshots.json');
+      if (request !== liveDatasetRequest) return false;
+      if (matrix?.runId !== m.runId || !Array.isArray(matrix.frames)
+          || !matrix.latestBySymbol || typeof matrix.latestBySymbol !== 'object' || Array.isArray(matrix.latestBySymbol)) {
+        throw new Error('LIVE manifest and matrix are inconsistent');
+      }
+
+      latestDatasetCommit = request;
+      manifest.value = m;
+      matrixData.value = matrix;
+      lastManifestStamp = stamp;
+      lastLiveSyncUtcMs.value = publishedMs;
+      liveDatasetRefreshFailed.value = false;
+      metricsCache.value = {};
 
       const syms = activeSymbols.value;
       if (syms.length > 0) {
         if (!syms.includes(selectedChartSymbol.value)) selectedChartSymbol.value = syms[0];
         if (!syms.includes(selectedScoreSymbol.value)) selectedScoreSymbol.value = syms[0];
       }
-
-      const aiMap: Record<string, any[]> = {};
-      await Promise.all(
-        syms.map(async (sym) => {
-          try {
-            aiMap[sym] = await fetchDataJson<any[]>(`${sym}/ai_assessments.json`);
-          } catch {
-            aiMap[sym] = [];
-          }
-        })
-      );
-      allAiAssessments.value = aiMap;
       datasetVersion.value++;
+
+      // Secondary panel failures must not invalidate a confirmed manifest/matrix pair.
+      const [radarRes, alertRes, qualityRes, crossRes, aiEntries] = await Promise.all([
+        fetchDataJson<any>('indicators_radar.json').catch(() => null),
+        (apiOnline.value
+          ? apiRequest('/alerts').catch(() => fetchDataJson<any>('alerts_live.json').catch(() => null))
+          : fetchDataJson<any>('alerts_live.json').catch(() => null)),
+        fetchDataJson<any>('alert_quality.json').catch(() => null),
+        fetchDataJson<any>('cross_symbol_analytics.json').catch(() => null),
+        Promise.all(syms.map(async (sym) => [
+          sym, await fetchDataJson<any[]>(`${sym}/ai_assessments.json`).catch(() => [])
+        ] as const))
+      ]);
+      // An unchanged manifest poll is not a newer commit. Let these panels finish until a
+      // successful newer publication supersedes this core snapshot.
+      if (request === latestDatasetCommit) {
+        indicatorRadar.value = radarRes?.runId === m.runId ? radarRes : null;
+        alertQuality.value = qualityRes?.runId === m.runId ? qualityRes.report ?? null : null;
+        crossAnalytics.value = crossRes?.runId === m.runId ? crossRes.analytics ?? null : null;
+        if (alertRes?.runId === m.runId) {
+          if (alertRes.alertStates && typeof alertRes.alertStates === 'object') alertStates.value = alertRes.alertStates;
+          if (Array.isArray(alertRes.alerts)) processIncomingAlerts(alertRes.alerts);
+        }
+        allAiAssessments.value = Object.fromEntries(aiEntries);
+      }
+      return true;
     } catch {
-      manifest.value = null;
-      matrixData.value = null;
+      if (request === liveDatasetRequest) liveDatasetRefreshFailed.value = true;
+      return false;
     }
   }
 
   async function checkLiveUpdatesSilently() {
+    if (datasetPollPending) return;
+    datasetPollPending = true;
     try {
-      const m = await fetchDataJson<any>('manifest.json');
-      const stamp = `${m?.runId || ''}_${m?.updatedAtUtcMs || m?.createdAtUtcMs || ''}`;
-      if (stamp && stamp !== lastManifestStamp) {
-        await refreshActiveDataset();
+      if (await refreshActiveDataset(true)) {
         await refreshSystemStatus();
         await refreshDataSources();
       }
-    } catch {}
+    } finally {
+      datasetPollPending = false;
+    }
   }
 
   async function refreshDataSources() {
@@ -428,13 +445,13 @@ export const useAlpharsixStore = defineStore('alpharsix', () => {
       } else {
         await refreshDataSources();
       }
-      if (triggerSync) {
-        await refreshActiveDataset();
-      }
+      const datasetLoaded = !triggerSync || await refreshActiveDataset();
       await refreshSystemStatus();
       const name = res?.activeSourceName || sourceId;
       if (res?.syncWarning) {
         ElMessage.warning(`已切换活跃数据源为 ${name}，但即时拉取异常: ${res.syncWarning}`);
+      } else if (!datasetLoaded && liveDatasetRefreshFailed.value) {
+        ElMessage.warning(`已切换数据源至 ${name}，但看板未能读取新批次。`);
       } else if (triggerSync) {
         const calcMs = res?.syncResult?.refresh?.elapsedMs ?? 0;
         ElMessage.success(`已实时切换数据源至 ${name} 并完成全周期刷新 (${calcMs}ms)`);
@@ -504,9 +521,13 @@ export const useAlpharsixStore = defineStore('alpharsix', () => {
         aiMode: manifest.value?.aiMode || 'mock',
         threads: 4
       });
-      await refreshActiveDataset();
+      const datasetLoaded = await refreshActiveDataset();
       await refreshSystemStatus();
       await refreshDataSources();
+      if (!datasetLoaded && liveDatasetRefreshFailed.value) {
+        ElMessage.warning('服务端已完成同步，但看板未能读取新批次，仍显示上次成功的数据。');
+        return;
+      }
       const syncMs = res?.sync?.elapsedMs ?? 0;
       const calcMs = res?.refresh?.elapsedMs ?? 0;
       const srcName = res?.sync?.sourceName || res?.sync?.provider || '活跃数据源';
@@ -557,18 +578,6 @@ export const useAlpharsixStore = defineStore('alpharsix', () => {
         imminent24hGoldCount: res.imminent24hGoldCount
       };
     } catch {}
-  }
-
-  async function activateRun(runId: string) {
-    try {
-      await apiRequest(`/runs/${encodeURIComponent(runId)}/activate`, 'POST');
-      ElMessage.success(`已切换全局活跃批次: ${runId}`);
-      await refreshActiveDataset();
-      await refreshRunsAndTasks();
-      await refreshSystemStatus();
-    } catch (e: any) {
-      ElMessage.error(`切换批次失败: ${e.message}`);
-    }
   }
 
   async function openReport(runId: string, target: string) {
@@ -785,7 +794,7 @@ export const useAlpharsixStore = defineStore('alpharsix', () => {
           tasks.value = res.tasks || [];
           const isRunning = runningTaskCount.value > 0;
           if (hadRunningTasks && !isRunning) {
-            ElMessage.success('后台回测任务已完成，已自动刷新全局视图数据！');
+            ElMessage.success('后台回测任务已结束，请在任务页查看结果。');
             await refreshActiveDataset();
             await refreshRunsAndTasks();
             await refreshSystemStatus();
@@ -851,6 +860,7 @@ export const useAlpharsixStore = defineStore('alpharsix', () => {
     livePollSec,
     syncingLive,
     lastLiveSyncUtcMs,
+    liveDatasetRefreshFailed,
     sseConnected,
     dataSourcesState,
     switchingDataSource,
@@ -906,7 +916,6 @@ export const useAlpharsixStore = defineStore('alpharsix', () => {
     toggleDesktopNotify,
     markAlertsRead,
     playAlertChime,
-    activateRun,
     openReport,
     getSymbolMetrics,
     markTasksSubmitted,

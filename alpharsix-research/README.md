@@ -37,7 +37,7 @@ Java 入口为 com.quant.alpharsix.backtest.research.AlphaReplay，参数是配�
 |---|---|
 | GET /api/research | 已认证管理者获取最近 50 条任务及待处理数量，查看者只获已审核的数字摘要。功能关闭时返回 disabled |
 | POST /api/research/tasks | 管理者提交实验 UUID，必须带 Idempotency-Key。同键异体冲突 409 |
-| POST /api/research/tasks/{id}/cancel 或 publish | 管理者取消或确认发布。确认发布只改变测试空间内的可见性 |
+| POST /api/research/tasks/{id}/cancel 或 publish | 管理者取消或确认发布。发布需要已批准且由服务端核验的制品回执，发布后本空间读者可见 |
 | POST /api/research/worker | X-Research-Key 单独鉴权。claim、renew、complete、fail 绑定空间、机器、队列和尝试序号。60 秒租约，15 秒续租，最多三次领取 |
 
 运行 `worker.py INPUT STAGING` 时，`ALPHA_WORKER_HOST` 和 `ALPHA_WORKER_PORT` 默认使用 `127.0.0.1` 与 `8089`。开发执行器显式领取 `DEV`。将同一制品根目录只读挂载给服务器，并用 `ALPHARSIX_RESEARCH_ARTIFACT_DIR` 指定该绝对路径。目录位于看板静态目录之外，限定给受信开发执行器写入。每次尝试写入 `<workspace UUID>/<task UUID>-<epoch>/`，含原始输入清单字节、复核报告及逐文件 SHA-256 清单。服务端需要支持 `SecureDirectoryStream` 的文件系统，隔离验收使用 Linux。
@@ -45,3 +45,25 @@ Java 入口为 com.quant.alpharsix.backtest.research.AlphaReplay，参数是配�
 V5 在完成时封存核验后的校验清单摘要，并在发布时复验原制品。新发布要求存在该封存摘要。已发布的旧记录保留历史可见性。哈希核验提供来源清单绑定和文件完整性，真实数据准入及对执行环境的信任仍遵循既有审批。
 
 临时库仅开 DEV 队列。worker.py 只运行预挂载的单个开发分区，拒绝真实保留区。重复揭盲防护使用单独合成账本测试。待投递数仅代表本地研究投影积压，不向外部系统广播。数据库中断先暂停领取，核对未结束的尝试、制品摘要和审计。恢复副本时禁用队列和凭据，废弃旧租约，核对独立消耗记录后才考虑恢复。回退只停研究执行器并关闭隔离应用，保留数据库与记录。已升级研究库不要用旧版 Flyway 直接启动。现有线上服务无需切换。
+
+## Stage 2 离线因子提案（MVP）
+
+对已用 `factor_harness.py materialize` 生成、由研究员冻结并确认来源的 TRAIN/SYNTHETIC 宽表执行：
+
+```bash
+uv run --frozen python evolve.py /offline/train-wide --budget 3 \
+  --trials-log /offline/experiments/trials_log.jsonl
+```
+
+单轮 1–5 次试验，按 `25, 22, 28, 20, 30` 枚举已有 EMA/H1 因子的 M5 ADX 阈值，仅评估 `M5x3`；相同预算取相同前缀。只从内置注册表调用代码，不接收 Python 文本、插件路径或远程模型。先检查分区声明再核对宽表摘要；不得挂载或重标真实 HOLDOUT，摘要只能校验内容，不能验证分区声明真实性。冻结目录执行期间必须只读，不支持并行修改输入。
+
+使用同一个专用 `trials_log.jsonl` 追加记录重复运行、因果拒绝和正常捕获的评估异常，不要为降低累计惩罚而新建或重置日志。日志不在宽表目录内；本地单写者使用，不是防篡改审计存储，进程被强杀时最后一次可能尚未落盘。候选 ID 由注册表版本、参数和视界确定；分区摘要与插件源码摘要另记。每个品种必须有可扰动的因果检查切点；后续仍复用原评估的样本量、区块、成本、置信区间和正式判定。每条原始记录保留当时的试验惩罚，输出额外按该轮结束时累计计数校正探索性 p 值；不能把它当成预登记或样本外推断。所有输出仅供人工审阅，不发布因子、不接在线路由、不证明实盘收益。
+
+复盘既有试验时只读账本，不重跑因子，也不打开宽表：
+
+```bash
+uv run --frozen python trial_review.py /offline/experiments/trials_log.jsonl
+# 如需只看一个冻结输入，追加 --input-id <evolve 输出的 input_id>
+```
+
+复盘按冻结输入、候选和源码摘要分组，记录重复次数、各品种的判定和具体拦截原因，并区分跑完、拒绝、出错和未跑完的批次。跑完只表示达到了试验预算，不代表因子通过。较早的日志没有批次 ID 或详细原因时不会补猜；损坏或尚未写完整的账本直接报错，不重写原始证据。复盘不改变累计试验惩罚，只供人工审阅。

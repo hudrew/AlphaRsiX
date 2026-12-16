@@ -6,6 +6,8 @@ import com.quant.alpharsix.backtest.admin.RunComparisonService;
 import com.quant.alpharsix.backtest.loader.BrokerTimeConverter;
 import com.quant.alpharsix.backtest.loader.NewsCalendarCsvReader;
 import com.quant.alpharsix.common.enums.Timeframe;
+import com.quant.alpharsix.common.api.ErrorCode;
+import com.quant.alpharsix.common.exception.BizException;
 import com.quant.alpharsix.common.model.Bar;
 import com.quant.alpharsix.common.model.CalendarEvent;
 import com.quant.alpharsix.common.model.InstrumentSpec;
@@ -15,6 +17,7 @@ import com.quant.alpharsix.server.framework.aop.AuditLog;
 import com.quant.alpharsix.server.framework.util.JsonYamlUtils;
 import com.quant.alpharsix.server.framework.util.SafePathUtils;
 import com.quant.alpharsix.server.service.AlpharsixPortalContext;
+import com.quant.alpharsix.server.service.HistoricalReplayChart;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
@@ -32,6 +35,7 @@ import org.springframework.web.bind.annotation.RestController;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -41,7 +45,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.stream.Stream;
 
-@Tag(name = "Tasks, Runs & Experiments", description = "离线回测任务、历史批次切换、实时刷新与参数实验")
+@Tag(name = "Tasks, Runs & Experiments", description = "离线回测任务、历史批次回放、实时刷新与参数实验")
 @RestController
 @RequiredArgsConstructor
 public class TaskAndRunController {
@@ -215,17 +219,50 @@ public class TaskAndRunController {
         return Map.of("activeRunId", activeRunId == null ? "" : activeRunId, "runs", runs);
     }
 
-    @Operation(summary = "原子切换指定运行批次为当前活跃视图")
-    @PostMapping("/api/runs/{runId}/activate")
-    @AuditLog(module = "TASKANDRUN", action = "activateRun")
-    public Map<String, Object> activateRun(@PathVariable String runId) throws IOException {
+    @Operation(summary = "读取独立历史回放，不修改 LIVE 数据")
+    @GetMapping("/api/runs/{runId}/replay")
+    public Map<String, Object> replayRun(@PathVariable String runId,
+                                         @RequestParam(required = false) String chartSymbol,
+                                         @RequestParam(required = false) String chartTf,
+                                         @RequestParam(required = false) String chartSlice,
+                                         @RequestParam(required = false) Long before) throws IOException {
         String safeId = SafePathUtils.sanitizeSegment(runId);
-        Path srcRun = ctx.getOutputDir().resolve("runs").resolve(safeId);
-        if (!Files.isDirectory(srcRun.resolve("dashboard_data"))) {
-            throw new IllegalArgumentException("Run not found: " + safeId);
+        Path runs = ctx.getOutputDir().resolve("runs");
+        Path run = SafePathUtils.resolveInside(runs, safeId);
+        Path dashboard = run.resolve("dashboard_data");
+        Path manifestPath = dashboard.resolve("manifest.json");
+        Path matrixPath = dashboard.resolve("matrix_snapshots.json");
+        if (!Files.isDirectory(runs, LinkOption.NOFOLLOW_LINKS)
+                || !Files.isDirectory(run, LinkOption.NOFOLLOW_LINKS)
+                || !Files.isDirectory(dashboard, LinkOption.NOFOLLOW_LINKS)
+                || !Files.isRegularFile(manifestPath, LinkOption.NOFOLLOW_LINKS)
+                || !Files.isRegularFile(matrixPath, LinkOption.NOFOLLOW_LINKS)) {
+            throw new BizException(ErrorCode.RUN_NOT_FOUND);
         }
-        ctx.promoteRunToActive(srcRun);
-        return Map.of("activated", true, "runId", safeId);
+        var manifest = jsonMapper.readTree(manifestPath.toFile());
+        if (!safeId.equals(manifest.path("runId").asText())) {
+            throw new BizException(ErrorCode.CONFLICT, "回放归档批次不一致");
+        }
+        if (chartSymbol != null || chartTf != null || chartSlice != null || before != null) {
+            if (chartSymbol == null || chartTf == null || chartSlice == null) {
+                throw new BizException(ErrorCode.BAD_REQUEST, "历史图表需要品种、周期和日期");
+            }
+            return HistoricalReplayChart.read(dashboard, safeId, manifest, jsonMapper, chartSymbol, chartTf, chartSlice, before);
+        }
+        var matrix = jsonMapper.readTree(matrixPath.toFile());
+        if (!safeId.equals(matrix.path("runId").asText())
+                || !matrix.path("frames").isArray()) {
+            throw new BizException(ErrorCode.CONFLICT, "回放归档批次不一致");
+        }
+        // The file reader uses Jackson 2, while the Spring HTTP converter uses Jackson 3.
+        List<Map<String, Object>> frames = jsonMapper.convertValue(matrix.path("frames"), new TypeReference<>() {});
+        return Map.of("runId", safeId, "frames", frames, "chartCatalog", HistoricalReplayChart.catalog(manifest));
+    }
+
+    @Operation(summary = "已停用全局批次切换；请使用独立历史回放", deprecated = true)
+    @PostMapping("/api/runs/{runId}/activate")
+    public void activateRun(@PathVariable String runId) {
+        throw new BizException(ErrorCode.METHOD_NOT_ALLOWED, "全局批次切换已停用，请打开独立历史回放");
     }
 
     @Operation(summary = "删除指定历史归档批次")

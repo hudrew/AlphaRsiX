@@ -20,6 +20,7 @@ const router = createRouter({
         { path: 'alerts', name: 'alerts', component: () => import('@/views/AlertsView.vue'), meta: { group: '工作台与监控', title: '消息提醒管理' } },
         { path: 'scorecard', name: 'scorecard', component: () => import('@/views/ScorecardView.vue'), meta: { group: '工作台与监控', title: '评估与红线中心' } },
         { path: 'research', name: 'research', component: () => import('@/views/ResearchView.vue'), meta: { group: '任务与数据', title: 'Alpha 研究中心' } },
+        { path: 'runs/:runId/replay', name: 'run-replay', component: () => import('@/views/RunReplayView.vue'), meta: { title: '历史批次回放' } },
         { path: 'tasks', name: 'tasks', component: () => import('@/views/TasksView.vue'), meta: { group: '任务与数据', title: '回测任务与批次' } },
         { path: 'datasources', redirect: '/external-sources' },
         { path: 'data', name: 'data', component: () => import('@/views/DataFilesView.vue'), meta: { group: '任务与数据', title: '数据文件管理' } },

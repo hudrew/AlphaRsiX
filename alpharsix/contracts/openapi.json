@@ -5610,6 +5610,7 @@
     },
     "/api/runs/{runId}/activate": {
       "post": {
+        "deprecated": true,
         "operationId": "activateRun",
         "parameters": [
           {
@@ -5622,16 +5623,8 @@
           }
         ],
         "responses": {
-          "200": {
-            "content": {
-              "*/*": {
-                "schema": {
-                  "additionalProperties": {},
-                  "type": "object"
-                }
-              }
-            },
-            "description": "OK"
+          "405": {
+            "description": "全局批次切换已停用；使用 GET /api/runs/{runId}/replay"
           }
         },
         "security": [
@@ -5639,7 +5632,42 @@
             "BearerAuth": []
           }
         ],
-        "summary": "原子切换指定运行批次为当前活跃视图",
+        "summary": "已停用全局批次切换",
+        "tags": [
+          "Tasks, Runs & Experiments"
+        ]
+      }
+    },
+    "/api/runs/{runId}/replay": {
+      "get": {
+        "operationId": "replayRun",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "runId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "指定归档批次的只读抽样快照"
+          },
+          "404": {
+            "description": "未找到回放归档"
+          },
+          "409": {
+            "description": "归档批次标识不一致"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "summary": "读取独立历史回放，不修改 LIVE 数据",
         "tags": [
           "Tasks, Runs & Experiments"
         ]

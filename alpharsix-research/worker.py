@@ -4,6 +4,8 @@ import http.client
 import ipaddress
 import json
 import os
+import re
+import stat
 from pathlib import Path
 import subprocess
 import sys
@@ -25,6 +27,66 @@ def endpoint() -> tuple[str, int]:
     if not 1 <= port <= 65535:
         raise ValueError('invalid worker port')
     return host, port
+
+
+OUTPUT_FILES = frozenset({
+    'manifest.json', 'folds.json', 'features.parquet', 'labels.parquet', 'ledger.parquet',
+    'groups.parquet', 'curves.parquet', 'summary.json', 'report.md',
+})
+CHECKSUM_FILE = 'checksums.json'
+
+
+def unique_entries(pairs):
+    result = {}
+    for name, value in pairs:
+        if name in result:
+            raise ValueError('duplicate checksum entry')
+        result[name] = value
+    return result
+
+
+def regular_file(path):
+    # Nonblocking open prevents an unexpected FIFO from hanging the worker.
+    if not stat.S_ISREG(path.lstat().st_mode):
+        raise OSError(f'output is not a regular file: {path.name}')
+    flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0)
+    fd = os.open(path, flags | getattr(os, 'O_BINARY', 0))
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError(f'output is not a regular file: {path.name}')
+        return os.fdopen(fd, 'rb')
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def verify_outputs(dest):
+    """Check exact local artifact bytes; the server does not receive these files."""
+    if dest.is_symlink() or {p.name for p in dest.iterdir()} != OUTPUT_FILES | {CHECKSUM_FILE}:
+        raise ValueError('unexpected or missing output file')
+    with regular_file(dest/CHECKSUM_FILE) as stream:
+        raw_checksums = stream.read(8193)
+        if len(raw_checksums) > 8192:
+            raise ValueError('checksum list too large')
+    checksums = json.loads(raw_checksums, object_pairs_hook=unique_entries)
+    if not isinstance(checksums, dict) or checksums.keys() != OUTPUT_FILES:
+        raise ValueError('unexpected or missing checksum entry')
+    summary_bytes = None
+    for name in sorted(OUTPUT_FILES):
+        expected = checksums[name]
+        if not isinstance(expected, str) or not re.fullmatch(r'[0-9a-f]{64}', expected):
+            raise ValueError(f'invalid digest: {name}')
+        with regular_file(dest/name) as stream:
+            if name == 'summary.json':
+                summary_bytes = stream.read(65537)
+                if len(summary_bytes) > 65536:
+                    raise ValueError('summary too large')
+                actual = hashlib.sha256(summary_bytes).hexdigest()
+            else:
+                actual = hashlib.file_digest(stream, 'sha256').hexdigest()
+        if actual != expected:
+            raise ValueError(f'output digest mismatch: {name}')
+    return json.loads(summary_bytes, object_pairs_hook=unique_entries)
 
 
 def request(key, action, **fields):
@@ -62,6 +124,14 @@ def run_reconciliation(root: Path, dest: Path, key: str, ref: dict) -> None:
             process.wait()
 
 
+def verify_assignment(doc, lease):
+    plan_key = doc.get('plan_file', 'alpha-001.yaml')
+    if doc['config'][plan_key] != lease['plan'] or doc['classification'] != lease['classification']:
+        raise ValueError('unauthorized experiment')
+    if sorted(doc['plan']['symbols']) != lease['symbols']:
+        raise ValueError('wrong registered universe')
+
+
 def handle(root: Path, staging: Path, key: str):
     lease = request(key, 'claim', queue='DEV')
     if not lease:
@@ -76,14 +146,12 @@ def handle(root: Path, staging: Path, key: str):
         if hashlib.sha256(manifest).hexdigest()!=lease['input']:
             raise ValueError('wrong input')
         doc = json.loads(manifest)
-        plan_key = doc.get('plan_file', 'alpha-001.yaml')
-        if doc['config'][plan_key] != lease['plan'] or doc['classification'] != lease['classification']:
-            raise ValueError('unauthorized experiment')
+        verify_assignment(doc, lease)
         workspace.mkdir(exist_ok=True)
         run_reconciliation(root, dest, key, ref)
-        data = (dest/'summary.json').read_bytes()
-        if hashlib.sha256(data).hexdigest()!=json.loads((dest/'checksums.json').read_text(encoding='utf-8'))['summary.json']:
-            raise ValueError('summary digest mismatch')
+        summary = verify_outputs(dest)
+        if summary['input_sha256'] != lease['input'] or sorted(summary['results']) != lease['symbols']:
+            raise ValueError('summary does not match assignment')
     except Exception as exc:
         try:
             request(key, 'fail', **ref)
@@ -93,7 +161,7 @@ def handle(root: Path, staging: Path, key: str):
     # A lost completion receipt can only retry the exact same fenced request.
     for n in range(3):
         try:
-            return request(key,'complete',summary=json.loads(data),**ref)
+            return request(key,'complete',summary=summary,**ref)
         except (OSError,http.client.HTTPException):
             if n==2:
                 raise

@@ -2,9 +2,11 @@
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import sys
 import uuid
+
 
 
 def main(manifest_path: str) -> None:
@@ -18,15 +20,22 @@ def main(manifest_path: str) -> None:
     w, v, e = [uuid.uuid4() for _ in range(3)]
     plan_key = manifest.get('plan_file', 'alpha-001.yaml')
     plan = bytes.fromhex(manifest['config'][plan_key]).hex()
-    start = min(int(manifest['sources'][s]['firstTickUtcMs']) for s in manifest['plan']['symbols'])
-    end = max(int(manifest['sources'][s]['lastTickUtcMs']) for s in manifest['plan']['symbols'])+1
+    symbols = manifest['plan']['symbols']
+    if (not isinstance(symbols, list) or not 1 <= len(symbols) <= 128
+        or any(not isinstance(s, str) or not re.fullmatch(r'[A-Z0-9._-]{2,24}', s) for s in symbols)
+        or len(set(symbols)) != len(symbols)):
+        raise ValueError('invalid registered universe')
+    symbol_sql = ','.join(f"'{s}'" for s in sorted(symbols))
+    start = min(int(manifest['sources'][s]['firstTickUtcMs']) for s in symbols)
+    end = max(int(manifest['sources'][s]['lastTickUtcMs']) for s in symbols)+1
     print(f"""BEGIN;
     LOCK TABLE ah.workspace IN EXCLUSIVE MODE;
     DO $$ BEGIN IF EXISTS(SELECT 1 FROM ah.workspace) THEN RAISE EXCEPTION 'expected empty demo'; END IF; END $$;
     INSERT INTO ah.workspace VALUES('{w}','alpha-synthetic');
     INSERT INTO ah.queue VALUES('{w}','DEV',true);
     INSERT INTO ah.dataset_version VALUES('{w}','{v}','{hashlib.sha256(raw).hexdigest()}','SYNTHETIC',gen_random_uuid(),{start},{end});
-    INSERT INTO ah.experiment VALUES('{w}','{e}','{v}','{plan}',true);""")
+    INSERT INTO ah.experiment(workspace_id,id,version_id,plan_sha,approved,symbols)
+    VALUES('{w}','{e}','{v}','{plan}',true,ARRAY[{symbol_sql}]);""")
     for role,key in keys.items():
         actor = uuid.uuid4()
         print(f"""INSERT INTO ah.principal(id) VALUES('{actor}');
@@ -35,5 +44,5 @@ def main(manifest_path: str) -> None:
     print('COMMIT;')
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main(sys.argv[1])

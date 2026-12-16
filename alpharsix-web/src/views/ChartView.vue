@@ -180,6 +180,8 @@
       </div>
     </div>
 
+    <el-alert v-if="chartRefreshWarning" :title="chartRefreshWarning" type="warning" :closable="false" />
+
     <!-- 3. DEEP SPACE OLED / OPTIONAL LIGHT CHART CANVAS CONTAINER -->
     <div class="canvas-shell" @dblclick="resetView">
       <!-- DataZoom-Synchronized Higher-Timeframe Top Ribbon -->
@@ -347,6 +349,7 @@
 
 <script setup lang="ts">
 import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue';
+import { createLatestRequestGuard } from '@/composables/latestRequest';
 import * as echarts from '@/utils/echarts';
 import { ElMessage } from 'element-plus';
 import { useAlpharsixStore } from '@/stores/alpharsixStore';
@@ -487,6 +490,8 @@ const diagResult = ref<any>(null);
 let chart: echarts.ECharts | null = null;
 let currentZoomRange: { startIdx: number; endIdx: number; pinnedToRight: boolean } | null = null;
 let lastLoadedKey = '';
+const chartRequests = createLatestRequestGuard();
+const chartRefreshWarning = ref('');
 
 const bars = computed<any[]>(() => payload.value?.bars || []);
 const vpData = computed<any>(() => payload.value?.volumeProfile || null);
@@ -651,10 +656,16 @@ function resetView() {
 }
 
 async function loadChartData() {
-  if (!store.selectedChartSymbol) return;
+  if (!store.selectedChartSymbol || (store.selectedChartTf === 'MICRO' && !microSlices.value.length)) {
+    chartRequests.invalidate();
+    lastLoadedKey = '';
+    payload.value = null;
+    chart?.clear();
+    chartRefreshWarning.value = '当前品种和周期暂无可用的 K 线数据。';
+    return;
+  }
   if (store.selectedChartTf === 'MICRO') {
     const slices = microSlices.value;
-    if (!slices.length) return;
     if (!slices.includes(selectedSlice.value)) {
       selectedSlice.value = slices[slices.length - 1];
     }
@@ -667,15 +678,26 @@ async function fetchAndRender() {
   const tf = store.selectedChartTf;
   if (!sym) return;
   const key = `${sym}_${tf}_${tf === 'MICRO' ? selectedSlice.value : 'all'}`;
-  const isLiveUpdateSameView = key === lastLoadedKey && currentZoomRange != null;
-  lastLoadedKey = key;
+  const isCurrent = chartRequests.begin();
+  if (lastLoadedKey && key !== lastLoadedKey) {
+    // Never show candles from the preceding selection under the new instrument label.
+    lastLoadedKey = '';
+    payload.value = null;
+    chart?.clear();
+    chartRefreshWarning.value = '';
+  }
 
   const file = tf === 'MICRO'
     ? `${sym}/MICRO_bars_${selectedSlice.value}.json`
     : `${sym}/${tf}_bars_all.json`;
   try {
+    const next = await fetchDataJson(file);
+    if (!isCurrent()) return;
+    const isLiveUpdateSameView = key === lastLoadedKey && currentZoomRange != null;
     const prevLen = bars.value.length;
-    payload.value = await fetchDataJson(file);
+    lastLoadedKey = key;
+    payload.value = next;
+    chartRefreshWarning.value = '';
     const n = bars.value.length;
 
     if (isLiveUpdateSameView && currentZoomRange && n > 0) {
@@ -699,9 +721,12 @@ async function fetchAndRender() {
     }
 
     await nextTick();
-    renderUnifiedChart(isLiveUpdateSameView);
+    if (isCurrent()) renderUnifiedChart(isLiveUpdateSameView);
   } catch {
-    payload.value = null;
+    if (!isCurrent()) return;
+    chartRefreshWarning.value = payload.value
+      ? 'K 线刷新失败，仍显示上次成功加载的数据。'
+      : '当前品种和周期的 K 线加载失败，请稍后重试。';
   }
 }
 
@@ -1358,6 +1383,7 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
+  chartRequests.invalidate();
   window.removeEventListener('resize', onResize);
   window.removeEventListener('keydown', onKeyDown);
   chart?.dispose();

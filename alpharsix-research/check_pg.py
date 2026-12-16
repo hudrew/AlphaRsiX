@@ -92,10 +92,53 @@ def verify_completion(db, tid, owner, report):
     db.sql(f"update ah.credential set revoked=true where fingerprint='{owner}'")
     assert db.request(owner, 'complete', **lease, summary=report, proof=proof) == {'error': 403}
     db.sql(f"update ah.credential set revoked=false where fingerprint='{owner}'")
+    assert db.request(owner, 'complete', **lease, proof=proof, summary=dict(
+        report, symbols=['XAUUSD'], results={'XAUUSD': report['results']['XAUUSD']})) == {'error': 400}
     for _ in range(2):
         assert db.request(owner, 'complete', **lease, summary=report, proof=proof) == {'id': tid}
     assert db.request(owner, 'complete', **lease, summary=report,
                       proof=dict(proof, bundle='f'*64)) == {'error': 409}
+
+
+def verify_gold_registration(db, w, actors, report):
+    admin, _, worker = actors[:3]
+    e, v = uid(), uid()
+    gold = dict(report, symbols=['XAUUSD'], input_sha256=uuid.uuid4().hex * 2,
+                results={'XAUUSD': report['results']['XAUUSD']})
+    db.sql(f"""insert into ah.dataset_version values('{w}','{v}','{gold["input_sha256"]}',
+           'SYNTHETIC','{db.family}',1,100);
+           insert into ah.experiment(workspace_id,id,version_id,plan_sha,approved,symbols)
+           values('{w}','{e}','{v}','{'c'*64}',true,ARRAY['XAUUSD']);""")
+    task = db.request(admin, 'submit', experiment=e, key='gold-test')['id']
+    lease = db.request(worker, 'claim', queue='DEV')
+    assert (lease['id'], lease['epoch'], lease['symbols'], lease['input'], lease['plan']) == (
+        task, 1, ['XAUUSD'], gold['input_sha256'], 'c' * 64)
+    ref = dict(id=task, epoch=1)
+    proof = db.proof(worker, 'complete', **ref)
+    for bad in (
+        dict(gold, results={}),
+        dict(gold, results=report['results']),
+        dict(gold, symbols=['USDJPY']),
+        dict(gold, symbols='XAUUSD'),
+        dict(gold, symbols=['XAUUSD', 'XAUUSD']),
+        dict(gold, results={'USDJPY': gold['results']['XAUUSD']}),
+        dict(gold, input_sha256='0' * 64),
+        dict(gold, samples=-1),
+        dict(gold, samples=1.5),
+        dict(gold, results={'XAUUSD': dict(gold['results']['XAUUSD'], coverage='NaN')}),
+        dict(gold, results={'XAUUSD': dict(gold['results']['XAUUSD'], counts={'A': 0, 'B': 0, 'C': 0})}),
+    ):
+        assert db.request(worker, 'complete', **ref, proof=proof, summary=bad) == {'error': 400}
+        assert db.sql(f"select state from ah.task where id='{task}'") == 'RUNNING'
+    for _ in range(2):
+        assert db.request(worker, 'complete', **ref, proof=proof, summary=gold) == {'id': task}
+    assert db.request(worker, 'complete', **ref, proof=proof, summary=dict(
+        gold, samples=gold['samples'] + 1)) == {'error': 409}
+    assert db.sql(f"""select sha256=encode(sha256(convert_to(summary::text,'UTF8')),'hex')
+                   from ah.artifact where task_id='{task}'""") == 't'
+    summaries = {row['id']: row['summary'] for row in db.request(admin, 'list')['tasks']}
+    assert list(summaries[task]['results']) == ['XAUUSD']
+    print('PASS: registered XAUUSD universe, typed receipt, canonical digest, replay fencing')
 
 
 def verify_publication(db, tid, experiment, actors, other_actors, report):
@@ -170,6 +213,7 @@ def main(container, report_path):
     assert db.sql('select count(*) from ah.inbox') == db.sql('select count(*) from ah.outbox')
     assert db.sql('select count(*) from ah.task_activity') == db.sql('select count(*) from ah.task')
     verify_cancellation(db, w, actors, report)
+    verify_gold_registration(db, w, actors, report)
     print('PASS: projected once, cancellation fences completion and publication, expired cancellation reclaimed')
 
 
