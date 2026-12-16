@@ -43,10 +43,25 @@ def test_rejects_unsupported_yaml(contents):
 
 def test_reports_placeholders_and_diagnostic(config, tmp_path, capsys):
     sample = tmp_path / "sample.tsv"
-    sample.write_text("<DATE>\t<TIME>\n2025.01.06\t00:00:00\n2025.07.04\t21:00:00\n")
+    sample.write_text("<DATE>\t<TIME>\t<BID>\t<ASK>\n2025.01.06\t00:00:00\t2000\t2001\n2025.07.04\t21:00:00\t2000\t2001\n")
     assert main(config + ["--sample-ticks", str(sample)]) == 0
     assert json.loads(capsys.readouterr().out)["clock_verification"]["status"] == "DIAGNOSTIC_ONLY"
     path = Path(config[-1])
     path.write_text(path.read_text().replace("WEDNESDAY", "REVIEW_TRIPLE_DAY"))
     assert main(config) == 2
     assert "plan.financingTripleDay" in capsys.readouterr().out
+
+@pytest.mark.parametrize(("fmt", "sample_text"), [
+    ("generic_utc", "timestamp,bid,ask\n2025-01-06T00:00:00Z,2000,2001\n"),
+    ("dukascopy", "Gmt time,Ask,Bid,AskVolume,BidVolume\n2025.01.06 00:00:00.000,2001,2000,1,1\n"),
+    ("exness", 'provider,symbol,timestamp,bid,ask\n"Exness","XAUUSD","2025-01-06 00:00:00.000Z",2000,2001\n'),
+])
+def test_clock_sample_external_formats(config, tmp_path, capsys, fmt, sample_text):
+    sample = tmp_path / "sample.csv"
+    sample.write_text(sample_text)
+    opts = ["--sample-ticks", str(sample), "--sample-format", fmt]
+    assert main(config + opts) == 0
+    diag = json.loads(capsys.readouterr().out)["clock_verification"]
+    assert diag["sample_format"] == fmt
+    assert diag["utc_hours"]["winter"]["monday_first"] == [0]
+    assert main(config + opts + ["--clock", "US_DST_EET"]) == 2

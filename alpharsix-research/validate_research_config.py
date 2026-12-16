@@ -1,6 +1,9 @@
-"""Offline fail-closed precheck for a restricted research configuration YAML subset."""
+"""Offline precheck for a restricted YAML subset: block mappings/lists and simple flow lists.
+
+Use double quotes for strings with punctuation or spaces. Anchors, aliases, tags,
+multiline scalars, flow mappings (except {}), and duplicate keys are rejected.
+"""
 import argparse
-import csv
 import datetime as dt
 from decimal import Decimal
 import hashlib
@@ -8,7 +11,7 @@ import json
 from pathlib import Path
 import re
 
-from ingest_ticks import SUPPORTED_CLOCKS, broker_to_utc_ms, parse_broker_datetime
+from ingest_ticks import SOURCE_ADAPTERS, SUPPORTED_CLOCKS, _detect_delimiter, get_source_adapter
 
 MAX_BYTES = 1024 * 1024
 KEY = re.compile(r"([A-Za-z][A-Za-z0-9_-]*):(?: +(.+))?$")
@@ -129,25 +132,36 @@ def _utc(ms):
     return dt.datetime.fromtimestamp(ms / 1000, dt.timezone.utc)
 
 
-def _clock_sample(path, clock):
-    edges, count = {}, 0
-    if path.is_symlink() or not path.is_file():
-        raise ValueError("Expected regular sample file")
+def _clock_sample(path, clock, fmt):
+    edges, count, last_bid, last_ask = {}, 0, None, None
+    if path.is_symlink() or not path.is_file() or path.stat().st_size > 32 * 1024 * 1024:
+        raise ValueError("Expected regular sample of at most 32 MiB")
+    if clock not in SUPPORTED_CLOCKS or (fmt != "mt5" and clock != "UTC"):
+        raise ValueError("External clock samples require UTC; MT5 requires a supported clock")
+    adapter = get_source_adapter(fmt)
     with path.open(encoding="utf-8-sig", newline="") as f:
-        rows = csv.DictReader(f, delimiter="\t")
-        if not {"<DATE>", "<TIME>"} <= set(rows.fieldnames or ()):
-            raise ValueError("Clock sample needs MT5 <DATE> and <TIME> TSV headers")
-        for row in rows:
+        header = f.readline(4097)
+        delimiter = _detect_delimiter(header)
+        if (len(header) > 4096 or not adapter.is_header(header)
+                or not header.strip()):
+            raise ValueError("Expected the selected ingest format's header")
+        while line := f.readline(4097):
             count += 1
-            if count > 200000:
-                raise ValueError("Clock sample above 200000 rows")
-            ts = _utc(broker_to_utc_ms(parse_broker_datetime(row["<DATE>"], row["<TIME>"]), clock))
+            if count > 200000 or len(line) > 4096:
+                raise ValueError("Clock sample exceeded row or line limit")
+            parsed = adapter.parse_line(line, delimiter, clock, last_bid, last_ask)
+            if parsed.status != "OK" or parsed.utc_ms is None:
+                raise ValueError(f"Invalid clock sample tick at row {count}")
+            last_bid, last_ask = parsed.bid, parsed.ask
+            ts = _utc(parsed.utc_ms)
             season = "winter" if ts.month in (1, 2) else ("summer" if ts.month in (6, 7, 8) else None)
             if season and ts.weekday() in (0, 4):
                 key = (season, ts.date())
                 operation = min if ts.weekday() == 0 else max
                 edges[key] = operation(ts, edges.get(key, ts))
-    return {"status": "DIAGNOSTIC_ONLY", "clock": clock, "sample_rows": count,
+        if count == 0:
+            raise ValueError("No clock sample rows")
+    return {"status": "DIAGNOSTIC_ONLY", "clock": clock, "sample_format": fmt, "sample_rows": count,
             "utc_hours": {season: {day: sorted({v.hour for (k, _), v in edges.items()
                                                  if k == season and v.weekday() == wd})
                                     for day, wd in (("monday_first", 0), ("friday_last", 4))}
@@ -241,7 +255,8 @@ def validate(args):
             missing = set(range(_utc(lo).year, _utc(hi - 1).year + 1)) - years
             if missing:
                 errors.append(f"Missing closure entries for TRAIN years: {sorted(missing)}")
-    diagnostic = _clock_sample(args.sample_ticks, args.clock or plan.get("clock")) if args.sample_ticks else None
+    diagnostic = (_clock_sample(args.sample_ticks, args.clock or plan.get("clock"), args.sample_format)
+                  if args.sample_ticks else None)
     return dict(status="INVALID" if errors else "VALID", errors=errors, symbols=symbols,
                 spec_sha256=spec_sha, plan_sha256=plan_sha, clock_verification=diagnostic,
                 calendar_note="Closure year presence is not broker-calendar attestation.")
@@ -255,6 +270,7 @@ def main(argv=None):
     parser.add_argument("--train-start-ms", type=int)
     parser.add_argument("--train-end-ms", type=int)
     parser.add_argument("--sample-ticks", type=Path)
+    parser.add_argument("--sample-format", choices=sorted(SOURCE_ADAPTERS), default="mt5")
     parser.add_argument("--clock", choices=sorted(SUPPORTED_CLOCKS))
     try:
         report = validate(parser.parse_args(argv))
