@@ -37,19 +37,17 @@ describe('chart defaults dialog', () => {
   });
   afterEach(() => dialog.unmount());
 
-  it('copies indicators, keeps the draft window for a custom zoom, and saves without applying when unchecked', async () => {
+  it('copies indicators, keeps the draft window for a custom zoom, and emits saved on success', async () => {
     await dialog.get('input[name="default-candle-window"][value="120"]').setValue(true);
     await button('套用当前图表').trigger('click');
     expect((dialog.get('input[value="RSI"]').element as HTMLInputElement).checked).toBe(true);
     expect((dialog.get('input[name="default-candle-window"][value="120"]').element as HTMLInputElement).checked).toBe(true);
-    await dialog.get('.apply-now input').setValue(false);
     const saved = sanitizeChartIndicatorPrefs({ subMode: 'RSI', candleWindow: 120 });
     api.mockResolvedValue({ saved: true, chartIndicatorsConfigured: true, chartIndicators: saved });
     await button('保存默认配置').trigger('click');
     await flushPromises();
     expect(api).toHaveBeenCalledExactlyOnceWith('/ui/preferences', 'PUT', { chartIndicators: saved });
     expect(dialog.emitted('saved')).toEqual([[saved]]);
-    expect(dialog.emitted('apply')).toBeUndefined();
     expect(dialog.emitted('update:modelValue')).toEqual([[false]]);
   });
 
@@ -59,7 +57,6 @@ describe('chart defaults dialog', () => {
     await flushPromises();
     expect(dialog.get('[role="alert"]').text()).toContain('403');
     expect(dialog.emitted('saved')).toBeUndefined();
-    expect(dialog.emitted('apply')).toBeUndefined();
     expect(dialog.emitted('update:modelValue')).toBeUndefined();
 
     const saved = sanitizeChartIndicatorPrefs();
@@ -68,6 +65,5 @@ describe('chart defaults dialog', () => {
     await button('保存默认配置').trigger('click');
     await flushPromises();
     expect(dialog.emitted('saved')).toEqual([[saved]]);
-    expect(dialog.emitted('apply')).toEqual([[saved]]);
   });
 });

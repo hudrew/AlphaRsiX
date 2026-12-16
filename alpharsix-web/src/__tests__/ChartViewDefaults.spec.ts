@@ -3,9 +3,8 @@ import { createPinia, setActivePinia } from 'pinia';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { reactive } from 'vue';
 import ChartView from '@/views/ChartView.vue';
-import ChartIndicatorDefaultsDialog from '@/components/chart/ChartIndicatorDefaultsDialog.vue';
 import { sanitizeChartIndicatorPrefs } from '@/config/chartIndicators';
-import { CHART_INDICATOR_STORAGE_KEY, useChartIndicatorPrefStore } from '@/stores/chartIndicatorPrefStore';
+import { CHART_INDICATOR_STORAGE_KEY } from '@/stores/chartIndicatorPrefStore';
 
 const mocks = vi.hoisted(() => ({
   api: vi.fn(),
@@ -19,6 +18,7 @@ vi.mock('@/api/client', async importOriginal => ({
   apiRequest: mocks.api,
   fetchDataJson: mocks.data,
 }));
+vi.mock('element-plus', () => ({ ElMessage: { success: vi.fn() } }));
 vi.mock('@/stores/alpharsixStore', () => ({ useAlpharsixStore: () => state }));
 vi.mock('@/utils/echarts', () => ({
   init: () => ({
@@ -51,8 +51,10 @@ let view: ReturnType<typeof open> | undefined;
 let pinia: ReturnType<typeof createPinia>;
 function open() {
   return mount(ChartView, { global: { plugins: [pinia], stubs: {
-    ChartIndicatorDefaultsDialog: true, MacroWindBar: true, CustomAlertDialog: true, MultiTfSplitModal: true,
-    ElSelect: true, ElOption: true, ElButton: true, ElIcon: true, ElTag: true,
+    MacroWindBar: true, CustomAlertDialog: true, MultiTfSplitModal: true,
+    ElDialog: { props: ['modelValue'], template: '<section v-if="modelValue"><slot /><slot name="footer" /></section>' },
+    ElButton: { template: '<button><slot /></button>' },
+    ElSelect: true, ElOption: true, ElIcon: true, ElTag: true,
     ElDrawer: true, ElInput: true, ElTooltip: true, ElAlert: true, ElEmpty: true,
   } } });
 }
@@ -119,22 +121,26 @@ describe('chart preferences integration', () => {
     expect(range()).toEqual([60, 299]);
   });
 
-  it('keeps the current view after save-only but applies an explicit immediate save and double-click reset', async () => {
+  it('applies a confirmed dialog save immediately, ignores a late GET, and resets to the saved window', async () => {
     const resolve = delayedRead();
+    mocks.api.mockRejectedValueOnce(new Error('HTTP 403'));
     view = open();
     await flushPromises();
     await button('默认指标').trigger('click');
-    const dialog = view.getComponent(ChartIndicatorDefaultsDialog);
-    expect(dialog.props('modelValue')).toBe(true);
-    const saved = sanitizeChartIndicatorPrefs({ overlays: { ema: false }, subMode: 'VOL', candleWindow: 240 });
-    useChartIndicatorPrefStore().defaults = saved;
-    dialog.vm.$emit('saved', saved);
-    resolve(saved);
+    await view.get('input[value="VOL"]').setValue(true);
+    await view.get('input[name="default-candle-window"][value="240"]').setValue(true);
+    await button('保存默认配置').trigger('click');
     await flushPromises();
     expect(range()).toEqual([240, 299]);
     expect(button('MACD').attributes('aria-pressed')).toBe('true');
-    dialog.vm.$emit('apply', saved);
+    expect(view.get('[role="alert"]').text()).toContain('403');
+
+    const saved = sanitizeChartIndicatorPrefs({ subMode: 'VOL', candleWindow: 240 });
+    mocks.api.mockResolvedValueOnce({ saved: true, chartIndicatorsConfigured: true, chartIndicators: saved });
+    await button('保存默认配置').trigger('click');
+    resolve({ subMode: 'RSI', candleWindow: 120 });
     await flushPromises();
+    expect(mocks.api).toHaveBeenLastCalledWith('/ui/preferences', 'PUT', { chartIndicators: saved });
     expect(range()).toEqual([60, 299]);
     expect(button('VOL').attributes('aria-pressed')).toBe('true');
     await button('60根').trigger('click');

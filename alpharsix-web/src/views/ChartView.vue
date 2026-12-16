@@ -184,8 +184,7 @@
     <ChartIndicatorDefaultsDialog
       v-model="indicatorDefaultsOpen"
       :current="currentIndicatorPrefs"
-      @saved="hasSavedDefaults = true"
-      @apply="applySavedDefaults"
+      @saved="applySavedDefaults"
     />
 
     <!-- On-Demand AI Diagnosis Result Banner -->
@@ -496,7 +495,6 @@ const subMode = ref<SubMode>(chartPrefs.defaults.subMode);
 const indicatorDefaultsOpen = ref(false);
 let hasManualIndicatorOverride = false;
 let hasManualZoomOverride = false;
-const hasSavedDefaults = ref(false);
 const windowPreset = ref<CandleWindow | null>(chartPrefs.defaults.candleWindow);
 const isFullscreen = ref(false);
 
@@ -1428,7 +1426,7 @@ watch(() => themeStore.chartCanvasDark, () => {
 let mounted = false;
 async function loadInitialChartDefaults() {
   const loaded = await chartPrefs.loadFromServer();
-  if (!loaded || !mounted || hasSavedDefaults.value) return;
+  if (!loaded || !mounted) return;
   if (!hasManualIndicatorOverride) applyIndicators(chartPrefs.defaults);
   if (!hasManualZoomOverride) applyWindowCount(chartPrefs.defaults.candleWindow);
   renderUnifiedChart();

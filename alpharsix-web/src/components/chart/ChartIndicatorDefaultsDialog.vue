@@ -9,7 +9,7 @@
     :close-on-press-escape="!store.saving"
     @update:model-value="emit('update:modelValue', $event)"
   >
-    <p class="description">默认配置保存在服务端。工具栏的临时切换不会修改这份配置。</p>
+    <p class="description">保存成功后立即应用到当前图表。工具栏的临时切换不会修改默认配置。</p>
     <fieldset :disabled="store.saving">
       <legend>主图默认指标</legend>
       <div class="choices">
@@ -40,10 +40,6 @@
       <el-button :disabled="store.saving" @click="useCurrent">套用当前图表</el-button>
       <el-button :disabled="store.saving" @click="draft = store.resetToSystemDefaults()">恢复系统默认</el-button>
     </div>
-    <label class="apply-now">
-      <input v-model="applyNow" type="checkbox" :disabled="store.saving">
-      保存后立即应用到当前图表
-    </label>
     <p v-if="error" role="alert" class="error">{{ error }}</p>
     <template #footer>
       <el-button :disabled="store.saving" @click="emit('update:modelValue', false)">取消</el-button>
@@ -67,18 +63,15 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{
   'update:modelValue': [boolean];
-  apply: [ChartIndicatorPrefs];
   saved: [ChartIndicatorPrefs];
 }>();
 const store = useChartIndicatorPrefStore();
 const draft = ref(sanitizeChartIndicatorPrefs(store.defaults));
-const applyNow = ref(true);
 const error = ref('');
 
 watch(() => props.modelValue, (open) => {
   if (!open) return;
   draft.value = sanitizeChartIndicatorPrefs(store.defaults);
-  applyNow.value = true;
   error.value = '';
 }, { immediate: true });
 
@@ -100,8 +93,7 @@ async function save() {
   }
   const saved = sanitizeChartIndicatorPrefs(store.defaults);
   emit('saved', saved);
-  if (applyNow.value) emit('apply', saved);
-  ElMessage.success('默认指标已保存到服务端，重启后仍然生效。');
+  ElMessage.success('默认指标已保存，并应用到当前图表。');
   emit('update:modelValue', false);
 }
 </script>
