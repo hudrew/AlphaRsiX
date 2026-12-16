@@ -1,4 +1,4 @@
-import { onUnmounted, ref, watch, type Ref, type WatchSource } from 'vue';
+import { onUnmounted, shallowRef, watch, type Ref, type WatchSource } from 'vue';
 import * as echarts from '@/utils/echarts';
 import { useThemeStore } from '@/stores/themeStore';
 
@@ -21,7 +21,7 @@ export function useECharts(
   options: UseEChartsOptions = {}
 ) {
   const themeStore = useThemeStore();
-  const instance = ref<echarts.ECharts | null>(null);
+  const instance = shallowRef<echarts.ECharts | null>(null);
   let observer: ResizeObserver | null = null;
   let disposed = false;
 
@@ -65,7 +65,7 @@ export function useECharts(
   }
 
   if (options.watchTheme !== false && options.onRender) {
-    watch([() => themeStore.resolvedTheme, () => themeStore.chartCanvasDark], () => {
+    watch([() => themeStore.theme, () => themeStore.chartCanvasDark], () => {
       if (instance.value) render();
     });
   }

@@ -2,6 +2,7 @@ import { defineStore } from 'pinia';
 import { ref, computed, watch } from 'vue';
 import { ElMessage, ElNotification } from 'element-plus';
 import { apiRequest, fetchDataJson } from '@/api/client';
+import { useChartIndicatorPrefStore } from '@/stores/chartIndicatorPrefStore';
 import { useFavoriteMenuStore } from '@/stores/favoriteMenuStore';
 
 function readBoolPref(key: string, fallback: boolean): boolean {
@@ -721,6 +722,7 @@ export const useAlpharsixStore = defineStore('alpharsix', () => {
           const configKey = parsed?.payload?.configKey;
           if (!configKey || configKey === 'ui_preferences') {
             void useFavoriteMenuStore().loadFromServer();
+            void useChartIndicatorPrefStore().loadFromServer();
           }
         } catch {}
         await refreshSystemStatus();
