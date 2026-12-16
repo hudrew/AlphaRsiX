@@ -136,6 +136,7 @@ def materialize_micro_tables(java_micro_dir: Path, dest_dir: Path) -> dict[str, 
         session=manifest['session'],
         trading_days=manifest.get('trading_days', []),
         training_window=manifest.get('training_window'),
+        sweep_event_semantics=manifest.get('sweep_event_semantics'),
         execution_cost_evidence=manifest.get('execution_cost_evidence'),
         horizons=manifest['horizons'],
         feature_rows=len(features),
@@ -153,29 +154,27 @@ def materialize_micro_tables(java_micro_dir: Path, dest_dir: Path) -> dict[str, 
 
 # ---------------- Orthogonal Native Short-Term Prototype Families (<= 4 DOF each) ----------------
 
+RECLAIM_DIRECTIONS = {'RECLAIM_LOW': 1, 'RECLAIM_HIGH': -1}
+SWEEP_EVENT_SEMANTICS = 'first-full-reclaim-v2'
+
+
 def proto_sweep_reversal(
     rows: list[dict[str, Any]],
     *,
     max_spread_atr: float = 0.25,
-    min_reclaim: float = 0.60,
     min_imb_10s: float = 0.25,
     min_tick_z: float = 1.0,
 ) -> dict[str, int]:
-    """Family A: Ultra-short-term liquidity sweep & fast reclaim reversal (4 params)."""
+    """Filter confirmed same-side reclaims using current quote features."""
     out: dict[str, int] = {}
     for r in rows:
-        if r['execution_halt'] or not r['warmup_ready']:
+        direction = RECLAIM_DIRECTIONS.get(r['trigger_type'])
+        if direction is None or r['execution_halt'] or not r['warmup_ready']:
             continue
         if r['spread_to_atr1m'] > max_spread_atr or r['micro_tick_rate_z'] < min_tick_z:
             continue
-        if r['sweep_reclaim_ratio'] < min_reclaim:
-            continue
-        # Breached 15m high and reclaimed downward with bearish quote push -> SHORT
-        if r['dist_high15m_atr'] < 0.20 and r['quote_imbalance_10s'] <= -min_imb_10s:
-            out[r['row_id']] = -1
-        # Breached 15m low and reclaimed upward with bullish quote push -> LONG
-        elif r['dist_low15m_atr'] < 0.20 and r['quote_imbalance_10s'] >= min_imb_10s:
-            out[r['row_id']] = 1
+        if direction * r['quote_imbalance_10s'] >= min_imb_10s:
+            out[r['row_id']] = direction
     return out
 
 
@@ -257,7 +256,7 @@ def proto_micro_exhaustion(
 PROTOTYPE_FAMILIES: dict[str, dict[str, Any]] = {
     'sweep_reversal': dict(
         fn=proto_sweep_reversal,
-        default_params=dict(max_spread_atr=0.25, min_reclaim=0.60, min_imb_10s=0.25, min_tick_z=1.0),
+        default_params=dict(max_spread_atr=0.25, min_imb_10s=0.25, min_tick_z=1.0),
         eratio_horizon='S180',
         exit_horizon='LIMIT_PULLBACK_15S',
         fallback_exit='SCALP_ASYM',

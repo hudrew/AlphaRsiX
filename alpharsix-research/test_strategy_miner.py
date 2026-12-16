@@ -14,6 +14,7 @@ from strategy_miner import (
     materialize_micro_tables,
     mine_all_families,
     proto_sweep_reversal,
+    SWEEP_EVENT_SEMANTICS,
 )
 
 
@@ -24,13 +25,14 @@ def _build_fixture_micro_dir(tmp_path: Path, classification: str = 'TRAIN', n_ro
     features = []
     labels = []
     for i in range(n_rows):
+        phase = i % 4
         day_offset = (i // 4) * 86_400_000
         ts = base_ms + day_offset + (i % 4) * 900_000
         rid = f'r_{i:04d}'
         features.append(dict(
             row_id=rid,
             instrument_id='XAUUSD',
-            trigger_type='SWEEP_LOW' if i % 2 == 0 else 'M1_CLOSE',
+            trigger_type='RECLAIM_LOW' if phase < 3 else 'QUOTE_REVERSAL_UP',
             feature_set='test-v1',
             bar_open_ms=ts - 60_000,
             bar_close_ms=ts,
@@ -66,7 +68,7 @@ def _build_fixture_micro_dir(tmp_path: Path, classification: str = 'TRAIN', n_ro
             micro_tick_rate_z=2.0,
             micro_bocpd_prob=0.1,
             quote_imbalance_3s=0.4,
-            quote_imbalance_10s=0.55,
+            quote_imbalance_10s=0.55 if phase != 2 else 0.05,
             quote_imbalance_30s=0.35,
             tick_count_10s=15,
             tick_count_30s=40,
@@ -74,7 +76,10 @@ def _build_fixture_micro_dir(tmp_path: Path, classification: str = 'TRAIN', n_ro
             absorption_ratio_30s=0.05,
             dist_high15m_atr=-0.05,
             dist_low15m_atr=0.05,
-            sweep_reclaim_ratio=0.85,
+            sweep_reclaim_ratio=1.25 if phase < 3 else 0.0,
+            sweep_breach_ms=ts - 5_000 if phase < 3 else None,
+            sweep_anchor_px=2650.0 if phase < 3 else None,
+            sweep_extreme_px=2649.8 if phase < 3 else None,
             micro_align=60,
             intraday_align=60,
             macro_align=50,
@@ -120,7 +125,7 @@ def _build_fixture_micro_dir(tmp_path: Path, classification: str = 'TRAIN', n_ro
         ))
         for hz in ('S180', 'S300', 'M30', 'SCALP_ASYM', 'INTRADAY_TRAIL', 'LIMIT_PULLBACK_15S', 'LIMIT_PULLBACK_60S'):
             for d in (1, -1):
-                win = (d == 1)
+                win = (d == 1 and phase != 2)
                 stress_bps = 4.5 if win else -3.5
                 labels.append(dict(
                     row_id=rid,
@@ -133,6 +138,7 @@ def _build_fixture_micro_dir(tmp_path: Path, classification: str = 'TRAIN', n_ro
                     filled=True,
                     entry_ms=ts + 250,
                     exit_ms=ts + 180_000,
+                    exit_trigger_ms=ts + 179_750 if hz == 'SCALP_ASYM' else ts + 180_000,
                     label_available_ms=ts + 180_000,
                     entry_px=2650.1,
                     exit_px=2651.5 if win else 2649.0,
@@ -163,7 +169,9 @@ def _build_fixture_micro_dir(tmp_path: Path, classification: str = 'TRAIN', n_ro
         plan={'symbols': ['XAUUSD']},
         classification=classification,
         session='NY_17_V2',
-        trading_days=[20094],
+        trading_days=list(range(base_ms // 86_400_000, base_ms // 86_400_000 + (n_rows + 3) // 4)),
+        sweep_event_semantics=SWEEP_EVENT_SEMANTICS,
+        execution_cost_evidence={'status': 'UNCALIBRATED', 'scalp_exit_delay_ms': 250},
         horizons=['S180', 'S300', 'M30', 'SCALP_ASYM', 'INTRADAY_TRAIL', 'LIMIT_PULLBACK_15S', 'LIMIT_PULLBACK_60S'],
         feature_rows=len(features),
         label_rows=len(labels),
@@ -255,10 +263,17 @@ def test_orthogonality_correlation_and_slippage_calibrator():
     ]
     cal = calibrate_from_deals(deals, pip_size=0.1, min_session_samples=5)
     assert cal['valid_deals'] == 5
+    assert cal['last_observed_ms'] > cal['first_observed_ms']
     assert cal['sessions']['LONDON']['source'] == 'EMPIRICAL'
     assert cal['sessions']['LONDON']['normal_pips'] == pytest.approx(0.8, abs=0.05)
     assert cal['sessions']['LONDON']['stress_pips'] >= cal['sessions']['LONDON']['normal_pips']
     assert len(cal['existing_strategy_daily_pnl']) == 4
+    scoped_deals = [dict(deal, symbol='XAUUSD.s') for deal in deals]
+    scoped_deals += [dict(deals[-1], symbol='EURUSD', slippage_pips=100)]
+    scoped_deals += [dict(deals[-1], symbol='XAUUSD.s', side='unknown')]
+    scoped = calibrate_from_deals(scoped_deals, venue='test-broker', broker_symbol='XAUUSD.s')
+    assert scoped['broker_symbol'] == 'XAUUSD.s' and scoped['slippage_samples'] == 5
+    assert scoped['sessions']['LONDON']['source'] == 'CONFIG_DEFAULT'
 
     cand_trades = [
         {'day': '2025-01-06', 'stress_bps': 5.0},

@@ -58,6 +58,31 @@ class MicroTableExporterTest {
     }
 
     @Test
+    void reclaimKeepsItsOriginalSideAndLevelAndExpiresFromTheFirstBreach() {
+        var sweep = new MicroEventSampler.SweepTracker();
+        assertNull(sweep.onQuote(0, 100.0, 101.0, 99.0, 1.0));
+        var breach = sweep.onQuote(1_000, 101.5, 101.0, 99.0, 1.0);
+        assertEquals("SWEEP_HIGH", breach.type());
+        assertNull(sweep.onQuote(2_000, 102.0, 102.5, 99.0, 1.0));
+        assertNull(sweep.onQuote(3_000, 101.5, 102.5, 99.0, 1.0));
+        var reclaim = sweep.onQuote(4_000, 100.9, 102.5, 99.0, 1.0);
+        assertEquals("RECLAIM_HIGH", reclaim.type());
+        assertEquals(1_000, reclaim.breachMs());
+        assertEquals(101.0, reclaim.anchor());
+        assertEquals(102.0, reclaim.extreme());
+        assertEquals(1.1, reclaim.reclaimRatio(), 1e-9);
+        assertNull(sweep.onQuote(5_000, 100.8, 102.5, 99.0, 1.0));
+
+        assertEquals("SWEEP_LOW", sweep.onQuote(6_000, 98.0, 102.5, 99.0, 1.0).type());
+        assertNull(sweep.onQuote(65_000, 97.0, 102.5, 99.0, 1.0));
+        assertNull(sweep.onQuote(66_001, 99.1, 102.5, 99.0, 1.0));
+        assertEquals("SWEEP_LOW", sweep.onQuote(67_000, 98.0, 102.5, 99.0, 1.0).type());
+        var lowReclaim = sweep.onQuote(68_000, 99.0, 102.5, 98.3, 1.0);
+        assertEquals("RECLAIM_LOW", lowReclaim.type());
+        assertEquals(99.0, lowReclaim.anchor());
+    }
+
+    @Test
     void microTableExporterIsByteReproducibleAndExportsAllShortTermTemplates(@TempDir Path tmp) throws Exception {
         Path cfg = fixturesConfigDir();
         Path outA = tmp.resolve("microA");
@@ -73,12 +98,44 @@ class MicroTableExporterTest {
 
         var manifest = AlphaReplay.JSON.readTree(outA.resolve("micro_manifest.json").toFile());
         assertEquals("MICRO_WIDE_TABLES", manifest.path("kind").asText());
+        assertEquals(MicroEventSampler.SWEEP_EVENT_SEMANTICS, manifest.path("sweep_event_semantics").asText());
         assertEquals("SINGLE_INSTRUMENT_PILOT", manifest.path("universe_scope").asText());
         assertEquals(MicroTableExporter.STANDARD_TEMPLATES.size(), manifest.path("horizons").size());
         long featCount = manifest.path("feature_rows").asLong();
         long lblCount = manifest.path("label_rows").asLong();
         assertTrue(featCount > 500, "Dual-clock M1 + micro-event should emit > 500 rows for 72h, got " + featCount);
         assertEquals(featCount * MicroTableExporter.STANDARD_TEMPLATES.size() * 2L, lblCount);
+    }
+
+    @Test
+    void scalpUsesTheFirstQuoteAfterBothExecutionDelays(@TempDir Path tmp) throws Exception {
+        long t0 = 1_736_150_400_000L;
+        Path quotesBin = tmp.resolve("quotes.bin");
+        try (var out = new DataOutputStream(Files.newOutputStream(quotesBin))) {
+            writeQuote(out, t0, 2650.00, 2650.10);
+            writeQuote(out, t0 + 100, 2650.01, 2650.11);
+            writeQuote(out, t0 + 250, 2650.02, 2650.12);
+            writeQuote(out, t0 + 500, 2649.00, 2649.10);
+            writeQuote(out, t0 + 700, 2648.90, 2649.00);
+            writeQuote(out, t0 + 800, 2648.80, 2648.90);
+        }
+        var plan = new AlphaReplay.Plan(List.of("XAUUSD"), "test", 72, 250L, 5_000L, 300_000L,
+                BigDecimal.ONE, 1.5, null, 1729, 200, 10, 10, 0.1,
+                "USD", Map.of(), "PER_LOT", BigDecimal.ZERO, "US_DST_EET", "NY_17_V2", "SPOT");
+        var template = MicroTableExporter.STANDARD_TEMPLATES.stream()
+                .filter(t -> "SCALP_ASYM".equals(t.code())).findFirst().orElseThrow();
+        try (var arena = Arena.ofConfined()) {
+            var quotes = AlphaSettlement.Quotes.read(quotesBin, arena);
+            var label = MicroTableExporter.evaluateMicroLabel(plan, MarketRuleRegistry.requireCalendar("NY_17_V2"),
+                    InstrumentRegistry.builtInDefaults().require("XAUUSD"), quotes, null, null,
+                    syntheticRow(t0, 1.0), template, 1, null);
+            assertEquals("OK", label.status());
+            assertEquals(t0 + 250, label.entry_ms());
+            assertEquals(2650.12, label.entry_px());
+            assertEquals(t0 + 500, label.exit_trigger_ms());
+            assertEquals(t0 + 800, label.exit_ms());
+            assertEquals(2648.80, label.exit_px());
+        }
     }
 
     @Test
@@ -178,7 +235,7 @@ class MicroTableExporterTest {
                 "HIGH_VOL_TREND", 1, 30.0, 0.7, "NORMAL_MOMENTUM", 1, "NORMAL_MOMENTUM", 1,
                 2649.8, 2650.2, 2649.7, 2650.05,
                 2649.9, 2649.7, 2649.5, "BULLISH", 55.0, 0.2, false,
-                2649.8, 0.25, 2649.8, 2650.3, 2649.4, 2649.5, 2651.0
+                2649.8, 0.25, 2649.8, 2650.3, 2649.4, 2649.5, 2651.0, null, null, null
         );
     }
 

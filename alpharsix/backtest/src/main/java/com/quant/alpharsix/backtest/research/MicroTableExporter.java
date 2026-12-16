@@ -69,19 +69,19 @@ public final class MicroTableExporter {
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
-    record SessionSlippage(Double normal_pips, Double stress_pips) {}
+    record SessionSlippage(Double normal_pips, Double stress_pips, Integer samples, String source) {}
 
     @JsonIgnoreProperties(ignoreUnknown = true)
-    record SlippageCalibration(Map<String, SessionSlippage> sessions) {
+    record SlippageCalibration(Map<String, SessionSlippage> sessions, Double pip_size,
+                               Long first_observed_ms, Long last_observed_ms, Integer slippage_samples,
+                               String venue, String broker_symbol) {
         double normalPips(String session, double fallback) {
-            if (sessions == null || session == null) return fallback;
             var s = sessions.get(session);
-            return (s != null && s.normal_pips() != null && Double.isFinite(s.normal_pips()) && s.normal_pips() >= 0.0) ? s.normal_pips() : fallback;
+            return s == null || "CONFIG_DEFAULT".equals(s.source()) ? fallback : s.normal_pips();
         }
         double stressPips(String session, double fallback) {
-            if (sessions == null || session == null) return fallback;
             var s = sessions.get(session);
-            return (s != null && s.stress_pips() != null && Double.isFinite(s.stress_pips()) && s.stress_pips() >= 0.0) ? s.stress_pips() : fallback;
+            return s == null || "CONFIG_DEFAULT".equals(s.source()) ? fallback : s.stress_pips();
         }
     }
 
@@ -111,7 +111,8 @@ public final class MicroTableExporter {
             Double normal_bps,
             Double stress_bps,
             String status,
-            String reason_code
+            String reason_code,
+            Long exit_trigger_ms
     ) {}
 
     public static void main(String[] args) throws Exception {
@@ -209,6 +210,14 @@ public final class MicroTableExporter {
                     sources.put(symbol + "_proof", partition);
                     var binding = partition.bind(registered);
                     var spec = new InstrumentCatalog(List.of(binding)).resolve(binding.key(), partition.startMs()).spec();
+                    if (slipCal != null && slipCal.pip_size() != null
+                            && Double.compare(slipCal.pip_size(), spec.pipSize()) != 0) {
+                        throw new IllegalArgumentException("Calibration pip size differs from " + symbol + " specification");
+                    }
+                    if (input != null && slipCal != null && (!partition.venue().equals(slipCal.venue())
+                            || !partition.brokerSymbol().equals(slipCal.broker_symbol()))) {
+                        throw new IllegalArgumentException("Calibration venue or broker symbol differs from signed TRAIN partition");
+                    }
                     specs.put(symbol, spec);
 
                     var feed = input == null ? SyntheticTickFeed.defaultDemo(spec, plan.hours())
@@ -321,6 +330,7 @@ public final class MicroTableExporter {
             var manifest = new LinkedHashMap<String, Object>();
             manifest.put("schema", 1);
             manifest.put("kind", "MICRO_WIDE_TABLES");
+            manifest.put("sweep_event_semantics", MicroEventSampler.SWEEP_EVENT_SEMANTICS);
             manifest.put("plan_file", planKey);
             manifest.put("universe_scope", plan.universeScope());
             manifest.put("plan", plan);
@@ -328,9 +338,19 @@ public final class MicroTableExporter {
             if (train != null) {
                 manifest.put("training_window", new TreeMap<>(Map.of("start_ms", trainStart, "end_ms", trainEnd)));
             }
-            var costEvidence = new TreeMap<String, String>();
+            var costEvidence = new TreeMap<String, Object>();
             costEvidence.put("status", calibration == null ? "UNCALIBRATED" : "PROVIDED_UNVERIFIED");
-            if (calibration != null) costEvidence.put("slippage_calibration_sha256", calibration.sha256());
+            costEvidence.put("scalp_exit_delay_ms", plan.delayMs());
+            if (calibration != null) {
+                costEvidence.put("slippage_calibration_sha256", calibration.sha256());
+                costEvidence.put("first_observed_ms", slipCal.first_observed_ms());
+                costEvidence.put("last_observed_ms", slipCal.last_observed_ms());
+                costEvidence.put("slippage_samples", slipCal.slippage_samples());
+                costEvidence.put("pip_size", slipCal.pip_size());
+                costEvidence.put("venue", slipCal.venue());
+                costEvidence.put("broker_symbol", slipCal.broker_symbol());
+                costEvidence.put("calibration_sessions", slipCal.sessions());
+            }
             manifest.put("execution_cost_evidence", costEvidence);
             manifest.put("config", versions);
             manifest.put("specs", specs);
@@ -366,6 +386,13 @@ public final class MicroTableExporter {
             SlippageCalibration data = reader.readValue(bytes);
             if (data == null || data.sessions() == null || data.sessions().isEmpty()) {
                 throw new IllegalArgumentException("Slippage calibration requires session data");
+            }
+            if (data.pip_size() != null && (!Double.isFinite(data.pip_size()) || data.pip_size() <= 0)
+                    || data.slippage_samples() != null && data.slippage_samples() < 0
+                    || (data.first_observed_ms() != null || data.last_observed_ms() != null)
+                    && (data.first_observed_ms() == null || data.last_observed_ms() == null
+                    || data.first_observed_ms() <= 0 || data.last_observed_ms() < data.first_observed_ms())) {
+                throw new IllegalArgumentException("Invalid slippage calibration units or observation bounds");
             }
             data.sessions().forEach((session, value) -> {
                 if (value == null || value.normal_pips() == null || value.stress_pips() == null
@@ -494,6 +521,20 @@ public final class MicroTableExporter {
         if (i >= q.size()) {
             return excluded(row, tpl, dir, costVersion, p.accountCurrency(), "EXCLUDED", "INCOMPLETE");
         }
+        long exitTrigger = q.time(i);
+        if ("SCALP_ASYM".equals(tpl.code()) && p.delayMs() > 0) {
+            long target = exitTrigger + p.delayMs();
+            long fill = q.first(target);
+            if (fill >= q.size() || q.time(fill) - target > p.maxAgeMs()) {
+                return excluded(row, tpl, dir, costVersion, p.accountCurrency(), "EXCLUDED", "MISSING_DELAYED_EXIT");
+            }
+            for (long j = i + 1; j <= fill; j++) {
+                if (q.time(j) - q.time(j - 1) > p.gapMs()) {
+                    return excluded(row, tpl, dir, costVersion, p.accountCurrency(), "EXCLUDED", "GAP");
+                }
+            }
+            i = fill;
+        }
         long exitTime = q.time(i);
         if (MarketRuleRegistry.isClosedAt(exitTime, closures)
                 || MarketRuleRegistry.overlapsClosure(entryTime, exitTime, closures)) {
@@ -548,7 +589,7 @@ public final class MicroTableExporter {
                 dir * (exitPx - entryPx) / entryPx,
                 mfe, mae, timeToMfeMs, timeToMaeMs, exitReason, rolloverDays,
                 zeroBps, normalBps, stressBps,
-                "OK", ""
+                "OK", "", exitTrigger
         );
     }
 
@@ -571,7 +612,7 @@ public final class MicroTableExporter {
                 null, null, null, null, null,
                 null, null, null, null, null, null, "", null,
                 null, null, null,
-                status, reason
+                status, reason, null
         );
     }
 

@@ -1,11 +1,15 @@
 """Synthetic-only acceptance for the single-family development OOS CLI."""
 import json
+import os
+from pathlib import Path
 
 import pytest
 
 from io_utils import read_json_utf8, sha256_file, write_json_utf8
 from strategy_miner import materialize_micro_tables
-from sweep_validation import _digest, _folds, _index, _window, main, run
+from sweep_validation import (_digest, _execution_assumptions, _execution_counts, _filtered, _folds,
+                              _index, _paired_comparison, _paired_days, _read_input, _window,
+                              FrozenRule, main, run, structural_reference)
 from test_strategy_miner import _build_fixture_micro_dir
 
 BASE = 1_736_150_400_000
@@ -44,8 +48,13 @@ def test_cli_records_freezes_and_refuses_to_claim_ea_or_blind_evidence(tmp_path)
         assert report['development_folds'][i]['freeze_sha256'] == entry['freeze_sha256']
         assert entry.pop('freeze_sha256') == _digest(entry)
         assert len(entry['train_trials']) == 2
-        assert entry['frozen_rule']['min_reclaim'] == .60
+        assert entry['frozen_rule']['min_imb_10s'] == .25
         assert entry['fold'] == folds[i]
+    assert report['candidate_signal_coverage'] == pytest.approx(2 / 3)
+    assert report['quote_reversal_reference_oos']['stress_bps']['trades'] > 0
+    comparison = report['paired_development_comparison']['structural_reference']
+    assert comparison['cost_scenarios']['stress_bps']['daily_delta_bps'] > 0
+    assert comparison['cost_scenarios']['stress_bps']['daily_delta_ci95_bps'] is None
     with pytest.raises(FileExistsError):
         run(pq_dir, spec, out)
 
@@ -96,9 +105,13 @@ def test_rejects_overlap_reordered_signals_and_failed_holdout_access(tmp_path):
     pq_dir = tmp_path / 'pq'
     materialize_micro_tables(java, pq_dir)
     meta = pq_dir / 'micro_meta.json'
-    write_json_utf8(meta, dict(read_json_utf8(meta), classification='HOLDOUT'))
+    original = read_json_utf8(meta)
+    write_json_utf8(meta, dict(original, classification='HOLDOUT'))
     with pytest.raises(PermissionError):
         run(pq_dir, spec, tmp_path / 'out')
+    write_json_utf8(meta, dict(original, sweep_event_semantics=None))
+    with pytest.raises(ValueError, match='Re-export'):
+        run(pq_dir, spec, tmp_path / 'old_scope')
     rows = [dict(row_id=str(i), signal_available_ms=i, max_input_available_ms=i, decision_seq=i,
                  instrument_id='XAUUSD') for i in (2, 1)]
     with pytest.raises(ValueError, match='out-of-order'):
@@ -126,3 +139,50 @@ def test_existing_ea_requires_frozen_dataset_cost_contract_and_exact_windows(tmp
     write_json_utf8(baseline, data)
     with pytest.raises(ValueError, match='comparability'):
         run(pq_dir, spec, tmp_path / 'reject2', baseline, sha256_file(baseline))
+
+
+def test_execution_reporting_and_calibration_freeze():
+    signals = {rid: 1 for rid in ('trade', 'blocked', 'late', 'missing', 'gap')}
+    filled = {'status': 'OK', 'filled': True}
+    available = {(rid, 'SCALP_ASYM', 1): filled for rid in ('trade', 'blocked')}
+    index = dict(available)
+    index['late', 'SCALP_ASYM', 1] = filled
+    index['gap', 'SCALP_ASYM', 1] = {'status': 'EXCLUDED', 'reason_code': 'MISSING_DELAYED_EXIT'}
+    assert _execution_counts(signals, index, available, [{'row_id': 'trade'}]) == {
+        'TRADE': 1, 'POSITION_BUSY': 1, 'LABEL_AFTER_FOLD': 1, 'MISSING_LABEL': 1, 'MISSING_DELAYED_EXIT': 1,
+    }
+    folds = _folds({'schema': 1, 'folds': [
+        dict(train_start_ms=100, train_end_ms=200, test_start_ms=200, test_end_ms=300),
+        dict(train_start_ms=100, train_end_ms=300, test_start_ms=300, test_end_ms=400),
+    ]})
+    costs = dict(status='PROVIDED_UNVERIFIED', scalp_exit_delay_ms=250, first_observed_ms=60,
+                 last_observed_ms=99, slippage_samples=40, pip_size=0.1, venue='test-broker', broker_symbol='XAUUSD.s')
+    meta = dict(classification='TRAIN', execution_cost_evidence=costs)
+    assert _execution_assumptions(meta, folds, 250) == costs
+    with pytest.raises(ValueError, match='predate'):
+        _execution_assumptions(dict(meta, execution_cost_evidence=dict(costs, last_observed_ms=100)), folds, 250)
+
+
+def test_paired_inference_preserves_zero_trade_days_and_block_threshold():
+    dates = [f'day-{i:02d}' for i in range(50)]
+    trades = [dict(day=day, zero_bps=3, normal_bps=2, stress_bps=1) for day in dates[::5]]
+    paired = _paired_days(dates, trades, [])
+    result = _paired_comparison(paired, 10, 1729, 100)
+    assert result['active_blocks'] == 10 and result['trading_days'] == 50
+    assert result['cost_scenarios']['stress_bps']['daily_delta_ci95_bps'] == pytest.approx([.2, .2])
+
+
+@pytest.mark.skipif(not os.getenv('ALPHA_MICRO_EXPORT'), reason='requires a Java-generated micro export')
+def test_java_reclaim_export_round_trips_into_python(tmp_path):
+    root = tmp_path / 'pq'
+    materialize_micro_tables(Path(os.environ['ALPHA_MICRO_EXPORT']), root)
+    meta, _, rows, labels = _read_input(root)
+    delay = meta['plan']['delayMs']
+    index = _index(rows, labels, delay)
+    base = structural_reference(rows)
+    assert meta['classification'] == 'SYNTHETIC'
+    assert base
+    signals = _filtered(rows, FrozenRule())
+    assert signals.items() <= base.items()
+    assert any((label := index.get((rid, 'SCALP_ASYM', direction))) and label['status'] == 'OK'
+               for rid, direction in base.items())

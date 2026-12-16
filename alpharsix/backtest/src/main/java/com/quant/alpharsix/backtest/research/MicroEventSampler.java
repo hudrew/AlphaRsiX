@@ -23,12 +23,13 @@ import static com.quant.alpharsix.common.enums.Timeframe.*;
  * <p>Dual emission clocks:
  * <ol>
  *   <li>M1 closed bars ({@code M1_CLOSE}) for intraday short-term strategies (5m-60m).</li>
- *   <li>Cooldown-gated microstructure trigger events ({@code SWEEP_HIGH}, {@code SWEEP_LOW},
- *       {@code TICK_SHOCK}, {@code SPREAD_RECOVER}, {@code SQUEEZE_BREAK}) for ultra-short-term
+ *   <li>Breakout and first reclaim events, plus cooldown-gated quote shocks, spread recoveries
+ *       and squeeze breaks, for ultra-short-term
  *       strategies (30s-5m).</li>
  * </ol>
  */
 final class MicroEventSampler {
+    static final String SWEEP_EVENT_SEMANTICS = "first-full-reclaim-v2";
     static final long EVENT_COOLDOWN_MS = 10_000L;
     private static final long MARKET_GAP_RESET_MS = 300_000L;
 
@@ -127,7 +128,10 @@ final class MicroEventSampler {
             double vah_price,
             double val_price,
             Double prev_nearest_support,
-            Double prev_nearest_resistance
+            Double prev_nearest_resistance,
+            Long sweep_breach_ms,
+            Double sweep_anchor_px,
+            Double sweep_extreme_px
     ) {}
 
     /** Zero-boxing circular tick window for 3s/10s/30s quote push, absorption, and spread dynamics. */
@@ -139,6 +143,8 @@ final class MicroEventSampler {
         private final byte[] push = new byte[CAP];
         private int head = 0;
         private int size = 0;
+        private int count10s;
+        private int pushSum10s;
         private double prevBid = Double.NaN;
         private double prevAsk = Double.NaN;
         private long lastWideSpreadMs = Long.MIN_VALUE;
@@ -146,6 +152,8 @@ final class MicroEventSampler {
         void reset() {
             head = 0;
             size = 0;
+            count10s = 0;
+            pushSum10s = 0;
             prevBid = Double.NaN;
             prevAsk = Double.NaN;
             lastWideSpreadMs = Long.MIN_VALUE;
@@ -168,12 +176,24 @@ final class MicroEventSampler {
             if (spreadRatio >= 1.8) {
                 lastWideSpreadMs = utcMs;
             }
+            while (count10s > 0) {
+                int oldest = (head - count10s + CAP) % CAP;
+                if (count10s < CAP && ts[oldest] >= utcMs - 10_000L) break;
+                pushSum10s -= push[oldest];
+                count10s--;
+            }
+            pushSum10s += p;
+            count10s++;
             ts[head] = utcMs;
             mid[head] = 0.5 * (bid + ask);
             spread[head] = spreadPrice;
             push[head] = p;
             head = (head + 1) % CAP;
             if (size < CAP) size++;
+        }
+
+        double imbalance10s() {
+            return count10s == 0 ? 0.0 : (double) pushSum10s / count10s;
         }
 
         boolean hadWideSpreadWithin(long nowMs, long windowMs) {
@@ -230,14 +250,6 @@ final class MicroEventSampler {
         private double dayHigh = Double.NaN;
         private double dayLow = Double.NaN;
 
-        // Recent sweep state (strictly causal: tracks breach depth within last 60s)
-        private long lastHighBreachMs = Long.MIN_VALUE;
-        private double highBreachRef = Double.NaN;
-        private double highBreachPeak = Double.NaN;
-        private long lastLowBreachMs = Long.MIN_VALUE;
-        private double lowBreachRef = Double.NaN;
-        private double lowBreachTrough = Double.NaN;
-
         void onClosedM1(Bar b) {
             m1Highs[m1Head] = b.high();
             m1Lows[m1Head] = b.low();
@@ -264,33 +276,6 @@ final class MicroEventSampler {
                 if (mid > dayHigh) dayHigh = mid;
                 if (mid < dayLow) dayLow = mid;
             }
-            if (m1Size >= 15) {
-                double h15 = highN(15);
-                double l15 = lowN(15);
-                if (mid > h15) {
-                    if (lastHighBreachMs == Long.MIN_VALUE || utcMs - lastHighBreachMs > 60_000L) {
-                        highBreachRef = h15;
-                        highBreachPeak = mid;
-                    } else if (mid > highBreachPeak) {
-                        highBreachPeak = mid;
-                    }
-                    lastHighBreachMs = utcMs;
-                }
-                if (mid < l15) {
-                    if (lastLowBreachMs == Long.MIN_VALUE || utcMs - lastLowBreachMs > 60_000L) {
-                        lowBreachRef = l15;
-                        lowBreachTrough = mid;
-                    } else if (mid < lowBreachTrough) {
-                        lowBreachTrough = mid;
-                    }
-                    lastLowBreachMs = utcMs;
-                }
-            }
-        }
-
-        void resetShortSweep() {
-            lastHighBreachMs = Long.MIN_VALUE;
-            lastLowBreachMs = Long.MIN_VALUE;
         }
 
         double highN(int n) {
@@ -315,23 +300,6 @@ final class MicroEventSampler {
             return min;
         }
 
-        double sweepReclaimRatio(long utcMs, double mid, double eps) {
-            double best = 0.0;
-            if (lastHighBreachMs != Long.MIN_VALUE && utcMs - lastHighBreachMs <= 60_000L
-                    && Double.isFinite(highBreachRef) && highBreachPeak > highBreachRef + eps && mid < highBreachPeak) {
-                double depth = highBreachPeak - highBreachRef;
-                double reclaim = (highBreachPeak - mid) / Math.max(depth, eps);
-                if (mid <= highBreachRef) best = Math.max(best, Math.min(3.0, reclaim));
-            }
-            if (lastLowBreachMs != Long.MIN_VALUE && utcMs - lastLowBreachMs <= 60_000L
-                    && Double.isFinite(lowBreachRef) && lowBreachTrough < lowBreachRef - eps && mid > lowBreachTrough) {
-                double depth = lowBreachRef - lowBreachTrough;
-                double reclaim = (mid - lowBreachTrough) / Math.max(depth, eps);
-                if (mid >= lowBreachRef) best = Math.max(best, Math.min(3.0, reclaim));
-            }
-            return best;
-        }
-
         double adrUsageRatio(double fallbackDailyRange, double eps) {
             if (!Double.isFinite(dayHigh) || !Double.isFinite(dayLow)) return 0.0;
             double adr = fallbackDailyRange;
@@ -344,17 +312,64 @@ final class MicroEventSampler {
         }
     }
 
+    record SweepEvent(String type, long breachMs, double anchor, double extreme, double reclaimRatio) {}
+
+    static final class SweepTracker {
+        private static final long MAX_RECLAIM_MS = 60_000L;
+        private double previousMid = Double.NaN;
+        private long breachMs;
+        private int side;
+        private double anchor;
+        private double extreme;
+
+        SweepEvent onQuote(long now, double mid, double high, double low, double atr) {
+            double previous = previousMid;
+            previousMid = mid;
+            if (side != 0 && now - breachMs <= MAX_RECLAIM_MS) {
+                if (side * (mid - anchor) <= 0) {
+                    double ratio = (extreme - mid) / (extreme - anchor);
+                    String type = side > 0 ? "RECLAIM_HIGH" : "RECLAIM_LOW";
+                    side = 0;
+                    return new SweepEvent(type, breachMs, anchor, extreme, Math.min(3.0, ratio));
+                }
+                if (side * (mid - extreme) > 0) extreme = mid;
+                return null;
+            }
+            side = 0;
+            double band = 0.10 * atr;
+            if (previous <= high + band && mid > high + band) return start(now, mid, high, 1, "SWEEP_HIGH");
+            if (previous >= low - band && mid < low - band) return start(now, mid, low, -1, "SWEEP_LOW");
+            return null;
+        }
+
+        void reset() {
+            previousMid = Double.NaN;
+            side = 0;
+        }
+
+        private SweepEvent start(long now, double mid, double level, int direction, String type) {
+            breachMs = now;
+            side = direction;
+            anchor = level;
+            extreme = mid;
+            return new SweepEvent(type, now, level, mid, 0.0);
+        }
+    }
+
     private final DefaultMultiTimeframeEngine engine;
     private final StreamingIndicatorEngine indicators;
     private final String version;
     private final String identityPrefix;
     private final TickMicroWindow tickWindow = new TickMicroWindow();
     private final RollingBarExtremes extremes = new RollingBarExtremes();
+    private final SweepTracker sweepTracker = new SweepTracker();
     private final List<MicroWideRow> rows = new ArrayList<>();
 
     private long seq;
     private long lastTickMs = Long.MIN_VALUE;
     private long lastEventEmitMs = Long.MIN_VALUE;
+    private long lastQuoteReversalMs = Long.MIN_VALUE;
+    private int lastQuoteReversalDirection;
     private Bar closedM1;
     private Bar latestM1Bar;
     private IndicatorSnapshot latestM1Ind;
@@ -366,7 +381,7 @@ final class MicroEventSampler {
         this.indicators = indicators;
         this.version = version;
         this.identityPrefix = rawAndSpec + "|" + source + "|" + engine.instrumentSpec().symbol()
-                + "|MICRO_EVENT|" + version + "|";
+                + "|MICRO_EVENT|" + SWEEP_EVENT_SEMANTICS + "|" + version + "|";
         engine.setClosedBarListener(b -> {
             if (b.timeframe() == M1) {
                 closedM1 = b;
@@ -398,7 +413,8 @@ final class MicroEventSampler {
         long nowMs = tick.utcTimestampMs();
         if (lastTickMs != Long.MIN_VALUE && (nowMs - lastTickMs) > MARKET_GAP_RESET_MS) {
             tickWindow.reset();
-            extremes.resetShortSweep();
+            sweepTracker.reset();
+            lastQuoteReversalDirection = 0;
         }
         lastTickMs = nowMs;
 
@@ -409,49 +425,82 @@ final class MicroEventSampler {
 
         Bar m1JustClosed = closedM1;
         closedM1 = null;
+        var microState = engine.currentState(MICRO);
         if (m1JustClosed != null) {
-            var snap = engine.currentSnapshot();
-            var microState = snap.states().get(MICRO);
-            // Capture pre-close M1 key levels strictly BEFORE updating indicators with this closed M1 bar.
             prevM1KeyLevels = indicators.latestKeyLevels(MICRO);
             latestM1Ind = indicators.onClosedBar(m1JustClosed, microState.alpharsix(), microState.direction());
             latestM1Bar = m1JustClosed;
-            extremes.onTick(nowMs, tick.mid());
-            emitRow(tick, m1JustClosed, "M1_CLOSE", snap, mf);
             extremes.onClosedM1(m1JustClosed);
-            return;
         }
-
         extremes.onTick(nowMs, tick.mid());
-        if (mf == null || !mf.warmupComplete() || latestM1Ind == null || latestM1Bar == null) {
+        var sweep = trackSweep(tick, microState.alpharsix(), mf);
+        if (sweep != null && sweep.reclaimRatio() > 0) {
+            lastQuoteReversalMs = nowMs;
+            emitRow(tick, latestM1Bar, sweep.type(), engine.currentSnapshot(), mf, sweep);
             return;
         }
-        if (lastEventEmitMs != Long.MIN_VALUE && (nowMs - lastEventEmitMs) < EVENT_COOLDOWN_MS) {
+        if (m1JustClosed != null) {
+            emitRow(tick, m1JustClosed, "M1_CLOSE", engine.currentSnapshot(), mf, null);
             return;
         }
-        var snap = engine.currentSnapshot();
-        if (snap.states().get(MICRO).alpharsix() == MarketAlpharsix.HALT) {
+        if (sweep != null) {
+            emitRow(tick, latestM1Bar, sweep.type(), engine.currentSnapshot(), mf, sweep);
+            return;
+        }
+        if (mf == null || !mf.warmupComplete() || latestM1Ind == null || latestM1Bar == null
+                || microState.alpharsix() == MarketAlpharsix.HALT) {
+            lastQuoteReversalDirection = 0;
+            return;
+        }
+        var reversal = detectQuoteReversal(nowMs, mf);
+        if (reversal != null) {
+            emitRow(tick, latestM1Bar, reversal, engine.currentSnapshot(), mf, null);
+            return;
+        }
+        if (lastEventEmitMs != Long.MIN_VALUE && nowMs - lastEventEmitMs < EVENT_COOLDOWN_MS) {
             return;
         }
 
         String trigger = detectMicroTrigger(nowMs, tick, mf);
         if (trigger != null) {
             lastEventEmitMs = nowMs;
-            emitRow(tick, latestM1Bar, trigger, snap, mf);
+            emitRow(tick, latestM1Bar, trigger, engine.currentSnapshot(), mf, null);
         }
+    }
+
+    private SweepEvent trackSweep(NormalizedTick tick, MarketAlpharsix state, MicroFeatureSnapshot mf) {
+        if (state == MarketAlpharsix.HALT || mf == null || !mf.warmupComplete()
+                || !engine.currentState(M5).warmupComplete() || latestM1Ind == null
+                || !latestM1Ind.warmedUp() || extremes.m1Size < 15) {
+            sweepTracker.reset();
+            return null;
+        }
+        double atr = Math.max(engine.currentMicroAtrBase(), engine.instrumentSpec().priceEpsilon());
+        return sweepTracker.onQuote(tick.utcTimestampMs(), tick.mid(), extremes.highN(15), extremes.lowN(15), atr);
+    }
+
+    private String detectQuoteReversal(long now, MicroFeatureSnapshot mf) {
+        if (sweepTracker.side != 0 || !engine.currentState(M5).warmupComplete() || !latestM1Ind.warmedUp()) {
+            lastQuoteReversalDirection = 0;
+            return null;
+        }
+        double eps = engine.instrumentSpec().priceEpsilon();
+        double imbalance = tickWindow.imbalance10s();
+        int direction = mf.deltaMid30s() > eps && imbalance <= -0.25 ? -1
+                : mf.deltaMid30s() < -eps && imbalance >= 0.25 ? 1 : 0;
+        int previous = lastQuoteReversalDirection;
+        lastQuoteReversalDirection = direction;
+        if (direction == 0 || direction == previous
+                || lastQuoteReversalMs != Long.MIN_VALUE && now - lastQuoteReversalMs < EVENT_COOLDOWN_MS) {
+            return null;
+        }
+        lastQuoteReversalMs = now;
+        return direction > 0 ? "QUOTE_REVERSAL_UP" : "QUOTE_REVERSAL_DOWN";
     }
 
     private String detectMicroTrigger(long nowMs, NormalizedTick tick, MicroFeatureSnapshot mf) {
         double eps = engine.instrumentSpec().priceEpsilon();
         double atr1m = Math.max(engine.currentMicroAtrBase(), eps);
-        double h15 = extremes.highN(15);
-        double l15 = extremes.lowN(15);
-        if (Double.isFinite(h15) && tick.mid() > h15 + 0.10 * atr1m) {
-            return "SWEEP_HIGH";
-        }
-        if (Double.isFinite(l15) && tick.mid() < l15 - 0.10 * atr1m) {
-            return "SWEEP_LOW";
-        }
         var w10 = tickWindow.stats(nowMs, 10_000L, atr1m, eps);
         if (mf.tickRateZ() >= 2.5 && Math.abs(w10.imbalance()) >= 0.45 && w10.count() >= 5) {
             return "TICK_SHOCK";
@@ -467,7 +516,7 @@ final class MicroEventSampler {
     }
 
     private void emitRow(NormalizedTick tick, Bar refBar, String triggerType,
-                         MultiTimeframeSnapshot snap, MicroFeatureSnapshot mf) {
+                         MultiTimeframeSnapshot snap, MicroFeatureSnapshot mf, SweepEvent sweep) {
         long time = tick.utcTimestampMs();
         double eps = engine.instrumentSpec().priceEpsilon();
         double atr1m = Math.max(engine.currentMicroAtrBase(), eps);
@@ -494,7 +543,6 @@ final class MicroEventSampler {
         double l15 = extremes.lowN(15);
         double distH15 = Double.isFinite(h15) ? (h15 - tick.mid()) / atr1m : 0.0;
         double distL15 = Double.isFinite(l15) ? (tick.mid() - l15) / atr1m : 0.0;
-        double reclaim = extremes.sweepReclaimRatio(time, tick.mid(), eps);
         double adrUsage = extremes.adrUsageRatio(h1Atr * 4.5, eps);
 
         long secOfDay = Math.floorMod(Math.floorDiv(time, 1000L), 86_400L);
@@ -570,7 +618,7 @@ final class MicroEventSampler {
                 finiteOrZero(w30.absorption()),
                 finiteOrZero(distH15),
                 finiteOrZero(distL15),
-                finiteOrZero(reclaim),
+                sweep == null ? 0.0 : sweep.reclaimRatio(),
                 snap.microAlignmentScore(),
                 snap.intradayAlignmentScore(),
                 snap.macroAlignmentScore(),
@@ -612,7 +660,10 @@ final class MicroEventSampler {
                 latestM1Ind != null ? finiteOrZero(latestM1Ind.vahPrice()) : 0.0,
                 latestM1Ind != null ? finiteOrZero(latestM1Ind.valPrice()) : 0.0,
                 nearestSupport,
-                nearestResistance
+                nearestResistance,
+                sweep == null ? null : sweep.breachMs(),
+                sweep == null ? null : sweep.anchor(),
+                sweep == null ? null : sweep.extreme()
         ));
     }
 

@@ -158,6 +158,7 @@ docker compose --profile db up -d postgres              # 可选启动 PostgreSQ
 * 导航自 [docs/v3.0/README.md](docs/v3.0/README.md)（`04 §1.3` 优先级、`05` 目录、`06` 盈利因子、`07` 预登记、`08` P0 跟踪、`09` 受控自进化提案 `R19/E06/AT19`、`10` XAUUSD 先行与多市场扩展、`11` XAUUSD 短线与超短线原生策略挖掘方案）。提案与待评审参数不代表已实施或批准。
 * 保留原 17 页面、6 模块、150 旧路由与 8 张 V1 表；增量含 `/research`、离线 `AlphaReplay`/`BaseTableExporter`（配套 `AlphaSampler`/`BaseFeatureSampler`）、`alpharsix-research`（`research.py`/`statistics_alpha.py`/`power_alpha.py`/`factor_harness.py`）与隔离库 Flyway `V2~V8`。受管研究默认关闭；严禁将 `HOLDOUT`、原始分区或凭据放入 `dashboard_data`；旧实验与 MT5 授权不随研究服务重放；合成样本仅用于流程验收。任何 P1/P2 自进化扩展均不得突破零未来泄露、保留区隔离、人工审批、禁盘中改参、禁远程下单与禁解 `HALT` 红线。
 * 受管开发执行器只能领取 `DEV`。研究完成和发布前由服务端从受限只读制品挂载逐文件核验，V5 封存尝试的校验清单摘要。文件 I/O 在数据库事务外执行，最终状态写入在短事务内重新检查凭据、审批和租约。原始报价、保留区和执行器凭据均不得挂载到制品目录。
+* 扫损收回研究从固定参考位的同侧首次收回取信号。`sweep_validation.py` 只读取 `first-full-reclaim-v2` 的开发宽表，按同事件、同点差和同退出做主对照，保留统一 UTC 交易日历与未成交原因。开发滚动结果须经过真实成本核验和独立盲测方可用于正式盈利结论。
 
 ---
 

@@ -44,6 +44,10 @@ done
 diff -qr "$tmp/runs/A" "$tmp/runs/B"
 diff -qr "$tmp/runs/reportA" "$tmp/runs/reportB"
 echo "PASS: byte-identical replay inputs, reports and Parquet"
+"${sandbox[@]}" --entrypoint java "$lab" -Duser.timezone=UTC -Xmx1g -cp /app/alpharsix-lab.jar \
+  com.quant.alpharsix.backtest.research.MicroTableExporter --plan xauusd-pilot.yaml /app/config /work/micro
+ALPHA_MICRO_EXPORT="$tmp/runs/micro" "$tmp/env/bin/python" -m pytest -q -p no:cacheprovider \
+  "$r/test_sweep_validation.py" -k java_reclaim_export
 cp -r "$tmp/runs/A" "$tmp/runs/corrupt"
 printf 'X' >> "$tmp/runs/corrupt/labels.json"
 if "$tmp/env/bin/python" "$r/research.py" "$tmp/runs/corrupt" "$tmp/runs/rejected" 2>"$tmp/rejected.log"; then
