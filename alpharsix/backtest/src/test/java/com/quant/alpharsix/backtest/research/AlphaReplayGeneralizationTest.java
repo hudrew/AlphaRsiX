@@ -283,13 +283,6 @@ class AlphaReplayGeneralizationTest {
                 .put("spec_sha256", AlphaReplay.hash(cfg.resolve("instruments.yaml")));
         var keys = KeyPairGenerator.getInstance("Ed25519").generateKeyPair();
         Path registrarKey = Files.write(tmp.resolve("registrar.der"), keys.getPublic().getEncoded());
-        byte[] proofBytes = AlphaReplay.JSON.writeValueAsBytes(proof);
-        var signer = Signature.getInstance("Ed25519");
-        signer.initSign(keys.getPrivate());
-        signer.update(TrainingTickAdmission.SIGNATURE_DOMAIN);
-        signer.update(proofBytes);
-        Files.write(train.resolve("XAUUSD.json"), proofBytes);
-        Files.write(train.resolve("XAUUSD.json.sig"), signer.sign());
 
         // 25 strictly causal H1 warmup bars closing <= 2026-01-05T02:00:00Z
         Path h1Warmup = warmup.resolve("XAUUSD_H1.csv");
@@ -305,6 +298,9 @@ class AlphaReplayGeneralizationTest {
                     dt.getHour(), dt.getMinute(), dt.getSecond(), px, px + 1.5, px - 1.2, px + 0.3));
         }
         Files.writeString(h1Warmup, h1.toString());
+        proof.put("instrument_type", "CFD").put("broker_symbol", "XAUUSD.s");
+        proof.putObject("warmup_sha256").put("H1", AlphaReplay.hash(h1Warmup));
+        signXauusdProof(train, proof, keys);
 
         Path replayOut = tmp.resolve("replayOut");
         Path wideOut = tmp.resolve("wideOut");
@@ -315,18 +311,47 @@ class AlphaReplayGeneralizationTest {
 
         var replayManifest = AlphaReplay.JSON.readTree(replayOut.resolve("manifest.json").toFile());
         var wideManifest = AlphaReplay.JSON.readTree(wideOut.resolve("wide_manifest.json").toFile());
+        for (var manifest : List.of(replayManifest, wideManifest)) {
+            var source = manifest.path("sources").path("XAUUSD_proof");
+            assertEquals("CFD", source.path("instrumentType").asText());
+            assertEquals("XAUUSD.s", source.path("brokerSymbol").asText());
+        }
         String expectedWarmupHash = AlphaReplay.hash(h1Warmup);
         assertEquals(expectedWarmupHash, replayManifest.path("config").path("warmup/XAUUSD_H1.csv").asText());
         assertEquals(expectedWarmupHash, wideManifest.path("config").path("warmup/XAUUSD_H1.csv").asText());
         assertEquals("TRAIN", replayManifest.path("classification").asText());
         assertEquals("TRAIN", wideManifest.path("classification").asText());
 
-        // Causal guard: bar closing after partition start_ms must be rejected
+        // Deliberately change only a past bar; unchanged signed ticks cannot vouch for it.
+        Files.writeString(h1Warmup, h1.toString().replace("2640.00", "2640.01"));
+        var replayTamper = assertThrows(IllegalArgumentException.class, () ->
+                AlphaReplay.run(new String[]{"--plan", planPath.toString(), cfg.toString(),
+                        tmp.resolve("replayTamper").toString(), train.toString()}, registrarKey.toString()));
+        assertTrue(replayTamper.getMessage().contains("signed digest"));
+        var wideTamper = assertThrows(IllegalArgumentException.class, () ->
+                BaseTableExporter.run(new String[]{"--plan", planPath.toString(), cfg.toString(),
+                        tmp.resolve("wideTamper").toString(), train.toString()}, registrarKey.toString()));
+        assertTrue(wideTamper.getMessage().contains("signed digest"));
+
+        // A valid registrar signature still cannot authorize a bar closing after the TRAIN start.
         Files.writeString(h1Warmup, h1 + "2026.01.05,02:00:00,2650.00,2652.00,2649.00,2651.00,100\n");
+        proof.putObject("warmup_sha256").put("H1", AlphaReplay.hash(h1Warmup));
+        signXauusdProof(train, proof, keys);
         var ex = assertThrows(IllegalArgumentException.class, () ->
                 AlphaReplay.run(new String[]{"--plan", planPath.toString(), cfg.toString(),
                         tmp.resolve("replayReject").toString(), train.toString()}, registrarKey.toString()));
         assertTrue(ex.getMessage().contains("Causal warmup violation"), ex.getMessage());
+    }
+
+    private static void signXauusdProof(Path train, com.fasterxml.jackson.databind.node.ObjectNode proof,
+                                        java.security.KeyPair keys) throws Exception {
+        byte[] proofBytes = AlphaReplay.JSON.writeValueAsBytes(proof);
+        var signer = Signature.getInstance("Ed25519");
+        signer.initSign(keys.getPrivate());
+        signer.update(TrainingTickAdmission.SIGNATURE_DOMAIN);
+        signer.update(proofBytes);
+        Files.write(train.resolve("XAUUSD.json"), proofBytes);
+        Files.write(train.resolve("XAUUSD.json.sig"), signer.sign());
     }
 
     @Test

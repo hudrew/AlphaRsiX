@@ -16,7 +16,7 @@ Implements 07 §1 (Data Admission & Provenance) and 10 §3 (XAUUSD Pilot / Multi
 Usage:
   # Local MT5 export (single CSV or directory of monthly CSVs):
   uv run --frozen python ingest_ticks.py audit /data/mt5_xauusd/ --symbol XAUUSD --clock US_DST_EET --out /tmp/audit
-  uv run --frozen python ingest_ticks.py partition /data/mt5_xauusd/ --format mt5 --symbol XAUUSD \\
+  uv run --frozen python ingest_ticks.py partition /data/mt5_xauusd/ --format mt5 --symbol XAUUSD --instrument-type CFD --broker-symbol XAUUSD.s \\
       --venue LOCAL_MT5 --source MT5_EXPORT --license BROKER_LOCAL_2026 --instruments config/instruments.yaml \\
       --train-start 2026-01-01T00:00:00Z --holdout-start 2026-05-01T00:00:00Z \\
       --train-out /data/train_xauusd --holdout-out /data/holdout_xauusd
@@ -42,7 +42,7 @@ from io_utils import sha256_file, sha256_text, write_json_utf8
 SYMBOL_RE = re.compile(r'^[A-Z0-9._-]{2,24}$')
 SUPPORTED_CLOCKS = {'US_DST_EET', 'EU_DST_EET', 'UTC'}
 SUPPORTED_CALENDARS = {'NY_17_V2', 'UTC_22_V2', 'UTC_00', 'UTC_00_V2'}
-SUPPORTED_INSTRUMENT_TYPES = {'SPOT', 'FUTURES', 'EQUITY', 'ETF', 'PERP'}
+SUPPORTED_INSTRUMENT_TYPES = {'SPOT', 'FUTURES', 'EQUITY', 'ETF', 'PERP', 'CFD'}
 GAP_THRESHOLD_MS = 300_000
 EU_EET_ZONE = ZoneInfo('Europe/Helsinki')
 
@@ -729,6 +729,7 @@ def partition_raw_csv(
     source_format: str = 'mt5',
     build_warmup: bool = True,
     mt5_delta_materialize: bool = False,
+    broker_symbol: str | None = None,
 ) -> dict[str, Any]:
     if not SYMBOL_RE.match(symbol):
         raise ValueError(f'Invalid symbol: {symbol}')
@@ -738,8 +739,12 @@ def partition_raw_csv(
         raise ValueError(f'Unsupported calendar: {calendar}')
     if instrument_type not in SUPPORTED_INSTRUMENT_TYPES:
         raise ValueError(f'Unsupported instrument_type: {instrument_type}')
-    for label, val in (('venue', venue), ('source', source), ('license', license_id)):
-        if not val or len(val) > 128 or '|' in val:
+    if broker_symbol is None and instrument_type == 'CFD':
+        raise ValueError('CFD requires an explicit broker_symbol')
+    broker_symbol = symbol if broker_symbol is None else broker_symbol
+    for label, val in (('venue', venue), ('source', source), ('license', license_id),
+                       ('broker_symbol', broker_symbol)):
+        if not val.strip() or len(val) > 128 or '|' in val:
             raise ValueError(f'Invalid provenance {label}: {val!r}')
     if train_start_ms <= 0 or train_start_ms >= holdout_start_ms:
         raise ValueError('Require 0 < train_start_ms < holdout_start_ms')
@@ -900,6 +905,12 @@ def partition_raw_csv(
         'sha256': train_sha256,
         'spec_sha256': spec_sha256,
         'raw_source_sha256': raw_source_sha256,
+        'broker_symbol': broker_symbol,
+        'warmup_sha256': {
+            tf: warmup_summary[path]['sha256']
+            for tf in ('H1', 'H4', 'D1')
+            if (path := f'warmup/{symbol}_{tf}.csv') in warmup_summary
+        },
     }
     write_json_utf8(train_out / f'{symbol}.json', train_proof)
     train_report['status'] = 'READY'
@@ -939,6 +950,7 @@ def partition_raw_csv(
             'clock': clock,
             'calendar': calendar,
             'instrument_type': instrument_type,
+            'broker_symbol': broker_symbol,
             'start_ms': holdout_start_ms,
             'end_ms': h_end,
             'holdout_start_ms': holdout_start_ms,
@@ -998,7 +1010,8 @@ def main(argv: list[str] | None = None) -> int:
     p_part.add_argument('--instruments', type=Path, required=True)
     p_part.add_argument('--clock', default='US_DST_EET', choices=sorted(SUPPORTED_CLOCKS))
     p_part.add_argument('--calendar', default='NY_17_V2', choices=sorted(SUPPORTED_CALENDARS))
-    p_part.add_argument('--instrument-type', default='SPOT', choices=sorted(SUPPORTED_INSTRUMENT_TYPES))
+    p_part.add_argument('--instrument-type', required=True, choices=sorted(SUPPORTED_INSTRUMENT_TYPES))
+    p_part.add_argument('--broker-symbol', help='Exact broker instrument name; required for CFD')
     p_part.add_argument('--train-start', required=True, help='ISO-8601 UTC start of TRAIN (inclusive)')
     p_part.add_argument('--holdout-start', required=True, help='ISO-8601 UTC start of HOLDOUT (TRAIN exclusive end)')
     p_part.add_argument('--holdout-end', default=None, help='Optional ISO-8601 UTC end of HOLDOUT (exclusive)')
@@ -1036,6 +1049,7 @@ def main(argv: list[str] | None = None) -> int:
         clock=args.clock,
         calendar=args.calendar,
         instrument_type=args.instrument_type,
+        broker_symbol=args.broker_symbol,
         train_start_ms=parse_iso_utc_ms(args.train_start),
         holdout_start_ms=parse_iso_utc_ms(args.holdout_start),
         holdout_end_ms=parse_iso_utc_ms(args.holdout_end) if args.holdout_end else None,
