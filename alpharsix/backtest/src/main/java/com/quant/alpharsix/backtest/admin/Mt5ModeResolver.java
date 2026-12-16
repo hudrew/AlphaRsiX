@@ -37,11 +37,12 @@ final class Mt5ModeResolver {
             StrategyConfig st,
             Mt5StrategiesConfig config,
             Map<String, MultiTimeframeSnapshot> latestSnapshotsBySymbol,
+            MultiTimeframeSnapshot freshAuto,
             boolean marketDataStale,
             String marketDataStaleReason,
             AccountGuardContext acc
     ) {
-        Resolution base = resolveBaseDesired(st, config, latestSnapshotsBySymbol, marketDataStale, marketDataStaleReason);
+        Resolution base = resolveBaseDesired(st, config, freshAuto, marketDataStale, marketDataStaleReason);
 
         // Level 1: Global master switch override
         String global = config.getGlobalMode();
@@ -84,7 +85,7 @@ final class Mt5ModeResolver {
     private static Resolution resolveBaseDesired(
             StrategyConfig st,
             Mt5StrategiesConfig config,
-            Map<String, MultiTimeframeSnapshot> latestSnapshotsBySymbol,
+            MultiTimeframeSnapshot freshAuto,
             boolean marketDataStale,
             String marketDataStaleReason
     ) {
@@ -102,12 +103,11 @@ final class Mt5ModeResolver {
             String detail = (marketDataStaleReason == null || marketDataStaleReason.isBlank()) ? "数据滞后" : marketDataStaleReason;
             return new Resolution(MODE_PAUSE_NEW, "行情源陈旧保护（" + detail + "）");
         }
-        MultiTimeframeSnapshot snap = latestSnapshotsBySymbol.get(st.getSymbol());
-        if (snap == null) {
-            return new Resolution(MODE_PAUSE_NEW, "行情联动待命（暂无最新快照）");
+        if (freshAuto == null) {
+            return new Resolution(MODE_PAUSE_NEW, "行情联动待命（该品种暂无已验证的新鲜行情）");
         }
         Timeframe tf = parseTimeframe(st.getAlpharsixTimeframe());
-        TimeframeAlpharsixState tfState = snap.states() != null ? snap.states().get(tf) : null;
+        TimeframeAlpharsixState tfState = freshAuto.states() != null ? freshAuto.states().get(tf) : null;
         if (tfState == null || tfState.alpharsix() == null) {
             return new Resolution(MODE_PAUSE_NEW, "行情联动待命（" + tf.name() + " 周期未就绪）");
         }

@@ -13,6 +13,8 @@ import java.lang.foreign.Arena;
 import java.math.BigDecimal;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.KeyPairGenerator;
+import java.security.Signature;
 import java.util.List;
 import java.util.Map;
 
@@ -279,7 +281,15 @@ class AlphaReplayGeneralizationTest {
                 .put("split", "TRAIN")
                 .put("sha256", AlphaReplay.hash(csv))
                 .put("spec_sha256", AlphaReplay.hash(cfg.resolve("instruments.yaml")));
-        AlphaReplay.JSON.writeValue(train.resolve("XAUUSD.json").toFile(), proof);
+        var keys = KeyPairGenerator.getInstance("Ed25519").generateKeyPair();
+        Path registrarKey = Files.write(tmp.resolve("registrar.der"), keys.getPublic().getEncoded());
+        byte[] proofBytes = AlphaReplay.JSON.writeValueAsBytes(proof);
+        var signer = Signature.getInstance("Ed25519");
+        signer.initSign(keys.getPrivate());
+        signer.update(TrainingTickAdmission.SIGNATURE_DOMAIN);
+        signer.update(proofBytes);
+        Files.write(train.resolve("XAUUSD.json"), proofBytes);
+        Files.write(train.resolve("XAUUSD.json.sig"), signer.sign());
 
         // 25 strictly causal H1 warmup bars closing <= 2026-01-05T02:00:00Z
         Path h1Warmup = warmup.resolve("XAUUSD_H1.csv");
@@ -298,8 +308,10 @@ class AlphaReplayGeneralizationTest {
 
         Path replayOut = tmp.resolve("replayOut");
         Path wideOut = tmp.resolve("wideOut");
-        AlphaReplay.main(new String[]{"--plan", planPath.toString(), cfg.toString(), replayOut.toString(), train.toString()});
-        BaseTableExporter.main(new String[]{"--plan", planPath.toString(), cfg.toString(), wideOut.toString(), train.toString()});
+        AlphaReplay.run(new String[]{"--plan", planPath.toString(), cfg.toString(), replayOut.toString(), train.toString()},
+                registrarKey.toString());
+        BaseTableExporter.run(new String[]{"--plan", planPath.toString(), cfg.toString(), wideOut.toString(), train.toString()},
+                registrarKey.toString());
 
         var replayManifest = AlphaReplay.JSON.readTree(replayOut.resolve("manifest.json").toFile());
         var wideManifest = AlphaReplay.JSON.readTree(wideOut.resolve("wide_manifest.json").toFile());
@@ -312,8 +324,8 @@ class AlphaReplayGeneralizationTest {
         // Causal guard: bar closing after partition start_ms must be rejected
         Files.writeString(h1Warmup, h1 + "2026.01.05,02:00:00,2650.00,2652.00,2649.00,2651.00,100\n");
         var ex = assertThrows(IllegalArgumentException.class, () ->
-                AlphaReplay.main(new String[]{"--plan", planPath.toString(), cfg.toString(),
-                        tmp.resolve("replayReject").toString(), train.toString()}));
+                AlphaReplay.run(new String[]{"--plan", planPath.toString(), cfg.toString(),
+                        tmp.resolve("replayReject").toString(), train.toString()}, registrarKey.toString()));
         assertTrue(ex.getMessage().contains("Causal warmup violation"), ex.getMessage());
     }
 

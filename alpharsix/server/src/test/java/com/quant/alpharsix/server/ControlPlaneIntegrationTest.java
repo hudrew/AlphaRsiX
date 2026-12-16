@@ -12,6 +12,7 @@ import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
 import tools.jackson.databind.JsonNode;
 import com.quant.alpharsix.backtest.admin.AdminEventBus;
+import com.quant.alpharsix.backtest.datasource.Mt5LocalQuoteStore;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.io.BufferedReader;
@@ -25,6 +26,9 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
 import java.util.Base64;
 import java.util.Set;
 import java.util.TreeSet;
@@ -51,6 +55,9 @@ class ControlPlaneIntegrationTest {
 
     @Autowired
     AdminEventBus eventBus;
+
+    @Autowired
+    Mt5LocalQuoteStore quoteStore;
 
     @Autowired
     @Qualifier("requestMappingHandlerMapping")
@@ -95,6 +102,96 @@ class ControlPlaneIntegrationTest {
     }
 
     @Test
+    void replayReadsPinnedArchiveAndCannotPromoteItToLive() throws Exception {
+        Path out = ROOT.resolve("output");
+        Path live = Files.createDirectories(out.resolve("dashboard_data"));
+        Path liveManifest = live.resolve("manifest.json");
+        String liveJson = "{\"runId\":\"live-replay-fixture\"}";
+        String savedManifest = Files.exists(liveManifest) ? Files.readString(liveManifest) : null;
+        Files.writeString(liveManifest, liveJson);
+        try {
+            for (String id : List.of("history-one", "history-two")) {
+                Path archive = Files.createDirectories(out.resolve("runs").resolve(id).resolve("dashboard_data"));
+                Files.writeString(archive.resolve("manifest.json"), "{\"runId\":\"" + id
+                        + "\",\"symbols\":[{\"symbol\":\"XAUUSD\",\"microSlices\":[\"2026-01-01\"]}]}");
+                Path symbol = Files.createDirectories(archive.resolve("XAUUSD"));
+                int price = "history-one".equals(id) ? 100 : 200;
+                var bars = java.util.stream.IntStream.rangeClosed(1, 61).mapToObj(i ->
+                        Map.of("t", i * 1000, "o", price, "h", price + 2, "l", price - 1, "c", price + 1,
+                                "ema9", price, "rsi", 51.2, "private", "not part of the chart")).toList();
+                Files.writeString(symbol.resolve("M5_bars_all.json"), mapper.writeValueAsString(Map.of(
+                        "runId", id, "symbol", "XAUUSD", "timeframe", "M5", "slice", "all", "bars", bars,
+                        "aiAssessments", List.of("private notes"))));
+                Files.writeString(symbol.resolve("MICRO_bars_2026-01-01.json"), mapper.writeValueAsString(Map.of(
+                        "symbol", "XAUUSD", "timeframe", "MICRO", "slice", "2026-01-01", "bars", bars)));
+                Files.writeString(archive.resolve("matrix_snapshots.json"),
+                        "{\"runId\":\"" + id + "\",\"frames\":[{\"utcMs\":"
+                                + ("history-one".equals(id) ? 1000 : 2000) + ",\"symbols\":{}}]}");
+                Files.writeString(archive.resolve("config_snapshot.json"), "{\"private\":true}");
+            }
+            var first = http.send(request("/api/runs/history-one/replay").GET().build(),
+                    HttpResponse.BodyHandlers.ofString());
+            var second = http.send(request("/api/runs/history-two/replay").GET().build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, first.statusCode(), first.body());
+            assertEquals(200, second.statusCode(), second.body());
+            assertEquals("history-one", json(first).path("data").path("runId").asText());
+            assertEquals(1000, json(first).path("data").path("frames").path(0).path("utcMs").asLong(), first.body());
+            assertEquals("history-two", json(second).path("data").path("runId").asText());
+            assertFalse(first.body().contains("private"));
+            assertEquals("2026-01-01", json(first).path("data").path("chartCatalog").path("XAUUSD").path(0).asText());
+
+            String options = "?chartSymbol=XAUUSD&chartTf=M5&chartSlice=all";
+            var chartOne = http.send(request("/api/runs/history-one/replay" + options).GET().build(),
+                    HttpResponse.BodyHandlers.ofString());
+            var chartTwo = http.send(request("/api/runs/history-two/replay" + options).GET().build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, chartOne.statusCode(), chartOne.body());
+            assertEquals(200, chartTwo.statusCode(), chartTwo.body());
+            var chart = json(chartTwo).path("data");
+            assertEquals(60, chart.path("bars").size());
+            assertEquals(2000, chart.path("previousBefore").asInt());
+            assertEquals(100.0, json(chartOne).path("data").path("bars").path(0).path("o").asDouble());
+            assertEquals(200.0, chart.path("bars").path(0).path("ema9").asDouble());
+            assertFalse(chartTwo.body().contains("private"));
+            var older = http.send(request("/api/runs/history-two/replay" + options + "&before=2000").GET().build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, older.statusCode(), older.body());
+            assertEquals(1, json(older).path("data").path("bars").size());
+            assertEquals(1000, json(older).path("data").path("bars").path(0).path("t").asInt());
+            var micro = http.send(request("/api/runs/history-two/replay?chartSymbol=XAUUSD&chartTf=MICRO&chartSlice=2026-01-01")
+                    .GET().build(), HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, micro.statusCode(), micro.body());
+            var invalid = http.send(request("/api/runs/history-two/replay?chartSymbol=XAUUSD&chartTf=MICRO&chartSlice=2026-02-01")
+                    .GET().build(), HttpResponse.BodyHandlers.ofString());
+            assertEquals(400, invalid.statusCode(), invalid.body());
+            Path chartPath = out.resolve("runs/history-two/dashboard_data/XAUUSD/M5_bars_all.json");
+            Files.copy(out.resolve("runs/history-one/dashboard_data/XAUUSD/M5_bars_all.json"), chartPath,
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            var wrongChart = http.send(request("/api/runs/history-two/replay" + options).GET().build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertEquals(409, wrongChart.statusCode(), wrongChart.body());
+
+            var oldActivate = http.send(request("/api/runs/history-two/activate")
+                    .POST(HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.ofString());
+            assertEquals(405, oldActivate.statusCode(), oldActivate.body());
+            assertEquals(liveJson, Files.readString(liveManifest));
+            var missing = http.send(request("/api/runs/unknown/replay").GET().build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertEquals(404, missing.statusCode(), missing.body());
+
+            Path inconsistent = out.resolve("runs/history-two/dashboard_data/matrix_snapshots.json");
+            Files.writeString(inconsistent, "{\"runId\":\"history-one\",\"frames\":[]}");
+            var wrongId = http.send(request("/api/runs/history-two/replay").GET().build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertEquals(409, wrongId.statusCode(), wrongId.body());
+        } finally {
+            if (savedManifest == null) Files.deleteIfExists(liveManifest);
+            else Files.writeString(liveManifest, savedManifest);
+        }
+    }
+
+    @Test
     void registersEveryLegacyHttpMethodAndPath() throws IOException {
         Set<String> actual = new TreeSet<>();
         mappings.getHandlerMethods().forEach((mapping, handler) -> {
@@ -108,12 +205,60 @@ class ControlPlaneIntegrationTest {
             assertNotNull(input);
             try (var lines = new BufferedReader(new InputStreamReader(input, StandardCharsets.UTF_8))) {
                 Set<String> expected = lines.lines().collect(Collectors.toCollection(TreeSet::new));
-                expected.addAll(Set.of("GET /api/research", "GET /api/research/plan", "PUT /api/research/plan",
-                        "GET /api/research/offline", "POST /api/research/tasks",
-                        "POST /api/research/tasks/{id}/{action:cancel|publish}", "POST /api/research/worker"));
+                expected.addAll(Set.of("GET /api/research", "POST /api/research/tasks",
+                        "POST /api/research/tasks/{id}/{action:cancel|publish}", "POST /api/research/worker",
+                        "GET /api/runs/{runId}/replay", "GET /api/research/offline",
+                        "GET /api/research/plan", "PUT /api/research/plan"));
                 assertEquals(expected, actual);
             }
         }
+    }
+
+    @Test
+    void liveSyncKeepsGeneratedTicksAndWarmupOutOfHistoricalInputs() throws Exception {
+        Path brokerTick = ROOT.resolve("ticks/XAUUSD.csv");
+        Path brokerWarmup = ROOT.resolve("warmup/XAUUSD_H1.csv");
+        Files.createDirectories(brokerTick.getParent());
+        Files.createDirectories(brokerWarmup.getParent());
+        String tick = "<DATE>\t<TIME>\t<BID>\t<ASK>\t<LAST>\t<VOLUME>\n"
+                + "2026.12.14\t12:00:00.000\t2650.00\t2650.15\t\t1\n";
+        String warmup = "<DATE>\t<TIME>\t<OPEN>\t<HIGH>\t<LOW>\t<CLOSE>\t<TICKVOL>\t<VOL>\t<SPREAD>\n"
+                + "2026.12.14\t10:00:00\t2649.00\t2651.00\t2648.50\t2650.00\t25\t0\t0\n";
+        Files.writeString(brokerTick, tick);
+        Files.writeString(brokerWarmup, warmup);
+        long minute = Instant.now().getEpochSecond() / 60 * 60;
+        var fixture = quoteStore.ingest(Map.of("accountId", "TEST_QUOTES", "server", "ISOLATED",
+                "symbols", List.of(Map.of("symbol", "XAUUSD", "bid", 3730.1, "ask", 3730.35,
+                        "m1", List.of(List.of(minute - 120, 3728.0, 3731.0, 3727.5, 3729.5, 180),
+                                      List.of(minute - 60, 3729.5, 3730.8, 3729.0, 3730.2, 210)),
+                        "h1", List.of(List.of(minute - 7200, 3720.0, 3732.0, 3718.0, 3729.5, 4500)),
+                        "d1", List.of(List.of(minute - 172800, 3700.0, 3740.0, 3690.0, 3729.5, 10000))))));
+        assertEquals(true, fixture.get("ok"));
+
+        var synced = http.send(request("/api/live/sync").header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(
+                        """
+                        {"symbols":["XAUUSD"],"sourceId":"mt5-local","totalMinutes":120,
+                         "warmupCacheSec":0,"threads":1,"aiMode":"off"}
+                        """)).build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, synced.statusCode(), synced.body());
+        assertTrue(json(synced).path("data").path("refresh").path("refreshed").asBoolean(), synced.body());
+
+        Path live = ROOT.resolve("output/live_inputs");
+        assertTrue(Files.readString(live.resolve("ticks/XAUUSD.csv")).contains("3730."));
+        assertTrue(Files.isRegularFile(live.resolve("warmup/XAUUSD_H1.csv")));
+        assertEquals(tick, Files.readString(brokerTick));
+        assertEquals(warmup, Files.readString(brokerWarmup));
+
+        var historical = http.send(request("/api/live/sync").header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(
+                        """
+                        {"symbols":["XAUUSD"],"sourceId":"local-csv","totalMinutes":120,"threads":1,"aiMode":"off"}
+                        """)).build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, historical.statusCode(), historical.body());
+        assertTrue(json(historical).path("data").path("sync").path("symbols").path("XAUUSD")
+                .path("localReuse").asBoolean(), historical.body());
+        assertEquals(tick, Files.readString(brokerTick));
     }
 
     @Test

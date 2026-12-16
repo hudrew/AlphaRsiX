@@ -96,6 +96,7 @@ public final class DashboardDataExporter {
                         sym, "MICRO", day, dayBars, segs, dayAi, res.segmentsByTf(),
                         res.volumeProfiles() != null ? res.volumeProfiles().get(Timeframe.MICRO) : null,
                         res.keyLevels() != null ? res.keyLevels().get(Timeframe.MICRO) : null);
+                payload.put("runId", runMeta.runId());
                 mapper.writeValue(symDir.resolve("MICRO_bars_" + day + ".json").toFile(), payload);
             }
 
@@ -110,6 +111,7 @@ public final class DashboardDataExporter {
                         sym, tf.name(), "all", tfBars, segs, tfAi, res.segmentsByTf(),
                         res.volumeProfiles() != null ? res.volumeProfiles().get(tf) : null,
                         res.keyLevels() != null ? res.keyLevels().get(tf) : null);
+                payload.put("runId", runMeta.runId());
                 mapper.writeValue(symDir.resolve(tf.name() + "_bars_all.json").toFile(), payload);
             }
 

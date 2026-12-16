@@ -4,14 +4,21 @@
       <div class="playback-row">
         <el-radio-group v-model="viewMode" size="small" @change="onModeChange">
           <el-radio-button value="LIVE">● LIVE 实时趋势</el-radio-button>
-          <el-radio-button value="REPLAY">⏱ 历史时间轴回放</el-radio-button>
+          <el-radio-button value="REPLAY">⏱ 当前批次时间轴</el-radio-button>
         </el-radio-group>
 
         <template v-if="viewMode === 'LIVE'">
           <div class="live-status-bar">
-            <el-tag type="success" effect="dark" size="small">实时 8 周期监控中（含盘中未收盘预览）</el-tag>
+            <el-tag v-if="store.liveDatasetRefreshFailed" type="warning" effect="dark" size="small" role="status">
+              {{ store.manifest ? '看板刷新失败 · 显示上次成功快照' : '看板刷新失败 · 尚无可用快照' }}
+            </el-tag>
+            <el-tag v-else-if="store.manifest" type="info" effect="dark" size="small">LIVE 已加载（含未收盘预览）</el-tag>
+            <el-tag v-else type="info" effect="dark" size="small">等待 LIVE 快照</el-tag>
+            <el-tag v-if="(store.dataSourcesState?.activeSource?.status ?? store.sysStatus?.activeKlineSource?.status) === 'STALE'" type="warning" size="small">
+              行情源报告数据已过时
+            </el-tag>
             <span class="mono live-ts">
-              最后同步: {{ store.lastLiveSyncUtcMs ? formatBjt(store.lastLiveSyncUtcMs) + ' (UTC+8)' : '--' }}
+              快照发布时间: {{ store.lastLiveSyncUtcMs ? formatBjt(store.lastLiveSyncUtcMs) + ' (UTC+8)' : '--' }}
             </span>
             <el-button size="small" type="success" plain :loading="store.syncingLive" @click="store.syncFreeApiNow()">
               立即拉取最新行情
@@ -52,7 +59,7 @@
       <template #header>
         <div class="card-hdr">
           <span class="card-hdr-title">
-            {{ viewMode === 'LIVE' ? '多品种 × 8 周期实时行情趋势矩阵（点击任意周期直达 K 线图）' : '多品种 × 8 周期历史回放状态矩阵（点击单元格直达 K 线复盘）' }}
+            {{ viewMode === 'LIVE' ? '多品种 × 8 周期实时行情趋势矩阵（点击任意周期直达 K 线图）' : '多品种 × 8 周期当前批次时间轴（历史归档请从顶部打开）' }}
           </span>
           <span class="matrix-hint">▲看涨 / ▼看跌 / —中性 · 悬停单元格查看 R_ATR / ER / ADX / CHOP / BOCPD 实时特征</span>
         </div>

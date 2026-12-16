@@ -6,10 +6,12 @@ import com.quant.alpharsix.server.framework.util.JsonYamlUtils;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 
 import java.io.IOException;
+import java.sql.SQLException;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
@@ -75,9 +77,17 @@ public class ResearchTaskService {
     private static JsonNode request(JdbcClient database, String fingerprint, String action, Map<String, ?> body)
             throws IOException {
         var json = JsonYamlUtils.jsonMapper();
-        String response = database.sql("select ah.request(?,?,cast(? as jsonb))::text")
-                .params(fingerprint, action, json.writeValueAsString(body)).query(String.class).single();
-        return json.readTree(response);
+        try {
+            String response = database.sql("select ah.request(?,?,cast(? as jsonb))::text")
+                    .params(fingerprint, action, json.writeValueAsString(body)).query(String.class).single();
+            return json.readTree(response);
+        } catch (DataAccessException ex) {
+            if (ex.getMostSpecificCause() instanceof SQLException sqlError) {
+                if ("publish".equals(action) && "P0409".equals(sqlError.getSQLState())) return error(409);
+                if ("complete".equals(action) && "42501".equals(sqlError.getSQLState())) return error(403);
+            }
+            throw ex;
+        }
     }
 
     private static JsonNode error(int code) {

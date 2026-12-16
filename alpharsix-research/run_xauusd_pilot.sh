@@ -86,6 +86,15 @@ PLAN_ABS="$(realpath "$PLAN_FILE")"
 
 # Pre-flight HOLDOUT/TRAIN boundary guard
 if [[ "$SYNTHETIC" -eq 0 ]]; then
+  if [[ ! -f "${ALPHARSIX_TRAIN_REGISTRAR_PUBLIC_KEY:-}" || ! -f "$TRAIN_DIR/XAUUSD.json.sig" ]]; then
+    echo "ERROR: TRAIN requires ALPHARSIX_TRAIN_REGISTRAR_PUBLIC_KEY and a registrar-signed XAUUSD.json.sig" >&2
+    exit 1
+  fi
+  REGISTRAR_KEY="$(realpath "$ALPHARSIX_TRAIN_REGISTRAR_PUBLIC_KEY")"
+  if [[ "$REGISTRAR_KEY" == "$TRAIN_DIR/"* ]]; then
+    echo "ERROR: TRAIN registrar key must be stored outside the training directory" >&2
+    exit 1
+  fi
   python3 - "$TRAIN_DIR" <<'PY'
 import json, sys
 from pathlib import Path
@@ -128,7 +137,9 @@ run_java_main() {
   local train_mount=()
   local train_arg=()
   if [[ "$SYNTHETIC" -eq 0 ]]; then
-    train_mount=(-v "$TRAIN_DIR:/work/train:ro")
+    train_mount=(-v "$TRAIN_DIR:/work/train:ro"
+      -v "$REGISTRAR_KEY:/work/registrar.der:ro"
+      -e ALPHARSIX_TRAIN_REGISTRAR_PUBLIC_KEY=/work/registrar.der)
     train_arg=(/work/train)
   fi
 

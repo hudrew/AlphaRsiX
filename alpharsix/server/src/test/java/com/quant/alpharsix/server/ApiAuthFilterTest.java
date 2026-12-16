@@ -60,6 +60,9 @@ class ApiAuthFilterTest {
         assertEquals(204, remote(filter, "GET", "/internal/dashboard-auth", viewer, null, null));
         assertEquals(200, remote(filter, "GET", "/api/stream/events", viewer, null, null));
         assertEquals(401, remote(filter, "GET", "/api/stream/events", null, null, null));
+        assertEquals(200, remote(filter, "GET", "/api/runs/history-one/replay", viewer, null, null));
+        assertEquals(403, remote(filter, "GET", "/api/runs/history-one/report/summary", viewer, null, null));
+        assertEquals(403, remote(filter, "POST", "/api/runs/history-one/activate", viewer, null, "same-origin"));
         assertEquals(403, remote(filter, "PUT", "/api/mt5/global", viewer, null, "same-origin"));
         assertEquals(403, remote(filter, "GET", "/api/system/config-history/diff", viewer, null, null));
         assertEquals(403, remote(filter, "PUT", "/api/mt5/global", basic("admin:fixture-admin"), null, "cross-site"));

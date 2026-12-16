@@ -76,6 +76,13 @@ public class AlpharsixPortalContext {
     @Getter private Path aiConfigPath;
     @Getter private Path tickDir;
     @Getter private Path warmupDir;
+    // Only generated LIVE data lives in this writable cache. CSV simulations use uploaded inputs.
+    private Path liveTickDir;
+    private Path liveWarmupDir;
+
+    Path liveTickDir() { return liveTickDir; }
+
+    Path liveWarmupDir() { return liveWarmupDir; }
     @Getter private Path outputDir;
     @Getter private Path sqlSchemaPath;
 
@@ -161,6 +168,15 @@ public class AlpharsixPortalContext {
 
         Files.createDirectories(outputDir);
         Files.createDirectories(outputDir.resolve("runs"));
+        Path liveInputDir = canonicalPath(outputDir.resolve("live_inputs"));
+        for (Path historical : List.of(tickDir, warmupDir)) {
+            Path canonical = canonicalPath(historical);
+            if (liveInputDir.startsWith(canonical) || canonical.startsWith(liveInputDir)) {
+                throw new IOException("LIVE 缓存与历史行情目录不得重叠: " + canonical);
+            }
+        }
+        this.liveTickDir = checkLiveInputChild(liveInputDir, "ticks");
+        this.liveWarmupDir = checkLiveInputChild(liveInputDir, "warmup");
 
         InstrumentRegistry loadedRegistry = loadRegistrySafe();
         this.klineDataSourceManager.setInstrumentRegistry(loadedRegistry);
@@ -280,6 +296,22 @@ public class AlpharsixPortalContext {
         return backtestTaskService.submitBacktestTask(req);
     }
 
+    private static Path canonicalPath(Path path) throws IOException {
+        Path normalized = path.toAbsolutePath().normalize();
+        if (Files.exists(normalized, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            return normalized.toRealPath();
+        }
+        return canonicalPath(normalized.getParent()).resolve(normalized.getFileName());
+    }
+
+    private static Path checkLiveInputChild(Path root, String name) throws IOException {
+        Path expected = root.resolve(name);
+        if (!canonicalPath(expected).equals(expected)) {
+            throw new IOException("LIVE 缓存目录不得重定向: " + expected);
+        }
+        return expected;
+    }
+
     public Map<String, Object> executeLiveSyncAndRefreshInternal(
             List<String> requestedSymbols,
             int totalMinutes,
@@ -330,6 +362,10 @@ public class AlpharsixPortalContext {
 
     public List<Bar> loadWarmupBarsForSymbol(String symbol, BrokerTimeConverter conv) throws IOException {
         return runArchiveService.loadWarmupBarsForSymbol(symbol, conv);
+    }
+
+    List<Bar> loadWarmupBarsForSymbol(String symbol, BrokerTimeConverter conv, Path source) throws IOException {
+        return runArchiveService.loadWarmupBarsForSymbol(symbol, conv, source);
     }
 
     public void promoteRunToActive(Path srcRunDir) throws IOException {
@@ -434,6 +470,7 @@ public class AlpharsixPortalContext {
         public volatile String status = "QUEUED";
         public volatile String runId;
         public volatile String configHash;
+        public volatile String inputFingerprint;
         public volatile long startedAtUtcMs;
         public volatile long finishedAtUtcMs;
         public volatile String errorMessage;

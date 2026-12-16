@@ -174,6 +174,10 @@ public final class AlphaReplay {
     }
 
     public static void main(String[] args) throws Exception {
+        run(args, System.getenv(TrainingTickAdmission.KEY_SETTING));
+    }
+
+    static void run(String[] args, String registrarKey) throws Exception {
         String planArg = null;
         List<String> positional = new ArrayList<>();
         for (int i = 0; i < args.length; i++) {
@@ -207,73 +211,76 @@ public final class AlphaReplay {
         var specs = new TreeMap<String, InstrumentSpec>();
         var tradingDays = new TreeSet<Long>();
         long trainStart = 0, trainEnd = 0;
+        var registrar = train == null ? null : TrainingTickAdmission.Registrar.load(
+                train, registrarKey);
+        if (registrar != null) versions.put("train_registrar_public_key", registrar.keyHash());
         Files.createDirectory(out);
         for (String symbol : plan.symbols()) {
-            var registered = registry.require(symbol);
-            Path input = train == null ? null : train.resolve(symbol + ".csv");
-            String id = input == null ? "SYNTHETIC_DEMO" : "MT5_TRAIN";
-            String raw = input == null ? "generator-v1-" + plan.hours() : hash(input);
-            String specHash = versions.get("instruments.yaml");
-            ResearchPartition partition;
-            if (input == null) {
-                partition = new ResearchPartition("DEMO", id, Long.MIN_VALUE, Long.MAX_VALUE,
-                        "synthetic", plan.clock(), calendarRule.name(), plan.instrumentType(), raw, specHash);
-            } else {
-                var proofFile = train.resolve(symbol + ".json");
-                partition = ResearchPartition.training(JSON.readTree(proofFile.toFile()), symbol, raw, specHash);
-                if (!partition.clock().equals(plan.clock()) || !partition.calendar().equals(plan.calendar()))
-                    throw new IllegalArgumentException("Partition clock/calendar mismatch for " + symbol);
-                if (trainEnd != 0 && (partition.startMs() != trainStart || partition.endMs() != trainEnd))
-                    throw new IOException("Inconsistent training boundary " + symbol);
-                trainStart = partition.startMs();
-                trainEnd = partition.endMs();
-                versions.put(symbol + ".json", hash(proofFile));
-                id = partition.venue() + "/" + partition.source();
+            try (var admitted = registrar == null ? null : TrainingTickAdmission.stage(
+                    train, symbol, versions.get("instruments.yaml"), registrar)) {
+                var registered = registry.require(symbol);
+                Path input = admitted == null ? null : admitted.csv();
+                String id = input == null ? "SYNTHETIC_DEMO" : "MT5_TRAIN";
+                String raw = input == null ? "generator-v1-" + plan.hours() : admitted.partition().rawSha256();
+                String specHash = versions.get("instruments.yaml");
+                ResearchPartition partition;
+                if (input == null) {
+                    partition = new ResearchPartition("DEMO", id, Long.MIN_VALUE, Long.MAX_VALUE,
+                            "synthetic", plan.clock(), calendarRule.name(), plan.instrumentType(), raw, specHash);
+                } else {
+                    partition = admitted.partition();
+                    if (!partition.clock().equals(plan.clock()) || !partition.calendar().equals(plan.calendar()))
+                        throw new IllegalArgumentException("Partition clock/calendar mismatch for " + symbol);
+                    if (trainEnd != 0 && (partition.startMs() != trainStart || partition.endMs() != trainEnd))
+                        throw new IOException("Inconsistent training boundary " + symbol);
+                    trainStart = partition.startMs();
+                    trainEnd = partition.endMs();
+                    versions.put(symbol + ".json", admitted.proofHash());
+                    versions.put(symbol + ".json.sig", admitted.signatureHash());
+                    id = partition.venue() + "/" + partition.source();
+                }
+                sources.put(symbol + "_proof", partition);
+                var binding = partition.bind(registered);
+                var catalog = new InstrumentCatalog(List.of(binding));
+                var spec = catalog.resolve(binding.key(), partition.startMs()).spec();
+                specs.put(symbol, spec);
+                var feed = input == null ? SyntheticTickFeed.defaultDemo(spec, plan.hours())
+                        : new Mt5CsvTickFeed(id, input, spec, MarketRuleRegistry.clockConverter(partition.clock()),
+                        (int) (plan.gapMs() / 1000L));
+                var cfg = EngineConfigLoader.loadYaml(config.resolve("alpharsix-engine-default.yaml"));
+                if (cfg.getMarketGapResetSec() * 1000L != plan.gapMs())
+                    throw new IllegalArgumentException("Engine marketGapResetSec mismatch with plan gapMs");
+                cfg.setDailyRolloverMode(calendarRule.rolloverMode());
+                var engine = new DefaultMultiTimeframeEngine(spec, cfg);
+                var indicators = new StreamingIndicatorEngine(spec, IndicatorConfig.defaults(), List.of(), calendarRule.session());
+                var sampler = new AlphaSampler(engine, indicators, plan.version(), raw + "|" + specHash, id, plan.maxAgeMs());
+                if (input == null) SyntheticTickFeed.generateWarmupBars(spec).forEach(sampler::seed);
+                else ResearchWarmupLoader.seedFromTrainPartition(train, symbol, partition, versions, sampler::seed);
+                final long startMs = trainStart, endMs = trainEnd;
+                try (feed; var quotes = new DataOutputStream(new BufferedOutputStream(
+                        Files.newOutputStream(out.resolve(symbol + ".bin"))))) {
+                    feed.streamTicks(t -> {
+                        if (!Double.isFinite(t.bid()) || !Double.isFinite(t.ask()) || t.bid() <= 0 || t.ask() < t.bid()
+                                || (input != null && (t.utcTimestampMs() < startMs || t.utcTimestampMs() >= endMs)))
+                            throw new IllegalArgumentException("Invalid training partition " + symbol);
+                        try {
+                            quotes.writeLong(t.utcTimestampMs());
+                            quotes.writeDouble(t.bid());
+                            quotes.writeDouble(t.ask());
+                        } catch (IOException ex) { throw new UncheckedIOException(ex); }
+                        tradingDays.add(Math.floorDiv(t.utcTimestampMs(), 86_400_000L));
+                        sampler.onTick(t);
+                    });
+                }
+                DataQualityStats stats = feed instanceof Mt5CsvTickFeed csv ? csv.dataQualityStats()
+                        : ((SyntheticTickFeed) feed).dataQualityStats();
+                if (input != null && (!hash(input).equals(raw) || stats.forwardFilledSides() != 0
+                        || stats.droppedInvalidPriceRows() != 0 || stats.droppedOutOfOrderRows() != 0
+                        || stats.validTicksEmitted() == 0 || stats.totalRowsRead() != stats.validTicksEmitted()))
+                    throw new IOException("Quarantined " + symbol + " " + stats);
+                sources.put(symbol, stats);
+                JSON.writeValue(out.resolve(symbol + ".features.json").toFile(), sampler.samples());
             }
-            sources.put(symbol + "_proof", partition);
-            var binding = partition.bind(registered);
-            var catalog = new InstrumentCatalog(List.of(binding));
-            var spec = catalog.resolve(binding.key(), partition.startMs()).spec();
-            specs.put(symbol, spec);
-            var feed = input == null ? SyntheticTickFeed.defaultDemo(spec, plan.hours())
-                    : new Mt5CsvTickFeed(id, input, spec, MarketRuleRegistry.clockConverter(partition.clock()),
-                    (int) (plan.gapMs() / 1000L));
-            var cfg = EngineConfigLoader.loadYaml(config.resolve("alpharsix-engine-default.yaml"));
-            if (cfg.getMarketGapResetSec() * 1000L != plan.gapMs())
-                throw new IllegalArgumentException("Engine marketGapResetSec mismatch with plan gapMs");
-            cfg.setDailyRolloverMode(calendarRule.rolloverMode());
-            var engine = new DefaultMultiTimeframeEngine(spec, cfg);
-            var indicators = new StreamingIndicatorEngine(spec, IndicatorConfig.defaults(), List.of(), calendarRule.session());
-            var sampler = new AlphaSampler(engine, indicators, plan.version(), raw + "|" + specHash, id, plan.maxAgeMs());
-            if (input == null) {
-                SyntheticTickFeed.generateWarmupBars(spec).forEach(sampler::seed);
-            } else {
-                ResearchWarmupLoader.seedFromTrainPartition(train, symbol, partition, versions, sampler::seed);
-            }
-            final long startMs = trainStart, endMs = trainEnd;
-            try (feed; var quotes = new DataOutputStream(new BufferedOutputStream(
-                    Files.newOutputStream(out.resolve(symbol + ".bin"))))) {
-                feed.streamTicks(t -> {
-                    if (!Double.isFinite(t.bid()) || !Double.isFinite(t.ask()) || t.bid() <= 0 || t.ask() < t.bid()
-                            || (input != null && (t.utcTimestampMs() < startMs || t.utcTimestampMs() >= endMs)))
-                        throw new IllegalArgumentException("Invalid training partition " + symbol);
-                    try {
-                        quotes.writeLong(t.utcTimestampMs());
-                        quotes.writeDouble(t.bid());
-                        quotes.writeDouble(t.ask());
-                    } catch (IOException ex) { throw new UncheckedIOException(ex); }
-                    tradingDays.add(Math.floorDiv(t.utcTimestampMs(), 86_400_000L));
-                    sampler.onTick(t);
-                });
-            }
-            DataQualityStats stats = feed instanceof Mt5CsvTickFeed csv ? csv.dataQualityStats()
-                    : ((SyntheticTickFeed) feed).dataQualityStats();
-            if (input != null && (!hash(input).equals(raw) || stats.forwardFilledSides() != 0
-                    || stats.droppedInvalidPriceRows() != 0 || stats.droppedOutOfOrderRows() != 0
-                    || stats.validTicksEmitted() == 0 || stats.totalRowsRead() != stats.validTicksEmitted()))
-                throw new IOException("Quarantined " + symbol + " " + stats);
-            sources.put(symbol, stats);
-            JSON.writeValue(out.resolve(symbol + ".features.json").toFile(), sampler.samples());
         }
         AlphaSettlement.run(plan, specs, out);
         var files = new TreeMap<String, String>();

@@ -217,11 +217,11 @@
 
           <!-- GROUP 2: RUN SELECTOR -->
           <el-select
-            :model-value="activeRunId"
-            placeholder="选择历史批次"
+            :model-value="replayRunId"
+            placeholder="打开历史回放"
             size="small"
             class="run-select"
-            @change="onSwitchRun"
+            @change="openReplay"
           >
             <el-option
               v-for="r in store.runs"
@@ -506,7 +506,7 @@ const taskForm = reactive({
   exportFeatures: false
 });
 
-const activeRunId = computed(() => store.manifest?.runId || '');
+const replayRunId = computed(() => route.name === 'run-replay' ? String(route.params.runId) : '');
 const activeDs = computed(() => store.dataSourcesState?.activeSource || store.sysStatus?.activeKlineSource || null);
 const activeDsName = computed(() => activeDs.value?.name || 'Yahoo Finance 主节点');
 const activeDsShortName = computed(() => {
@@ -581,8 +581,8 @@ onUnmounted(() => {
   store.dispose();
 });
 
-function onSwitchRun(runId: string) {
-  if (runId) store.activateRun(runId);
+function openReplay(runId: string) {
+  if (runId) void router.push({ name: 'run-replay', params: { runId } });
 }
 
 function openNewTask() {
