@@ -5,6 +5,7 @@ from hashlib import sha256
 from inspect import getsource
 import json
 from pathlib import Path
+from uuid import uuid4
 
 from factor_harness import ALLOWED_CLASSIFICATIONS, append_trial_log, evaluate_factor, plugin_ema_trend_gate
 from io_utils import read_json_utf8, sha256_file, sha256_text
@@ -39,7 +40,7 @@ def run(wide_dir: Path, trials_log: Path, budget: int) -> dict:
     meta_text = meta_path.read_bytes()
     meta = json.loads(meta_text)
     classification = meta.get('classification')
-    context = dict(workflow=REGISTRY_ID, classification=classification, trial_budget=budget)
+    context = dict(workflow=REGISTRY_ID, classification=classification, trial_budget=budget, run_id=uuid4().hex)
     if classification not in ALLOWED_CLASSIFICATIONS:
         append_trial_log(trials_log, dict(context, outcome='REFUSED', reject_reason='HOLDOUT_ACCESS_FORBIDDEN'))
         raise PermissionError('HOLDOUT_ACCESS_FORBIDDEN')
@@ -62,12 +63,14 @@ def run(wide_dir: Path, trials_log: Path, budget: int) -> dict:
 def _trial(wide_dir, trials_log, context, ordinal, threshold):
     descriptor = dict(registry=REGISTRY_ID, adx_min=threshold, horizon=HORIZON)
     factor_id = sha256_text(json.dumps(descriptor, sort_keys=True))
+    source = getsource(plugin_ema_trend_gate)
     identity = dict(context, ordinal=ordinal, factor_id=factor_id, parameters={'adx_min': threshold},
-                    factor_name=f'ema_trend_gate/adx>{threshold}', horizon=HORIZON)
+                    factor_name=f'ema_trend_gate/adx>{threshold}', horizon=HORIZON,
+                    code_hash=sha256_text(source))
     try:
         result = evaluate_factor(wide_dir, partial(plugin_ema_trend_gate, adx_min=threshold),
                                  identity['factor_name'], horizon=HORIZON, parent_id='ema_trend_gate',
-                                 source_code=getsource(plugin_ema_trend_gate), require_causal_cutpoints=True)
+                                 source_code=source, require_causal_cutpoints=True)
     except Exception as exc:
         append_trial_log(trials_log, dict(identity, outcome='ERROR', error_type=type(exc).__name__))
         raise
@@ -75,6 +78,8 @@ def _trial(wide_dir, trials_log, context, ordinal, threshold):
     ledger = {k: v for k, v in result.items() if k != 'results'}
     ledger['verdicts'] = {symbol: stats['verdict']['code']
                           for symbol, stats in result.get('results', {}).items()}
+    ledger['verdict_reasons'] = {symbol: stats['verdict'].get('reasons', [])
+                                 for symbol, stats in result.get('results', {}).items()}
     result['trial_record'] = append_trial_log(trials_log, ledger)
     return result
 
