@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
 import {
   DEFAULT_FAVORITE_MENU_KEYS,
-  FAV_CONFIG_INDEX,
   FAVORITE_STORAGE_KEY,
   MAX_FAVORITE_MENUS,
   fromFavMenuIndex,
@@ -61,7 +60,7 @@ describe('stores/favoriteMenuStore', () => {
   it('supports add, remove, reorder, reset, and virtual fav: index helpers', () => {
     expect(toFavMenuIndex('/chart')).toBe('fav:/chart');
     expect(fromFavMenuIndex('fav:/chart')).toBe('/chart');
-    expect(fromFavMenuIndex(FAV_CONFIG_INDEX)).toBeNull();
+    expect(fromFavMenuIndex('fav:__config__')).toBeNull();
     expect(fromFavMenuIndex('/chart')).toBeNull();
 
     const store = useFavoriteMenuStore();

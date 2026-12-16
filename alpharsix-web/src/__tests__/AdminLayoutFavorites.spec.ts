@@ -1,0 +1,67 @@
+import { flushPromises, mount } from '@vue/test-utils';
+import { createPinia } from 'pinia';
+import { createMemoryHistory, createRouter } from 'vue-router';
+import ElementPlus from 'element-plus';
+import { Expand, Fold, Setting, Star } from '@element-plus/icons-vue';
+import { expect, it, vi } from 'vitest';
+import AdminLayout from '@/layout/AdminLayout.vue';
+import { useFavoriteMenuStore } from '@/stores/favoriteMenuStore';
+
+vi.mock('@/stores/alpharsixStore', () => ({
+  useAlpharsixStore: () => ({
+    bootstrap: vi.fn(), dispose: vi.fn(), instruments: [], activeLiveAlerts: [], activeSymbols: [],
+    allAiAssessments: {}, unreadAlertCount: 4, mt5OpenPositionsCount: 1,
+  }),
+}));
+vi.mock('@/api/client', async importOriginal => ({
+  ...await importOriginal<typeof import('@/api/client')>(),
+  apiRequest: vi.fn().mockResolvedValue({ configured: true, favoriteMenus: ['/chart', '/alerts?tab=history'] }),
+}));
+
+it('opens the favorites dialog without navigating or toggling the favorites section', async () => {
+  localStorage.clear();
+  const pinia = createPinia();
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [{ path: '/chart', component: { template: '<div>Chart</div>' } }],
+  });
+  await router.push('/chart');
+  const wrapper = mount(AdminLayout, {
+    global: { plugins: [pinia, router, ElementPlus], components: { Expand, Fold, Setting, Star },
+      stubs: { FavoriteMenuDialog: true, CommandPalette: true } },
+  });
+  try {
+    await flushPromises();
+    const favorites = useFavoriteMenuStore(pinia);
+    const gear = () => wrapper.find('button[aria-label="配置常用菜单"]');
+    const submenu = wrapper.get('.fav-sub-menu');
+    const title = submenu.get('.el-sub-menu__title');
+    const wasOpen = submenu.classes('is-opened');
+
+    expect(gear().exists()).toBe(true);
+    expect(gear().text()).toBe('');
+    expect(gear().find('svg').exists()).toBe(true);
+    expect(title.find('.el-sub-menu__icon-arrow').exists()).toBe(true);
+    expect(title.get('.menu-badge').text()).toBe('4');
+    expect(submenu.text()).not.toContain('配置常用菜单');
+
+    await gear().trigger('click');
+    expect(favorites.dialogOpen).toBe(true);
+    expect(submenu.classes('is-opened')).toBe(wasOpen);
+    expect(router.currentRoute.value.fullPath).toBe('/chart');
+
+    await title.trigger('click');
+    expect(submenu.classes('is-opened')).toBe(!wasOpen);
+    await wrapper.get('button[title="收起侧边栏"]').trigger('click');
+    expect(gear().exists()).toBe(false);
+    await wrapper.get('button[title="展开侧边栏"]').trigger('click');
+    await wrapper.get('input[placeholder="筛选菜单..."]').setValue('图表');
+    expect(gear().exists()).toBe(false);
+    await wrapper.get('input[placeholder="筛选菜单..."]').setValue('');
+    favorites.favoriteKeys = [];
+    await flushPromises();
+    expect(gear().exists()).toBe(true);
+  } finally {
+    wrapper.unmount();
+  }
+});

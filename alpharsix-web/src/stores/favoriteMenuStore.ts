@@ -7,7 +7,6 @@ export const FAVORITE_STORAGE_KEY = 'alpharsix_favorite_menus_v1';
 export const MAX_FAVORITE_MENUS = 12;
 export const FAV_SUBMENU_INDEX = 'domain-favorites';
 export const FAV_MENU_PREFIX = 'fav:';
-export const FAV_CONFIG_INDEX = 'fav:__config__';
 
 export const DEFAULT_FAVORITE_MENU_KEYS: readonly string[] = [
   '/chart',
@@ -46,7 +45,7 @@ export function toFavMenuIndex(leafKey: string): string {
 }
 
 export function fromFavMenuIndex(index: string): string | null {
-  if (!index.startsWith(FAV_MENU_PREFIX) || index === FAV_CONFIG_INDEX) {
+  if (!index.startsWith(FAV_MENU_PREFIX + '/')) {
     return null;
   }
   return index.slice(FAV_MENU_PREFIX.length);

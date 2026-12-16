@@ -20,9 +20,20 @@
         />
       </div>
 
-      <div class="aside-nav" aria-label="主导航">
+      <div class="aside-nav" :class="{ 'has-fav-gear': showFavoriteGear }" aria-label="主导航">
+        <button
+          v-if="showFavoriteGear"
+          type="button"
+          class="fav-config-button"
+          aria-label="配置常用菜单"
+          aria-haspopup="dialog"
+          title="配置常用菜单"
+          @click="favoriteStore.openDialog()"
+        >
+          <el-icon aria-hidden="true"><Setting /></el-icon>
+        </button>
         <el-menu
-          :default-active="displayedActiveMenuKey"
+          :default-active="activeMenuKey"
           :default-openeds="openMenuKeys"
           :collapse="collapsed"
           :collapse-transition="false"
@@ -69,12 +80,6 @@
               暂无常用菜单
             </div>
 
-            <div class="fav-menu-divider" />
-
-            <el-menu-item :index="FAV_CONFIG_INDEX" class="fav-config-item">
-              <el-icon class="fav-config-icon"><Setting /></el-icon>
-              <span class="menu-item-text">配置常用菜单</span>
-            </el-menu-item>
           </el-sub-menu>
 
           <template v-for="domain in filteredMenuTree" :key="domain.key">
@@ -563,13 +568,12 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed, watch, nextTick, onMounted, onUnmounted } from 'vue';
+import { ref, reactive, computed, watch, onMounted, onUnmounted } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage } from 'element-plus';
 import { useAlpharsixStore } from '@/stores/alpharsixStore';
 import { useThemeStore } from '@/stores/themeStore';
 import {
-  FAV_CONFIG_INDEX,
   FAV_SUBMENU_INDEX,
   fromFavMenuIndex,
   toFavMenuIndex,
@@ -605,7 +609,7 @@ const collapsed = ref(false);
 const menuFilter = ref('');
 const cmdOpen = ref(false);
 const activeFromFavKey = ref<string | null>(null);
-const suppressConfigActive = ref(false);
+
 const utcClock = ref('--:--:-- UTC');
 const submittingTask = ref(false);
 const aiFilterSym = ref('ALL');
@@ -639,9 +643,7 @@ const activeMenuKey = computed(() => {
   return leafKey;
 });
 
-const displayedActiveMenuKey = computed(() =>
-  suppressConfigActive.value ? '' : activeMenuKey.value
-);
+const showFavoriteGear = computed(() => !collapsed.value && !menuFilter.value.trim());
 
 watch([resolvedLeafKey, () => favoriteStore.favoriteKeys], () => {
   if (
@@ -751,14 +753,6 @@ function formatBadge(n: number): string {
 }
 
 function onMenuSelect(index: string) {
-  if (index === FAV_CONFIG_INDEX) {
-    favoriteStore.openDialog();
-    suppressConfigActive.value = true;
-    void nextTick(() => {
-      suppressConfigActive.value = false;
-    });
-    return;
-  }
   const favKey = fromFavMenuIndex(index);
   if (favKey) {
     const leaf = leafIndexMap.get(favKey);
@@ -1031,10 +1025,15 @@ async function submitTask() {
 }
 
 .aside-nav {
+  --nav-top-pad: 4px;
+  --nav-row-height: 38px;
+  --fav-gear-size: 28px;
+  --fav-gear-end: 35px;
+  position: relative;
   flex: 1;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: 4px 0 10px;
+  padding: var(--nav-top-pad) 0 10px;
 }
 
 .admin-tree-menu {
@@ -1044,7 +1043,7 @@ async function submitTask() {
   --el-menu-hover-bg-color: var(--bg-hover);
   --el-menu-text-color: var(--text-secondary);
   --el-menu-active-color: var(--apple-blue);
-  --el-menu-item-height: 38px;
+  --el-menu-item-height: var(--nav-row-height);
   --el-menu-sub-item-height: 34px;
   --el-menu-base-level-padding: 14px;
   --el-menu-level-padding: 14px;
@@ -1054,8 +1053,8 @@ async function submitTask() {
   font-size: 13px;
   font-weight: 600;
   color: var(--text-primary);
-  height: 38px;
-  line-height: 38px;
+  height: var(--nav-row-height);
+  line-height: var(--nav-row-height);
 }
 
 .admin-tree-menu :deep(.el-sub-menu .el-sub-menu__title) {
@@ -1125,23 +1124,33 @@ async function submitTask() {
   color: var(--text-tertiary);
 }
 
-.fav-menu-divider {
-  height: 1px;
-  margin: 4px 14px;
-  background: var(--border-hairline);
+.has-fav-gear :deep(.fav-sub-menu > .el-sub-menu__title) {
+  padding-inline-end: calc(var(--fav-gear-end) + var(--fav-gear-size) + 4px);
 }
 
-.fav-config-item {
-  color: var(--text-tertiary) !important;
+.fav-config-button {
+  position: absolute;
+  z-index: 1;
+  inset-block-start: calc(var(--nav-top-pad) + (var(--nav-row-height) - var(--fav-gear-size)) / 2);
+  inset-inline-end: var(--fav-gear-end);
+  display: grid;
+  place-items: center;
+  width: var(--fav-gear-size);
+  height: var(--fav-gear-size);
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
 }
-
-.fav-config-item:hover {
-  color: var(--apple-blue) !important;
+.fav-config-button .el-icon { font-size: 14px; }
+.fav-config-button:hover,
+.fav-config-button:focus-visible {
+  background: var(--bg-hover);
+  color: var(--apple-blue);
 }
-
-.fav-config-icon {
-  font-size: 13.5px !important;
-}
+.fav-config-button:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
 
 .menu-item-text {
   flex: 1;
@@ -1596,30 +1605,15 @@ async function submitTask() {
 </style>
 
 <style>
-.fav-menu-popper .fav-menu-divider {
-  height: 1px;
-  margin: 4px 12px;
-  background: var(--border-hairline);
-}
-
 .fav-menu-popper .fav-empty-hint {
   padding: 8px 16px;
   font-size: 12px;
   color: var(--text-tertiary);
 }
 
-.fav-menu-popper .fav-leaf-icon,
-.fav-menu-popper .fav-config-icon {
+.fav-menu-popper .fav-leaf-icon {
   font-size: 14px;
   margin-right: 8px;
-}
-
-.fav-menu-popper .fav-config-item {
-  color: var(--text-tertiary);
-}
-
-.fav-menu-popper .fav-config-item:hover {
-  color: var(--apple-blue);
 }
 
 .fav-menu-popper .menu-badge {
