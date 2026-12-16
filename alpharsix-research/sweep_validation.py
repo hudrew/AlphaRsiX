@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pyarrow.parquet as pq
 
-from factor_harness import causal_perturbation_check, static_safety_check
+from research_contracts import causal_perturbation_check, static_safety_check
 from io_utils import read_json_utf8, sha256_file, sha256_text
 from strategy_miner import compute_eratio, proto_sweep_reversal, replay_non_overlapping
 from inspect import getsource

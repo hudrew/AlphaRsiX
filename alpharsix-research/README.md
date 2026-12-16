@@ -93,3 +93,13 @@ uv run --frozen python replay_tick_window.py \
 选 MTF-01 或 REV-01、训练数据和冻结方案，再点「提交计算」。ALPHA-001 用同一冻结任务计算两项指标，选择决定优先看的视图；相同登记不会重复跑。结果只显示已核验摘要；训练不等于独立盲测或实盘验证。这个入口不批准实验、不打开盲测、不发布、不改公式。
 
 开发执行器原有单分区模式不变。多分区时，给同一工作空间的 DEV worker 挂载只读登记目录，以 `ALPHA_WORKER_REGISTERED_ROOT=1` 启动；目录中每个子目录名字必须是已登记的原始 `manifest.json` 的小写 SHA-256，内容为既有 ALPHA-001 回放制品。启用页面前先确认所有可提交登记的分区均已正确挂载，启动现有轮询执行器。缺失或摘要不匹配会使任务失败，不会回退到其他数据。不得挂载真实保留区。
+
+## 运行前检查 DEV 回放制品
+
+```bash
+uv run --frozen python research_preflight.py /offline/dev/bundle --expected-manifest-sha256 REGISTERED_SHA256
+```
+
+摘要使用可信登记中已确认的值，不从待检查目录自行取值。命令只读，不计算收益、不创建任务或报告。成功返回 `ARTIFACTS_READY`（退出码 0），表示清单摘要、DEV 类型、品种范围、费用模型/必要汇率引用及本地文件摘要通过检查；不代表已配置执行器、已验证原始行情来源或已通过正式验收。失败返回 `NOT_READY`（退出码 2）和机器可读的原因与文件名（如 `MISSING_ARTIFACT`、`ARTIFACT_SHA_MISMATCH`）。非 DEV 清单在读取任何行情或标签文件前停止；不把 HOLDOUT 目录挂给 DEV。
+
+`research_contracts.py` 维护离线因果检查，`replay_inputs.py` 维护回放输入契约，`trial_ledger.py` 保存现有试验记录逻辑。原有 `research.py`、`worker.py` 和因子脚本入口不变；这次预检是本机 CLI，不改变网页提交状态或隔离队列权限。

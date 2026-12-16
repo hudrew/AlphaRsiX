@@ -37,12 +37,8 @@ from typing import Any, Callable
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from factor_harness import (
-    ALLOWED_CLASSIFICATIONS,
-    append_trial_log,
-    causal_perturbation_check,
-    static_safety_check,
-)
+from research_contracts import ALLOWED_CLASSIFICATIONS, causal_perturbation_check, static_safety_check
+from trial_ledger import append_trial_log
 from io_utils import sha256_file, sha256_text, write_json_utf8
 
 MICRO_IMMUTABLE_KEYS = frozenset({
