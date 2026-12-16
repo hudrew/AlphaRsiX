@@ -141,8 +141,9 @@ public final class KeyLevelCalculator {
             currDayClose = c;
         }
 
-        // Week rollover (Thursday offset so Monday UTC 00:00 starts a new trading week)
-        long weekIdx = Math.floorDiv(dayIdx + 3, 7);
+        // NY day indexes are trading-session open dates: Sunday 17:00 starts Monday trading.
+        int weekOffset = session == TradingSession.NY_17_V2 ? 4 : 3;
+        long weekIdx = Math.floorDiv(dayIdx + weekOffset, 7);
         if (currWeekIdx == Long.MIN_VALUE) {
             currWeekIdx = weekIdx;
             currWeekHigh = h;
@@ -228,6 +229,11 @@ public final class KeyLevelCalculator {
         if (Double.isFinite(londonHigh) && utcHour >= 12) {
             addIfNear(raw, "LDN_H", "欧盘高点", "SESSION", londonHigh, roleRel(londonHigh, c), 20, c, maxDist);
             addIfNear(raw, "LDN_L", "欧盘低点", "SESSION", londonLow, roleRel(londonLow, c), 20, c, maxDist);
+        }
+
+        if (Double.isFinite(nyHigh)) {
+            addIfNear(raw, "NY_H", "纽约盘高点", "SESSION", nyHigh, roleRel(nyHigh, c), 20, c, maxDist);
+            addIfNear(raw, "NY_L", "纽约盘低点", "SESSION", nyLow, roleRel(nyLow, c), 20, c, maxDist);
         }
 
         // VPVR & VWAP from indicator snapshot

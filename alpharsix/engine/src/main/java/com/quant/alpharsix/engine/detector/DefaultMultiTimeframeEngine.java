@@ -54,6 +54,7 @@ public final class DefaultMultiTimeframeEngine implements MultiTimeframeAlpharsi
         }
     }
 
+    /** Closes are published on their first observed tick, which can follow the nominal bar close time. */
     public void setClosedBarListener(Consumer<Bar> closedBarListener) {
         this.closedBarListener = closedBarListener;
     }
@@ -102,43 +103,38 @@ public final class DefaultMultiTimeframeEngine implements MultiTimeframeAlpharsi
         }
         lastTickUtcMs = ts;
 
-        List<AlpharsixEvent> events = null;
-
-        // 1. Causal bar aggregation across all 8 bar timeframes
         List<Bar> closedBars = aggregator.onTick(tick);
-        boolean execHaltActive = microDetector.currentState().alpharsix() == MarketAlpharsix.HALT;
-
         for (Bar closed : closedBars) {
             if (closed.timeframe() == Timeframe.M1) {
                 microDetector.onClosedM1Bar(closed);
-            } else {
-                BarAlpharsixDetector bd = barDetectors.get(closed.timeframe());
-                if (bd != null) {
-                    AlpharsixEvent barEvent = bd.onClosedBar(closed, tick.spreadPips(), execHaltActive);
-                    if (barEvent != null) {
-                        if (events == null) events = new ArrayList<>(4);
-                        events.add(barEvent);
-                    }
+            }
+        }
+
+        // Resolve the execution guard at the tick that publishes the closes, before notifying listeners.
+        // The micro denominator uses the last already-committed H1 ATR.
+        BarAlpharsixDetector h1 = barDetectors.get(Timeframe.H1);
+        double provisionalM1Tr = aggregator.currentProvisionalM1TrueRange(microDetector.prevClosedM1Close());
+        AlpharsixEvent microEvent = microDetector.onTick(tick, provisionalM1Tr, h1.currentAtr20(), h1.isWarmedUp());
+        boolean execHaltActive = microDetector.currentState().alpharsix() == MarketAlpharsix.HALT;
+
+        List<AlpharsixEvent> events = null;
+        for (Bar closed : closedBars) {
+            BarAlpharsixDetector detector = barDetectors.get(closed.timeframe());
+            if (detector != null) {
+                AlpharsixEvent event = detector.onClosedBar(closed, tick.spreadPips(), execHaltActive);
+                if (event != null) {
+                    if (events == null) events = new ArrayList<>(4);
+                    events.add(event);
                 }
             }
-            // Notify listener strictly AFTER detector updates so currentState(tf) reflects this closed bar (zero 1-bar lag)
             if (closedBarListener != null) {
                 closedBarListener.accept(closed);
             }
         }
-
-        // 2. L1 MICRO detection with H1 ATR(20) floor & live provisional M1 TR
-        BarAlpharsixDetector h1Detector = barDetectors.get(Timeframe.H1);
-        double h1Atr20 = h1Detector.currentAtr20();
-        boolean h1WarmedUp = h1Detector.isWarmedUp();
-        double provisionalM1Tr = aggregator.currentProvisionalM1TrueRange(microDetector.prevClosedM1Close());
-
-        AlpharsixEvent microEvent = microDetector.onTick(tick, provisionalM1Tr, h1Atr20, h1WarmedUp);
         if (microEvent != null) {
             if (events == null) events = new ArrayList<>(2);
             events.add(microEvent);
         }
-
         return events == null ? List.of() : events;
     }
 

@@ -67,7 +67,7 @@ alerts:
   enableCapitalBomb: true
   enableKeyLevelBreakout: true
   enableLiquiditySweep: true
-  keyLevelMinStrength: 4
+  keyLevelMinStrength: 45
   quietHoursEnabled: false
   quietHoursStartBjt: 1
   quietHoursEndBjt: 7

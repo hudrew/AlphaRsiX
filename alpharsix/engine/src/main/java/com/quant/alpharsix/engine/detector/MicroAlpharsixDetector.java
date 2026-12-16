@@ -145,9 +145,9 @@ public final class MicroAlpharsixDetector {
         double spreadRatio = SpreadRatioCalc.compute(tick.spreadPrice(), sampler, spec.priceEpsilon());
         double bocpdProb = bocpd.latestChangepointProb();
 
-        boolean timeWarmup = (ts - firstTickUtcMs) >= cfg.getWarmupMinutes() * 60_000L
-                || volCalc.closedM1BarsCount() >= cfg.getWarmupM1Bars();
-        boolean warmupComplete = timeWarmup && volCalc.closedM1BarsCount() >= cfg.getWarmupM1Bars();
+        boolean warmupComplete = ts - firstTickUtcMs >= cfg.getWarmupMinutes() * 60_000L
+                && volCalc.closedM1BarsCount() >= cfg.getWarmupM1Bars()
+                && sampler.hasFiveMinuteWindow();
         boolean reopenGuardActive = ts < reopenGuardUntilUtcMs;
 
         MicroFeatureSnapshot snap = new MicroFeatureSnapshot(

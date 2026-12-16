@@ -137,15 +137,9 @@ public final class SessionBriefingService {
                     ? macroFactorService.getContext(false)
                     : Map.of("alpharsixLabel", "未同步", "summary", "");
 
-            List<EconomicCalendarService.CalendarItem> upcoming24h = List.of();
-            if (calendarService != null && registry != null) {
-                long nowMs = now.toEpochMilli();
-                upcoming24h = calendarService.listEvents(registry, true).stream()
-                        .filter(e -> e.eventUtcMs() >= nowMs - 3_600_000L && e.eventUtcMs() <= nowMs + 24L * 3_600_000L)
-                        .filter(e -> "HIGH".equalsIgnoreCase(e.importance()) || "EXTREME".equalsIgnoreCase(e.goldSensitivity()) || "HIGH".equalsIgnoreCase(e.goldSensitivity()))
-                        .limit(5)
-                        .toList();
-            }
+            List<EconomicCalendarService.CalendarItem> upcoming24h = calendarService != null && registry != null
+                    ? relevantEvents(calendarService.listEvents(registry, true), symbol, now.toEpochMilli())
+                    : List.of();
 
             // Extract focus symbol metrics
             JsonNode latestSym = matrixRoot != null ? matrixRoot.path("latestBySymbol").path(symbol) : null;
@@ -268,6 +262,18 @@ public final class SessionBriefingService {
         } finally {
             genLock.unlock();
         }
+    }
+
+    static List<EconomicCalendarService.CalendarItem> relevantEvents(
+            List<EconomicCalendarService.CalendarItem> events, String symbol, long nowMs) {
+        return events.stream()
+                .filter(e -> e.affectedSymbols().contains(symbol))
+                .filter(e -> e.eventUtcMs() >= nowMs - 3_600_000L && e.eventUtcMs() <= nowMs + 24L * 3_600_000L)
+                .filter(e -> "HIGH".equalsIgnoreCase(e.importance())
+                        || "EXTREME".equalsIgnoreCase(e.goldSensitivity())
+                        || "HIGH".equalsIgnoreCase(e.goldSensitivity()))
+                .limit(5)
+                .toList();
     }
 
     private AlpharsixStructuredAiService.StructuredSessionBriefingOutput buildQuantitativeFallback(

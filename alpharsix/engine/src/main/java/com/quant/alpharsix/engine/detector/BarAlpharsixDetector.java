@@ -91,7 +91,7 @@ public final class BarAlpharsixDetector {
         );
     }
 
-    public AlpharsixEvent onClosedBar(Bar bar, double currentSpreadPips, boolean executionHaltActive) {
+    public synchronized AlpharsixEvent onClosedBar(Bar bar, double currentSpreadPips, boolean executionHaltActive) {
         double tr = bar.trueRange(prevClose);
         prevClose = bar.close();
 
@@ -109,7 +109,7 @@ public final class BarAlpharsixDetector {
         trMedian20.add(tr);
         AdxDmiCalc.AdxSnapshot adxSnap = adxDmiCalc.onClosedBar(bar.high(), bar.low(), bar.close());
 
-        int count = fillOrderedArrays(null, 0.0);
+        int count = fillOrderedArrays(null, 0.0, ordOpens, ordHighs, ordLows, ordCloses, ordTrs);
         double atr5 = computeMeanTail(ordTrs, count, 5);
         double atr20 = computeMeanTail(ordTrs, count, 20);
         atr5PctWindow.add(atr5);
@@ -182,12 +182,17 @@ public final class BarAlpharsixDetector {
     /**
      * Optional non-mutating intraday provisional state preview using the current unclosed bar.
      */
-    public TimeframeAlpharsixState previewProvisional(Bar unclosedBar, long utcNowMs) {
+    public synchronized TimeframeAlpharsixState previewProvisional(Bar unclosedBar, long utcNowMs) {
         if (!cfg.isEnableIntradayProvisionalUpdate() || unclosedBar == null || closedBarIndex < cfg.getWarmupBars()) {
             return currentState;
         }
         double provTr = unclosedBar.trueRange(prevClose);
-        int count = fillOrderedArrays(unclosedBar, provTr);
+        double[] ordOpens = new double[bufSize + 1];
+        double[] ordHighs = new double[bufSize + 1];
+        double[] ordLows = new double[bufSize + 1];
+        double[] ordCloses = new double[bufSize + 1];
+        double[] ordTrs = new double[bufSize + 1];
+        int count = fillOrderedArrays(unclosedBar, provTr, ordOpens, ordHighs, ordLows, ordCloses, ordTrs);
         double atr5 = computeMeanTail(ordTrs, count, 5);
         double atr20 = computeMeanTail(ordTrs, count, 20);
         double medTr20 = trMedian20.median();
@@ -223,7 +228,9 @@ public final class BarAlpharsixDetector {
         return classifier.classify(snap, currentState);
     }
 
-    private int fillOrderedArrays(Bar provisional, double provisionalTr) {
+    private int fillOrderedArrays(Bar provisional, double provisionalTr,
+                                  double[] ordOpens, double[] ordHighs, double[] ordLows,
+                                  double[] ordCloses, double[] ordTrs) {
         int start = (bufHead - bufSize + BAR_BUF_CAP) % BAR_BUF_CAP;
         for (int i = 0; i < bufSize; i++) {
             int idx = (start + i) % BAR_BUF_CAP;

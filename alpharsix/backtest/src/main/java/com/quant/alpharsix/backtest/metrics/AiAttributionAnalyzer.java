@@ -1,8 +1,6 @@
 package com.quant.alpharsix.backtest.metrics;
 
 import com.quant.alpharsix.backtest.SymbolBacktestPipeline;
-import com.quant.alpharsix.common.enums.MarketDirection;
-import com.quant.alpharsix.common.enums.MarketAlpharsix;
 import com.quant.alpharsix.common.enums.Timeframe;
 import com.quant.alpharsix.common.model.AiAlpharsixAssessment;
 
@@ -10,6 +8,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -50,6 +49,8 @@ public final class AiAttributionAnalyzer {
         int evaluated = 0;
         int agreeCount = 0;
         int agreeCorrect = 0;
+        int evalAgrees = 0;
+        long uncachedNonMock = 0;
         int vetoCount = 0;
         int trueVeto = 0;
         int falseVeto = 0;
@@ -72,35 +73,40 @@ public final class AiAttributionAnalyzer {
                 latencies.add(Math.max(0L, a.latencyMs()));
                 String prov = a.provider() == null || a.provider().isBlank() ? "UNKNOWN" : a.provider();
                 byProvider.merge(prov, 1, Integer::sum);
+                boolean mock = prov.toLowerCase(Locale.ROOT).startsWith("mock");
+                if (!mock && !a.fromCache()) uncachedNonMock++;
 
                 if (a.agreeWithQuant()) agreeCount++;
                 if (a.vetoRecommended()) vetoCount++;
 
-                // Match against forward outcome on the target bar timeframe
+                // Operational counts above include all calls; outcome metrics require real OOS observations.
+                if (mock || a.timeframe() == null || res.oosStartUtcMs() == null) continue;
+                Long oosStart = res.oosStartUtcMs().get(a.timeframe());
+                if (oosStart == null || a.utcTimestampMs() < oosStart) continue;
                 Timeframe barTf = a.timeframe() == Timeframe.MICRO ? Timeframe.M1 : a.timeframe();
                 List<SymbolBacktestPipeline.BarWithFeatures> bars = barsByTf != null ? barsByTf.get(barTf) : null;
                 if (bars == null || bars.size() < 6) continue;
 
-                int idx = findNearestBarIndex(bars, a.utcTimestampMs());
+                int idx = findNearestBarIndex(bars, a.utcTimestampMs(), barTf.durationMs());
                 int horizon = (a.timeframe() == Timeframe.MICRO || a.timeframe() == Timeframe.M5) ? 4 : 3;
                 if (idx < 0 || idx + horizon >= bars.size()) continue;
 
                 SymbolBacktestPipeline.BarWithFeatures cur = bars.get(idx);
                 SymbolBacktestPipeline.BarWithFeatures fut = bars.get(idx + horizon);
+                if (cur.bar().closeTimeUtcMs() < oosStart) continue;
                 int quantDirSign = cur.direction() != null ? cur.direction().sign() : 0;
                 if (quantDirSign == 0) continue;
 
                 evaluated++;
                 double fwdMove = (fut.bar().close() - cur.bar().close()) * quantDirSign;
-                boolean quantSucceeded = (cur.alpharsix() == MarketAlpharsix.HIGH_VOL_CHOP)
-                        ? (fwdMove <= 0.0)
-                        : (fwdMove > 0.0);
-
+                boolean quantSucceeded = fwdMove > 0.0;
+                if (a.agreeWithQuant()) {
+                    evalAgrees++;
+                    if (quantSucceeded) agreeCorrect++;
+                }
                 if (a.vetoRecommended()) {
                     if (!quantSucceeded) trueVeto++;
                     else falseVeto++;
-                } else if (a.agreeWithQuant()) {
-                    if (quantSucceeded) agreeCorrect++;
                 }
             }
         }
@@ -111,10 +117,8 @@ public final class AiAttributionAnalyzer {
         double cacheRate = total > 0 ? round4((double) cacheHits / total) : 0.0;
         int evalVetoes = trueVeto + falseVeto;
         double vetoPrec = evalVetoes > 0 ? round4((double) trueVeto / evalVetoes) : 0.0;
-        int evalAgrees = Math.max(0, evaluated - evalVetoes);
         double agreeAcc = evalAgrees > 0 ? round4((double) agreeCorrect / evalAgrees) : 0.0;
         // Live uncached assessments average ~850 prompt+completion tokens; cached & mock cost 0 remote tokens
-        long uncachedNonMock = Math.max(0L, total - cacheHits - byProvider.getOrDefault("MOCK", 0));
         long estTokens = uncachedNonMock * 850L;
 
         return new AiAttributionReport(
@@ -124,7 +128,7 @@ public final class AiAttributionAnalyzer {
         );
     }
 
-    private static int findNearestBarIndex(List<SymbolBacktestPipeline.BarWithFeatures> bars, long targetTs) {
+    private static int findNearestBarIndex(List<SymbolBacktestPipeline.BarWithFeatures> bars, long targetTs, long maxAgeMs) {
         int lo = 0, hi = bars.size() - 1;
         int best = -1;
         while (lo <= hi) {
@@ -137,7 +141,7 @@ public final class AiAttributionAnalyzer {
                 hi = mid - 1;
             }
         }
-        return best;
+        return best >= 0 && targetTs - bars.get(best).bar().closeTimeUtcMs() <= maxAgeMs ? best : -1;
     }
 
     private static AiAttributionReport empty() {

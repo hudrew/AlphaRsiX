@@ -57,6 +57,35 @@ class AcceptanceEvaluatorTest {
         assertFalse(result.gates().stream().anyMatch(check -> check.name().startsWith("L2-4")));
     }
 
+    @Test
+    void rejectsZeroDetectedTrendEpisodes() {
+        var series = new CompactEvalSeries(16);
+        for (int i = 0; i < 8; i++) {
+            series.add(1_700_000_000_000L + i * Timeframe.M5.durationMs(), 100, 100, 100, 0, 1,
+                    MarketAlpharsix.LOW_VOL_RANGE, MarketDirection.NEUTRAL, 0.5,
+                    MarketDirection.NEUTRAL, false, null);
+        }
+        var report = AcceptanceEvaluator.evaluate(series, Timeframe.M5, "OOS", SPEC);
+        assertFalse(report.gates().stream().filter(g -> g.name().startsWith("L2-2")).findFirst().orElseThrow().passed());
+    }
+
+    @Test
+    void microBaselineUsesClockAndProbeSeparatesVetoFromRewrite() {
+        var series = new CompactEvalSeries(16);
+        long t = 1_700_000_000_000L;
+        for (int i = 0; i < 10; i++) {
+            series.add(t + i * 60_000L, 100 + i, 100 + i, 100 + i, 0, 1,
+                    MarketAlpharsix.HIGH_VOL_TREND, MarketDirection.BULLISH, 0.9,
+                    MarketDirection.NEUTRAL, i == 0, MarketAlpharsix.HIGH_VOL_CHOP);
+            series.setTruth(i, MarketAlpharsix.HIGH_VOL_TREND, true);
+        }
+        var baseline = com.quant.alpharsix.backtest.signal.UnconditionalBaseline.evaluate(series, Timeframe.MICRO, SPEC);
+        assertEquals(2, baseline.unconditionalNormal().trades());
+        var probe = com.quant.alpharsix.backtest.signal.StandardHorizonSignalProbe.evaluate(series, Timeframe.MICRO, SPEC, true);
+        assertEquals(2, probe.fixedNormal().trades());
+        assertEquals(0.0, probe.fixedNormal().winRate());
+    }
+
     private static AcceptanceEvaluator.GateCheck h1ConfluenceGate(CompactEvalSeries series) {
         return AcceptanceEvaluator.evaluate(series, Timeframe.M5, "OOS", SPEC)
                 .gates().stream().filter(check -> check.name().startsWith("L2-4")).findFirst().orElseThrow();

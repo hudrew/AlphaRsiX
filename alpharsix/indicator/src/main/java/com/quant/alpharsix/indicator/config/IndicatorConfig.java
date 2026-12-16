@@ -199,7 +199,7 @@ public final class IndicatorConfig {
         private boolean enableCapitalBomb = true;
         private boolean enableKeyLevelBreakout = true;
         private boolean enableLiquiditySweep = true;
-        private int keyLevelMinStrength = 4;
+        private int keyLevelMinStrength = 45;
         private boolean quietHoursEnabled = false;
         private int quietHoursStartBjt = 1;
         private int quietHoursEndBjt = 7;
@@ -269,7 +269,7 @@ public final class IndicatorConfig {
         public boolean isEnableLiquiditySweep() { return enableLiquiditySweep; }
         public void setEnableLiquiditySweep(boolean enableLiquiditySweep) { this.enableLiquiditySweep = enableLiquiditySweep; }
         public int getKeyLevelMinStrength() { return keyLevelMinStrength; }
-        public void setKeyLevelMinStrength(int keyLevelMinStrength) { this.keyLevelMinStrength = Math.max(1, Math.min(20, keyLevelMinStrength)); }
+        public void setKeyLevelMinStrength(int keyLevelMinStrength) { this.keyLevelMinStrength = Math.max(0, Math.min(100, keyLevelMinStrength)); }
         public boolean isQuietHoursEnabled() { return quietHoursEnabled; }
         public void setQuietHoursEnabled(boolean quietHoursEnabled) { this.quietHoursEnabled = quietHoursEnabled; }
         public int getQuietHoursStartBjt() { return quietHoursStartBjt; }

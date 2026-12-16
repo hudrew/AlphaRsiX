@@ -104,6 +104,12 @@ public final class StreamingIndicatorEngine {
      * Strictly causal update on every closed bar; evaluates alert rules against the concurrent MarketAlpharsix context.
      */
     public IndicatorSnapshot onClosedBar(Bar bar, MarketAlpharsix alpharsixContext, MarketDirection alpharsixDir) {
+        return onClosedBar(bar, alpharsixContext, alpharsixDir, false);
+    }
+
+    /** The execution guard mutes alerts without changing the bar regime or indicator updates. */
+    public IndicatorSnapshot onClosedBar(Bar bar, MarketAlpharsix alpharsixContext, MarketDirection alpharsixDir,
+                                         boolean executionHaltActive) {
         if (!liveBarSeen) {
             if (maxSeededCloseUtcMs != Long.MIN_VALUE && bar.closeTimeUtcMs() < maxSeededCloseUtcMs) {
                 throw new IllegalArgumentException("Causal violation: seeded historical bar closeTimeUtcMs ("
@@ -127,7 +133,7 @@ public final class StreamingIndicatorEngine {
         OrderFlowTracker of = orderFlowTrackers.get(publicTf);
         OrderFlowBarSnapshot ofSnap = of != null ? of.onClosedBar(bar) : null;
 
-        List<AlertSignal> alerts = alertEvaluator.evaluate(prev, curr, bar, prevKl, ofSnap, alpharsixContext, alpharsixDir);
+        List<AlertSignal> alerts = alertEvaluator.evaluate(prev, curr, bar, prevKl, ofSnap, alpharsixContext, alpharsixDir, executionHaltActive);
         if (!alerts.isEmpty()) {
             for (AlertSignal sig : alerts) {
                 if (emittedAlerts.size() >= maxStoredAlerts) {

@@ -58,6 +58,8 @@ public class MicroAlpharsixConfig {
     private double rangeHoldVolPctMax = 0.25;
     private double rangeHoldEr5mMax = 0.38;
 
+    private double rangeHoldMicroRatioMax = 0.95;
+
     public MicroAlpharsixConfig copy() {
         MicroAlpharsixConfig c = new MicroAlpharsixConfig();
         c.warmupMinutes = this.warmupMinutes;
@@ -109,6 +111,7 @@ public class MicroAlpharsixConfig {
         c.rangeHoldAtrRatioMax = this.rangeHoldAtrRatioMax;
         c.rangeHoldVolPctMax = this.rangeHoldVolPctMax;
         c.rangeHoldEr5mMax = this.rangeHoldEr5mMax;
+        c.rangeHoldMicroRatioMax = this.rangeHoldMicroRatioMax;
         return c;
     }
 
@@ -210,4 +213,6 @@ public class MicroAlpharsixConfig {
     public void setRangeHoldVolPctMax(double rangeHoldVolPctMax) { this.rangeHoldVolPctMax = rangeHoldVolPctMax; }
     public double getRangeHoldEr5mMax() { return rangeHoldEr5mMax; }
     public void setRangeHoldEr5mMax(double rangeHoldEr5mMax) { this.rangeHoldEr5mMax = rangeHoldEr5mMax; }
+    public double getRangeHoldMicroRatioMax() { return rangeHoldMicroRatioMax; }
+    public void setRangeHoldMicroRatioMax(double value) { this.rangeHoldMicroRatioMax = value; }
 }

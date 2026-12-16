@@ -133,9 +133,7 @@ public final class ForwardSeparationAnalyzer {
         StatSignificanceCalc.TwoSampleTest volTest = StatSignificanceCalc.welchTTest(
                 toArray(highVolCombined), toArray(volByAlpharsix.get(MarketAlpharsix.LOW_VOL_RANGE))
         );
-        boolean ordered = Math.max(meanVol.get(MarketAlpharsix.HIGH_VOL_TREND), meanVol.get(MarketAlpharsix.HIGH_VOL_CHOP))
-                >= meanVol.get(MarketAlpharsix.NORMAL_MOMENTUM)
-                && meanVol.get(MarketAlpharsix.NORMAL_MOMENTUM) >= meanVol.get(MarketAlpharsix.LOW_VOL_RANGE);
+        boolean ordered = orderedVolatility(meanVol, volByAlpharsix);
 
         StatSignificanceCalc.TwoSampleTest tcTest = StatSignificanceCalc.welchTTest(toArray(trendFwd), toArray(chopFwd));
         double meanMfe = StatSignificanceCalc.mean(toArray(trendMfe));
@@ -164,6 +162,20 @@ public final class ForwardSeparationAnalyzer {
                 trendFwd.size(),
                 chopFwd.size()
         );
+    }
+
+    static boolean orderedVolatility(Map<MarketAlpharsix, Double> means,
+                                     Map<MarketAlpharsix, List<Double>> buckets) {
+        return notBelow(means, buckets, MarketAlpharsix.HIGH_VOL_TREND, MarketAlpharsix.NORMAL_MOMENTUM)
+                && notBelow(means, buckets, MarketAlpharsix.HIGH_VOL_CHOP, MarketAlpharsix.NORMAL_MOMENTUM)
+                && notBelow(means, buckets, MarketAlpharsix.NORMAL_MOMENTUM, MarketAlpharsix.LOW_VOL_RANGE)
+                && notBelow(means, buckets, MarketAlpharsix.HIGH_VOL_TREND, MarketAlpharsix.LOW_VOL_RANGE)
+                && notBelow(means, buckets, MarketAlpharsix.HIGH_VOL_CHOP, MarketAlpharsix.LOW_VOL_RANGE);
+    }
+
+    private static boolean notBelow(Map<MarketAlpharsix, Double> means, Map<MarketAlpharsix, List<Double>> buckets,
+                                    MarketAlpharsix higher, MarketAlpharsix lower) {
+        return buckets.get(higher).isEmpty() || buckets.get(lower).isEmpty() || means.get(higher) >= means.get(lower);
     }
 
     private static double[] toArray(List<Double> list) {

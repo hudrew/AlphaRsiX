@@ -68,6 +68,29 @@ class HybridAiAlpharsixAdvisorTest {
     }
 
     @Test
+    void missingLiveCredentialsCannotPopulateReviewCache(@TempDir Path tempDir) {
+        AiAdvisorConfig cfg = AiAdvisorConfig.defaults();
+        cfg.setMode("live");
+        cfg.setCacheFilePath(tempDir.resolve("isolated_cache.jsonl").toString());
+        cfg.ensureNormalized();
+        cfg.getModels().forEach(profile -> {
+            profile.setProtocol("OPENAI_COMPATIBLE");
+            profile.setApiKeyEnv("ALPHARSIX_TEST_MISSING_API_KEY_D643");
+        });
+
+        try (HybridAiAlpharsixAdvisor advisor = new HybridAiAlpharsixAdvisor(cfg)) {
+            var snapshot = buildSnapshot(MarketAlpharsix.HIGH_VOL_TREND, 0.55, -60);
+            var first = advisor.assessAlpharsix(snapshot, Timeframe.MICRO, List.of());
+            var second = advisor.assessAlpharsix(snapshot, Timeframe.MICRO, List.of());
+            assertEquals("mock_fallback", first.provider());
+            assertEquals("mock-deterministic-v1.8", first.model());
+            assertEquals(first.inputHash(), second.inputHash());
+            assertFalse(first.fromCache());
+            assertFalse(second.fromCache());
+        }
+    }
+
+    @Test
     void aiCanNeverLiftQuantHaltEvenIfModelRequestsTrend(@TempDir Path tempDir) {
         AiAdvisorConfig cfg = AiAdvisorConfig.defaults();
         cfg.setMode("live");

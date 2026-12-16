@@ -154,7 +154,7 @@ public final class AcceptanceEvaluator {
             ));
             gates.add(new GateCheck(
                     "L2-2 Bar Lag & Flip Stability",
-                    trendEp.meanLag() <= 1.5 && flipRate <= 1.5,
+                    trendEp.detectedEpisodes() > 0 && trendEp.meanLag() <= 1.5 && flipRate <= 1.5,
                     String.format("MeanLag=%.2f bars Flips=%.2f/10bar", trendEp.meanLag(), flipRate),
                     "MeanLag<=1.5 bar, Flips<=1.5/10bar"
             ));
@@ -182,7 +182,7 @@ public final class AcceptanceEvaluator {
             diagnosticOnly = points.size() < 500;
             gates.add(new GateCheck(
                     "L3-1 Macro Vol Hierarchy & Direction Consistency",
-                    sep.volHierarchyOrdered() && sep.deltaTcAtr() >= 0.0,
+                    sep.volHierarchyOrdered() && sep.deltaTcAtr() >= (diagnosticOnly ? 0.0 : 0.30),
                     String.format("VolOrdered=%s DeltaTC=%.3f ATR (n=%d)", sep.volHierarchyOrdered(), sep.deltaTcAtr(), points.size()),
                     diagnosticOnly ? "Diagnostic (<500 bars)" : "VolOrdered & DeltaTC>=0.30"
             ));

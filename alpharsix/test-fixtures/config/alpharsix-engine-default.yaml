@@ -72,6 +72,7 @@ micro:
   rangeHoldAtrRatioMax: 0.90
   rangeHoldVolPctMax: 0.25
   rangeHoldEr5mMax: 0.38
+  rangeHoldMicroRatioMax: 0.95
 
 bar:
   warmupBars: 20
@@ -124,6 +125,7 @@ bar:
   rangeHoldAtrRatioMax: 0.92
   rangeHoldVolPctMax: 0.30
   rangeHoldAdxMax: 22.0
+  rangeHoldEr10Max: 0.40
 
   # NORMAL_MOMENTUM directional threshold
   normalDiDiffMin: 4.0

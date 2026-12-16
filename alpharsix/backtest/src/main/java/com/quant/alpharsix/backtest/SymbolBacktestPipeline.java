@@ -6,10 +6,12 @@ import com.quant.alpharsix.backtest.metrics.AcceptanceEvaluator;
 import com.quant.alpharsix.common.enums.MarketDirection;
 import com.quant.alpharsix.common.enums.MarketAlpharsix;
 import com.quant.alpharsix.common.enums.Timeframe;
+import com.quant.alpharsix.common.enums.DailyRolloverMode;
 import com.quant.alpharsix.common.model.AiNewsImpact;
 import com.quant.alpharsix.common.model.AiAlpharsixAssessment;
 import com.quant.alpharsix.common.model.AlertSignal;
 import com.quant.alpharsix.common.model.Bar;
+import com.quant.alpharsix.common.model.TradingSession;
 import com.quant.alpharsix.common.model.CalendarEvent;
 import com.quant.alpharsix.common.model.DataQualityStats;
 import com.quant.alpharsix.common.model.EngineRunMeta;
@@ -88,6 +90,13 @@ public final class SymbolBacktestPipeline {
             List<AlertSignal> indicatorAlerts
     ) {}
 
+    private static boolean isFreshAssessment(AiAlpharsixAssessment assessment, long decisionMs, long maxAgeMs) {
+        return assessment != null && assessment.aiAlpharsix() != null
+                && !"mock_fallback".equalsIgnoreCase(assessment.provider())
+                && assessment.utcTimestampMs() <= decisionMs
+                && decisionMs - assessment.utcTimestampMs() <= maxAgeMs;
+    }
+
     public static SymbolRunResult run(
             EngineRunMeta runMeta,
             InstrumentSpec spec,
@@ -114,10 +123,11 @@ public final class SymbolBacktestPipeline {
             HybridAiAlpharsixAdvisor aiAdvisor,
             int matrixSampleIntervalSec
     ) {
-        DefaultMultiTimeframeEngine engine = new DefaultMultiTimeframeEngine(spec, engineConfig);
-        StreamingIndicatorEngine indicatorEngine = new StreamingIndicatorEngine(
-                spec, indicatorConfig != null ? indicatorConfig : IndicatorConfig.defaults(), alertNotifiers
-        );
+        AlpharsixEngineConfig config = engineConfig != null ? engineConfig : AlpharsixEngineConfig.defaults();
+        DefaultMultiTimeframeEngine engine = new DefaultMultiTimeframeEngine(spec, config);
+        TradingSession session = config.resolveFor(spec).dailyRolloverMode() == DailyRolloverMode.UTC_MIDNIGHT
+                ? TradingSession.UTC_00_V2 : TradingSession.NY_17_V2;
+        StreamingIndicatorEngine indicatorEngine = new StreamingIndicatorEngine(spec, indicatorConfig, alertNotifiers, session);
         if (warmupSeedBars != null) {
             for (Bar b : warmupSeedBars) {
                 engine.seedHistoricalBar(b);
@@ -168,7 +178,7 @@ public final class SymbolBacktestPipeline {
                     ? engine.currentState(Timeframe.MICRO)
                     : engine.currentState(tf);
             boolean haltActive = engine.currentState(Timeframe.MICRO).alpharsix() == MarketAlpharsix.HALT;
-            IndicatorSnapshot indSnap = indicatorEngine.onClosedBar(closedBar, st.alpharsix(), st.direction());
+            IndicatorSnapshot indSnap = indicatorEngine.onClosedBar(closedBar, st.alpharsix(), st.direction(), haltActive);
             OrderFlowBarSnapshot ofSnap = indicatorEngine.latestOrderFlow(tf);
 
             BarWithFeatures bwf = new BarWithFeatures(
@@ -222,9 +232,10 @@ public final class SymbolBacktestPipeline {
                 double atr20 = engine.currentBarAtr20(tf);
                 MarketDirection h1Dir = engine.currentState(Timeframe.H1).direction();
                 AiAlpharsixAssessment barAi = latestBarAi.get(tf);
-                boolean aiVeto = barAi != null && barAi.vetoRecommended()
-                        && (closedBar.closeTimeUtcMs() - barAi.utcTimestampMs() <= tf.durationMs());
-                MarketAlpharsix aiEff = aiVeto ? barAi.aiAlpharsix() : st.alpharsix();
+                boolean aiFresh = isFreshAssessment(barAi, closedBar.closeTimeUtcMs(), tf.durationMs());
+                boolean aiVeto = aiFresh && barAi.vetoRecommended();
+                MarketAlpharsix aiEff = aiFresh && st.alpharsix() != MarketAlpharsix.HALT
+                        ? barAi.aiAlpharsix() : st.alpharsix();
                 evalSeriesByTf.get(tf).add(
                         closedBar.closeTimeUtcMs(),
                         closedBar.close(),
@@ -310,8 +321,10 @@ public final class SymbolBacktestPipeline {
                 if (ms.warmupComplete()) {
                     MarketDirection h1Dir = engine.currentState(Timeframe.H1).direction();
                     AiAlpharsixAssessment mAi = latestMicroAi[0];
-                    boolean aiVeto = mAi != null && mAi.vetoRecommended() && (ts - mAi.utcTimestampMs() <= 300_000L);
-                    MarketAlpharsix aiEff = aiVeto ? mAi.aiAlpharsix() : ms.alpharsix();
+                    boolean aiFresh = isFreshAssessment(mAi, ts, 300_000L);
+                    boolean aiVeto = aiFresh && mAi.vetoRecommended();
+                    MarketAlpharsix aiEff = aiFresh && ms.alpharsix() != MarketAlpharsix.HALT
+                            ? mAi.aiAlpharsix() : ms.alpharsix();
                     evalSeriesByTf.get(Timeframe.MICRO).add(
                             ts, tick.mid(), tick.mid(), tick.mid(), tick.spreadPips(),
                             engine.currentMicroAtrBase(),

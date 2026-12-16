@@ -76,11 +76,22 @@ public final class AlertRuleEvaluator {
             MarketAlpharsix alpharsixContext,
             MarketDirection alpharsixDir
     ) {
+        return evaluate(prev, curr, closedBar, prevKeyLevels, orderFlow, alpharsixContext, alpharsixDir, false);
+    }
+
+    public List<AlertSignal> evaluate(
+            IndicatorSnapshot prev,
+            IndicatorSnapshot curr,
+            Bar closedBar,
+            KeyLevelsSnapshot prevKeyLevels,
+            OrderFlowBarSnapshot orderFlow,
+            MarketAlpharsix alpharsixContext,
+            MarketDirection alpharsixDir,
+            boolean executionHaltActive
+    ) {
+        if (executionHaltActive || alpharsixContext == MarketAlpharsix.HALT) return List.of();
         if (!cfg.isEnabled() || !cfg.getAlerts().isEnabled() || prev == null || curr == null || !curr.warmedUp()) {
             return List.of();
-        }
-        if (alpharsixContext == MarketAlpharsix.HALT) {
-            return List.of(); // Respect HALT hard lock: suppress indicator trading alerts during meltdowns/blackouts
         }
         if (!monitoredSymbols.isEmpty() && !monitoredSymbols.contains(curr.symbol().trim().toUpperCase(Locale.ROOT))) {
             return List.of();
@@ -315,7 +326,7 @@ public final class AlertRuleEvaluator {
         }
         if (brokenUp != null) {
             boolean aligned = isTrendAligned(alpharsixContext, alpharsixDir, MarketDirection.BULLISH);
-            String sev = (aligned || brokenUp.strength() >= minStr + 2) ? "HIGH" : "MEDIUM";
+            String sev = (aligned && brokenUp.strength() >= Math.min(100, minStr + 20)) ? "HIGH" : "MEDIUM";
             maybeEmit(out, curr, "KEY_LEVEL_BREAK_UP", "KEY_LEVEL", sev,
                     MarketDirection.BULLISH, alpharsixContext, aligned,
                     curr.symbol() + " " + tfLbl + " 向上突破强共振位",
@@ -324,7 +335,7 @@ public final class AlertRuleEvaluator {
         }
         if (brokenDown != null) {
             boolean aligned = isTrendAligned(alpharsixContext, alpharsixDir, MarketDirection.BEARISH);
-            String sev = (aligned || brokenDown.strength() >= minStr + 2) ? "HIGH" : "MEDIUM";
+            String sev = (aligned && brokenDown.strength() >= Math.min(100, minStr + 20)) ? "HIGH" : "MEDIUM";
             maybeEmit(out, curr, "KEY_LEVEL_BREAK_DOWN", "KEY_LEVEL", sev,
                     MarketDirection.BEARISH, alpharsixContext, aligned,
                     curr.symbol() + " " + tfLbl + " 向下跌破强共振位",
@@ -346,11 +357,11 @@ public final class AlertRuleEvaluator {
         for (KeyLevelItem item : prevKeyLevels.sweepZones()) {
             if (item == null || !Double.isFinite(item.price())) continue;
             double lvl = item.price();
-            if (prev.closePrice() <= lvl && closedBar.high() > lvl && closedBar.close() < lvl && upperWickRatio >= 0.30) {
+            if ("SWEEP_HIGH".equals(item.role()) && prev.closePrice() <= lvl && closedBar.high() > lvl && closedBar.close() < lvl && upperWickRatio >= 0.30) {
                 if (bearSweep == null || item.weight() > bearSweep.weight()) {
                     bearSweep = item;
                 }
-            } else if (prev.closePrice() >= lvl && closedBar.low() < lvl && closedBar.close() > lvl && lowerWickRatio >= 0.30) {
+            } else if ("SWEEP_LOW".equals(item.role()) && prev.closePrice() >= lvl && closedBar.low() < lvl && closedBar.close() > lvl && lowerWickRatio >= 0.30) {
                 if (bullSweep == null || item.weight() > bullSweep.weight()) {
                     bullSweep = item;
                 }
@@ -361,8 +372,7 @@ public final class AlertRuleEvaluator {
         if (bearSweep != null) {
             boolean alignedBear = meanRev || alpharsixDir == MarketDirection.BEARISH;
             boolean ofConfirm = orderFlow != null && (orderFlow.barDelta() < 0
-                    || "BEARISH".equals(orderFlow.bombDirection())
-                    || (orderFlow.bombReason() != null && orderFlow.bombReason().contains("吸收")));
+                    || "BEARISH".equals(orderFlow.bombDirection()));
             String sev = (ofConfirm || upperWickRatio >= 0.50 || alignedBear) ? "HIGH" : "MEDIUM";
             maybeEmit(out, curr, "LIQUIDITY_SWEEP_BEAR_REVERSAL", "KEY_LEVEL", sev,
                     MarketDirection.BEARISH, alpharsixContext, alignedBear,
@@ -374,8 +384,7 @@ public final class AlertRuleEvaluator {
         if (bullSweep != null) {
             boolean alignedBull = meanRev || alpharsixDir == MarketDirection.BULLISH;
             boolean ofConfirm = orderFlow != null && (orderFlow.barDelta() > 0
-                    || "BULLISH".equals(orderFlow.bombDirection())
-                    || (orderFlow.bombReason() != null && orderFlow.bombReason().contains("吸收")));
+                    || "BULLISH".equals(orderFlow.bombDirection()));
             String sev = (ofConfirm || lowerWickRatio >= 0.50 || alignedBull) ? "HIGH" : "MEDIUM";
             maybeEmit(out, curr, "LIQUIDITY_SWEEP_BULL_REVERSAL", "KEY_LEVEL", sev,
                     MarketDirection.BULLISH, alpharsixContext, alignedBull,

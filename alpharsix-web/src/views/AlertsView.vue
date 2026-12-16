@@ -336,7 +336,7 @@
             </div>
             <div style="margin-top: 12px; display: flex; align-items: center; gap: 12px; flex-wrap: wrap">
               <span class="hint-text">强共振关键位最低强度门槛 (strength):</span>
-              <el-input-number v-model="form.keyLevelMinStrength" :min="1" :max="20" size="small" style="width: 110px" />
+              <el-input-number v-model="form.keyLevelMinStrength" :min="0" :max="100" size="small" style="width: 110px" />
               <span class="hint-text">默认 4（仅触发多因子叠加的高权重阻力/支撑带）</span>
             </div>
           </el-card>
@@ -703,7 +703,7 @@ const form = reactive({
   enableCapitalBomb: true,
   enableKeyLevelBreakout: true,
   enableLiquiditySweep: true,
-  keyLevelMinStrength: 4,
+  keyLevelMinStrength: 45,
   quietHoursEnabled: false,
   quietHoursStartBjt: 1,
   quietHoursEndBjt: 7,
@@ -731,7 +731,7 @@ function buildNormalizedPayload() {
     enableCapitalBomb: form.enableCapitalBomb,
     enableKeyLevelBreakout: form.enableKeyLevelBreakout,
     enableLiquiditySweep: form.enableLiquiditySweep,
-    keyLevelMinStrength: Number(form.keyLevelMinStrength) || 4,
+    keyLevelMinStrength: Number(form.keyLevelMinStrength ?? 45),
     quietHoursEnabled: form.quietHoursEnabled,
     quietHoursStartBjt: Number(form.quietHoursStartBjt) || 0,
     quietHoursEndBjt: Number(form.quietHoursEndBjt) || 0,
@@ -944,7 +944,7 @@ function hydrateForm(alerts: any) {
   form.enableCapitalBomb = alerts.enableCapitalBomb !== false;
   form.enableKeyLevelBreakout = alerts.enableKeyLevelBreakout !== false;
   form.enableLiquiditySweep = alerts.enableLiquiditySweep !== false;
-  form.keyLevelMinStrength = typeof alerts.keyLevelMinStrength === 'number' ? alerts.keyLevelMinStrength : 4;
+  form.keyLevelMinStrength = typeof alerts.keyLevelMinStrength === 'number' ? alerts.keyLevelMinStrength : 45;
   form.quietHoursEnabled = Boolean(alerts.quietHoursEnabled);
   form.quietHoursStartBjt = typeof alerts.quietHoursStartBjt === 'number' ? alerts.quietHoursStartBjt : 1;
   form.quietHoursEndBjt = typeof alerts.quietHoursEndBjt === 'number' ? alerts.quietHoursEndBjt : 7;

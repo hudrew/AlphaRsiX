@@ -94,7 +94,8 @@ public final class MicroAlpharsixStateMachine implements AlpharsixClassifier<Mic
         } else if (prevAlpharsix == MarketAlpharsix.LOW_VOL_RANGE) {
             boolean holdRange = (f.atrRatio() < cfg.getRangeHoldAtrRatioMax()
                     || f.volPercentile() < cfg.getRangeHoldVolPctMax())
-                    && f.er5m() < cfg.getRangeHoldEr5mMax();
+                    && f.er5m() < cfg.getRangeHoldEr5mMax()
+                    && f.microRatio() < cfg.getRangeHoldMicroRatioMax();
             if (holdRange) {
                 return buildState(f, MarketAlpharsix.LOW_VOL_RANGE, MarketDirection.NEUTRAL, computeConfidence(MarketAlpharsix.LOW_VOL_RANGE, f), sinceMs, "HYSTERESIS_HOLD_RANGE");
             }
@@ -105,11 +106,11 @@ public final class MicroAlpharsixStateMachine implements AlpharsixClassifier<Mic
     }
 
     private String detectHaltCondition(MicroFeatureSnapshot f) {
-        if (!f.warmupComplete()) {
-            return "HALT_WARMUP";
-        }
         if (f.reopenGuardActive()) {
             return "HALT_REOPEN_GUARD";
+        }
+        if (!f.warmupComplete()) {
+            return "HALT_WARMUP";
         }
         if (f.newsBlackoutActive()) {
             return "HALT_NEWS_BLACKOUT";

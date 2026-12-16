@@ -55,7 +55,7 @@ public final class StandardHorizonSignalProbe {
         for (int i = 0; i < n; i++) {
             if (i < nextAllowedIdx) continue;
             if (!s.isValidHorizon(i)) continue;
-            if (applyAiVeto && s.isAiVetoed(i)) continue;
+            if (s.predictedAlpharsix(i) == MarketAlpharsix.HALT || (applyAiVeto && s.isAiVetoed(i))) continue;
 
             MarketAlpharsix reg = applyAiVeto && s.aiEffectiveAlpharsix(i) != null
                     ? s.aiEffectiveAlpharsix(i)

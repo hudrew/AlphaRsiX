@@ -73,6 +73,7 @@ public final class OrderFlowTracker {
         double h = bar.high();
         double l = bar.low();
         double c = bar.close();
+        boolean flatBar = h - l < priceEpsilon;
         double range = Math.max(h - l, priceEpsilon);
         double body = Math.abs(c - o);
         double bodyRatio = Math.min(1.0, body / range);
@@ -119,9 +120,9 @@ public final class OrderFlowTracker {
         }
 
         // Causal intrabar buy/sell ratio combining close location + directional body + wick rejection
-        double closePos = Math.max(0.0, Math.min(1.0, (c - l) / range));
+        double closePos = flatBar ? 0.5 : Math.max(0.0, Math.min(1.0, (c - l) / range));
         double bodyDir = c >= o ? (0.5 + 0.5 * bodyRatio) : (0.5 - 0.5 * bodyRatio);
-        double buyRatio = Math.max(0.02, Math.min(0.98, 0.55 * closePos + 0.45 * bodyDir));
+        double buyRatio = flatBar ? 0.5 : Math.max(0.02, Math.min(0.98, 0.55 * closePos + 0.45 * bodyDir));
 
         double buyVol = effectiveVol * buyRatio;
         double sellVol = effectiveVol * (1.0 - buyRatio);
@@ -133,7 +134,7 @@ public final class OrderFlowTracker {
         double bombIntensity = 0.0;
         String bombReason = "";
 
-        if (barCount >= 15) {
+        if (!flatBar && barCount >= 15) {
             double rangeRatio = range / medianRange;
             double volRatio = flatVolume ? rangeRatio : (rawVol / Math.max(avgRawVol, 1e-6));
 

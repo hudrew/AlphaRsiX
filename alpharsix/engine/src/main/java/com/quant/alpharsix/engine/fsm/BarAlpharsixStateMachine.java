@@ -35,8 +35,9 @@ public final class BarAlpharsixStateMachine implements AlpharsixClassifier<BarFe
         MarketAlpharsix prevAlpharsix = (prev != null && prev.warmupComplete()) ? prev.alpharsix() : null;
         long sinceMs = (prev != null && prev.warmupComplete()) ? prev.alpharsixSinceUtcMs() : nowMs;
 
-        // Minimum dwell lock: at least 1 complete bar since last confirmed transition
-        if (prevAlpharsix != null && (f.closedBarIndex() - lastConfirmedTransitionBarIndex) < cfg.getMinDwellBars()) {
+        // Hold through N subsequent closed bars; N=0 disables the lock.
+        if (prevAlpharsix != null && cfg.getMinDwellBars() > 0
+                && f.closedBarIndex() - lastConfirmedTransitionBarIndex <= cfg.getMinDwellBars()) {
             MarketDirection dir = computeDirectionFor(prevAlpharsix, f, prev.direction());
             return buildState(f, prevAlpharsix, dir, computeConfidence(prevAlpharsix, f), sinceMs, "BAR_MIN_DWELL_HOLD");
         }
@@ -59,7 +60,8 @@ public final class BarAlpharsixStateMachine implements AlpharsixClassifier<BarFe
             }
         } else if (prevAlpharsix == MarketAlpharsix.LOW_VOL_RANGE) {
             boolean holdRange = (f.atrRatio() < cfg.getRangeHoldAtrRatioMax() || f.volPercentile() < cfg.getRangeHoldVolPctMax())
-                    && f.adx14() < cfg.getRangeHoldAdxMax();
+                    && f.adx14() < cfg.getRangeHoldAdxMax()
+                    && f.er10() < cfg.getRangeHoldEr10Max();
             if (holdRange) {
                 return buildState(f, MarketAlpharsix.LOW_VOL_RANGE, MarketDirection.NEUTRAL, computeConfidence(MarketAlpharsix.LOW_VOL_RANGE, f), sinceMs, "BAR_HOLD_RANGE");
             }

@@ -144,6 +144,29 @@ class StreamingIndicatorEngineTest {
     }
 
     @Test
+    void executionHaltMutesAllBarLevelAlertsWithoutFreezingIndicators() {
+        var cfg = IndicatorConfig.defaults();
+        cfg.getAlerts().setCooldownSec(0);
+        cfg.getAlerts().setMonitoredTimeframes(List.of());
+        for (Timeframe tf : Timeframe.BAR_DETECTOR_TIMEFRAMES) {
+            var active = new StreamingIndicatorEngine(xauSpec(), cfg);
+            var halted = new StreamingIndicatorEngine(xauSpec(), cfg);
+            double open = 2500;
+            for (int i = 0; i < 55; i++) {
+                double close = open + (i < 25 ? -3.0 : 4.5);
+                var b = bar(tf, i, open, Math.max(open, close) + 1.2, Math.min(open, close) - 1, close, 260);
+                var direction = i < 25 ? MarketDirection.BEARISH : MarketDirection.BULLISH;
+                active.onClosedBar(b, MarketAlpharsix.HIGH_VOL_TREND, direction);
+                halted.onClosedBar(b, MarketAlpharsix.HIGH_VOL_TREND, direction, true);
+                open = close;
+            }
+            assertFalse(active.emittedAlerts().isEmpty(), tf + " control must produce an alert");
+            assertTrue(halted.emittedAlerts().isEmpty(), tf + " execution HALT must mute alerts");
+            assertEquals(active.latestSnapshot(tf), halted.latestSnapshot(tf), tf + " structure still updates");
+        }
+    }
+
+    @Test
     void filtersAlertsByMonitoredSymbolsEnabledFlagAndMinSeverity() {
         // 1. Only EURUSD monitored -> XAUUSD must emit zero alerts while indicators still compute
         IndicatorConfig onlyEurCfg = IndicatorConfig.defaults();
@@ -265,6 +288,7 @@ class StreamingIndicatorEngineTest {
 
         // 1. Trigger upside liquidity sweep reversal above the highest sweep level below 2630
         double targetSweep = klBefore.sweepZones().stream()
+                .filter(level -> "SWEEP_HIGH".equals(level.role()))
                 .mapToDouble(l -> l.price())
                 .filter(p -> p >= klBefore.referencePrice())
                 .min()

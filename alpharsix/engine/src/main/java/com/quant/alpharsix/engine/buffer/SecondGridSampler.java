@@ -393,6 +393,10 @@ public final class SecondGridSampler {
         return spreadMedian60m.median();
     }
 
+    public boolean hasFiveMinuteWindow() {
+        return gridSize >= 299; // current second plus 299 completed observations
+    }
+
     public int spreadSampleCount() {
         return spreadMedian60m.size();
     }
