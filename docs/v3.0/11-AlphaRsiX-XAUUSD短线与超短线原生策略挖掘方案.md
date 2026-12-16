@@ -113,3 +113,11 @@ python sweep_validation.py /path/to/new-parquet /path/to/fold-plan.json /path/to
 2. 归一化 UTF-8 CSV 表头为 `entry_ms,exit_ms,entry_notional_usd,normal_net_usd,stress_net_usd`。时间为 UTC 毫秒，金额为 USD；名义金额是开仓时的总敞口，不是保证金或余额。收益基点等于净 USD / 开仓名义 USD × 10,000。每笔交易必须完全位于同一个预先声明的开发测试区间内。
 3. 制作来源清单：沿用 `describe` 的字段，并补上 `schema: 1`、`source_kind: "OFFLINE_TESTER_NORMALIZED"`、`ea_sha256`、`settings_sha256`、`source_report_sha256` 和 `deals_csv_sha256`。用 `python freeze_ea_baseline.py freeze PARQUET FOLDS.json SOURCE.json SOURCE_SHA256 DEALS.csv NEW_BASELINE.json` 写入新的对照文件，记下工具返回的 SHA-256。
 4. 将文件和摘要传给 `sweep_validation.py --ea-baseline ... --ea-sha256 ...`。报告仍明确显示“冻结输入声明，尚未独立验证”，不是盲测或实盘验收。没有真实的同口径 Tester 产物时，不用结构对照冒充原 EA。
+
+### 直接接入 MT5 Strategy Tester 的 HTML
+
+`mt5_tester_baseline.py` 支持英文、USD 计价的离线单品种 Tester HTML，允许 UTF-8 或带 BOM 的 UTF-16。每个开发测试折需提供正常与压力两份单次回测报告，逐笔的开平仓时间、方向和手数必须一致。只支持单持仓、完整平仓；拒绝部分平仓、反手一笔、多持仓重叠、非 USD 报告和不在折内的成交。若压力条件改变了成交路径，应另做实验，不拼成同一笔。一个报告对只能覆盖同一个固定服务器 UTC 偏移，不能跨夏令时切换。
+
+1. 先执行上面的 `freeze_ea_baseline.py describe`。将输出字段原样放进 Tester 清单，并补 `schema: 1`、`kind: "OFFLINE_TESTER_HTML_PAIRS"`、`account_currency: "USD"`、精确的 `broker_symbol`、从已核实合约规格取得的 `contract_units_per_lot`（十进制字符串）、`ea_sha256` 和 `settings_sha256`。按测试折顺序提供 `pairs`，每组包含 `window`、`offset_minutes`、`normal_file`、`normal_sha256`、`stress_file`、`stress_sha256`。文件名是报告目录内的简单文件名，不是路径。
+2. 运行 `python mt5_tester_baseline.py PARQUET FOLDS.json TESTER.json TESTER_SHA256 REPORT_DIR NEW_OUTPUT_DIR`。输出 `normalized_deals.csv`、`normalized_replay.json` 和后者的 SHA-256。正常及压力净额分别使用报告的 Profit、Swap、Commission 和存在的 Fee；用正常成交的入场名义金额作为同一笔的分母。
+3. 将上述输出交给 `freeze_ea_baseline.py freeze`。HTML 和清单本身只能证明作业提供了这些字节；还需独立核验报价来源、手续费和压力设定，不能据此放开 HOLDOUT 或实盘路由。

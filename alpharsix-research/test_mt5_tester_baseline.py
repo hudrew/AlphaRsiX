@@ -1,0 +1,86 @@
+"""Exercise approved offline HTML fixtures, not terminal/account access."""
+import csv
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from freeze_ea_baseline import describe, freeze
+from io_utils import read_json_utf8, sha256_file, write_json_utf8
+from mt5_tester_baseline import adapt
+from strategy_miner import materialize_micro_tables
+from sweep_validation import run
+from test_sweep_validation import _case
+
+
+def _html(start, stress=False, *, usd='USD', tag='Strategy Tester Report', volume='0.5', fee='-0.20'):
+    tz = timezone(timedelta(hours=2))
+    t = datetime.fromtimestamp((start+1_000) / 1000, tz).strftime('%Y.%m.%d %H:%M:%S')
+    u = datetime.fromtimestamp((start+6_000) / 1000, tz).strftime('%Y.%m.%d %H:%M:%S')
+    def row(cells):
+        return '<tr>' + ''.join(f'<td>{value}</td>' for value in cells) + '</tr>'
+    heading = row(['Time','Deal','Symbol','Type','Direction','Volume','Price','Order',
+                   'Commission','Swap','Fee','Profit','Balance','Comment'])
+    enter = row([t,'1','XAUUSD.s','buy','in','0.5','2000','1','-0.5','0',fee,'0','10000',''])
+    close = row([u,'2','XAUUSD.s','sell','out',volume,'2001','2','-0.5','-0.4','-0.10',
+                 '4' if stress else '8','10000',''])
+    return '<html><table>' + row([tag]) + row(['Currency:', usd]) + row(['Deals']) + heading + enter + close + '</table></html>'
+
+
+def _fixture(tmp):
+    java, plan, _ = _case(tmp)
+    table = tmp / 'parquet'
+    materialize_micro_tables(java, table)
+    spec = describe(table, plan)
+    sources = tmp / 'tester'
+    sources.mkdir()
+    pairs = []
+    for i, span in enumerate(spec['coverage']):
+        n, s = sources / f'normal_{i}.html', sources / f'stress_{i}.html'
+        n.write_text(_html(span[0]), encoding='utf-16')
+        s.write_text(_html(span[0], True), encoding='utf-8')
+        pairs.append(dict(window=span, offset_minutes=120,
+                          normal_file=n.name, stress_file=s.name,
+                          normal_sha256=sha256_file(n), stress_sha256=sha256_file(s)))
+    m = tmp / 'tester.json'
+    write_json_utf8(m, dict(spec, schema=1, kind='OFFLINE_TESTER_HTML_PAIRS', broker_symbol='XAUUSD.s',
+                           account_currency='USD', contract_units_per_lot='100',
+                           ea_sha256='1'*64, settings_sha256='2'*64, pairs=pairs))
+    return table, plan, sources, m
+
+
+def test_html_to_normalized_then_frozen_and_swept(tmp_path):
+    table, plan, sources, m = _fixture(tmp_path)
+    out = tmp_path / 'normalized'
+    src_pin = adapt(table, plan, m, sha256_file(m), sources, out)
+    deals = out / 'normalized_deals.csv'
+    rows = list(csv.DictReader(deals.read_text().splitlines()))
+    first = rows[0]
+    assert len(rows) == 2
+    assert int(first['entry_ms']) == read_json_utf8(m)['coverage'][0][0] + 1000
+    assert float(first['entry_notional_usd']) == 100000
+    assert float(first['normal_net_usd']) == 6.3
+    assert float(first['stress_net_usd']) == 2.3
+    frozen = tmp_path / 'frozen.json'
+    digest = freeze(table, plan, out / 'normalized_replay.json', src_pin, deals, frozen)
+    report = run(table, plan, tmp_path / 'compare', frozen, digest)
+    assert report['existing_ea_oos']['stress_bps']['mean_bps'] == 0.23
+    assert report['status'] == 'INSUFFICIENT_EVIDENCE'
+
+
+@pytest.mark.parametrize(('variant', 'pattern'), [('partial','partial close'), ('not_usd','explicitly declare USD'),
+                         ('account','not a trading account report'), ('tamper','SHA-256 mismatch')])
+def test_ambiguous_or_out_of_scope_reports_are_rejected_before_output(tmp_path, variant, pattern):
+    table, plan, sources, m = _fixture(tmp_path)
+    doc = read_json_utf8(m)
+    start = doc['coverage'][0][0]
+    p = sources / doc['pairs'][0]['stress_file']
+    options = {'partial': dict(volume='0.25'), 'not_usd': dict(usd='USDx'),
+               'account': dict(tag='Account History Report'), 'tamper': {}}
+    p.write_text(_html(start, stress=(variant != 'tamper'), **options[variant]), encoding='utf-8')
+    if variant != 'tamper':
+        doc['pairs'][0]['stress_sha256'] = sha256_file(p)
+        write_json_utf8(m, doc)
+    target = tmp_path / 'never'
+    with pytest.raises(ValueError, match=pattern):
+        adapt(table, plan, m, sha256_file(m), sources, target)
+    assert not target.exists()
