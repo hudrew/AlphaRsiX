@@ -112,7 +112,18 @@ class ControlPlaneIntegrationTest {
         try {
             for (String id : List.of("history-one", "history-two")) {
                 Path archive = Files.createDirectories(out.resolve("runs").resolve(id).resolve("dashboard_data"));
-                Files.writeString(archive.resolve("manifest.json"), "{\"runId\":\"" + id + "\",\"symbols\":[]}");
+                Files.writeString(archive.resolve("manifest.json"), "{\"runId\":\"" + id
+                        + "\",\"symbols\":[{\"symbol\":\"XAUUSD\",\"microSlices\":[\"2026-01-01\"]}]}");
+                Path symbol = Files.createDirectories(archive.resolve("XAUUSD"));
+                int price = "history-one".equals(id) ? 100 : 200;
+                var bars = java.util.stream.IntStream.rangeClosed(1, 61).mapToObj(i ->
+                        Map.of("t", i * 1000, "o", price, "h", price + 2, "l", price - 1, "c", price + 1,
+                                "ema9", price, "rsi", 51.2, "private", "not part of the chart")).toList();
+                Files.writeString(symbol.resolve("M5_bars_all.json"), mapper.writeValueAsString(Map.of(
+                        "runId", id, "symbol", "XAUUSD", "timeframe", "M5", "slice", "all", "bars", bars,
+                        "aiAssessments", List.of("private notes"))));
+                Files.writeString(symbol.resolve("MICRO_bars_2026-01-01.json"), mapper.writeValueAsString(Map.of(
+                        "symbol", "XAUUSD", "timeframe", "MICRO", "slice", "2026-01-01", "bars", bars)));
                 Files.writeString(archive.resolve("matrix_snapshots.json"),
                         "{\"runId\":\"" + id + "\",\"frames\":[{\"utcMs\":"
                                 + ("history-one".equals(id) ? 1000 : 2000) + ",\"symbols\":{}}]}");
@@ -128,6 +139,39 @@ class ControlPlaneIntegrationTest {
             assertEquals(1000, json(first).path("data").path("frames").path(0).path("utcMs").asLong(), first.body());
             assertEquals("history-two", json(second).path("data").path("runId").asText());
             assertFalse(first.body().contains("private"));
+            assertEquals("2026-01-01", json(first).path("data").path("chartCatalog").path("XAUUSD").path(0).asText());
+
+            String options = "?chartSymbol=XAUUSD&chartTf=M5&chartSlice=all";
+            var chartOne = http.send(request("/api/runs/history-one/replay" + options).GET().build(),
+                    HttpResponse.BodyHandlers.ofString());
+            var chartTwo = http.send(request("/api/runs/history-two/replay" + options).GET().build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, chartOne.statusCode(), chartOne.body());
+            assertEquals(200, chartTwo.statusCode(), chartTwo.body());
+            var chart = json(chartTwo).path("data");
+            assertEquals(60, chart.path("bars").size());
+            assertEquals(2000, chart.path("previousBefore").asInt());
+            assertEquals(100.0, json(chartOne).path("data").path("bars").path(0).path("o").asDouble());
+            assertEquals(200.0, chart.path("bars").path(0).path("ema9").asDouble());
+            assertFalse(chartTwo.body().contains("private"));
+            var older = http.send(request("/api/runs/history-two/replay" + options + "&before=2000").GET().build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, older.statusCode(), older.body());
+            assertEquals(1, json(older).path("data").path("bars").size());
+            assertEquals(1000, json(older).path("data").path("bars").path(0).path("t").asInt());
+            var micro = http.send(request("/api/runs/history-two/replay?chartSymbol=XAUUSD&chartTf=MICRO&chartSlice=2026-01-01")
+                    .GET().build(), HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, micro.statusCode(), micro.body());
+            var invalid = http.send(request("/api/runs/history-two/replay?chartSymbol=XAUUSD&chartTf=MICRO&chartSlice=2026-02-01")
+                    .GET().build(), HttpResponse.BodyHandlers.ofString());
+            assertEquals(400, invalid.statusCode(), invalid.body());
+            Path chartPath = out.resolve("runs/history-two/dashboard_data/XAUUSD/M5_bars_all.json");
+            Files.copy(out.resolve("runs/history-one/dashboard_data/XAUUSD/M5_bars_all.json"), chartPath,
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            var wrongChart = http.send(request("/api/runs/history-two/replay" + options).GET().build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertEquals(409, wrongChart.statusCode(), wrongChart.body());
+
             var oldActivate = http.send(request("/api/runs/history-two/activate")
                     .POST(HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.ofString());
             assertEquals(405, oldActivate.statusCode(), oldActivate.body());

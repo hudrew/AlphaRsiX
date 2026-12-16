@@ -17,6 +17,7 @@ import com.quant.alpharsix.server.framework.aop.AuditLog;
 import com.quant.alpharsix.server.framework.util.JsonYamlUtils;
 import com.quant.alpharsix.server.framework.util.SafePathUtils;
 import com.quant.alpharsix.server.service.AlpharsixPortalContext;
+import com.quant.alpharsix.server.service.HistoricalReplayChart;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
@@ -220,7 +221,11 @@ public class TaskAndRunController {
 
     @Operation(summary = "读取独立历史回放，不修改 LIVE 数据")
     @GetMapping("/api/runs/{runId}/replay")
-    public Map<String, Object> replayRun(@PathVariable String runId) throws IOException {
+    public Map<String, Object> replayRun(@PathVariable String runId,
+                                         @RequestParam(required = false) String chartSymbol,
+                                         @RequestParam(required = false) String chartTf,
+                                         @RequestParam(required = false) String chartSlice,
+                                         @RequestParam(required = false) Long before) throws IOException {
         String safeId = SafePathUtils.sanitizeSegment(runId);
         Path runs = ctx.getOutputDir().resolve("runs");
         Path run = SafePathUtils.resolveInside(runs, safeId);
@@ -235,14 +240,23 @@ public class TaskAndRunController {
             throw new BizException(ErrorCode.RUN_NOT_FOUND);
         }
         var manifest = jsonMapper.readTree(manifestPath.toFile());
+        if (!safeId.equals(manifest.path("runId").asText())) {
+            throw new BizException(ErrorCode.CONFLICT, "回放归档批次不一致");
+        }
+        if (chartSymbol != null || chartTf != null || chartSlice != null || before != null) {
+            if (chartSymbol == null || chartTf == null || chartSlice == null) {
+                throw new BizException(ErrorCode.BAD_REQUEST, "历史图表需要品种、周期和日期");
+            }
+            return HistoricalReplayChart.read(dashboard, safeId, manifest, jsonMapper, chartSymbol, chartTf, chartSlice, before);
+        }
         var matrix = jsonMapper.readTree(matrixPath.toFile());
-        if (!safeId.equals(manifest.path("runId").asText()) || !safeId.equals(matrix.path("runId").asText())
+        if (!safeId.equals(matrix.path("runId").asText())
                 || !matrix.path("frames").isArray()) {
             throw new BizException(ErrorCode.CONFLICT, "回放归档批次不一致");
         }
         // The file reader uses Jackson 2, while the Spring HTTP converter uses Jackson 3.
         List<Map<String, Object>> frames = jsonMapper.convertValue(matrix.path("frames"), new TypeReference<>() {});
-        return Map.of("runId", safeId, "frames", frames);
+        return Map.of("runId", safeId, "frames", frames, "chartCatalog", HistoricalReplayChart.catalog(manifest));
     }
 
     @Operation(summary = "已停用全局批次切换；请使用独立历史回放", deprecated = true)
