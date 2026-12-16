@@ -19,7 +19,7 @@ const stubs = {
   ElSelect: select, ElOption: option,
   ElAlert: { props: ['title'], template: '<p>{{ title }}</p>' },
   ElButton: { template: '<button><slot /></button>' },
-  ElTable: true, ElTableColumn: true
+  ElTable: true, ElTableColumn: true, ElPopconfirm: true
 };
 const training = {
   queueEnabled: true,
@@ -86,6 +86,25 @@ describe('research TRAIN UI', () => {
       expect(wrapper.text()).toContain('保留第 3 次尝试的失败记录');
     } finally { wrapper.unmount(); }
   });
+
+  it('keeps the frozen experiment and readiness unchanged when switching the preparation route', async () => {
+    const api = vi.mocked(apiRequest);
+    api.mockResolvedValueOnce(training).mockResolvedValueOnce({ ready: true, reason: 'READY' });
+    const wrapper = mount(Panel, { global: { stubs } });
+    try {
+      await flushPromises();
+      const selected = wrapper.get('select[aria-label="已登记训练实验"]');
+      await selected.setValue('registered-plan');
+      await flushPromises();
+      await wrapper.get('input[value="B"]').setValue(true);
+      await wrapper.get('input[value="A"]').setValue(true);
+      expect(selected.element.value).toBe('registered-plan');
+      expect(wrapper.text()).toContain('数据包已通过完整性检查，可以提交训练');
+      expect(api).toHaveBeenCalledTimes(2);
+      expect(api).toHaveBeenNthCalledWith(2, '/research/factor-train/registered-plan/readiness');
+    } finally { wrapper.unmount(); }
+  });
+
   it('shows the disabled state without exposing a submission action', async () => {
     vi.mocked(apiRequest).mockResolvedValueOnce({ disabled: true });
     const wrapper = mount(Panel, { global: { stubs } });
@@ -93,6 +112,7 @@ describe('research TRAIN UI', () => {
       await flushPromises();
       expect(wrapper.text()).toContain('受管研究库未启用');
       expect(wrapper.text()).not.toContain('提交计算');
+      expect(wrapper.text()).toContain('路线 A');
     } finally { wrapper.unmount(); }
   });
 });

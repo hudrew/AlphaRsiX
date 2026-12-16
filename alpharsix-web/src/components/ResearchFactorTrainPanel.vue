@@ -3,6 +3,7 @@
     <template #header><strong>内置因子训练计算</strong></template>
     <el-alert type="info" :closable="false"
       title="只用已登记并审批的 TRAIN 数据。一次冻结实验计算两项指标；切换因子只切换结果视图，不重复计算。" />
+    <ResearchDataRouteGuide />
     <el-alert v-if="error" type="error" :closable="false" :title="error" />
     <p v-if="status?.disabled">受管研究库未启用。</p>
     <template v-else-if="status">
@@ -83,6 +84,7 @@
 import { computed, onUnmounted, ref, watch } from 'vue';
 import { apiRequest, formatUtc } from '@/api/client';
 import { usePolling } from '@/composables/usePolling';
+import ResearchDataRouteGuide from '@/components/ResearchDataRouteGuide.vue';
 
 type Factor = 'mtf_01' | 'rev_01';
 type Registration = { experiment: string; dataset: string; startMs: number; endMs: number; symbols: string[] };
