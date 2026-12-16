@@ -69,3 +69,24 @@ python ingest_ticks.py audit /path/to/raw.csv --format mt5 --symbol XAUUSD \
 2. **复核配置。** 用 `validate_research_config.py --help` 检查冻结时钟、日历、合约费用、融资、三倍日和登记摘要。样本时钟诊断只找可疑边界，不能代替与券商确认。模板中的 `REVIEW_*` 不是成本证据。
 3. **独立签署。** 登记人在 Linux/WSL 用 `train_registrar.py keygen --out-dir DIRECTORY` 在仓库、TRAIN 和共享挂载之外生成密钥。核对来源与许可后，把审核过的登记草稿保存成 `SYMBOL.json`，再用 `sign --train-dir DIR --symbol SYMBOL --private-key PEM --instruments YAML`。验证用 `verify --train-dir DIR --symbol SYMBOL --public-key DER --instruments YAML`。私钥只留在登记人的受控位置；运行方必须独立固定 DER 公钥，不从数据提交目录取公钥。
 4. **开发试点。** 先跑合成链路，再用已验签 TRAIN；`run_xauusd_pilot.sh --with-micro` 仅显式开启，结果不是盈利或盲测结论。合成测试不授权执行真实采集、保留样本验收或生产部署。
+
+### 路线 A/B 切换示例
+
+先在仓库外设定 `RAW`（原始归档根）、`SPEC`（需真实审核的品种配置）、`DATA`（训练与保留区父路径），以及 `TRAIN_FROM`、`HOLDOUT_FROM`、`HOLDOUT_UNTIL` 三个已授权的 UTC 边界。以下示例不替你选择时间窗口、券商或授权。
+
+```bash
+# 路线 A：操作者已取得获准的通用 UTC CSV
+python alpharsix-research/fetch_ticks.py --route generic_utc --symbol XAUUSD \
+  --broker-symbol "$SOURCE_SYMBOL" --input "$INCOMING_CSV" --out-dir "$RAW"
+
+# 只填写人工复核过的来源与许可引用，不要写 TBD
+: "${LICENSE_REFERENCE:?请先核对来源许可凭证}"
+python alpharsix-research/prepare_train_partition.py --route external_generic_utc \
+  --raw-input "$RAW" --symbol XAUUSD --broker-symbol "$SOURCE_SYMBOL" \
+  --venue "$SOURCE_VENUE" --source "$SOURCE_NAME" --instrument-type CFD \
+  --license "$LICENSE_REFERENCE" --instruments "$SPEC" --clock UTC --calendar NY_17_V2 \
+  --train-start "$TRAIN_FROM" --holdout-start "$HOLDOUT_FROM" --holdout-end "$HOLDOUT_UNTIL" \
+  --train-out "$DATA/train_xauusd" --holdout-out "$DATA/holdout_xauusd"
+```
+
+以上假定研究用的合约是 CFD 且日历经复核。若真实品种或日历不同，选用相应登记类型和计划，不能套用示例。同一 CLI 切到 `mt5_throttled_python` 时，`--raw-input` 指向[只读 Windows 导出](../scripts/mt5-tick-exporter/README.md)生成的完整归档、时钟仍为 UTC；切到 `mt5_mql5_readonly` 时，指向带 `export.tsv` 的目录，使用已核验的 MQL5 时钟。成交候选只能从另一份**仅覆盖 TRAIN** 的完整 MQL5 导出提取（`--export-dir` 及先行成交窗）。不能将独立保留区加载到开发试点或 DEV 工作器。

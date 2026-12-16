@@ -204,3 +204,17 @@ L3 镜像构建的 `mvn clean verify` 和前端构建步骤复用同源缓存，
 ### 短线单策略开发样本外接线
 
 完成 Java 微结构导出与 TRAIN 签名门禁共用、滑点证据状态、单策略冻结与开发样本外对照接线。结构对照不是实盘 EA；没有经独立核验的券商成本与正式盲测，不以开发结果关闭上线门禁。
+
+## 2026-12-16 双路线 TRAIN 工具链验收
+
+追溯：R03–R05 / R08 / R10–R11 → D01–D04 / S01–S04 → AT03–AT11。基线为 `13695bd`。执行：Dot；独立人工复核尚未发生。所有验证使用合成数据、离线模拟源或临时密钥，不涉及券商账户、已挂载真实行情、生产服务、真实 TRAIN 签名或正式盲测。
+
+| 用例 | 执行入口 | 结果 |
+|---|---|---|
+| AT03–AT06：路线切换、分区、配置与签名 | `UV_OFFLINE=1 bash alpharsix-research/verify_l1.sh` | 退出 0；159 项通过、1 项需 Java 微结构出口的依赖用例在 L1 跳过。两条路线的合成输入均通过原件摘要、分区、独立签名和试点预检；错误时钟、占位许可和权限失败均拒绝。 |
+| AT06 / SDK 与跨语言签名 | `ALPHA_OFFLINE=1 bash alpharsix-research/verify_l2.sh` | 退出 0；60 项 Java 检查及采样器隔离 SDK 编译通过，包含 OpenSSL 签名到 Java 逐字节验签。 |
+| AT03：Windows 只读导出 | `python3.12 -m unittest discover -s scripts/mt5-tick-exporter -p 'test_*.py'`；MetaEditor 临时副本编译 | 退出 0；3 项合成 SDK/入库测试通过，MQL5 编译 0 错误、0 警告，PowerShell 语法无错误。未启动实盘终端。 |
+| AT08–AT10：试点及微结构 | `UV_OFFLINE=1 bash alpharsix-research/run_xauusd_pilot.sh --synthetic --with-micro --out-dir <空目录> --lab-image <本轮离线编译镜像>` | 退出 0；Java/Python 对账 0 差异，11,683 行微结构特征及 280,392 行标签，校准报告标记 TRAIN_DEVELOPMENT_ONLY，结果仍为证据不足。 |
+| DEV 打包 | `package_dev_bundle.py <合成试点 replay> --dev-root <隔离根> --expected-manifest-sha256 <原清单摘要>` | 退出 0；精确摘要目录、4 个回放制品经独立复算，`ARTIFACTS_READY`，且 `registered=false`。 |
+
+静态复核：依赖锁文件、Java 生产准入、控制面生产端点和 V1 表未改；不包含真实行情、账户、私钥或临时制品。停用新增可选入口即可回退。真实采集、许可留证、合约时钟和成本核验、独立盲测均未验收。
