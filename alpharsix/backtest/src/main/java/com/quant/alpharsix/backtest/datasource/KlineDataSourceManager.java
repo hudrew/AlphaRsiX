@@ -1,5 +1,6 @@
 package com.quant.alpharsix.backtest.datasource;
 
+import com.quant.alpharsix.common.model.TickProvenance;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -833,6 +834,9 @@ public final class KlineDataSourceManager {
                     info.put("ok", false);
                     info.put("error", "本地 CSV 不存在: " + sym + ".csv");
                 }
+                if (Boolean.TRUE.equals(info.get("ok"))) {
+                    info.put("tickProvenance", TickProvenance.UNKNOWN.name());
+                }
                 details.put(sym, info);
             }
         } else {
@@ -885,6 +889,7 @@ public final class KlineDataSourceManager {
                             }
 
                             info.put("ok", true);
+                            info.put("tickProvenance", TickProvenance.SYNTHETIC_FROM_M1.name());
                             info.put("m1Bars", window.size());
                             info.put("ticks", ticks);
                             info.put("lastUtcIso", Instant.ofEpochSecond(latestSec).toString());
@@ -926,6 +931,8 @@ public final class KlineDataSourceManager {
         summary.put("sourceId", source.getId());
         summary.put("sourceName", source.getName());
         summary.put("sourceType", source.getType());
+        summary.put("tickProvenance", ("LOCAL_CSV".equals(source.getType())
+                ? TickProvenance.UNKNOWN : TickProvenance.SYNTHETIC_FROM_M1).name());
         summary.put("provider", source.getName());
         summary.put("syncedAtUtcMs", System.currentTimeMillis());
         summary.put("elapsedMs", elapsed);

@@ -199,6 +199,8 @@ public final class DashboardDataExporter {
         List<Map<String, Object>> compactFrames = downsampleFrames(allFrames, 360);
         Map<String, Object> matrixPayload = new LinkedHashMap<>();
         matrixPayload.put("runId", runMeta.runId());
+        matrixPayload.put("tickProvenance", runMeta.tickProvenance().name());
+        matrixPayload.put("microDegradedReason", runMeta.tickProvenance().microDegradedReason());
         matrixPayload.put("updatedAtUtcMs", System.currentTimeMillis());
         matrixPayload.put("frameCount", compactFrames.size());
         matrixPayload.put("latestBySymbol", latestBySymbol);
@@ -263,6 +265,8 @@ public final class DashboardDataExporter {
         // Write manifest.json
         Map<String, Object> manifest = new LinkedHashMap<>();
         manifest.put("runId", runMeta.runId());
+        manifest.put("tickProvenance", runMeta.tickProvenance().name());
+        manifest.put("microDegradedReason", runMeta.tickProvenance().microDegradedReason());
         manifest.put("engineVersion", runMeta.engineVersion());
         manifest.put("configHash", runMeta.configHash());
         manifest.put("createdAtUtcMs", runMeta.createdAtUtcMs());
@@ -572,6 +576,8 @@ public final class DashboardDataExporter {
         m.put("macroAlignmentScore", snap.macroAlignmentScore());
         m.put("overallAlignmentScore", snap.overallAlignmentScore());
         m.put("summaryBadge", snap.summaryBadge());
+        m.put("tickProvenance", snap.tickProvenance().name());
+        m.put("microDegradedReason", snap.tickProvenance().microDegradedReason());
 
         Map<String, Object> states = new LinkedHashMap<>();
         for (Timeframe tf : Timeframe.PUBLIC_TIMEFRAMES) {

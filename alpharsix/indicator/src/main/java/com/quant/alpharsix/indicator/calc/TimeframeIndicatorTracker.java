@@ -216,7 +216,7 @@ public final class TimeframeIndicatorTracker {
         double bollUpper = bMean + mult * std;
         double bollLower = bMean - mult * std;
         double bollWidthPct = bMean > priceEpsilon ? ((bollUpper - bollLower) / bMean) * 100.0 : 0.0;
-        boolean bollSqueeze = bollSize >= bollCloses.length && bollWidthPct <= cfg.getBoll().getSqueezeWidthPct();
+        boolean bollSqueeze = isBollSqueeze(bollWidthPct);
 
         // 6. Volume Ratio (vs SMA20)
         if (volSize == volBuf.length) {
@@ -378,13 +378,48 @@ public final class TimeframeIndicatorTracker {
         );
     }
 
+    private final double[] widths = new double[100];
+    private int widthHead, widthCount;
+    private final double[] ranges = new double[20], rangeScratch = new double[20];
+    private int rangeHead, rangeCount;
+
+    private boolean isBollSqueeze(double width) {
+        if (bollSize < bollCloses.length || !Double.isFinite(width)) return false;
+        if (!cfg.getBoll().isRelativeSqueeze()) return width <= cfg.getBoll().getSqueezeWidthPct();
+        int below = 0, equal = 0;
+        for (int i = 0; i < widthCount; i++) {
+            if (widths[i] < width) below++;
+            else if (widths[i] == width) equal++;
+        }
+        boolean squeeze = widthCount == widths.length
+                && (below + 0.5 * equal) / widthCount <= cfg.getBoll().getSqueezePercentile();
+        widths[widthHead] = width;
+        widthHead = (widthHead + 1) % widths.length;
+        widthCount = Math.min(widthCount + 1, widths.length);
+        return squeeze;
+    }
+
+    private double relativeRange(double range) {
+        double median = range;
+        if (rangeCount > 0) {
+            System.arraycopy(ranges, 0, rangeScratch, 0, rangeCount);
+            java.util.Arrays.sort(rangeScratch, 0, rangeCount);
+            median = (rangeScratch[rangeCount / 2] + rangeScratch[(rangeCount - 1) / 2]) / 2.0;
+        }
+        ranges[rangeHead] = range;
+        rangeHead = (rangeHead + 1) % ranges.length;
+        rangeCount = Math.min(rangeCount + 1, ranges.length);
+        return range / Math.max(median, priceEpsilon);
+    }
+
     private double effectiveVolume(Bar bar) {
+        double relativeRange = relativeRange(bar.range());
         if (bar.tickCount() > 0) {
             // Combine tick volume with normalized range energy so constant-tick synthetic/1m streams still differentiate active bars
-            double rangeUnits = Math.max(0.5, bar.range() / Math.max(priceEpsilon * 5.0, 1e-9));
+            double rangeUnits = Math.max(0.5, relativeRange);
             return bar.tickCount() * (0.6 + 0.4 * Math.min(10.0, rangeUnits));
         }
-        return Math.max(1.0, bar.range() / priceEpsilon);
+        return Math.max(1.0, relativeRange);
     }
 
     private static double updateEma(double prev, double val, int period) {

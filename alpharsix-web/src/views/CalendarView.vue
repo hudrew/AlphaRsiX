@@ -160,8 +160,18 @@
           </div>
 
           <!-- Post-event actual vs technical verification banner -->
+          <div v-for="meeting in outlook?.meetingsWithoutReleaseTime || []" :key="meeting.bank + meeting.localDate" class="muted-2xs">
+            {{ meeting.bank }} 决议日：{{ meeting.localDate }}（东京时间；会后公布，无固定时刻）
+          </div>
+
           <el-alert
-            v-if="outlook?.postEventVerdict?.published"
+            v-if="outlook?.targetEvent?.source === 'TEMPLATE'"
+            type="info"
+            title="当前为兜底日程，建议同步真实日历"
+            :closable="false"
+          />
+          <el-alert
+            v-else-if="outlook?.postEventVerdict?.published"
             :type="outlook.postEventVerdict.alignedWithTechnical ? 'success' : 'warning'"
             show-icon
             :closable="false"
@@ -396,7 +406,8 @@
 
             <el-table-column label="前值 / 预期 / 实值" width="205">
               <template #default="{ row }">
-                <div class="val-triplet mono">
+                <span v-if="row.source === 'TEMPLATE'" class="muted-2xs">当前为兜底日程，建议同步真实日历</span>
+                <div v-else class="val-triplet mono">
                   <span>前: {{ row.previous || '--' }}</span>
                   <span>预: <b style="color: var(--apple-orange)">{{ row.forecast || '--' }}</b></span>
                   <span>
@@ -412,8 +423,9 @@
 
             <el-table-column label="黄金影响判定" width="126" align="center">
               <template #default="{ row }">
+                <el-tag v-if="row.source === 'TEMPLATE'" size="small" type="info">兜底日程</el-tag>
                 <el-tag
-                  v-if="row.surpriseDirection === 'BULLISH_GOLD'"
+                  v-else-if="row.surpriseDirection === 'BULLISH_GOLD'"
                   size="small"
                   effect="dark"
                   type="success"
@@ -445,7 +457,7 @@
             <el-table-column label="操作" width="210" fixed="right">
               <template #default="{ row }">
                 <el-button link type="primary" size="small" @click="selectEventForOutlook(row)">联动预判</el-button>
-                <el-button link size="small" style="color: var(--apple-purple)" @click="runAiNewsImpact(row)">AI评估</el-button>
+                <el-button v-if="row.source !== 'TEMPLATE'" link size="small" style="color: var(--apple-purple)" @click="runAiNewsImpact(row)">AI评估</el-button>
                 <el-button link type="warning" size="small" @click="openEditDialog(row)">编辑</el-button>
                 <el-button link type="danger" size="small" @click="removeEvent(row)">删除</el-button>
               </template>

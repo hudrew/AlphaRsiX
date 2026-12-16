@@ -1,0 +1,52 @@
+# UTC release times verified manually from official annual central-bank schedules.
+# An empty meeting list intentionally emits no guessed decision times.
+# meetings entries: {bank: FOMC, utc: "<ISO-8601 UTC instant>", sourceUrl: "<official schedule URL>"}
+# Fed revised dates and exception (no October decision): linked in entries.
+# Release at 14:00 New York: https://www.federalreserve.gov/newsevents/pressreleases/monetary20250905a.htm
+# Only enter release instants supported by the source, not the time of a press conference.
+# ECB release convention: https://www.ecb.europa.eu/press/press_conference/html/index.en.html
+# BOE release convention: https://www.bankofengland.co.uk/monetary-policy
+# BOJ announces immediately after its meeting, not at a fixed clock time:
+# https://www.boj.or.jp/en/about/education/oshiete/seisaku/b20.htm
+meetings:
+  - {bank: FOMC, utc: "2027-01-27T19:00:00Z", sourceUrl: "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261112a.htm"}
+  - {bank: FOMC, utc: "2027-03-17T18:00:00Z", sourceUrl: "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261112a.htm"}
+  - {bank: FOMC, utc: "2027-04-28T18:00:00Z", sourceUrl: "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261112a.htm"}
+  - {bank: FOMC, utc: "2027-06-09T18:00:00Z", sourceUrl: "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261112a.htm"}
+  - {bank: FOMC, utc: "2027-07-28T18:00:00Z", sourceUrl: "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261112a.htm"}
+  - {bank: FOMC, utc: "2027-09-15T18:00:00Z", sourceUrl: "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261112a.htm"}
+  - {bank: FOMC, utc: "2027-11-17T19:00:00Z", sourceUrl: "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261112a.htm"}
+  - {bank: ECB, utc: "2026-12-17T13:15:00Z", sourceUrl: "https://www.ecb.europa.eu/press/calendars/mgcgc/html/index.en.html"}
+  - {bank: ECB, utc: "2027-02-04T13:15:00Z", sourceUrl: "https://www.ecb.europa.eu/press/calendars/mgcgc/html/index.en.html"}
+  - {bank: ECB, utc: "2027-03-18T13:15:00Z", sourceUrl: "https://www.ecb.europa.eu/press/calendars/mgcgc/html/index.en.html"}
+  - {bank: ECB, utc: "2027-04-29T12:15:00Z", sourceUrl: "https://www.ecb.europa.eu/press/calendars/mgcgc/html/index.en.html"}
+  - {bank: ECB, utc: "2027-06-10T12:15:00Z", sourceUrl: "https://www.ecb.europa.eu/press/calendars/mgcgc/html/index.en.html"}
+  - {bank: ECB, utc: "2027-07-22T12:15:00Z", sourceUrl: "https://www.ecb.europa.eu/press/calendars/mgcgc/html/index.en.html"}
+  - {bank: ECB, utc: "2027-09-09T12:15:00Z", sourceUrl: "https://www.ecb.europa.eu/press/calendars/mgcgc/html/index.en.html"}
+  - {bank: ECB, utc: "2027-10-28T12:15:00Z", sourceUrl: "https://www.ecb.europa.eu/press/calendars/mgcgc/html/index.en.html"}
+  - {bank: ECB, utc: "2027-12-16T13:15:00Z", sourceUrl: "https://www.ecb.europa.eu/press/calendars/mgcgc/html/index.en.html"}
+  - {bank: BOE, utc: "2026-12-17T12:00:00Z", sourceUrl: "https://www.bankofengland.co.uk/monetary-policy/upcoming-mpc-dates/"}
+  - {bank: BOE, utc: "2027-02-04T12:00:00Z", sourceUrl: "https://www.bankofengland.co.uk/monetary-policy/upcoming-mpc-dates/"}
+  - {bank: BOE, utc: "2027-03-18T12:00:00Z", sourceUrl: "https://www.bankofengland.co.uk/monetary-policy/upcoming-mpc-dates/"}
+  - {bank: BOE, utc: "2027-04-29T11:00:00Z", sourceUrl: "https://www.bankofengland.co.uk/monetary-policy/upcoming-mpc-dates/"}
+  - {bank: BOE, utc: "2027-06-17T11:00:00Z", sourceUrl: "https://www.bankofengland.co.uk/monetary-policy/upcoming-mpc-dates/"}
+  - {bank: BOE, utc: "2027-07-29T11:00:00Z", sourceUrl: "https://www.bankofengland.co.uk/monetary-policy/upcoming-mpc-dates/"}
+  - {bank: BOE, utc: "2027-09-16T11:00:00Z", sourceUrl: "https://www.bankofengland.co.uk/monetary-policy/upcoming-mpc-dates/"}
+  - {bank: BOE, utc: "2027-11-04T12:00:00Z", sourceUrl: "https://www.bankofengland.co.uk/monetary-policy/upcoming-mpc-dates/"}
+  - {bank: BOE, utc: "2027-12-16T12:00:00Z", sourceUrl: "https://www.bankofengland.co.uk/monetary-policy/upcoming-mpc-dates/"}
+  - {bank: BOJ, localDate: "2027-01-22", sourceUrl: "https://www.boj.or.jp/en/mopo/mpmsche_minu/m_ref/mref260731a.pdf"}
+  - {bank: BOJ, localDate: "2027-03-18", sourceUrl: "https://www.boj.or.jp/en/mopo/mpmsche_minu/m_ref/mref260731a.pdf"}
+  - {bank: BOJ, localDate: "2027-04-28", sourceUrl: "https://www.boj.or.jp/en/mopo/mpmsche_minu/m_ref/mref260731a.pdf"}
+  - {bank: BOJ, localDate: "2027-06-11", sourceUrl: "https://www.boj.or.jp/en/mopo/mpmsche_minu/m_ref/mref260731a.pdf"}
+  - {bank: BOJ, localDate: "2027-07-22", sourceUrl: "https://www.boj.or.jp/en/mopo/mpmsche_minu/m_ref/mref260731a.pdf"}
+  - {bank: BOJ, localDate: "2027-09-22", sourceUrl: "https://www.boj.or.jp/en/mopo/mpmsche_minu/m_ref/mref260731a.pdf"}
+  - {bank: BOJ, localDate: "2027-10-29", sourceUrl: "https://www.boj.or.jp/en/mopo/mpmsche_minu/m_ref/mref260731a.pdf"}
+  - {bank: BOJ, localDate: "2027-12-17", sourceUrl: "https://www.boj.or.jp/en/mopo/mpmsche_minu/m_ref/mref260731a.pdf"}
+blackout:
+  FOMC: {beforeSec: 600, afterSec: 900}
+  NFP: {beforeSec: 600, afterSec: 900}
+  CPI: {beforeSec: 600, afterSec: 900}
+# Optional measured surprise baselines, keyed by exact "CURRENCY|CATEGORY|Event title".
+# Use PERCENT for percentage-point std, or NUMBER for absolute units (K/M/B/T expanded).
+# Do not add illustrative or inferred std values; missing or incompatible inputs yield no score.
+surprise: {}

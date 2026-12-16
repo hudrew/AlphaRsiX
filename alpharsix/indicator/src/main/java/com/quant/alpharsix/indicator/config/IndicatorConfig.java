@@ -114,6 +114,15 @@ public final class IndicatorConfig {
     public static final class BollConfig {
         private int period = 20;
         private double stdDevMultiplier = 2.0;
+        private boolean relativeSqueeze = true;
+        private double squeezePercentile = 0.15;
+        public boolean isRelativeSqueeze() { return relativeSqueeze; }
+        public void setRelativeSqueeze(boolean value) { relativeSqueeze = value; }
+        public double getSqueezePercentile() { return squeezePercentile; }
+        public void setSqueezePercentile(double value) {
+            if (!(value > 0 && value <= 1)) throw new IllegalArgumentException("Invalid squeeze percentile");
+            squeezePercentile = value;
+        }
         private double squeezeWidthPct = 0.35;
 
         public int getPeriod() { return period; }

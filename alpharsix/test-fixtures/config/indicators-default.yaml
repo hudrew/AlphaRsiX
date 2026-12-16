@@ -23,6 +23,8 @@ kdj:
 boll:
   period: 20
   stdDevMultiplier: 2.0
+  relativeSqueeze: true
+  squeezePercentile: 0.15
   squeezeWidthPct: 0.35
 volumeProfile:
   lookbackBars: 120

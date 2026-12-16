@@ -219,4 +219,23 @@ class StateMachineHysteresisAndHaltTest {
                 er30s, er5m, delta30s, pb30s, pos15m, pos3m, flip120s, tickZ, bocpd
         );
     }
+
+    @Test
+    void provisionalAtrAtMinuteRolloverPreservesClosedBaseline() {
+        var calc = new com.quant.alpharsix.engine.feature.VolatilityRatioCalc(.01, .5);
+        for (int i = 0; i < 5; i++) calc.onClosedM1Bar(101, 99, 100);
+        assertEquals(2, calc.computeLiveAtrM1_5(0, 60_000), 1e-9);
+        assertEquals(1.8, calc.computeLiveAtrM1_5(0, 90_000), 1e-9);
+        assertEquals(2, calc.computeLiveAtrM1_5(0, 120_000), 1e-9);
+    }
+
+    @Test
+    void quietSecondsDoNotDuplicateTheLastSpreadObservation() {
+        var sampler = new com.quant.alpharsix.engine.buffer.SecondGridSampler();
+        sampler.onTick(0, 100, 1, null);
+        sampler.onTick(1_000, 101, 4, null);
+        sampler.onTick(120_000, 101, 1, null);
+        sampler.onTick(121_000, 101, 1, null);
+        assertEquals(1, sampler.medianSpread60m(), 1e-9);
+    }
 }

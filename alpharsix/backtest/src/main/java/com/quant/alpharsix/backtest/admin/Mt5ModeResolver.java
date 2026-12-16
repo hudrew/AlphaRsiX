@@ -6,6 +6,7 @@ import com.quant.alpharsix.common.enums.MarketAlpharsix;
 import com.quant.alpharsix.common.enums.MarketDirection;
 import com.quant.alpharsix.common.enums.Timeframe;
 import com.quant.alpharsix.common.model.MultiTimeframeSnapshot;
+import com.quant.alpharsix.common.model.TickProvenance;
 import com.quant.alpharsix.common.model.TimeframeAlpharsixState;
 
 import java.util.Locale;
@@ -169,6 +170,9 @@ final class Mt5ModeResolver {
             return new Resolution(MODE_PAUSE_NEW, "行情联动待命（该品种暂无已验证的新鲜行情）");
         }
         Timeframe tf = parseTimeframe(st.getAlpharsixTimeframe());
+        if (tf == Timeframe.MICRO && freshAuto.tickProvenance() != TickProvenance.REAL_MT5_TICKS) {
+            return new Resolution(MODE_PAUSE_NEW, "MICRO: " + freshAuto.tickProvenance().microDegradedReason());
+        }
         TimeframeAlpharsixState tfState = freshAuto.states() != null ? freshAuto.states().get(tf) : null;
         if (tfState == null || tfState.alpharsix() == null) {
             return new Resolution(MODE_PAUSE_NEW, "行情联动待命（" + tf.name() + " 周期未就绪）");

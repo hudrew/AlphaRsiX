@@ -336,7 +336,7 @@ public final class SymbolBacktestPipeline {
 
             if (lastMatrixSampleSec[0] == Long.MIN_VALUE || sec - lastMatrixSampleSec[0] >= matrixSampleIntervalSec) {
                 lastMatrixSampleSec[0] = sec;
-                matrixSnapshots.add(engine.currentSnapshot());
+                matrixSnapshots.add(engine.currentSnapshot().withTickProvenance(runMeta.tickProvenance()));
             }
         });
 
@@ -348,8 +348,8 @@ public final class SymbolBacktestPipeline {
         barsByTf.put(Timeframe.M1, retainedM1);
 
         // Close open segments at final timestamp with MFE/MAE populated
-        MultiTimeframeSnapshot finalSnap = engine.currentSnapshot();
-        MultiTimeframeSnapshot finalProvisionalSnap = engine.provisionalSnapshot();
+        MultiTimeframeSnapshot finalSnap = engine.currentSnapshot().withTickProvenance(runMeta.tickProvenance());
+        MultiTimeframeSnapshot finalProvisionalSnap = engine.provisionalSnapshot().withTickProvenance(runMeta.tickProvenance());
         for (Map.Entry<Timeframe, OpenSegment> entry : openSegments.entrySet()) {
             OpenSegment os = entry.getValue();
             if (os != null && finalSnap.utcTimestampMs() >= os.startUtcMs) {

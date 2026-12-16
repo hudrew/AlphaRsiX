@@ -340,4 +340,37 @@ class StreamingIndicatorEngineTest {
         assertThrows(IllegalStateException.class, () -> engine.seedHistoricalBar(
                 bar(Timeframe.M5, 7, 2502.0, 2504.0, 2501.0, 2503.0, 60L)));
     }
+
+    @Test
+    void relativeSqueezeTracksCompressionAcrossEurUsdM5AndGoldH4() {
+        var eur = new InstrumentSpec("EURUSD", AssetClass.FX_MAJOR, InstrumentProfile.LIQUID_MAJOR,
+                "EUR", "USD", List.of("USD"), .0001, 100000, 1, 7, 2.5, .3, .6);
+        assertCompressed(eur, Timeframe.M5, 1.12);
+        assertCompressed(xauSpec(), Timeframe.H4, 2500);
+    }
+
+    private static void assertCompressed(InstrumentSpec spec, Timeframe tf, double basePrice) {
+        var relative = new StreamingIndicatorEngine(spec, IndicatorConfig.defaults());
+        var absoluteConfig = IndicatorConfig.defaults();
+        absoluteConfig.getBoll().setRelativeSqueeze(false);
+        var absolute = new StreamingIndicatorEngine(spec, absoluteConfig);
+        IndicatorSnapshot result = null;
+        IndicatorSnapshot legacy = null;
+        boolean premature = false;
+        for (int i = 0; i < 160; i++) {
+            double amplitude = (i < 130 ? .03 : .008) * basePrice;
+            double close = basePrice + (i % 2 == 0 ? amplitude : -amplitude);
+            long ts = 1_700_000_000_000L + i * tf.durationMs();
+            var b = new Bar("TEST", spec.symbol(), tf, ts, ts + tf.durationMs(),
+                    close, close * 1.001, close * .999, close, 100, true);
+            result = relative.onClosedBar(b, MarketAlpharsix.NORMAL_MOMENTUM, MarketDirection.NEUTRAL);
+            legacy = absolute.onClosedBar(b, MarketAlpharsix.NORMAL_MOMENTUM, MarketDirection.NEUTRAL);
+            if (i < 100 && result.bollSqueeze()) premature = true;
+        }
+        assertFalse(premature, "Relative squeeze requires an earlier comparison window");
+        assertNotNull(result);
+        assertNotNull(legacy);
+        assertTrue(result.bollSqueeze(), "Compression should be relative to prior volatility");
+        assertFalse(legacy.bollSqueeze(), "Absolute mode must preserve the old percentage ceiling");
+    }
 }

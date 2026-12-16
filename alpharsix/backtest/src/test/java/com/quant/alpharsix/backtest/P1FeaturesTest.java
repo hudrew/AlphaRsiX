@@ -14,7 +14,9 @@ import com.quant.alpharsix.backtest.report.DashboardDataExporter;
 import com.quant.alpharsix.common.enums.AssetClass;
 import com.quant.alpharsix.common.enums.InstrumentProfile;
 import com.quant.alpharsix.common.enums.Timeframe;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.quant.alpharsix.common.model.EngineRunMeta;
+import com.quant.alpharsix.common.model.TickProvenance;
 import com.quant.alpharsix.common.model.InstrumentSpec;
 import com.quant.alpharsix.engine.config.AlpharsixEngineConfig;
 import com.quant.alpharsix.indicator.config.IndicatorConfig;
@@ -34,6 +36,28 @@ class P1FeaturesTest {
     private static InstrumentSpec xauSpec() {
         return new InstrumentSpec("XAUUSD", AssetClass.METAL, InstrumentProfile.HIGH_BETA_METAL,
                 "XAU", "USD", List.of("USD"), 0.10, 100.0, 1.0, 7.0, 8.0, 1.5, 3.0);
+    }
+
+    @Test
+    void preservesRunAndSymbolTickProvenanceInDashboardArtifacts(@TempDir Path tempDir) throws Exception {
+        InstrumentSpec xau = xauSpec();
+        AlpharsixEngineConfig config = AlpharsixEngineConfig.defaults();
+        EngineRunMeta meta = EngineConfigLoader.createRunMeta(config, "LIVE_POLL")
+                .withTickProvenance(TickProvenance.SYNTHETIC_FROM_M1);
+        var result = SymbolBacktestPipeline.run(meta, xau, config, IndicatorConfig.defaults(), List.of(),
+                SyntheticTickFeed.defaultDemo(xau, 24), SyntheticTickFeed.generateWarmupBars(xau), List.of(), null, 600);
+        DashboardDataExporter.exportAll(tempDir, meta, List.of(result), "off");
+
+        var mapper = new ObjectMapper();
+        var manifest = mapper.readTree(tempDir.resolve("manifest.json").toFile());
+        var matrix = mapper.readTree(tempDir.resolve("matrix_snapshots.json").toFile());
+        assertEquals(meta.runId(), matrix.path("runId").asText());
+        assertEquals(manifest.path("runId"), matrix.path("runId"));
+        assertEquals("SYNTHETIC_FROM_M1", manifest.path("tickProvenance").asText());
+        assertEquals(manifest.path("tickProvenance"), matrix.path("tickProvenance"));
+        var latest = matrix.path("latestBySymbol").path("XAUUSD");
+        assertEquals("SYNTHETIC_FROM_M1", latest.path("tickProvenance").asText());
+        assertEquals("SYNTHETIC_M1_TICKS", latest.path("microDegradedReason").asText());
     }
 
     @Test

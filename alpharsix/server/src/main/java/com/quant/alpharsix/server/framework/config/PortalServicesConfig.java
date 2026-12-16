@@ -70,7 +70,7 @@ class PortalServicesConfig {
                     } catch (Exception ex) {
                         log.warn("Failed to persist macro auto-failover: {}", ex.getMessage());
                     }
-                });
+                }, properties.resolveSiblingConfig("macro-sensitivity.yaml"));
     }
 
     @Bean

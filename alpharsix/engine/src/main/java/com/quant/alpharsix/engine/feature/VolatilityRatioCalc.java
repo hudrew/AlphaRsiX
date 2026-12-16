@@ -24,6 +24,7 @@ public final class VolatilityRatioCalc {
     private int tr5Size = 0;
 
     // 24h (1440 M1 bars) rolling window of ATR_M1(5) for volPercentile
+    private final RollingMedianWindow m1Atr5Window30m = new RollingMedianWindow(30);
     private final RollingMedianWindow m1Atr5Window24h = new RollingMedianWindow(1440);
 
     private double prevClosedM1Close = Double.NaN;
@@ -55,6 +56,7 @@ public final class VolatilityRatioCalc {
         }
 
         double atr5Closed = meanClosedLast5();
+        m1Atr5Window30m.add(atr5Closed);
         m1Atr5Window24h.add(atr5Closed);
     }
 
@@ -85,6 +87,13 @@ public final class VolatilityRatioCalc {
         return sum / (takeClosed + 1);
     }
 
+    /** Blend continuously from completed ATR to the provisional ATR over the minute. */
+    public double computeLiveAtrM1_5(double provisionalM1Tr, long utcMs) {
+        double weight = Math.floorMod(utcMs, 60_000L) / 60_000.0;
+        double closed = meanClosedLast5();
+        return closed + weight * (computeLiveAtrM1_5(provisionalM1Tr) - closed);
+    }
+
     /**
      * Robust baseline ATR_base with H1 scaled floor.
      */
@@ -109,6 +118,8 @@ public final class VolatilityRatioCalc {
     }
 
     public double computeVolPercentile(double liveAtr5) {
+        // Use the immediately preceding session conditions when the local window is complete.
+        if (m1Atr5Window30m.size() == 30) return m1Atr5Window30m.percentileRank(liveAtr5);
         if (m1Atr5Window24h.size() < 10) {
             return 0.5;
         }

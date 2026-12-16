@@ -101,6 +101,9 @@ public final class EconomicCalendarService {
     private final int blackoutBeforeSec;
     private final int blackoutAfterSec;
     private final OutboundHttpClientFactory httpFactory;
+    // The MT5 bridge emits a calendar refresh every 30 minutes.
+    private static final long MT5_CALENDAR_MAX_AGE_MS = 45 * 60_000L;
+    private final CalendarRules rules;
     private final Mt5LocalQuoteStore mt5LocalQuoteStore;
 
     public EconomicCalendarService(Path tickDir, int blackoutBeforeSec, int blackoutAfterSec) {
@@ -123,6 +126,13 @@ public final class EconomicCalendarService {
             OutboundHttpClientFactory httpFactory,
             Mt5LocalQuoteStore mt5LocalQuoteStore
     ) {
+        this(tickDir, blackoutBeforeSec, blackoutAfterSec, httpFactory, mt5LocalQuoteStore, CalendarRules.loadDefault());
+    }
+
+    public EconomicCalendarService(Path tickDir, int blackoutBeforeSec, int blackoutAfterSec,
+                                   OutboundHttpClientFactory httpFactory, Mt5LocalQuoteStore mt5LocalQuoteStore,
+                                   CalendarRules rules) {
+        this.rules = rules;
         this.calendarCsvPath = tickDir.resolve("news_calendar.csv");
         this.blackoutBeforeSec = Math.max(60, blackoutBeforeSec);
         this.blackoutAfterSec = Math.max(60, blackoutAfterSec);
@@ -203,17 +213,20 @@ public final class EconomicCalendarService {
         Set<String> existingIds = new HashSet<>();
         for (CalendarItem e : existing) {
             existingIds.add(e.eventId());
-            existingDayCat.add(UTC_DAY_FMT.format(Instant.ofEpochMilli(e.eventUtcMs())) + "|" + e.category());
+            if (!"TEMPLATE".equals(e.source())) existingDayCat.add(templateDedupeKey(e));
         }
 
         List<CalendarItem> candidates = generateStandardMacroTemplates(now, registry);
+        Set<String> currentIds = candidates.stream().map(CalendarItem::eventId).collect(java.util.stream.Collectors.toSet());
+        // Remove obsolete legacy guesses, so a stale third-Wednesday FOMC cannot survive upgrades.
+        existing.removeIf(e -> "TEMPLATE".equals(e.source()) &&
+                (!currentIds.contains(e.eventId()) || existingDayCat.contains(templateDedupeKey(e))));
         int added = 0;
         for (CalendarItem cand : candidates) {
-            String key = UTC_DAY_FMT.format(Instant.ofEpochMilli(cand.eventUtcMs())) + "|" + cand.category();
+            String key = templateDedupeKey(cand);
             if (!existingIds.contains(cand.eventId()) && !existingDayCat.contains(key)) {
                 existing.add(cand);
                 existingIds.add(cand.eventId());
-                existingDayCat.add(key);
                 added++;
             }
         }
@@ -226,6 +239,10 @@ public final class EconomicCalendarService {
         resp.put("totalCount", existing.size());
         resp.put("csvPath", calendarCsvPath.toString());
         return resp;
+    }
+
+    private static String templateDedupeKey(CalendarItem item) {
+        return UTC_DAY_FMT.format(Instant.ofEpochMilli(item.eventUtcMs())) + "|" + item.currency() + "|" + item.category();
     }
 
     /**
@@ -250,8 +267,8 @@ public final class EconomicCalendarService {
                 : calCfg.isFallbackToSeedOnFailure();
 
         ExternalSourcesConfig.CalendarSourceEntry primary = calCfg.findSource(calCfg.getActiveSourceId());
-        if (primary == null && !calCfg.getSources().isEmpty()) {
-            primary = calCfg.getSources().get(0);
+        if (primary == null || !primary.isEnabled()) {
+            primary = calCfg.getSources().stream().filter(ExternalSourcesConfig.CalendarSourceEntry::isEnabled).findFirst().orElse(null);
         }
 
         List<ExternalSourcesConfig.CalendarSourceEntry> attemptOrder = new ArrayList<>();
@@ -280,7 +297,7 @@ public final class EconomicCalendarService {
                 usedSource = candidate;
                 if (primary != null && !candidate.getId().equalsIgnoreCase(primary.getId())) {
                     failoverOccurred = true;
-                    if (onAutoSwitch != null) {
+                    if (onAutoSwitch != null && !"MT5_LOCAL".equals(primary.getType())) {
                         try {
                             onAutoSwitch.accept(candidate.getId(),
                                     "财经日历主源 " + primary.getName() + " 拉取失败，自动切换至 " + candidate.getName());
@@ -310,8 +327,9 @@ public final class EconomicCalendarService {
             return resp;
         }
 
-        // Merge: preserve MANUAL entries, update/insert SYNC_FF entries
+        // Replace provisional fallback rows on successful real synchronization.
         List<CalendarItem> existing = new ArrayList<>(loadRawRecords(registry));
+        existing.removeIf(e -> "TEMPLATE".equals(e.source()));
         Map<String, Integer> idIndex = new HashMap<>();
         for (int i = 0; i < existing.size(); i++) {
             idIndex.put(existing.get(i).eventId(), i);
@@ -324,14 +342,15 @@ public final class EconomicCalendarService {
             if (idx != null) {
                 CalendarItem old = existing.get(idx);
                 if (!"MANUAL".equalsIgnoreCase(old.source())) {
-                    String mergedActual = !item.actual().isBlank() ? item.actual() : old.actual();
-                    String mergedForecast = !item.forecast().isBlank() ? item.forecast() : old.forecast();
-                    String mergedPrev = !item.previous().isBlank() ? item.previous() : old.previous();
+                    boolean sameSource = item.source().equals(old.source());
+                    String mergedActual = !item.actual().isBlank() ? item.actual() : sameSource ? old.actual() : "";
+                    String mergedForecast = !item.forecast().isBlank() ? item.forecast() : sameSource ? old.forecast() : "";
+                    String mergedPrev = !item.previous().isBlank() ? item.previous() : sameSource ? old.previous() : "";
                     existing.set(idx, buildItem(
                             item.eventId(), item.eventUtcMs(), item.currency(), item.country(),
                             item.importance(), item.eventName(), mergedActual, mergedForecast, mergedPrev,
-                            item.category(), item.goldImpactMode(), "SYNC_FF",
-                            old.notes().isBlank() ? item.notes() : old.notes(), registry));
+                            item.category(), item.goldImpactMode(), item.source(),
+                            item.notes(), registry));
                     updated++;
                 }
             } else {
@@ -501,19 +520,27 @@ public final class EconomicCalendarService {
         keyLevels.put("bollLower", bollLow);
         keyLevels.put("priceVsPocPct", (poc > 0 && livePrice > 0) ? Math.round(((livePrice - poc) / poc) * 10000.0) / 100.0 : 0.0);
 
-        List<Map<String, Object>> scenarios = buildScenarios(
+        boolean template = targetEvent != null && "TEMPLATE".equals(targetEvent.source());
+        List<Map<String, Object>> scenarios = template ? List.of() : buildScenarios(
                 spec, targetEvent, techScore, techBias, squeezeTfs, overboughtTfs, oversoldTfs,
                 livePrice, poc, vah, val);
 
-        Map<String, Object> postEventVerdict = buildPostEventVerdict(spec, targetEvent, techBias);
+        Map<String, Object> postEventVerdict = buildPostEventVerdict(spec, targetEvent, techBias, nowUtcMs);
 
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("symbol", symbol);
         result.put("generatedAtUtcMs", nowUtcMs);
         result.put("hasLiveIndicatorData", !tfBreakdown.isEmpty());
         result.put("targetEvent", targetEvent);
-        result.put("eventPhase", targetEvent != null ? computeEventPhase(targetEvent, nowUtcMs) : "NONE");
-        result.put("countdownSec", targetEvent != null ? (targetEvent.eventUtcMs() - nowUtcMs) / 1000L : null);
+        result.put("eventPhase", template ? "TEMPLATE" : targetEvent != null ? computeEventPhase(targetEvent, nowUtcMs) : "NONE");
+        result.put("countdownSec", !template && targetEvent != null ? (targetEvent.eventUtcMs() - nowUtcMs) / 1000L : null);
+        LocalDate tokyoToday = Instant.ofEpochMilli(nowUtcMs).atZone(ZoneId.of("Asia/Tokyo")).toLocalDate();
+        result.put("meetingsWithoutReleaseTime", spec.affectedNewsCurrencies().contains("JPY")
+                ? rules.untimedMeetings().stream()
+                    .filter(m -> !m.date().isBefore(tokyoToday) && !m.date().isAfter(tokyoToday.plusDays(62)))
+                    .map(m -> Map.of("bank", m.bank(), "localDate", m.date().toString(), "zone", "Asia/Tokyo"))
+                    .toList()
+                : List.of());
         result.put("technicalBiasScore", techScore);
         result.put("technicalBias", techBias);
         result.put("technicalBiasLabel", techBiasLabel);
@@ -606,8 +633,8 @@ public final class EconomicCalendarService {
         }
 
         // Scenario 3: In-line / Whipsaw Blackout Guard
-        int beforeMin = blackoutBeforeSec / 60;
-        int afterMin = blackoutAfterSec / 60;
+        int beforeMin = ev != null ? (int) ((ev.eventUtcMs() - ev.blackoutStartUtcMs()) / 60_000L) : blackoutBeforeSec / 60;
+        int afterMin = ev != null ? (int) ((ev.blackoutEndUtcMs() - ev.eventUtcMs()) / 60_000L) : blackoutAfterSec / 60;
         String chopAction = String.format(Locale.ROOT,
                 "事件前后 [-%d 分钟, +%d 分钟] 引擎将自动触发 HALT 硬风控保护并静默技术指标误报警；若实值接近预期，大概率演化为上下扫损的 HIGH_VOL_CHOP 洗盘，建议等待 M5/M15 收盘确认方向后再跟随。",
                 beforeMin, afterMin);
@@ -664,8 +691,11 @@ public final class EconomicCalendarService {
         return spec.assetClass() == AssetClass.METAL && ("ALL".equals(currency) || "GEO".equals(currency)) ? 1 : 0;
     }
 
-    private Map<String, Object> buildPostEventVerdict(InstrumentSpec spec, CalendarItem ev, String techBias) {
-        if (ev == null || ev.actual() == null || ev.actual().isBlank() || "PENDING".equals(ev.surpriseDirection())) {
+    private Map<String, Object> buildPostEventVerdict(InstrumentSpec spec, CalendarItem ev, String techBias, long nowUtcMs) {
+        if (ev != null && "TEMPLATE".equalsIgnoreCase(ev.source())) {
+            return Map.of("published", false, "summary", "当前为兜底日程，建议同步真实日历。");
+        }
+        if (ev == null || nowUtcMs < ev.eventUtcMs() || ev.actual() == null || ev.actual().isBlank() || "PENDING".equals(ev.surpriseDirection())) {
             return Map.of("published", false, "summary", "该事件尚未公布实值，当前处于事件前指标联动预判阶段。");
         }
         String symbol = spec.symbol();
@@ -694,107 +724,95 @@ public final class EconomicCalendarService {
         map.put("surpriseDirection", surprise);
         map.put("symbolSurpriseBias", symbolBias.name());
         map.put("alignedWithTechnical", aligned);
+        Double z = rules.surpriseZScore(ev.currency(), ev.category(), ev.eventName(), ev.actual(), ev.forecast());
+        if (z != null) {
+            map.put("surpriseZScore", z);
+            map.put("surpriseMateriality", Math.abs(z) >= 1 ? "MATERIAL" : "WITHIN_NOISE");
+            if (Math.abs(z) < 1) {
+                map.put("symbolSurpriseBias", "NEUTRAL");
+                map.put("alignedWithTechnical", false);
+                summary = "实值偏离不足一个典型标准差，不作为方向确认。";
+            }
+        }
         map.put("summary", summary);
         return map;
     }
 
     private List<CalendarItem> generateStandardMacroTemplates(Instant now, InstrumentRegistry registry) {
         List<CalendarItem> list = new ArrayList<>();
-        ZonedDateTime nowNy = now.atZone(NY_ZONE);
-        YearMonth curYm = YearMonth.from(nowNy.toLocalDate());
-        List<YearMonth> months = List.of(curYm, curYm.plusMonths(1));
-
-        for (YearMonth ym : months) {
-            String ymTag = ym.toString().replace("-", "");
-
-            // 1. First Friday 08:30 ET: US Non-Farm Payrolls (NFP) & Unemployment Rate
+        LocalDate today = now.atZone(NY_ZONE).toLocalDate();
+        YearMonth current = YearMonth.from(today);
+        for (YearMonth ym : List.of(current, current.plusMonths(1))) {
             LocalDate firstFri = ym.atDay(1).with(TemporalAdjusters.firstInMonth(DayOfWeek.FRIDAY));
-            long nfpMs = toUtcMs(firstFri, LocalTime.of(8, 30));
-            list.add(buildItem(
-                    "MACRO_NFP_" + ymTag, nfpMs, "USD", "US", "HIGH",
-                    "美国非农就业人口变动 (US Non-Farm Payrolls / NFP)",
-                    "", "185K", "190K", "NFP", "INVERSE_USD", "TEMPLATE",
-                    "每月首个周五公布，黄金第一核弹级就业数据；实值大幅低于预期通常引爆黄金单边拉升", registry));
-            list.add(buildItem(
-                    "MACRO_UNEMP_" + ymTag, nfpMs + 1000L, "USD", "US", "HIGH",
-                    "美国失业率 (US Unemployment Rate)",
-                    "", "4.1%", "4.1%", "JOBS", "DIRECT_GOLD", "TEMPLATE",
-                    "与非农同步公布；失业率意外走高强化降息预期，直接利多黄金", registry));
-
-            // 2. Wednesday before NFP 08:15 ET: ADP (小非农)
-            LocalDate adpWed = firstFri.minusDays(2);
-            list.add(buildItem(
-                    "MACRO_ADP_" + ymTag, toUtcMs(adpWed, LocalTime.of(8, 15)), "USD", "US", "MEDIUM",
-                    "美国 ADP 就业人数 (小非农)",
-                    "", "150K", "155K", "JOBS", "INVERSE_USD", "TEMPLATE",
-                    "非农前瞻风向标，常引发美盘早段黄金预热波动", registry));
-
-            // 3. First business day 10:00 ET: ISM Manufacturing PMI
-            LocalDate firstBiz = ym.atDay(1);
-            while (firstBiz.getDayOfWeek() == DayOfWeek.SATURDAY || firstBiz.getDayOfWeek() == DayOfWeek.SUNDAY) {
-                firstBiz = firstBiz.plusDays(1);
-            }
-            list.add(buildItem(
-                    "MACRO_ISMPMI_" + ymTag, toUtcMs(firstBiz, LocalTime.of(10, 0)), "USD", "US", "HIGH",
-                    "美国 ISM 制造业 PMI",
-                    "", "49.5", "49.2", "PMI_GDP", "INVERSE_USD", "TEMPLATE",
-                    "荣枯线 50 附近波动直接牵动美元与美债收益率", registry));
-
-            // 4. Second Wednesday 08:30 ET: US CPI & Core CPI
             LocalDate secondWed = ym.atDay(1).with(TemporalAdjusters.dayOfWeekInMonth(2, DayOfWeek.WEDNESDAY));
-            list.add(buildItem(
-                    "MACRO_CPI_" + ymTag, toUtcMs(secondWed, LocalTime.of(8, 30)), "USD", "US", "HIGH",
-                    "美国 CPI & 核心 CPI 消费者物价指数 (US CPI YoY/MoM)",
-                    "", "2.6%", "2.7%", "CPI", "INVERSE_USD", "TEMPLATE",
-                    "通胀核心锚点；核心 CPI 高于预期压制降息预期利空黄金，降温则强利多黄金", registry));
-
-            // 5. Third Wednesday 14:00 ET: FOMC Rate Decision + 14:30 ET Powell Press Conference
-            LocalDate thirdWed = ym.atDay(1).with(TemporalAdjusters.dayOfWeekInMonth(3, DayOfWeek.WEDNESDAY));
-            long fomcMs = toUtcMs(thirdWed, LocalTime.of(14, 0));
-            list.add(buildItem(
-                    "MACRO_FOMC_" + ymTag, fomcMs, "USD", "US", "HIGH",
-                    "美联储 FOMC 利率决议与政策声明 (Fed Rate Decision)",
-                    "", "4.25%", "4.50%", "FOMC", "INVERSE_USD", "TEMPLATE",
-                    "决议声明+点阵图定调中期利率路径，决议前后极易发生高波洗盘与趋势重塑", registry));
-            list.add(buildItem(
-                    "MACRO_POWELL_" + ymTag, fomcMs + 1_800_000L, "USD", "US", "HIGH",
-                    "美联储主席鲍威尔新闻发布会 (Fed Chair Press Conference)",
-                    "", "", "", "FOMC", "NEUTRAL_VOLATILITY", "TEMPLATE",
-                    "讲话鹰鸽措辞常对利率决议初波行情进行二次放大或彻底反转", registry));
-
-            // 6. Mid-month weekday (~15th) 08:30 ET: US Retail Sales
-            LocalDate retailDay = ym.atDay(15);
-            if (retailDay.getDayOfWeek() == DayOfWeek.SATURDAY) retailDay = retailDay.plusDays(2);
-            else if (retailDay.getDayOfWeek() == DayOfWeek.SUNDAY) retailDay = retailDay.plusDays(1);
-            list.add(buildItem(
-                    "MACRO_RETAIL_" + ymTag, toUtcMs(retailDay, LocalTime.of(8, 30)), "USD", "US", "HIGH",
-                    "美国零售销售月率 (恐怖数据 / US Retail Sales MoM)",
-                    "", "0.3%", "0.4%", "PMI_GDP", "INVERSE_USD", "TEMPLATE",
-                    "素有「恐怖数据」之称，强劲消费数据推高美元压制黄金", registry));
-
-            // 7. Last Friday 08:30 ET: US Core PCE Price Index
             LocalDate lastFri = ym.atEndOfMonth().with(TemporalAdjusters.previousOrSame(DayOfWeek.FRIDAY));
-            list.add(buildItem(
-                    "MACRO_PCE_" + ymTag, toUtcMs(lastFri, LocalTime.of(8, 30)), "USD", "US", "HIGH",
-                    "美国核心 PCE 物价指数 (Fed 首选通胀指标)",
-                    "", "2.5%", "2.6%", "PCE", "INVERSE_USD", "TEMPLATE",
-                    "美联储最看重的通胀指标，直接影响下一次议息会议降息概率", registry));
+            addTemplate(list, registry, "NFP", "USD", "US Non-Farm Payrolls", firstFri, 8, 30, NY_ZONE);
+            addTemplate(list, registry, "UNEMP", "USD", "US Unemployment Rate", firstFri, 8, 30, NY_ZONE);
+            addTemplate(list, registry, "ADP", "USD", "US ADP Employment", firstFri.minusDays(2), 8, 15, NY_ZONE);
+            addTemplate(list, registry, "ISM", "USD", "US ISM Manufacturing PMI", ym.atDay(1), 10, 0, NY_ZONE);
+            addTemplate(list, registry, "CPI", "USD", "US Consumer Price Index", secondWed, 8, 30, NY_ZONE);
+            addTemplate(list, registry, "RETAIL", "USD", "US Retail Sales", ym.atDay(15), 8, 30, NY_ZONE);
+            addTemplate(list, registry, "PCE", "USD", "US Core PCE", lastFri, 8, 30, NY_ZONE);
+            addTemplate(list, registry, "EURPMI", "EUR", "Eurozone Manufacturing PMI", ym.atDay(1), 10, 0, ZoneId.of("Europe/Brussels"));
+            addTemplate(list, registry, "GBPCPI", "GBP", "UK Consumer Price Index", secondWed, 7, 0, ZoneId.of("Europe/London"));
+            addTemplate(list, registry, "JPYCPI", "JPY", "Japan Consumer Price Index", lastFri, 8, 30, ZoneId.of("Asia/Tokyo"));
+            addTemplate(list, registry, "AUDJOBS", "AUD", "Australia Unemployment Rate", ym.atDay(15), 11, 30, ZoneId.of("Australia/Sydney"));
+            addTemplate(list, registry, "CADJOBS", "CAD", "Canada Unemployment Rate", firstFri, 8, 30, ZoneId.of("America/Toronto"));
         }
-
-        // 8. Weekly Thursday Initial Jobless Claims from [now - 2d, now + 32d]
-        LocalDate startThu = nowNy.toLocalDate().minusDays(2).with(TemporalAdjusters.nextOrSame(DayOfWeek.THURSDAY));
-        LocalDate endLimit = nowNy.toLocalDate().plusDays(32);
-        for (LocalDate d = startThu; !d.isAfter(endLimit); d = d.plusWeeks(1)) {
-            String dTag = d.toString().replace("-", "");
-            list.add(buildItem(
-                    "MACRO_CLAIMS_" + dTag, toUtcMs(d, LocalTime.of(8, 30)), "USD", "US", "MEDIUM",
-                    "美国当周初请失业金人数 (Initial Jobless Claims)",
-                    "", "220K", "218K", "JOBS", "DIRECT_GOLD", "TEMPLATE",
-                    "每周四高频劳动力数据；初请人数上升反映就业降温，利多黄金", registry));
+        LocalDate startThu = today.minusDays(2).with(TemporalAdjusters.nextOrSame(DayOfWeek.THURSDAY));
+        for (LocalDate d = startThu; !d.isAfter(today.plusDays(32)); d = d.plusWeeks(1)) {
+            addTemplate(list, registry, "CLAIMS", "USD", "US Initial Jobless Claims", d, 8, 30, NY_ZONE);
         }
-
+        Instant start = current.atDay(1).atStartOfDay(NY_ZONE).toInstant();
+        Instant end = current.plusMonths(2).atDay(1).atStartOfDay(NY_ZONE).toInstant();
+        for (CalendarRules.Meeting meeting : rules.meetings()) {
+            if (meeting.at().isBefore(start) || !meeting.at().isBefore(end)) continue;
+            String currency = switch (meeting.bank()) {
+                case "FOMC" -> "USD";
+                case "ECB" -> "EUR";
+                case "BOE" -> "GBP";
+                default -> "JPY";
+            };
+            list.add(buildItem("MACRO_" + meeting.bank() + "_" + meeting.at().toEpochMilli(),
+                    meeting.at().toEpochMilli(), currency, defaultCountryForCurrency(currency), "HIGH",
+                    meeting.bank() + " Rate Decision", "", "", "",
+                    "FOMC".equals(meeting.bank()) ? "FOMC" : "CENTRAL_BANK", "NEUTRAL_VOLATILITY",
+                    "TEMPLATE", "官方年度议息日程（无实值或预期）；请同步真实日历。", registry));
+        }
         list.sort(Comparator.comparingLong(CalendarItem::eventUtcMs));
         return list;
+    }
+
+    private void addTemplate(List<CalendarItem> into, InstrumentRegistry registry, String key, String currency,
+                             String name, LocalDate date, int hour, int minute, ZoneId zone) {
+        LocalDate adjusted = date;
+        while (isClosedTemplateDay(adjusted, currency)) adjusted = adjusted.plusDays(1);
+        String category = inferCategory(name);
+        into.add(buildItem("MACRO_" + key + "_" + date, adjusted.atTime(hour, minute).atZone(zone).toInstant().toEpochMilli(),
+                currency, defaultCountryForCurrency(currency), "HIGH", name, "", "", "", category,
+                inferGoldImpactMode(category, name), "TEMPLATE", "估算兜底日程，建议同步真实日历；不代表正式发布时间。", registry));
+    }
+
+    private static boolean isClosedTemplateDay(LocalDate date, String currency) {
+        if (date.getDayOfWeek() == DayOfWeek.SATURDAY || date.getDayOfWeek() == DayOfWeek.SUNDAY) return true;
+        for (int year = date.getYear() - 1; year <= date.getYear() + 1; year++) {
+            for (LocalDate holiday : List.of(LocalDate.of(year, 1, 1), LocalDate.of(year, 12, 25))) {
+                if (date.equals(holiday)) return true;
+                if ("USD".equals(currency)) {
+                    LocalDate observed = switch (holiday.getDayOfWeek()) {
+                        case SATURDAY -> holiday.minusDays(1);
+                        case SUNDAY -> holiday.plusDays(1);
+                        default -> holiday;
+                    };
+                    if (date.equals(observed)) return true;
+                } else if ("EUR".equals(currency) || "GBP".equals(currency) || "CAD".equals(currency) || "AUD".equals(currency)) {
+                    LocalDate observed = holiday.with(TemporalAdjusters.nextOrSame(DayOfWeek.MONDAY));
+                    if ((holiday.getDayOfWeek() == DayOfWeek.SUNDAY || holiday.getDayOfWeek() == DayOfWeek.SATURDAY)
+                            && date.equals(observed)) return true;
+                }
+            }
+        }
+        return false;
     }
 
     private CalendarItem parseForexFactoryNode(JsonNode node, InstrumentRegistry registry) {
@@ -833,6 +851,30 @@ public final class EconomicCalendarService {
                 id, utcMs, currency, defaultCountryForCurrency(currency), importance, title,
                 actual, forecast, previous, category, goldMode, "SYNC_FF",
                 "同步自公网财经日历 (ForexFactory)", registry);
+    }
+
+    // Machine feed transport must be configured explicitly; the public HTML page is not a feed contract.
+    private CalendarItem parseEastmoneyNode(JsonNode node, InstrumentRegistry registry) {
+        String title = node.path("EVENT_NAME").asText("").trim();
+        String timestamp = node.path("PUBLISH_TIME").asText("").trim();
+        String currency = node.path("CURRENCY").asText("").trim().toUpperCase(Locale.ROOT);
+        String importance = node.path("IMPORTANCE").asText("").trim().toUpperCase(Locale.ROOT);
+        if (title.isBlank() || !currency.matches("[A-Z]{3}") || !Set.of("HIGH", "MEDIUM", "LOW").contains(importance)) {
+            return null;
+        }
+        long utcMs;
+        try {
+            utcMs = OffsetDateTime.parse(timestamp).toInstant().toEpochMilli();
+        } catch (java.time.DateTimeException ex) {
+            return null; // no silent assumption of Beijing or UTC time
+        }
+        String category = inferCategory(title);
+        String id = "EM_" + UUID.nameUUIDFromBytes((currency + "|" + utcMs + "|" + title)
+                .getBytes(StandardCharsets.UTF_8));
+        return buildItem(id, utcMs, currency, defaultCountryForCurrency(currency), importance, title,
+                node.path("ACTUAL_VALUE").asText(""), node.path("FORECAST_VALUE").asText(""),
+                node.path("PREVIOUS_VALUE").asText(""), category, inferGoldImpactMode(category, title),
+                "SYNC_EASTMONEY", "", registry);
     }
 
     private List<CalendarItem> loadRawRecords(InstrumentRegistry registry) throws IOException {
@@ -925,6 +967,12 @@ public final class EconomicCalendarService {
             String notes,
             InstrumentRegistry registry
     ) {
+        if ("TEMPLATE".equalsIgnoreCase(source)) {
+            actual = "";
+            forecast = "";
+            previous = "";
+        }
+        CalendarRules.Window blackout = rules.blackoutFor(category, importance, blackoutBeforeSec, blackoutAfterSec);
         String sensitivity = inferGoldSensitivity(currency, importance, category);
         String surprise = computeSurpriseDirection(actual, forecast, goldImpactMode);
         List<String> affected = computeAffectedSymbols(currency, registry);
@@ -943,8 +991,8 @@ public final class EconomicCalendarService {
                 goldImpactMode,
                 sensitivity,
                 surprise,
-                utcMs - blackoutBeforeSec * 1000L,
-                utcMs + blackoutAfterSec * 1000L,
+                utcMs - blackout.beforeSec() * 1000L,
+                utcMs + blackout.afterSec() * 1000L,
                 affected,
                 source,
                 notes
@@ -1213,6 +1261,11 @@ public final class EconomicCalendarService {
                 errors.add("MT5 本地缓存未初始化");
                 return fetched;
             }
+            long age = System.currentTimeMillis() - mt5LocalQuoteStore.getLastCalendarIngestUtcMs();
+            if (age < 0 || age > MT5_CALENDAR_MAX_AGE_MS) {
+                errors.add("MT5 财经日历尚未同步或缓存已过期。");
+                return fetched;
+            }
             List<Mt5LocalQuoteStore.Mt5CalendarEvent> mt5Events = mt5LocalQuoteStore.getCalendarEvents();
             if (mt5Events.isEmpty()) {
                 errors.add("本机 MT5 尚未推送原生日历事件（请在 AlpharsixBridgeEA 开启 InpPushMt5Calendar）");
@@ -1244,10 +1297,12 @@ public final class EconomicCalendarService {
                     JsonNode root = MAPPER.readTree(resp.body());
                     JsonNode arr = root.isArray() ? root
                             : (root.has("events") && root.path("events").isArray() ? root.path("events")
-                            : (root.has("data") && root.path("data").isArray() ? root.path("data") : null));
+                            : (root.path("data").isArray() ? root.path("data")
+                            : root.path("result").path("data").isArray() ? root.path("result").path("data") : null));
                     if (arr != null && arr.isArray()) {
                         for (JsonNode node : arr) {
-                            CalendarItem parsed = parseForexFactoryNode(node, registry);
+                            CalendarItem parsed = "EASTMONEY_CALENDAR".equals(source.getType())
+                                    ? parseEastmoneyNode(node, registry) : parseForexFactoryNode(node, registry);
                             if (parsed != null) {
                                 fetched.add(parsed);
                             }

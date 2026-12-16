@@ -1,0 +1,8 @@
+# Optional market-specific weights. Missing factors are not counted.
+symbols:
+  XAUUSD: {DXY: -1, US10Y: -1, VIX: 1}
+  XAGUSD: {DXY: -1, US10Y: -1, VIX: 1}
+  USDJPY: {DXY: 1, US10Y: 1, VIX: -1}
+  AUDUSD: {VIX: -1}
+  GBPJPY: {VIX: -1}
+  USDCAD: {DXY: 1, WTI: -1}

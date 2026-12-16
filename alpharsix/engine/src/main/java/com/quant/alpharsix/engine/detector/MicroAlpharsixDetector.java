@@ -129,7 +129,7 @@ public final class MicroAlpharsixDetector {
 
         sampler.onTick(ts, tick.mid(), tick.spreadPrice(), bocpdUpdater);
 
-        double liveAtr5 = volCalc.computeLiveAtrM1_5(provisionalM1Tr);
+        double liveAtr5 = volCalc.computeLiveAtrM1_5(provisionalM1Tr, ts);
         double atrRatio = liveAtr5 / atrBase;
         double range30s = sampler.computeRangeSec(30);
         double microRatio = volCalc.computeMicroRatio(range30s, sampler.medianRange30sOver30m(), atrBase);

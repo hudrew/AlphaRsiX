@@ -2,7 +2,6 @@ package com.quant.alpharsix.backtest.loader;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
 import com.quant.alpharsix.backtest.datasource.ExternalSourcesConfig;
 import com.quant.alpharsix.backtest.datasource.OutboundHttpClientFactory;
 import org.slf4j.Logger;
@@ -56,6 +55,7 @@ public final class MacroFactorService {
     );
 
     private final Path cacheFilePath;
+    private final MacroSensitivity sensitivity;
     private final OutboundHttpClientFactory httpFactory;
     private final Supplier<ExternalSourcesConfig> configSupplier;
     private volatile BiConsumer<String, String> autoSwitchCallback;
@@ -73,6 +73,13 @@ public final class MacroFactorService {
             Supplier<ExternalSourcesConfig> configSupplier,
             BiConsumer<String, String> autoSwitchCallback
     ) {
+        this(outputDir, httpFactory, configSupplier, autoSwitchCallback, null);
+    }
+
+    public MacroFactorService(Path outputDir, OutboundHttpClientFactory httpFactory,
+                              Supplier<ExternalSourcesConfig> configSupplier,
+                              BiConsumer<String, String> autoSwitchCallback, Path sensitivityYaml) {
+        this.sensitivity = MacroSensitivity.load(sensitivityYaml);
         this.cacheFilePath = outputDir.resolve("macro_context.json");
         this.httpFactory = httpFactory != null ? httpFactory : new OutboundHttpClientFactory();
         this.configSupplier = configSupplier != null ? configSupplier : ExternalSourcesConfig::builtInDefaults;
@@ -148,81 +155,88 @@ public final class MacroFactorService {
             return emptyFallback("未配置宏观数据源");
         }
 
-        Map<String, Object> primaryRes = fetchAllFactorsFromSource(
-                primary, extCfg.resolveSecret("macro:" + primary.getId(), primary.getApiKeyEnv()));
-        long primaryOk = countOkFactors(primaryRes);
-        if (primaryOk > 0 || !mcfg.isAutoSwitchEnabled()) {
-            primaryRes.put("failoverOccurred", false);
-            return primaryRes;
-        }
-
-        final String primaryId = primary.getId();
-        List<ExternalSourcesConfig.MacroSourceEntry> backups = mcfg.getSources().stream()
-                .filter(ExternalSourcesConfig.MacroSourceEntry::isEnabled)
-                .filter(s -> !s.getId().equalsIgnoreCase(primaryId))
-                .sorted(Comparator.comparingInt(ExternalSourcesConfig.MacroSourceEntry::getPriority))
-                .toList();
-
-        for (ExternalSourcesConfig.MacroSourceEntry backup : backups) {
-            log.warn("Primary macro source '{}' failed all factors; failing over to '{}'", primary.getId(), backup.getId());
-            Map<String, Object> backupRes = fetchAllFactorsFromSource(
-                    backup, extCfg.resolveSecret("macro:" + backup.getId(), backup.getApiKeyEnv()));
-            if (countOkFactors(backupRes) > 0) {
-                backupRes.put("failoverOccurred", true);
-                backupRes.put("switchedFrom", primary.getId());
-                backupRes.put("switchedTo", backup.getId());
-                BiConsumer<String, String> cb = this.autoSwitchCallback;
-                if (cb != null) {
-                    try {
-                        cb.accept(backup.getId(), "宏观主源 " + primary.getName() + " 全部因子拉取失败，自动切换至 " + backup.getName());
-                    } catch (Exception ignored) {}
-                }
-                return backupRes;
+        long started = System.currentTimeMillis();
+        String primaryId = primary.getId();
+        var byCode = fetchFactors(extCfg, primary, FACTORS);
+        boolean primaryDown = byCode.values().stream().noneMatch(MacroFactorService::usable);
+        ExternalSourcesConfig.MacroSourceEntry switchedTo = null;
+        boolean failover = false;
+        if (mcfg.isAutoSwitchEnabled()) {
+            var backups = mcfg.getSources().stream().filter(ExternalSourcesConfig.MacroSourceEntry::isEnabled)
+                    .filter(source -> !source.getId().equalsIgnoreCase(primaryId))
+                    .sorted(Comparator.comparingInt(ExternalSourcesConfig.MacroSourceEntry::getPriority)).toList();
+            for (var backup : backups) {
+                var missing = FACTORS.stream().filter(def -> !usable(byCode.get(def.code()))).toList();
+                if (missing.isEmpty()) break;
+                var replacements = fetchFactors(extCfg, backup, missing);
+                if (replacements.values().stream().noneMatch(MacroFactorService::usable)) continue;
+                replacements.forEach((code, item) -> {
+                    if (usable(item)) byCode.put(code, item);
+                });
+                failover = true;
+                if (primaryDown && switchedTo == null) switchedTo = backup;
             }
         }
-        primaryRes.put("failoverOccurred", false);
-        return primaryRes;
+        if (switchedTo != null && autoSwitchCallback != null) {
+            try {
+                autoSwitchCallback.accept(switchedTo.getId(), "Primary macro source failed all factors: " + primaryId);
+            } catch (Exception ex) {
+                log.warn("Failed to persist macro source failover");
+            }
+        }
+        return snapshot(primary, switchedTo, byCode, failover, started);
     }
 
-    @SuppressWarnings("unchecked")
-    private static long countOkFactors(Map<String, Object> res) {
-        if (res == null || !(res.get("factors") instanceof List<?> list)) return 0L;
-        return list.stream().filter(o -> o instanceof Map<?, ?> m && Boolean.TRUE.equals(m.get("ok"))).count();
-    }
-
-    private Map<String, Object> fetchAllFactorsFromSource(ExternalSourcesConfig.MacroSourceEntry source, String apiKey) {
-        long t0 = System.currentTimeMillis();
-        List<Map<String, Object>> factorList = new ArrayList<>();
-        Map<String, Map<String, Object>> byCode = new LinkedHashMap<>();
-
+    private Map<String, Map<String, Object>> fetchFactors(ExternalSourcesConfig cfg,
+            ExternalSourcesConfig.MacroSourceEntry source, List<FactorDef> definitions) {
+        String key = cfg.resolveSecret("macro:" + source.getId(), source.getApiKeyEnv());
+        var result = new LinkedHashMap<String, Map<String, Object>>();
         try (ExecutorService pool = Executors.newVirtualThreadPerTaskExecutor()) {
-            List<CompletableFuture<Map<String, Object>>> futures = new ArrayList<>();
-            for (FactorDef def : FACTORS) {
-                futures.add(CompletableFuture.supplyAsync(() -> fetchSingleFactor(def, source, apiKey), pool));
-            }
-            for (CompletableFuture<Map<String, Object>> f : futures) {
-                Map<String, Object> item = f.join();
-                factorList.add(item);
-                byCode.put(String.valueOf(item.get("code")), item);
+            var futures = definitions.stream().map(def ->
+                    CompletableFuture.supplyAsync(() -> fetchSingleFactor(def, source, key), pool)).toList();
+            for (var future : futures) {
+                var item = future.join();
+                item.put("sourceId", source.getId());
+                item.put("sourceName", source.getName());
+                if (!usable(item)) item.put("ok", false);
+                result.put(String.valueOf(item.get("code")), item);
             }
         }
+        return result;
+    }
 
-        Map<String, Object> alpharsixAssessment = evaluateSafeHavenAlpharsix(byCode);
-
-        Map<String, Object> out = new LinkedHashMap<>();
-        out.put("sourceId", source.getId());
-        out.put("sourceName", source.getName());
+    private Map<String, Object> snapshot(ExternalSourcesConfig.MacroSourceEntry primary,
+            ExternalSourcesConfig.MacroSourceEntry switchedTo, Map<String, Map<String, Object>> factors,
+            boolean failover, long started) {
+        var effective = switchedTo == null ? primary : switchedTo;
+        var out = new LinkedHashMap<>(evaluateSafeHavenAlpharsix(factors));
+        out.put("sourceId", effective.getId());
+        out.put("sourceName", effective.getName());
         out.put("updatedAtUtcMs", System.currentTimeMillis());
         out.put("updatedAtIso", Instant.now().toString());
-        out.put("elapsedMs", System.currentTimeMillis() - t0);
+        out.put("elapsedMs", System.currentTimeMillis() - started);
         out.put("stale", false);
         out.put("staleReason", "");
-        out.put("alpharsixCode", alpharsixAssessment.get("alpharsixCode"));
-        out.put("alpharsixLabel", alpharsixAssessment.get("alpharsixLabel"));
-        out.put("goldBias", alpharsixAssessment.get("goldBias"));
-        out.put("summary", alpharsixAssessment.get("summary"));
-        out.put("factors", factorList);
+        out.put("factors", List.copyOf(factors.values()));
+        out.put("failoverOccurred", failover);
+        if (switchedTo != null) {
+            out.put("switchedFrom", primary.getId());
+            out.put("switchedTo", switchedTo.getId());
+        }
+        return appendBiases(out);
+    }
+
+    private Map<String, Object> appendBiases(Map<String, Object> out) {
+        var biases = new LinkedHashMap<String, SymbolMacroBias>();
+        for (String symbol : sensitivity.symbols()) biases.put(symbol, evaluateSymbolMacroBias(symbol, out));
+        out.put("symbolMacroBias", biases);
         return out;
+    }
+
+    public record SymbolMacroBias(String bias, double score, List<String> usedFactors, List<String> missingFactors) {}
+
+    public SymbolMacroBias evaluateSymbolMacroBias(String symbol, Map<String, Object> macroCtx) {
+        return sensitivity.evaluate(symbol, macroCtx);
     }
 
     private Map<String, Object> fetchSingleFactor(
@@ -428,7 +442,8 @@ public final class MacroFactorService {
             code = "SAFE_HAVEN_BULL";
             label = "避险共振利多黄金";
             goldBias = "BULLISH";
-            summary = String.format("VIX 走强(+%.2f%%)叠加美债收益率回落(%.2f%%)，资金流向避险资产，对黄金构成强顺风。", vixPct, us10yPct);
+            summary = String.format(java.util.Locale.ROOT, "VIX %+.2f%%; %s confirms safe-haven demand.", vixPct,
+                    us10yPct <= 0.1 ? "US10Y" : "GOLD_REF");
         } else if (dxyPct >= 0.15 && us10yPct >= 0.4 && goldPct >= 0.15) {
             code = "GOLD_BULLISH_DIVERGENCE";
             label = "黄金抗跌强势背离";
@@ -456,27 +471,37 @@ public final class MacroFactorService {
             summary = String.format("美元(%.2f%%)、美债10Y(%.2f%%)、VIX(%.2f%%)暂未形成极端共振，以品种自身多周期技术结构为主导。", dxyPct, us10yPct, vixPct);
         }
 
+        List<String> missing = FACTORS.stream().map(FactorDef::code)
+                .filter(key -> !usable(byCode.get(key))).toList();
+        if (!missing.isEmpty()) {
+            summary = (code.equals("NEUTRAL") ? "Insufficient macro coverage." : summary)
+                    + " Missing factors: " + String.join(", ", missing);
+        }
+
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("alpharsixCode", code);
         out.put("alpharsixLabel", label);
         out.put("goldBias", goldBias);
         out.put("summary", summary);
+        out.put("missingFactors", missing);
         return out;
     }
 
-    private static double pct(Map<String, Object> item) {
-        if (item == null || !Boolean.TRUE.equals(item.get("ok"))) {
-            return 0.0;
-        }
-        Object v = item.get("changePct");
-        return v instanceof Number n ? n.doubleValue() : 0.0;
+    private static boolean usable(Map<String, Object> item) {
+        return Double.isFinite(pct(item));
     }
 
-    private static Map<String, Object> markStale(Map<String, Object> src, String reason) {
+    private static double pct(Map<String, Object> item) {
+        if (item == null || !Boolean.TRUE.equals(item.get("ok"))) return Double.NaN;
+        return item.get("changePct") instanceof Number n && Double.isFinite(n.doubleValue())
+                ? n.doubleValue() : Double.NaN;
+    }
+
+    private Map<String, Object> markStale(Map<String, Object> src, String reason) {
         Map<String, Object> copy = new LinkedHashMap<>(src);
         copy.put("stale", true);
         copy.put("staleReason", reason);
-        return copy;
+        return appendBiases(copy);
     }
 
     private static Map<String, Object> emptyFallback(String reason) {

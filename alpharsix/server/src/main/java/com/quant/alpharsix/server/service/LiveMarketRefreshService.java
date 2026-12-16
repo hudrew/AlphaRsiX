@@ -21,6 +21,7 @@ import com.quant.alpharsix.common.model.AlertSignal;
 import com.quant.alpharsix.common.model.Bar;
 import com.quant.alpharsix.common.model.CalendarEvent;
 import com.quant.alpharsix.common.model.EngineRunMeta;
+import com.quant.alpharsix.common.model.TickProvenance;
 import com.quant.alpharsix.common.model.InstrumentSpec;
 import com.quant.alpharsix.common.model.MultiTimeframeSnapshot;
 import com.quant.alpharsix.common.model.TimeframeAlpharsixState;
@@ -188,7 +189,9 @@ final class LiveMarketRefreshService {
         aiConfig.setCacheFilePath(ctx.getOutputDir().resolve("ai_cache.jsonl").toString());
 
         List<String> symbols = resolveRefreshSymbols(requestedSymbols, registry, inputTicks);
-        EngineRunMeta runMeta = EngineConfigLoader.createRunMeta(engineConfig, "LIVE_POLL");
+        EngineRunMeta runMeta = EngineConfigLoader.createRunMeta(engineConfig, "LIVE_POLL")
+                .withTickProvenance(inputTicks.equals(ctx.liveTickDir())
+                        ? TickProvenance.SYNTHETIC_FROM_M1 : TickProvenance.UNKNOWN);
         String fingerprint = computeLiveInputFingerprint(runMeta.configHash(), symbols, aiMode, inputTicks, inputWarmup);
         if (!force && !fingerprint.isEmpty() && fingerprint.equals(lastLiveRefreshFingerprint) && !lastLiveLatestSnapshots.isEmpty()) {
             return buildSkippedResponse(runMeta, symbols, aiMode, t0);
