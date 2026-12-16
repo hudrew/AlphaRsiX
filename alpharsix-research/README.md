@@ -121,3 +121,9 @@ uv run --frozen python research_preflight.py /offline/dev/bundle --expected-mani
 更新 DEV 执行器后只回报固定失败代码，不回传异常文本、凭据或系统路径。旧执行器仍可报告失败，但未提交原因时网页会标记未知。
 
 在内置因子训练页打开失败任务，可查看原因及历史复跑。**只对同一冻结 TRAIN 实验、已失败且没有成功制品的 DEV 任务允许人工复跑**，最多两次；重新核对只读输入及审批，在原任务下分配下一次递增的尝试编号，不覆盖旧尝试或输出。取消、成功、盲测或已撤销审批的任务不可复跑。重复点击和过期执行器请求均被拒绝。
+
+### XAUUSD 离线 EA 基线与固定滑点
+
+- `MicroTableExporter --require-pinned-costs --slippage-calibration FILE CONFIG NEW_OUTPUT TRAIN_DIRECTORY` 要求预先独立固定 `ALPHARSIX_BROKER_COST_SHA256`。严格文件使用 `schema: 1`、`kind: BROKER_SLIPPAGE`、`symbol: XAUUSD`、`instrument_type: CFD`、`time_basis: UTC`，并携带券商别名、场所、报价源、规格/计划/执行证据 SHA-256，以及 `sample_start_ms`、`sample_end_ms`、`coverage_start_ms`、`coverage_end_ms`。样本区间右端不包含边界，最迟可到 TRAIN 起点。用到的 UTC 时段需要至少 5 条 `EMPIRICAL` 样本和 `normal_pips` / `stress_pips`，不允许默认值代替。旧 `slippage_calibrator.py` 产物仍可用于未核验开发研究，不会自动升级为严格凭证。固定摘要只验证文件内容与使用范围，不证明券商来源、佣金、隔夜费或真实成交质量。
+- 用 `python freeze_ea_baseline.py describe PARQUET FOLDS` 获取数据、成本摘要和开发验证窗口；`python mt5_tester_baseline.py --help` 查看如何导入成对的 USD MT5 Tester HTML，不接受实盘账户对账单。再用 `freeze_ea_baseline.py freeze` 固定规范化结果，通过 `sweep_validation.py --ea-baseline FILE --ea-sha256 SHA` 加入对比。没有分类标签的旧 EA 产物不可用于 TRAIN，请重新冻结。
+- 这条流程只接受 TRAIN 或 SYNTHETIC，基线由操作者声明，未经独立证实。不会运行 HOLDOUT、改交易路由或给策略上线背书。

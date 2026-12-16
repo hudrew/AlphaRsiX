@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 from collections import Counter, defaultdict
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
@@ -79,14 +80,18 @@ def _folds(payload):
     return folds
 
 
-def _read_input(root):
+def _read_export_contract(root):
     entries = ('micro_meta.json', 'micro_features.parquet', 'micro_labels.parquet')
     checksum_path = root / 'micro_checksums.json'
     metadata_path = root / entries[0]
     for f in (checksum_path, metadata_path):
         if not f.is_file() or f.is_symlink():
             raise ValueError(f'Missing or symlink input: {f.name}')
-    meta = read_json_utf8(metadata_path)
+    with metadata_path.open('rb') as source:
+        metadata_bytes = source.read(1024 * 1024 + 1)
+    if len(metadata_bytes) > 1024 * 1024:
+        raise ValueError('Micro metadata exceeds input limit')
+    meta = json.loads(metadata_bytes)
     if meta.get('classification') not in {'TRAIN', 'SYNTHETIC'}:
         raise PermissionError('Only development TRAIN or SYNTHETIC data are allowed')
     if (meta.get('schema'), meta.get('kind'), meta.get('plan', {}).get('symbols')) != (
@@ -95,14 +100,21 @@ def _read_input(root):
     if meta.get('sweep_event_semantics') != SWEEP_EVENT_SEMANTICS:
         raise ValueError('Re-export XAUUSD with first-full-reclaim-v2 event semantics')
     checksums = read_json_utf8(checksum_path)
-    paths = [root / name for name in entries]
+    if checksums.get(entries[0]) != hashlib.sha256(metadata_bytes).hexdigest():
+        raise ValueError('Micro metadata checksum mismatch')
+    paths = [root / name for name in entries[1:]]
     for f in paths:
         if not f.is_file() or f.is_symlink() or checksums.get(f.name) != sha256_file(f):
             raise ValueError(f'Missing, unverified, or symlink input: {f.name}')
-    rows, labels = (pq.read_table(p).to_pylist() for p in paths[1:])
+    return meta, _digest({name: checksums[name] for name in entries}), paths
+
+
+def _read_input(root):
+    meta, digest, paths = _read_export_contract(root)
+    rows, labels = (pq.read_table(p).to_pylist() for p in paths)
     if (len(rows), len(labels)) != (meta.get('feature_rows'), meta.get('label_rows')):
         raise ValueError('Micro export row count mismatch')
-    return meta, _digest({name: checksums[name] for name in entries}), rows, labels
+    return meta, digest, rows, labels
 
 
 def _index(rows, labels, delay=None):
@@ -305,12 +317,24 @@ def _paired_comparison(all_days, reference_signals, seed, draws):
                 block_days=BOOTSTRAP_BLOCK_DAYS, min_active_blocks=MIN_BOOTSTRAP_BLOCKS, cost_scenarios=results)
 
 
-def _optional_ea(path, expected_sha, dataset_digest, cost_evidence, folds):
+def _optional_ea(path, expected_sha, dataset_digest, cost_evidence, folds, classification):
     if path is None and expected_sha is None:
         return None
-    if path is None or expected_sha is None or path.is_symlink() or sha256_file(path) != expected_sha:
+    if path is None or expected_sha is None or path.is_symlink() or not path.is_file():
         raise ValueError('Existing EA baseline requires a frozen file and matching --ea-sha256')
-    data = read_json_utf8(path)
+    limit = 16 * 1024 * 1024
+    with path.open('rb') as source:
+        snapshot = source.read(limit + 1)
+    if not 0 < len(snapshot) <= limit or hashlib.sha256(snapshot).hexdigest() != expected_sha:
+        raise ValueError('Existing EA baseline requires a frozen file and matching --ea-sha256')
+    data = json.loads(snapshot)
+    # Legacy unclassified artifacts may only be reused for synthetic fixtures.
+    expected_class = 'SYNTHETIC' if classification == 'SYNTHETIC' else None
+    if not isinstance(data, dict) or data.get('classification', expected_class) != classification:
+        raise ValueError('Existing EA replay classification mismatch')
+    if (cost_evidence.get('status') == 'PINNED_SCOPE_MATCHED'
+            and data.get('broker_symbol') != cost_evidence.get('broker_symbol')):
+        raise ValueError('Existing EA venue symbol does not match pinned cost evidence')
     if (data.get('schema') != 1 or data.get('instrument_id') != SYMBOL or
             data.get('kind') != 'FROZEN_EA_COMPARABLE_REPLAY' or data.get('dataset_sha256') != dataset_digest or
             data.get('cost_evidence_sha256') != _digest(cost_evidence) or data.get('pnl_unit') != 'RETURN_BPS' or
@@ -330,7 +354,7 @@ def _optional_ea(path, expected_sha, dataset_digest, cost_evidence, folds):
 
 def _execution_assumptions(meta, folds, delay):
     evidence = meta.get('execution_cost_evidence') or {'status': 'UNCALIBRATED'}
-    if evidence.get('scalp_exit_delay_ms') != delay:
+    if not isinstance(evidence, dict) or evidence.get('scalp_exit_delay_ms') != delay:
         raise ValueError('SCALP_ASYM exit delay must match the frozen quote plan')
     if meta['classification'] == 'TRAIN' and evidence.get('status') == 'PROVIDED_UNVERIFIED':
         first, last = evidence.get('first_observed_ms'), evidence.get('last_observed_ms')
@@ -340,6 +364,16 @@ def _execution_assumptions(meta, folds, delay):
                 or any(not isinstance(evidence.get(k), str) or not evidence[k].strip()
                        for k in ('venue', 'broker_symbol'))):
             raise ValueError('Scoped calibration observations and units must predate the first TRAIN fold')
+    if meta['classification'] == 'TRAIN' and evidence.get('status') == 'PINNED_SCOPE_MATCHED':
+        start, end = evidence.get('sample_start_ms'), evidence.get('sample_end_ms')
+        covering_from, covering_to = evidence.get('coverage_start_ms'), evidence.get('coverage_end_ms')
+        scope = meta.get('training_window') or {}
+        if (not all(_int_ms(x) for x in (start, end, covering_from, covering_to))
+                or not isinstance(scope, dict)
+                or not _int_ms(scope.get('start_ms')) or not _int_ms(scope.get('end_ms'))
+                or not start < end <= covering_from <= scope['start_ms'] <= folds[0].train_start_ms
+                or covering_to < scope['end_ms']):
+            raise ValueError('Pinned slippage observations must predate and cover the TRAIN folds')
     return evidence
 
 
@@ -416,7 +450,7 @@ def run(root, fold_plan, output, ea_path=None, ea_sha=None):
     embargo_ms = 300_000 + 2 * delay + 3 * age
     cost_evidence = _execution_assumptions(meta, folds, delay)
     fold_calendars = _evaluation_days(meta, folds)
-    ea = _optional_ea(ea_path, ea_sha, dataset_digest, cost_evidence, folds)
+    ea = _optional_ea(ea_path, ea_sha, dataset_digest, cost_evidence, folds, meta['classification'])
     strategy_source = getsource(proto_sweep_reversal)
     for source in (strategy_source, getsource(structural_reference), getsource(_filtered),
                    getsource(quote_reversal_reference)):

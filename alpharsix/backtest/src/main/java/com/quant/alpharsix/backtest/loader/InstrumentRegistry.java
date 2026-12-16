@@ -31,6 +31,12 @@ public final class InstrumentRegistry {
         return new InstrumentRegistry(file.instruments());
     }
 
+    /** Parse the same bounded YAML bytes that the caller hashed for provenance. */
+    public static InstrumentRegistry loadYaml(byte[] yamlBytes) throws IOException {
+        InstrumentsFile file = JsonYamlMappers.yaml().readValue(yamlBytes, InstrumentsFile.class);
+        return new InstrumentRegistry(file.instruments());
+    }
+
     public static InstrumentRegistry builtInDefaults() {
         return new InstrumentRegistry(List.of(
                 new InstrumentSpec("XAUUSD", AssetClass.METAL, InstrumentProfile.HIGH_BETA_METAL, "XAU", "USD", List.of("USD"), 0.10, 100.0, 1.0, 7.0, 8.0, 3.0, 6.0),
