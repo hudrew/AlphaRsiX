@@ -104,3 +104,12 @@ python sweep_validation.py /path/to/new-parquet /path/to/fold-plan.json /path/to
 `fold-plan.json` 采用 `{"schema":1,"folds":[...]}`。预登记 2 至 12 折，每折四个 UTC 毫秒字段：`train_start_ms`、`train_end_ms`、`test_start_ms`、`test_end_ms`，时间为左闭右开；开发测试区间互不重叠。规则、审计摘要、选择依据写到 `fold_ledger.jsonl`，对照、净收益基点、回撤及剔除最强盈利日后的结果见 `report.json`。可选 `--ea-baseline FILE --ea-sha256 HEX`，报告仅说明输入声明的可比性，不代替独立核验。
 
 此入口只读开发 TRAIN 或合成数据，产物用于研究对照，不能标记独立盲测通过、执行真实订单、自动调仓或发布策略。报价来源、真实成本及后续模拟盘须分开验收。
+
+### 导入现有 EA 的离线对照
+
+只接受离线 Tester 的已归一化闭合交易，不接受 MT5 实盘对账单，也不从成交价猜测压力滑点。正常和压力结果须基于同一笔闭合交易，费用均已计入；若压力重跑改变成交路径，不能填入同一行。部分成交需先聚合为同口径的闭合交易，无法配对或有重叠的产物应单独评估。
+
+1. 用 `python freeze_ea_baseline.py describe PARQUET FOLDS.json` 取得分类、研究品种、数据摘要、成本证据摘要和各开发测试区间。提交对照的操作员须核对 Tester 使用的是相同来源、时段和成本口径；这条命令不会运行 Tester 或证明二者相同。
+2. 归一化 UTF-8 CSV 表头为 `entry_ms,exit_ms,entry_notional_usd,normal_net_usd,stress_net_usd`。时间为 UTC 毫秒，金额为 USD；名义金额是开仓时的总敞口，不是保证金或余额。收益基点等于净 USD / 开仓名义 USD × 10,000。每笔交易必须完全位于同一个预先声明的开发测试区间内。
+3. 制作来源清单：沿用 `describe` 的字段，并补上 `schema: 1`、`source_kind: "OFFLINE_TESTER_NORMALIZED"`、`ea_sha256`、`settings_sha256`、`source_report_sha256` 和 `deals_csv_sha256`。用 `python freeze_ea_baseline.py freeze PARQUET FOLDS.json SOURCE.json SOURCE_SHA256 DEALS.csv NEW_BASELINE.json` 写入新的对照文件，记下工具返回的 SHA-256。
+4. 将文件和摘要传给 `sweep_validation.py --ea-baseline ... --ea-sha256 ...`。报告仍明确显示“冻结输入声明，尚未独立验证”，不是盲测或实盘验收。没有真实的同口径 Tester 产物时，不用结构对照冒充原 EA。

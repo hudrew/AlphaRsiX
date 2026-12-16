@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 from collections import defaultdict
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
@@ -74,28 +75,39 @@ def _folds(payload):
     return folds
 
 
-def _read_input(root):
+def _read_export_contract(root):
     entries = ('micro_meta.json', 'micro_features.parquet', 'micro_labels.parquet')
     checksum_path = root / 'micro_checksums.json'
     metadata_path = root / entries[0]
     for f in (checksum_path, metadata_path):
         if not f.is_file() or f.is_symlink():
             raise ValueError(f'Missing or symlink input: {f.name}')
-    meta = read_json_utf8(metadata_path)
+    with metadata_path.open('rb') as source:
+        metadata_bytes = source.read(1024 * 1024 + 1)
+    if len(metadata_bytes) > 1024 * 1024:
+        raise ValueError('Micro metadata exceeds input limit')
+    meta = json.loads(metadata_bytes)
     if meta.get('classification') not in {'TRAIN', 'SYNTHETIC'}:
         raise PermissionError('Only development TRAIN or SYNTHETIC data are allowed')
     if (meta.get('schema'), meta.get('kind'), meta.get('plan', {}).get('symbols')) != (
             1, 'MICRO_WIDE_TABLES_PARQUET', [SYMBOL]):
         raise ValueError('Expected a single-symbol XAUUSD micro export')
     checksums = read_json_utf8(checksum_path)
-    paths = [root / name for name in entries]
+    if checksums.get(entries[0]) != hashlib.sha256(metadata_bytes).hexdigest():
+        raise ValueError('Micro metadata checksum mismatch')
+    paths = [root / name for name in entries[1:]]
     for f in paths:
         if not f.is_file() or f.is_symlink() or checksums.get(f.name) != sha256_file(f):
             raise ValueError(f'Missing, unverified, or symlink input: {f.name}')
-    rows, labels = (pq.read_table(p).to_pylist() for p in paths[1:])
+    return meta, _digest({name: checksums[name] for name in entries}), paths
+
+
+def _read_input(root):
+    meta, digest, paths = _read_export_contract(root)
+    rows, labels = (pq.read_table(p).to_pylist() for p in paths)
     if (len(rows), len(labels)) != (meta.get('feature_rows'), meta.get('label_rows')):
         raise ValueError('Micro export row count mismatch')
-    return meta, _digest({name: checksums[name] for name in entries}), rows, labels
+    return meta, digest, rows, labels
 
 
 def _index(rows, labels):
@@ -207,12 +219,19 @@ def _select(rows, labels):
     return (None if best is None else best[1]), ledger
 
 
-def _optional_ea(path, expected_sha, dataset_digest, cost_evidence, folds):
+def _optional_ea(path, expected_sha, dataset_digest, cost_evidence, folds, classification):
     if path is None and expected_sha is None:
         return None
-    if path is None or expected_sha is None or path.is_symlink() or sha256_file(path) != expected_sha:
+    if path is None or expected_sha is None or path.is_symlink() or not path.is_file():
         raise ValueError('Existing EA baseline requires a frozen file and matching --ea-sha256')
-    data = read_json_utf8(path)
+    limit = 16 * 1024 * 1024
+    with path.open('rb') as source:
+        snapshot = source.read(limit + 1)
+    if not 0 < len(snapshot) <= limit or hashlib.sha256(snapshot).hexdigest() != expected_sha:
+        raise ValueError('Existing EA baseline requires a frozen file and matching --ea-sha256')
+    data = json.loads(snapshot)
+    if not isinstance(data, dict) or data.get('classification', classification) != classification:
+        raise ValueError('Existing EA replay classification mismatch')
     if (data.get('schema') != 1 or data.get('instrument_id') != SYMBOL or
             data.get('kind') != 'FROZEN_EA_COMPARABLE_REPLAY' or data.get('dataset_sha256') != dataset_digest or
             data.get('cost_evidence_sha256') != _digest(cost_evidence) or data.get('pnl_unit') != 'RETURN_BPS' or
@@ -253,7 +272,7 @@ def run(root, fold_plan, output, ea_path=None, ea_sha=None):
     # stops cannot survive near a cutoff simply because time stops would be censored.
     embargo_ms = 300_000 + delay + 2 * age
     cost_evidence = meta.get('execution_cost_evidence') or {'status': 'UNCALIBRATED'}
-    ea = _optional_ea(ea_path, ea_sha, dataset_digest, cost_evidence, folds)
+    ea = _optional_ea(ea_path, ea_sha, dataset_digest, cost_evidence, folds, meta['classification'])
     selection_code_sha = sha256_file(Path(__file__))
     strategy_source = getsource(proto_sweep_reversal)
     for source in (strategy_source, getsource(structural_reference), getsource(_filtered)):
