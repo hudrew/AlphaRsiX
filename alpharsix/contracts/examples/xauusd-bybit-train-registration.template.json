@@ -1,0 +1,18 @@
+{
+  "symbol": "XAUUSD",
+  "venue": "Bybit-Live-2",
+  "source": "MT5_COPY_TICKS_RANGE",
+  "license": null,
+  "kind": "ORIGINAL_BID_ASK",
+  "split": "TRAIN",
+  "clock": "US_DST_EET",
+  "calendar": "NY_17_V2",
+  "instrument_type": "CFD",
+  "broker_symbol": "XAUUSD.s",
+  "start_ms": null,
+  "end_ms": null,
+  "holdout_start_ms": null,
+  "sha256": null,
+  "spec_sha256": null,
+  "warmup_sha256": {}
+}
