@@ -101,8 +101,13 @@ class PrivateHoldoutMicroExporterTest {
         retainFixture(out);
 
         args[4] = "tampered";
-        Files.writeString(quotes, "mutated", StandardCharsets.UTF_8, java.nio.file.StandardOpenOption.APPEND);
+        Files.writeString(quotes, ingress(START, 599));
         assertThrows(IllegalArgumentException.class, () -> PrivateHoldoutMicroExporter.run(args, env, true));
+        args[4] = "missing-side";
+        Files.writeString(quotes, ingress(START, 600).replaceFirst("2650\\.00\\t2650\\.20", "\t2650.20"));
+        sign(input, receipt.deepCopy().put("sha256", AlphaReplay.hash(quotes)), key);
+        var missing = assertThrows(java.io.IOException.class, () -> PrivateHoldoutMicroExporter.run(args, env, true));
+        assertTrue(missing.getMessage().contains("original two-sided quotes"));
         assertFalse(Files.exists(root.resolve(args[4])));
         try (var files = Files.list(root)) {
             assertEquals(List.of("java-synthetic"), files.map(p -> p.getFileName().toString()).toList());

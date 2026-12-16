@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.quant.alpharsix.common.util.CryptoHashUtils;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -21,6 +22,7 @@ import java.util.HexFormat;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.regex.Pattern;
 
 /** Raw custody, not a TRAIN relabeler. Hash and verify before any research output is opened. */
 final class PrivateHoldoutTickAdmission implements AutoCloseable {
@@ -138,6 +140,7 @@ final class PrivateHoldoutTickAdmission implements AutoCloseable {
 
     private static void stageNative(Path original, Path staged, String expected) throws IOException {
         var hash = CryptoHashUtils.newSha256();
+        var envelope = new NativeTsvEnvelope();
         try (var in = Files.newInputStream(original, LinkOption.NOFOLLOW_LINKS);
              var out = Files.newOutputStream(staged, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
             byte[] buffer = new byte[128 * 1024];
@@ -145,11 +148,62 @@ final class PrivateHoldoutTickAdmission implements AutoCloseable {
             for (int n; (n = in.read(buffer)) != -1;) {
                 total += n;
                 if (total > MAX_BYTES) throw new IOException("Private raw CSV exceeds 128 MiB limit");
+                envelope.accept(buffer, n);
                 hash.update(buffer, 0, n);
                 out.write(buffer, 0, n);
             }
             if (total == 0 || !expected.equals(HexFormat.of().formatHex(hash.digest()))) {
                 throw new IllegalArgumentException("Private raw CSV does not match custody digest");
+            }
+            envelope.finish();
+        }
+    }
+
+    /** Reject a missing-side or otherwise ambiguous record before any normalized feed can repair it. */
+    private static final class NativeTsvEnvelope {
+        private static final String CORE = "<DATE>\t<TIME>\t<BID>\t<ASK>";
+        private static final String EXTENDED = CORE + "\t<LAST>\t<VOLUME>";
+        private static final Pattern DATE = Pattern.compile("[0-9]{4}\\.[0-9]{2}\\.[0-9]{2}");
+        private static final Pattern TIME = Pattern.compile("[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\\.[0-9]{1,3})?");
+        private static final Pattern PRICE = Pattern.compile("[0-9]{1,12}(?:\\.[0-9]{1,10})?");
+        private final ByteArrayOutputStream line = new ByteArrayOutputStream(1024);
+        private int columns;
+        private int rows;
+
+        void accept(byte[] source, int count) throws IOException {
+            for (int i = 0; i < count; i++) {
+                int value = Byte.toUnsignedInt(source[i]);
+                if (value == '\n') {
+                    verifyLine();
+                } else {
+                    if (line.size() >= 1024) throw new IOException("Private native TSV row exceeds line-length limit");
+                    line.write(value);
+                }
+            }
+        }
+
+        void finish() throws IOException {
+            if (line.size() > 0) verifyLine();
+            if (rows == 0) throw new IOException("Private native TSV has no quotation records");
+        }
+
+        private void verifyLine() throws IOException {
+            String value = line.toString(StandardCharsets.UTF_8);
+            line.reset();
+            if (value.endsWith("\r")) value = value.substring(0, value.length() - 1);
+            if (columns == 0) {
+                if (value.startsWith("\uFEFF")) value = value.substring(1);
+                if (CORE.equals(value)) columns = 4;
+                else if (EXTENDED.equals(value)) columns = 6;
+                else if ((EXTENDED + "\t<FLAGS>").equals(value)) columns = 7;
+                else throw new IOException("Expected the exact native MT5 TSV quotation header");
+                return;
+            }
+            if (++rows > MAX_TICKS) throw new IOException("Private raw Tick count exceeds 500000");
+            String[] parts = value.split("\t", -1);
+            if (parts.length != columns || !DATE.matcher(parts[0]).matches() || !TIME.matcher(parts[1]).matches()
+                    || !PRICE.matcher(parts[2]).matches() || !PRICE.matcher(parts[3]).matches()) {
+                throw new IOException("Private native TSV requires original two-sided quotes: malformed row " + rows);
             }
         }
     }
