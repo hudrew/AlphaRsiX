@@ -493,23 +493,29 @@ public final class ExternalSourcesConfig {
     // =========================================================================
     @JsonIgnoreProperties(ignoreUnknown = true)
     public static final class CalendarSourcesConfig {
-        private String activeSourceId = "forexfactory-public";
+        private String activeSourceId = "mt5-local-calendar";
         private boolean autoSwitchEnabled = true;
         private boolean fallbackToSeedOnFailure = true;
         private List<CalendarSourceEntry> sources = new ArrayList<>();
 
         public static CalendarSourcesConfig defaults() {
             CalendarSourcesConfig c = new CalendarSourcesConfig();
-            CalendarSourceEntry ff = CalendarSourceEntry.of("forexfactory-public", "ForexFactory 公共财经日历 JSON", "FOREX_FACTORY_JSON", true, 1,
+            CalendarSourceEntry ff = CalendarSourceEntry.of("forexfactory-public", "ForexFactory 公共财经日历 JSON", "FOREX_FACTORY_JSON", true, 2,
                     List.of(
                             "https://nfs.faireconomy.media/ff_calendar_thisweek.json",
                             "https://nfs.faireconomy.media/ff_calendar_nextweek.json"
                     ), "", 10, "免费零 Key 未来两周全球重磅宏观财经日历（CPI / NFP / FOMC 等）");
             ff.setProxyPolicy("PROXY");
-            CalendarSourceEntry mt5Cal = CalendarSourceEntry.of("mt5-local-calendar", "本机 MT5 原生财经日历兜底 (免代理)", "MT5_LOCAL", true, 2,
+            CalendarSourceEntry mt5Cal = CalendarSourceEntry.of("mt5-local-calendar", "本机 MT5 原生财经日历兜底 (免代理)", "MT5_LOCAL", true, 1,
                     List.of(), "", 5, "由本机 AlpharsixBridgeEA.mq5 推送的 MT5 原生 CalendarValueHistory 财经日历，免代理零限流");
             mt5Cal.setProxyPolicy("DIRECT");
-            c.setSources(List.of(ff, mt5Cal));
+            String eastmoneyUrl = System.getenv().getOrDefault("ALPHARSIX_EASTMONEY_CALENDAR_URL", "").trim();
+            CalendarSourceEntry eastmoney = CalendarSourceEntry.of("eastmoney-calendar", "东方财富财经日历",
+                    "EASTMONEY_CALENDAR", !eastmoneyUrl.isBlank(), 3,
+                    eastmoneyUrl.isBlank() ? List.of() : List.of(eastmoneyUrl), "", 10,
+                    "需配置机器可读 JSON 地址；不是公开 HTML 日历页。");
+            eastmoney.setProxyPolicy("DIRECT");
+            c.setSources(List.of(mt5Cal, ff, eastmoney));
             return c;
         }
 
@@ -642,7 +648,8 @@ public final class ExternalSourcesConfig {
             for (String u : getUrls()) {
                 if (u != null && !u.isBlank()) cleanUrls.add(u.trim());
             }
-            if (cleanUrls.isEmpty() && !"MT5_LOCAL".equals(type)) {
+            if (cleanUrls.isEmpty() && !"MT5_LOCAL".equals(type)
+                    && !("EASTMONEY_CALENDAR".equals(type) && !enabled)) {
                 throw new IllegalArgumentException("财经日历源至少需要配置 1 个 URL: " + id);
             }
             this.urls = cleanUrls;

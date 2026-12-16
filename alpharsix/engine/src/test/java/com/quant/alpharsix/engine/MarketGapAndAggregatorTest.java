@@ -91,8 +91,8 @@ class MarketGapAndAggregatorTest {
         assertEquals(1L, engine.marketGapCount());
         assertEquals(MarketAlpharsix.HALT, engine.currentState(Timeframe.MICRO).alpharsix());
         assertEquals("HALT_REOPEN_GUARD", engine.currentState(Timeframe.MICRO).reasonCode());
-        // 60m baseline preserved so warmupComplete remains true
-        assertTrue(engine.currentState(Timeframe.MICRO).warmupComplete());
+        // Preserve the long baseline, but require a new complete short grid before permitting MICRO.
+        assertFalse(engine.currentState(Timeframe.MICRO).warmupComplete());
     }
 
     @Test
@@ -121,5 +121,30 @@ class MarketGapAndAggregatorTest {
         engine.onTick(NormalizedTick.of("MT5", spec, baseMs + 305_000L, p + 0.8, p + 1.0, 0.01));
 
         assertTrue(sawWarmedUpInListener[0], "closedBarListener MUST see post-close updated warmupComplete=true with zero 1-bar lag");
+    }
+
+    @Test
+    void m1AndM5CallbacksObserveBlackoutOnTheSameBoundaryTick() {
+        var spec = xauSpec();
+        var engine = new DefaultMultiTimeframeEngine(spec, AlpharsixEngineConfig.defaults());
+        long base = Instant.parse("2026-01-05T00:00:00Z").toEpochMilli();
+        long boundary = base + 65 * 60_000L;
+        for (long now = base; now < boundary; now += 1_000L) {
+            double bid = 2650 + ((now - base) / 1_000 % 13) * .02;
+            engine.onTick(NormalizedTick.of("FIXTURE", spec, now, bid, bid + .2, .01));
+        }
+        assertNotEquals(MarketAlpharsix.HALT, engine.currentState(Timeframe.MICRO).alpharsix());
+        var callbackTimeframes = new ArrayList<Timeframe>();
+        engine.setClosedBarListener(bar -> {
+            if (bar.timeframe() == Timeframe.M1 || bar.timeframe() == Timeframe.M5) {
+                var micro = engine.currentState(Timeframe.MICRO);
+                assertEquals(MarketAlpharsix.HALT, micro.alpharsix());
+                assertTrue(micro.reasonCode().startsWith("HALT_NEWS"), micro.reasonCode());
+                callbackTimeframes.add(bar.timeframe());
+            }
+        });
+        engine.updateNewsBlackout(boundary, true, "fixture release");
+        engine.onTick(NormalizedTick.of("FIXTURE", spec, boundary, 2650.1, 2650.3, .01));
+        assertEquals(List.of(Timeframe.M1, Timeframe.M5), callbackTimeframes);
     }
 }

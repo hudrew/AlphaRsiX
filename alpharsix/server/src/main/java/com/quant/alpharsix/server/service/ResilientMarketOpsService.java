@@ -2,6 +2,8 @@ package com.quant.alpharsix.server.service;
 
 import com.quant.alpharsix.ai.advisor.HybridAiAlpharsixAdvisor;
 import com.quant.alpharsix.ai.config.AiAdvisorConfig;
+import com.quant.alpharsix.ai.service.MarketFeatureTools;
+import com.quant.alpharsix.common.model.Bar;
 import com.quant.alpharsix.backtest.datasource.ExternalSourcesConfig;
 import com.quant.alpharsix.backtest.loader.EconomicCalendarService;
 import com.quant.alpharsix.backtest.loader.InstrumentRegistry;
@@ -127,10 +129,12 @@ public class ResilientMarketOpsService {
     public AiAlpharsixAssessment assessAlpharsixResilient(
             AiAdvisorConfig aiCfg,
             MultiTimeframeSnapshot snapshot,
-            Timeframe targetTf
+            Timeframe targetTf,
+            List<Bar> bars,
+            MarketFeatureTools.PublishedFeatures features
     ) {
         try (HybridAiAlpharsixAdvisor advisor = new HybridAiAlpharsixAdvisor(aiCfg)) {
-            return advisor.assessAlpharsix(snapshot, targetTf, List.of());
+            return advisor.assessAlpharsix(snapshot, targetTf, bars, features);
         }
     }
 

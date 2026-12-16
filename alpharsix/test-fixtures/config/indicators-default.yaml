@@ -23,6 +23,8 @@ kdj:
 boll:
   period: 20
   stdDevMultiplier: 2.0
+  relativeSqueeze: true
+  squeezePercentile: 0.15
   squeezeWidthPct: 0.35
 volumeProfile:
   lookbackBars: 120
@@ -67,7 +69,7 @@ alerts:
   enableCapitalBomb: true
   enableKeyLevelBreakout: true
   enableLiquiditySweep: true
-  keyLevelMinStrength: 4
+  keyLevelMinStrength: 45
   quietHoursEnabled: false
   quietHoursStartBjt: 1
   quietHoursEndBjt: 7

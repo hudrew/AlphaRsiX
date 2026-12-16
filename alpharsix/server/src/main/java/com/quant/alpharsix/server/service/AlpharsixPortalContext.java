@@ -1,10 +1,13 @@
 package com.quant.alpharsix.server.service;
 
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+
 import com.quant.alpharsix.ai.config.AiAdvisorConfig;
 import com.quant.alpharsix.backtest.SymbolBacktestPipeline;
 import com.quant.alpharsix.backtest.admin.AdminEventBus;
 import com.quant.alpharsix.backtest.admin.ChartNotesService;
 import com.quant.alpharsix.backtest.admin.ConfigHistoryService;
+import com.quant.alpharsix.backtest.admin.ForecastAccuracyTracker;
 import com.quant.alpharsix.backtest.admin.CustomAlertService;
 import com.quant.alpharsix.backtest.admin.Mt5BacktestService;
 import com.quant.alpharsix.backtest.admin.Mt5StrategyControlService;
@@ -88,6 +91,7 @@ public class AlpharsixPortalContext {
     @Getter private Path sqlSchemaPath;
 
     private ExecutorService jobExecutor;
+    private ForecastRuntimeService forecastRuntime;
 
     @Getter private LiveMarketSyncScheduler liveSyncScheduler;
     @Getter private final ExternalDataSourceHub externalDataSourceHub;
@@ -169,6 +173,7 @@ public class AlpharsixPortalContext {
         this.jobExecutor = Executors.newFixedThreadPool(Math.max(1, properties.getJobPoolSize()));
 
         Files.createDirectories(outputDir);
+        this.forecastRuntime = new ForecastRuntimeService(outputDir);
         Files.createDirectories(outputDir.resolve("runs"));
         Path liveInputDir = canonicalPath(outputDir.resolve("live_inputs"));
         for (Path historical : List.of(tickDir, warmupDir)) {
@@ -225,17 +230,10 @@ public class AlpharsixPortalContext {
         }
         this.liveSyncScheduler = new LiveMarketSyncScheduler(
                 schedCfg,
-                cfg -> executeLiveSyncAndRefreshInternal(
-                        cfg.getSymbols(), cfg.getTotalMinutes(), cfg.getWarmupCacheSec(),
-                        cfg.getAiMode(), cfg.getThreads(), null, false
-                ),
+                this::runScheduledSyncAndTrack,
                 (sessionCode, briefCfg) -> {
                     for (String sym : briefCfg.getSymbols()) {
-                        sessionBriefingService.generateOrGet(
-                                sessionCode, sym, true, briefCfg.isPushWebhook(),
-                                loadAiConfigSafe(), loadIndicatorConfigSafe(),
-                                createCalendarService(), loadRegistrySafe()
-                        );
+                        generateTrackedBriefing(sessionCode, sym, true, briefCfg.isPushWebhook());
                     }
                 },
                 quartzScheduler
@@ -247,6 +245,41 @@ public class AlpharsixPortalContext {
                 dsCfg.getHealthCheckIntervalSec()
         );
         this.liveSyncScheduler.start();
+    }
+
+    private Map<String, Object> runScheduledSyncAndTrack(SchedulerConfig.LiveMarketSyncConfig cfg) throws IOException {
+        Map<String, Object> result = executeLiveSyncAndRefreshInternal(
+                cfg.getSymbols(), cfg.getTotalMinutes(), cfg.getWarmupCacheSec(), cfg.getAiMode(),
+                cfg.getThreads(), null, false);
+        if (result.get("refresh") instanceof Map<?, ?> refresh && Boolean.TRUE.equals(refresh.get("refreshed"))
+                && !Boolean.TRUE.equals(refresh.get("skippedUnchanged"))
+                && refresh.get("runId") instanceof String runId) {
+            try {
+                var registry = loadRegistrySafe();
+                forecastRuntime.onLiveRefresh(runId, cfg.getSymbols(), registry, macroFactorService,
+                        createCalendarService().listEvents(registry, false), System.currentTimeMillis());
+            } catch (IOException | RuntimeException unavailable) {
+                log.warn("Forecast tracking skipped after live sync: {}", unavailable.getClass().getSimpleName());
+            }
+        }
+        return result;
+    }
+
+    public Map<String, Object> generateTrackedBriefing(String session, String symbol, boolean force, boolean pushWebhook)
+            throws IOException {
+        var registry = loadRegistrySafe();
+        var response = sessionBriefingService.generateOrGet(session, symbol, force, pushWebhook,
+                loadAiConfigSafe(), loadIndicatorConfigSafe(), createCalendarService(), registry);
+        try {
+            forecastRuntime.recordBriefing(response, registry, System.currentTimeMillis());
+        } catch (IOException | RuntimeException unavailable) {
+            log.warn("Forecast tracking skipped after briefing: {}", unavailable.getClass().getSimpleName());
+        }
+        return response;
+    }
+
+    public ForecastAccuracyTracker.Summary forecastAccuracySummary() throws IOException {
+        return forecastRuntime.summary();
     }
 
     @PreDestroy
@@ -427,26 +460,11 @@ public class AlpharsixPortalContext {
             boolean exportFeatures
     ) {}
 
+    @JsonIgnoreProperties(ignoreUnknown = true)
     public record DiagnoseRequest(
             @NotBlank(message = "symbol 不能为空") String symbol,
             @NotBlank(message = "timeframe 不能为空") String timeframe,
-            long utcTimestampMs,
-            String alpharsix,
-            String direction,
-            double confidence,
-            double closePrice,
-            double spreadPips,
-            double atrRatio,
-            double volPercentile,
-            double efficiencyRatio,
-            double rangePosition,
-            Double adx,
-            Double choppinessIndex,
-            double extraScore,
-            boolean executionHaltActive,
-            int intradayAlignmentScore,
-            int macroAlignmentScore,
-            int overallAlignmentScore
+            Long utcTimestampMs
     ) {}
 
     public record NewsImpactRequest(

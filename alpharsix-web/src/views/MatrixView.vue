@@ -163,6 +163,10 @@
                 >
                   {{ snapOf(symMeta.symbol)?.executionHaltActive ? `熔断: ${snapOf(symMeta.symbol)?.haltReason}` : '执行正常' }}
                 </el-tag>
+                <el-tag v-if="snapOf(symMeta.symbol) && snapOf(symMeta.symbol)?.tickProvenance !== 'REAL_MT5_TICKS'" size="small" type="warning">
+                  {{ snapOf(symMeta.symbol)?.microDegradedReason === 'SYNTHETIC_M1_TICKS'
+                    ? 'MICRO：M1 合成 Tick' : 'MICRO：Tick 来源未验证' }}
+                </el-tag>
                 <div class="risk-summary">{{ snapOf(symMeta.symbol)?.summaryBadge }}</div>
               </td>
             </tr>

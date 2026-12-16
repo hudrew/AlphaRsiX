@@ -32,13 +32,19 @@
     </el-card>
 
     <template v-if="activeTab === 'overview'">
+    <ForecastAccuracyPanel />
     <el-alert v-if="m" type="warning" :closable="false" show-icon title="实盘验收：未验证"
       :description="productionEvidenceReason" />
 
     <div v-if="m" class="kpi-grid">
       <div class="kpi-box">
-        <div class="kpi-label">TREND / CHOP Precision</div>
+        <div class="kpi-label">形态精度：TREND / CHOP</div>
         <div class="kpi-val">{{ (m.trendPrecision * 100).toFixed(1) }}% / {{ (m.chopPrecision * 100).toFixed(1) }}%</div>
+        <div class="kpi-sub" v-if="Number.isFinite(m.directionalTrendPrecision)">
+          TREND 方向对齐：{{ (m.directionalTrendPrecision * 100).toFixed(1) }}%
+          ({{ m.directionalTrendHits }}/{{ m.directionalTrendPredictions }})
+        </div>
+        <div v-else class="kpi-sub">TREND 方向对齐：暂无可评分样本</div>
         <div class="kpi-sub">反方向误报: {{ (m.trendOppFalseRate * 100).toFixed(1) }}% / {{ (m.chopOppFalseRate * 100).toFixed(1) }}%</div>
       </div>
       <div class="kpi-box">
@@ -46,7 +52,15 @@
         <div class="kpi-val" :style="{ color: m.separation.deltaTcAtr > 0 ? 'var(--apple-green)' : 'var(--apple-red)' }">
           {{ m.separation.deltaTcAtr >= 0 ? '+' : '' }}{{ m.separation.deltaTcAtr.toFixed(3) }} ATR
         </div>
-        <div class="kpi-sub">Welch p = {{ m.separation.deltaTcPValue.toFixed(4) }} · Cohen d = {{ m.separation.deltaTcCohenD.toFixed(2) }}</div>
+        <div v-if="m.separation.returnInference" class="kpi-sub">
+          n={{ m.separation.returnInference.rawA + m.separation.returnInference.rawB }}
+          · n_eff={{ m.separation.returnInference.effectiveA + m.separation.returnInference.effectiveB }}
+          <span v-if="m.separation.returnInference.effectiveA >= 2 && m.separation.returnInference.effectiveB >= 2">
+            · Welch p={{ m.separation.deltaTcPValue.toFixed(4) }}
+          </span>
+          <span v-else> · 独立样本不足</span>
+        </div>
+        <div v-else class="kpi-sub">旧报告未计算非重叠样本显著性</div>
       </div>
       <div class="kpi-box">
         <div class="kpi-label">识别滞后 &amp; 翻转平稳度</div>
@@ -167,6 +181,7 @@
 </template>
 
 <script setup lang="ts">
+import ForecastAccuracyPanel from '@/components/ForecastAccuracyPanel.vue';
 import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue';
 import * as echarts from '@/utils/echarts';
 import { useAlpharsixStore } from '@/stores/alpharsixStore';

@@ -47,6 +47,7 @@ public final class AlpharsixAnalysisGraphWorkflow {
     private static final String K_MASKED_PROMPT = "maskedPrompt";
     private static final String K_TOOL_MAP = "toolMap";
     private static final String K_MACRO_FLAG = "macroFlag";
+    private static final String K_PUBLISHED_FEATURES = "publishedFeatures";
     private static final String K_OUTPUT = "structuredOutput";
 
     private final HistoricalPatternMemoryStore ragStore;
@@ -83,6 +84,7 @@ public final class AlpharsixAnalysisGraphWorkflow {
                 strategies.put(K_MASKED_PROMPT, new ReplaceStrategy());
                 strategies.put(K_TOOL_MAP, new ReplaceStrategy());
                 strategies.put(K_MACRO_FLAG, new ReplaceStrategy());
+                strategies.put(K_PUBLISHED_FEATURES, new ReplaceStrategy());
                 strategies.put(K_OUTPUT, new ReplaceStrategy());
                 return strategies;
             };
@@ -181,7 +183,8 @@ public final class AlpharsixAnalysisGraphWorkflow {
                     @SuppressWarnings("unchecked")
                     Map<String, String> toolMap = (Map<String, String>) state.value(K_TOOL_MAP).orElse(Map.of());
                     String macroFlag = state.value(K_MACRO_FLAG, String.class).orElse("NO_ACTIVE_HALT");
-                    featureTools.setThreadContext(toolMap, macroFlag);
+                    featureTools.setThreadContext(toolMap, macroFlag,
+                            state.value(K_PUBLISHED_FEATURES, MarketFeatureTools.PublishedFeatures.class).orElse(null));
                     try {
                         output = liveAiService.reviewAlpharsix(maskedPrompt);
                     } finally {
@@ -222,9 +225,19 @@ public final class AlpharsixAnalysisGraphWorkflow {
             Double precomputedContWin,
             String precomputedMaskedPrompt
     ) {
+        return execute(snapshot, targetTimeframe, recentBars, precomputedRagSummary,
+                precomputedTopLabel, precomputedContWin, precomputedMaskedPrompt, null);
+    }
+
+    public AlpharsixStructuredAiService.StructuredAlpharsixOutput execute(
+            MultiTimeframeSnapshot snapshot, Timeframe targetTimeframe, List<Bar> recentBars,
+            String precomputedRagSummary, String precomputedTopLabel, Double precomputedContWin,
+            String precomputedMaskedPrompt, MarketFeatureTools.PublishedFeatures features
+    ) {
         Map<String, Object> inputs = new HashMap<>();
         inputs.put(K_SNAPSHOT, snapshot);
         inputs.put(K_TARGET_TF, targetTimeframe);
+        if (features != null) inputs.put(K_PUBLISHED_FEATURES, features);
         inputs.put(K_RECENT_BARS, recentBars == null ? List.of() : recentBars);
         if (precomputedRagSummary != null && precomputedTopLabel != null && precomputedContWin != null) {
             inputs.put(K_RAG_SUMMARY, precomputedRagSummary);

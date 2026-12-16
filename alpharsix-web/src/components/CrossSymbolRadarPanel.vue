@@ -49,6 +49,17 @@
             <span v-if="item.roomToTargetAtr != null" style="color: var(--apple-blue)">空间 {{ item.roomToTargetAtr }} ATR</span>
           </div>
 
+          <div v-if="item.forecastSynthesis" class="opp-reasons">
+            <span v-if="item.forecastSynthesis.status === 'READY'" class="reason-chip">
+              启发式研判 · 评分 {{ Math.round(item.forecastSynthesis.score) }}
+              · 置信度 {{ Math.round(item.forecastSynthesis.confidence * 100) }}%
+              <template v-if="item.forecastSynthesis.calendarRiskLevel === 'HIGH'"> · 高风险事件</template>
+            </span>
+            <span v-else class="reason-chip">
+              {{ item.forecastSynthesis.status === 'HALT' ? 'HALT 未解除' : '暂无可用研判' }}
+            </span>
+          </div>
+
           <div class="opp-reasons">
             <span v-for="r in (item.reasons || [])" :key="r" class="reason-chip">{{ r }}</span>
           </div>
@@ -165,7 +176,19 @@ const strengthTf = ref<'M15' | 'H1' | 'H4'>('H1');
 const analytics = computed(() => store.crossAnalytics);
 const shownOpps = computed<any[]>(() => {
   const list = analytics.value?.opportunities || [];
-  return list.slice(0, props.maxOpportunities);
+  return list.slice(0, props.maxOpportunities).map((item: any) => {
+    const forecast = item.forecastSynthesis;
+    if (!forecast) return item;
+    return {
+      ...item,
+      bias: forecast.bias,
+      executionHaltActive: item.executionHaltActive || forecast.status === 'HALT',
+      referencePrice: forecast.sourceMidprice ?? '--',
+      nearestSupport: forecast.keySupport,
+      nearestResistance: forecast.keyResistance,
+      roomToTargetAtr: forecast.keyLevelRoomAtr
+    };
+  });
 });
 const strengthRows = computed<any[]>(() => {
   const map = analytics.value?.currencyStrengthByTf || {};

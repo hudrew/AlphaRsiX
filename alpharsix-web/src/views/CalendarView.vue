@@ -160,8 +160,18 @@
           </div>
 
           <!-- Post-event actual vs technical verification banner -->
+          <div v-for="meeting in outlook?.meetingsWithoutReleaseTime || []" :key="meeting.bank + meeting.localDate" class="muted-2xs">
+            {{ meeting.bank }} 决议日：{{ meeting.localDate }}（东京时间；会后公布，无固定时刻）
+          </div>
+
           <el-alert
-            v-if="outlook?.postEventVerdict?.published"
+            v-if="outlook?.targetEvent?.source === 'TEMPLATE'"
+            type="info"
+            title="当前为兜底日程，建议同步真实日历"
+            :closable="false"
+          />
+          <el-alert
+            v-else-if="outlook?.postEventVerdict?.published"
             :type="outlook.postEventVerdict.alignedWithTechnical ? 'success' : 'warning'"
             show-icon
             :closable="false"
@@ -218,24 +228,21 @@
                 </div>
               </div>
 
-              <!-- Historical Event Volatility & Whipsaw Baseline -->
-              <div
-                v-if="outlook.historicalImpact && outlook.historicalImpact.profileName"
-                class="hist-impact-box"
-              >
+              <div v-if="outlook.historicalImpact?.status === 'REVIEWED_HISTORY'" class="hist-impact-box">
                 <div class="hist-impact-hdr">
                   <b class="hist-impact-title">历史冲击参考 · {{ outlook.historicalImpact.profileName }}</b>
-                  <span class="mono hist-impact-nums">
-                    15m均幅 ~{{ outlook.historicalImpact.avg15mPips }}p ({{ outlook.historicalImpact.avg15mPriceMove }}) ·
-                    1h均幅 ~{{ outlook.historicalImpact.avg1hPips }}p ({{ outlook.historicalImpact.avg1hPriceMove }}) ·
-                    首波扫损率 {{ outlook.historicalImpact.whipsawProbPct }}%
-                    <b v-if="outlook.historicalImpact.surpriseNumericDiff" class="hist-surprise">
-                      预期差 {{ outlook.historicalImpact.surpriseNumericDiff }}
-                    </b>
-                  </span>
+                  <span class="mono hist-impact-nums">样本 {{ outlook.historicalImpact.sampleCount }} 个</span>
                 </div>
-                <div class="hist-impact-note">{{ outlook.historicalImpact.tacticalNote }}</div>
+                <div class="hist-impact-note">
+                  15m 中位 / P90：{{ Number(outlook.historicalImpact.median15mPips).toFixed(1) }} /
+                  {{ Number(outlook.historicalImpact.p9015mPips).toFixed(1) }}p ·
+                  1h 中位 / P90：{{ Number(outlook.historicalImpact.median1hPips).toFixed(1) }} /
+                  {{ Number(outlook.historicalImpact.p901hPips).toFixed(1) }}p ·
+                  双扫率 15m / 1h：{{ Number(outlook.historicalImpact.dualSweep15mPct).toFixed(1) }}% /
+                  {{ Number(outlook.historicalImpact.dualSweep1hPct).toFixed(1) }}%
+                </div>
               </div>
+              <div v-else class="hist-impact-note">暂无经核验的同品种、同类历史事件样本</div>
 
               <el-empty
                 v-if="!outlook.hasLiveIndicatorData"
@@ -396,7 +403,8 @@
 
             <el-table-column label="前值 / 预期 / 实值" width="205">
               <template #default="{ row }">
-                <div class="val-triplet mono">
+                <span v-if="row.source === 'TEMPLATE'" class="muted-2xs">当前为兜底日程，建议同步真实日历</span>
+                <div v-else class="val-triplet mono">
                   <span>前: {{ row.previous || '--' }}</span>
                   <span>预: <b style="color: var(--apple-orange)">{{ row.forecast || '--' }}</b></span>
                   <span>
@@ -412,8 +420,9 @@
 
             <el-table-column label="黄金影响判定" width="126" align="center">
               <template #default="{ row }">
+                <el-tag v-if="row.source === 'TEMPLATE'" size="small" type="info">兜底日程</el-tag>
                 <el-tag
-                  v-if="row.surpriseDirection === 'BULLISH_GOLD'"
+                  v-else-if="row.surpriseDirection === 'BULLISH_GOLD'"
                   size="small"
                   effect="dark"
                   type="success"
@@ -445,7 +454,7 @@
             <el-table-column label="操作" width="210" fixed="right">
               <template #default="{ row }">
                 <el-button link type="primary" size="small" @click="selectEventForOutlook(row)">联动预判</el-button>
-                <el-button link size="small" style="color: var(--apple-purple)" @click="runAiNewsImpact(row)">AI评估</el-button>
+                <el-button v-if="row.source !== 'TEMPLATE'" link size="small" style="color: var(--apple-purple)" @click="runAiNewsImpact(row)">AI评估</el-button>
                 <el-button link type="warning" size="small" @click="openEditDialog(row)">编辑</el-button>
                 <el-button link type="danger" size="small" @click="removeEvent(row)">删除</el-button>
               </template>

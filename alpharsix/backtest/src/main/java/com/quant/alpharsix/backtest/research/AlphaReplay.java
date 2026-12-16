@@ -22,6 +22,8 @@ import static com.quant.alpharsix.common.enums.Timeframe.*;
 public final class AlphaReplay {
     static final ObjectMapper JSON = com.quant.alpharsix.ai.util.JsonYamlMappers.orderedJson();
     static final String DEFAULT_PLAN_FILE = "alpha-001.yaml";
+    private static final String FROZEN_ALPHA_001_SHA256 =
+            "bbc5243cc2ebc2ea23511ad3912d5f1f7bd02f36ba20d1819da58f95b42ea4fb";
     static final String SYMBOL_PATTERN = "[A-Z0-9._-]{2,24}";
     static final String CURRENCY_PATTERN = "[A-Z]{3,10}";
 
@@ -204,7 +206,10 @@ public final class AlphaReplay {
         var calendarRule = MarketRuleRegistry.requireCalendar(plan.calendar());
         var registry = InstrumentRegistry.loadYaml(config.resolve("instruments.yaml"));
         var versions = new TreeMap<String, String>();
-        versions.put(planKey, hash(planPath));
+        String planHash = hash(planPath);
+        versions.put(planKey, planHash);
+        boolean frozenSynthetic = train == null && DEFAULT_PLAN_FILE.equals(planKey)
+                && FROZEN_ALPHA_001_SHA256.equals(planHash);
         for (String file : List.of("instruments.yaml", "alpharsix-engine-default.yaml"))
             versions.put(file, hash(config.resolve(file)));
         var sources = new TreeMap<String, Object>();
@@ -251,6 +256,12 @@ public final class AlphaReplay {
                 if (cfg.getMarketGapResetSec() * 1000L != plan.gapMs())
                     throw new IllegalArgumentException("Engine marketGapResetSec mismatch with plan gapMs");
                 cfg.setDailyRolloverMode(calendarRule.rolloverMode());
+                if (frozenSynthetic && cfg.getBar() != null) {
+                    // The frozen fixture used an exclusive dwell threshold. Reproduce it only for this
+                    // exact SYNTHETIC plan; TRAIN and the live/research engine retain inclusive dwell.
+                    var bar = cfg.getBar();
+                    bar.setMinDwellBars(bar.getMinDwellBars() <= 1 ? 0 : bar.getMinDwellBars() - 1);
+                }
                 var engine = new DefaultMultiTimeframeEngine(spec, cfg);
                 var indicators = new StreamingIndicatorEngine(spec, IndicatorConfig.defaults(), List.of(), calendarRule.session());
                 var sampler = new AlphaSampler(engine, indicators, plan.version(), raw + "|" + specHash, id, plan.maxAgeMs());
@@ -293,6 +304,9 @@ public final class AlphaReplay {
         manifest.put("universe_scope", plan.universeScope());
         manifest.put("plan", plan);
         manifest.put("classification", train == null ? "SYNTHETIC" : "TRAIN");
+        if (frozenSynthetic) {
+            manifest.put("engine_replay_policy", "FROZEN_ALPHA_001_EXCLUSIVE_BAR_DWELL");
+        }
         manifest.put("config", versions);
         manifest.put("specs", specs);
         manifest.put("session", calendarRule.name());

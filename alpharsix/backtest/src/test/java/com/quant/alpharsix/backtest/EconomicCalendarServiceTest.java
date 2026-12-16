@@ -2,6 +2,11 @@ package com.quant.alpharsix.backtest;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.quant.alpharsix.backtest.loader.EconomicCalendarService;
+import com.quant.alpharsix.backtest.loader.CalendarRules;
+import com.quant.alpharsix.backtest.datasource.ExternalSourcesConfig;
+import com.sun.net.httpserver.HttpServer;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
 import com.quant.alpharsix.backtest.loader.InstrumentRegistry;
 import com.quant.alpharsix.backtest.loader.NewsCalendarCsvReader;
 import com.quant.alpharsix.common.model.CalendarEvent;
@@ -178,5 +183,114 @@ class EconomicCalendarServiceTest {
         assertEquals("BULLISH", ((Map<?, ?>) euroOutlook.get("postEventVerdict")).get("symbolSurpriseBias"));
         var unrelatedOutlook = calendar.buildIndicatorLinkageOutlook("XAUUSD", "JPY_CPI", tempDir, registry, nowMs);
         assertEquals("NEUTRAL", ((Map<?, ?>) unrelatedOutlook.get("postEventVerdict")).get("symbolSurpriseBias"));
+    }
+
+    @Test
+    void templatesShiftHolidaysWithoutFakeValuesOrRuntimeBlackout(@TempDir Path dir) throws Exception {
+        var registry = InstrumentRegistry.builtInDefaults();
+        var calendar = new EconomicCalendarService(dir, 300, 300, null, null, CalendarRules.load(null));
+        var now = Instant.parse("2026-12-30T00:00:00Z");
+        calendar.seedStandardMacroSchedule(registry, now);
+        var events = calendar.listEvents(registry, false);
+        assertTrue(events.stream().noneMatch(e -> e.category().equals("FOMC")));
+        assertTrue(events.stream().anyMatch(e -> e.currency().equals("EUR")));
+        assertTrue(events.stream().anyMatch(e -> e.currency().equals("GBP")));
+        assertTrue(events.stream().anyMatch(e -> e.currency().equals("JPY")));
+        assertTrue(events.stream().anyMatch(e -> e.currency().equals("AUD")));
+        assertTrue(events.stream().anyMatch(e -> e.currency().equals("CAD")));
+        var nfp = events.stream().filter(e -> e.eventId().equals("MACRO_NFP_2027-01-01")).findFirst().orElseThrow();
+        assertEquals(Instant.parse("2027-01-04T13:30:00Z").toEpochMilli(), nfp.eventUtcMs());
+        assertTrue(events.stream().allMatch(e -> e.source().equals("TEMPLATE") && e.actual().isEmpty()
+                && e.forecast().isEmpty() && e.previous().isEmpty()));
+        var outlook = calendar.buildIndicatorLinkageOutlook("XAUUSD", nfp.eventId(), dir, registry, nfp.eventUtcMs() + 1);
+        var verdict = (Map<?, ?>) outlook.get("postEventVerdict");
+        assertEquals(false, verdict.get("published"));
+        assertTrue(NewsCalendarCsvReader.load(calendar.calendarCsvPath(), 300, 300).isEmpty());
+    }
+
+    @Test
+    void measuredSurpriseAndCategoryBlackoutUseSameRules(@TempDir Path dir) throws Exception {
+        var yaml = dir.resolve("rules.yaml");
+        Files.writeString(yaml, """
+                blackout:
+                  CPI: {beforeSec: 400, afterSec: 500}
+                surprise:
+                  "EUR|CPI|Euro Area CPI": {std: 0.5, unit: PERCENT}
+                meetings:
+                  - {bank: FOMC, utc: "2026-06-18T18:00:00Z", sourceUrl: "https://www.federalreserve.gov/example"}
+                  - {bank: BOJ, localDate: "2026-06-19", sourceUrl: "https://www.boj.or.jp/example"}
+                """);
+        var rules = CalendarRules.load(yaml);
+        var registry = InstrumentRegistry.builtInDefaults();
+        var calendar = new EconomicCalendarService(dir, 300, 300, null, null, rules);
+        var at = Instant.parse("2026-06-18T10:00:00Z").toEpochMilli();
+        calendar.seedStandardMacroSchedule(registry, Instant.ofEpochMilli(at));
+        assertTrue(calendar.listEvents(registry, false).stream().anyMatch(e -> e.category().equals("FOMC")
+                && e.eventUtcMs() == Instant.parse("2026-06-18T18:00:00Z").toEpochMilli()));
+        var eur = calendar.upsertEvent(new EconomicCalendarService.CalendarUpsertRequest(
+                "EUR", at, null, "EUR", "EU", "HIGH", "Euro Area CPI",
+                "3.25%", "3%", "", "CPI", "INVERSE_USD", "MANUAL", ""), registry);
+        assertEquals(at - 400_000, eur.blackoutStartUtcMs());
+        assertEquals(at + 500_000, eur.blackoutEndUtcMs());
+        var rows = NewsCalendarCsvReader.load(calendar.calendarCsvPath(), 300, 300, rules);
+        assertEquals(eur.blackoutEndUtcMs(), rows.getFirst().blackoutEndUtcMs());
+        assertFalse(rows.getFirst().currency().equals("USD"));
+        assertTrue(NewsCalendarCsvReader.filterForInstrument(rows, registry.require("XAUUSD")).isEmpty());
+        assertFalse(NewsCalendarCsvReader.filterForInstrument(rows, registry.require("EURUSD")).isEmpty());
+        var outlook = calendar.buildIndicatorLinkageOutlook("EURUSD", eur.eventId(), dir, registry, at + 1);
+        var verdict = (Map<?, ?>) outlook.get("postEventVerdict");
+        assertEquals(0.5, verdict.get("surpriseZScore"));
+        assertEquals("WITHIN_NOISE", verdict.get("surpriseMateriality"));
+        var early = calendar.buildIndicatorLinkageOutlook("EURUSD", eur.eventId(), dir, registry, at - 1);
+        assertEquals(false, ((Map<?, ?>) early.get("postEventVerdict")).get("published"));
+        var jpy = calendar.buildIndicatorLinkageOutlook("USDJPY", "", dir, registry, at);
+        assertEquals(List.of(Map.of("bank", "BOJ", "localDate", "2026-06-19", "zone", "Asia/Tokyo")),
+                jpy.get("meetingsWithoutReleaseTime"));
+        assertTrue(calendar.listEvents(registry, false).stream().noneMatch(e -> e.eventName().equals("BOJ Rate Decision")));
+    }
+
+    @Test
+    void configuredEastmoneyReplaysStrictLocalFixtureAfterMt5AndFfFail(@TempDir Path dir) throws Exception {
+        var defaults = ExternalSourcesConfig.builtInDefaults().getCalendar();
+        assertEquals(List.of("MT5_LOCAL", "FOREX_FACTORY_JSON", "EASTMONEY_CALENDAR"),
+                defaults.getSources().stream().map(ExternalSourcesConfig.CalendarSourceEntry::getType).toList());
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/ff", ex -> { ex.sendResponseHeaders(503, -1); ex.close(); });
+        server.createContext("/eastmoney", ex -> {
+            byte[] json = """
+                    {"result":{"data":[
+                    {"EVENT_NAME":"Japan CPI","PUBLISH_TIME":"2026-06-18T08:30:00+09:00",
+                    "CURRENCY":"JPY","IMPORTANCE":"HIGH","ACTUAL_VALUE":"3.5%","FORECAST_VALUE":"3.0%"},
+                    {"EVENT_NAME":"Unknown clock","PUBLISH_TIME":"2026-06-18T08:30:00",
+                    "CURRENCY":"JPY","IMPORTANCE":"HIGH"}]}}
+                    """.getBytes(StandardCharsets.UTF_8);
+            ex.sendResponseHeaders(200, json.length);
+            try (var body = ex.getResponseBody()) { body.write(json); }
+        });
+        server.start();
+        try {
+            var config = ExternalSourcesConfig.builtInDefaults();
+            var sources = config.getCalendar().getSources();
+            String base = "http://127.0.0.1:" + server.getAddress().getPort();
+            sources.get(1).setUrls(List.of(base + "/ff"));
+            sources.get(1).setProxyPolicy("DIRECT");
+            sources.get(2).setUrls(List.of(base + "/eastmoney"));
+            sources.get(2).setEnabled(true);
+            var registry = InstrumentRegistry.builtInDefaults();
+            var calendar = new EconomicCalendarService(dir, 300, 300);
+            var result = calendar.syncFromConfiguredSources(registry, config, true, null);
+            assertEquals(true, result.get("synced"));
+            assertEquals("eastmoney-calendar", result.get("sourceId"));
+            assertEquals(1, result.get("fetchedCount"));
+            var item = calendar.listEvents(registry, false).getFirst();
+            assertEquals("SYNC_EASTMONEY", item.source());
+            assertEquals(Instant.parse("2026-06-17T23:30:00Z").toEpochMilli(), item.eventUtcMs());
+            assertEquals(item.eventUtcMs() - 600_000, item.blackoutStartUtcMs());
+            assertEquals(item.eventUtcMs() + 900_000, item.blackoutEndUtcMs());
+            calendar.syncFromConfiguredSources(registry, config, true, null);
+            assertEquals("SYNC_EASTMONEY", calendar.listEvents(registry, false).getFirst().source());
+        } finally {
+            server.stop(0);
+        }
     }
 }

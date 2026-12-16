@@ -24,13 +24,17 @@ public final class UnconditionalBaseline {
         List<Double> activePnls = new ArrayList<>();
 
         boolean isMicro = (tf == Timeframe.MICRO);
-        int step = isMicro ? 180 : tf.evalHorizonUnits();
+        int step = Math.max(1, tf.evalHorizonUnits());
         int n = s.size();
 
-        for (int i = 1; i + step < n; i += Math.max(1, step)) {
+        for (int start = 1; start < n; ) {
+            int i = start;
+            int endIdx = isMicro ? s.findFirstAtOrAfter(i, s.utcMs(i) + 180_000L) : i + step;
+            if (endIdx <= i || endIdx >= n) break;
+            start = endIdx;
             if (!s.isValidHorizon(i)) continue;
             int dir = s.mid(i) >= s.mid(i - 1) ? 1 : -1;
-            double delta = dir * (s.mid(i + step) - s.mid(i));
+            double delta = dir * (s.mid(endIdx) - s.mid(i));
             double pnl = PnlConverter.netPnlUsd(spec, delta, s.spreadPips(i), spec.defaultSlippageNormalPips(), s.mid(i));
             allPnls.add(pnl);
             if (SessionSlicer.isActiveSession(s.utcMs(i))) {

@@ -344,7 +344,7 @@ public final class JdbcPersistenceExporter {
         metric(ps, 8, "chop_opp_false_rate", cm.chopOppositeFalseAlarmRate(), chopPredictions, "NO_PREDICTIONS", missing);
         metric(ps, 9, "delta_tc_atr", sep.deltaTcAtr(), sep.trendReturnSamples() > 0 && sep.chopReturnSamples() > 0,
                 "EMPTY_COMPARISON_GROUP", missing);
-        metric(ps, 10, "delta_tc_p_value", sep.deltaTcPValue(), sep.trendReturnSamples() >= 2 && sep.chopReturnSamples() >= 2,
+        metric(ps, 10, "delta_tc_p_value", sep.deltaTcPValue(), sep.returnInference().sufficient(),
                 "INSUFFICIENT_GROUP_SAMPLES", missing);
         metric(ps, 11, "mean_lag", r.trendEpisodes().meanLag(), r.trendEpisodes().detectedEpisodes() > 0, "NO_DETECTIONS", missing);
         metric(ps, 12, "flip_rate", r.flipRate(), r.sampleCount() >= 2, "INSUFFICIENT_SAMPLES", missing);

@@ -14,6 +14,8 @@ import com.quant.alpharsix.engine.config.BarAlpharsixConfig;
 import com.quant.alpharsix.engine.config.MicroAlpharsixConfig;
 import com.quant.alpharsix.engine.config.AlpharsixEngineConfig;
 import com.quant.alpharsix.engine.detector.DefaultMultiTimeframeEngine;
+import com.quant.alpharsix.engine.detector.MicroAlpharsixDetector;
+import com.quant.alpharsix.engine.feature.BocpdDetector;
 import com.quant.alpharsix.engine.feature.BarFeatureSnapshot;
 import com.quant.alpharsix.engine.feature.MicroFeatureSnapshot;
 import com.quant.alpharsix.engine.fsm.BarAlpharsixStateMachine;
@@ -132,6 +134,78 @@ class StateMachineHysteresisAndHaltTest {
         assertEquals(h1BeforeNews, snapshot.states().get(Timeframe.H1).alpharsix(), "HALT must NOT erase H1 structure");
     }
 
+    @Test
+    void confirmedBarDwellCoversTheNextCompleteBar() {
+        var cfg = new BarAlpharsixConfig();
+        var fsm = new BarAlpharsixStateMachine(cfg);
+        long t = 1_767_571_200_000L;
+        var trend = new BarFeatureSnapshot(Timeframe.M15, t, 25, true, true,
+                1.105, .0012, .0011, .0011, 1.09, .72, .65, 22, 1.5, 28, 12, 30, .20, .92);
+        var state = fsm.classify(trend, null);
+        var cool = new BarFeatureSnapshot(Timeframe.M15, t + 900_000, 26, true, true,
+                1.105, .001, .001, .0011, .81, .15, .15, 16, 0, 15, 15, 50, .20, .50);
+        assertEquals("BAR_MIN_DWELL_HOLD", fsm.classify(cool, state).reasonCode());
+        cfg.setMinDwellBars(0);
+        assertNotEquals("BAR_MIN_DWELL_HOLD", fsm.classify(cool, state).reasonCode());
+    }
+
+    @Test
+    void rangeHysteresisDoesNotMaskEfficientBarsOrMicroVolatilityBursts() {
+        long t = 1_767_571_200_000L;
+        var barFsm = new BarAlpharsixStateMachine(new BarAlpharsixConfig());
+        var quiet = new BarFeatureSnapshot(Timeframe.M15, t, 25, true, true,
+                1.105, .001, .001, .0011, .81, .15, .15, 16, 0, 15, 15, 50, .20, .50);
+        var range = barFsm.classify(quiet, null);
+        assertEquals(MarketAlpharsix.LOW_VOL_RANGE, range.alpharsix());
+        var efficient = new BarFeatureSnapshot(Timeframe.M15, t + 1_800_000, 27, true, true,
+                1.105, .001, .001, .0011, .81, .15, .8, 16, 0, 15, 15, 50, .20, .50);
+        assertNotEquals("BAR_HOLD_RANGE", barFsm.classify(efficient, range).reasonCode());
+
+        var microFsm = new MicroAlpharsixStateMachine(new MicroAlpharsixConfig());
+        var microRange = new TimeframeAlpharsixState(Timeframe.MICRO, MarketAlpharsix.LOW_VOL_RANGE,
+                MarketDirection.NEUTRAL, MarketAlpharsix.LOW_VOL_RANGE.defaultBias(), .5, true, true,
+                t - 120_000, .8, .10, .2, .5, Double.NaN, Double.NaN, 0, "TEST_RANGE");
+        var burst = new MicroFeatureSnapshot(t, true, false, false, null, 2650, 2, 1, 8,
+                1.0, .8, 1.4, .10, .5, .2, .1, .1, .8, .9, .4, 1, .1);
+        assertNotEquals("HYSTERESIS_HOLD_RANGE", microFsm.classify(burst, microRange).reasonCode());
+    }
+
+    @Test
+    void bocpdSuppressesInitializationAndResetPulsesAndRemainsFinitePastCap() {
+        var detector = new BocpdDetector(0, 1, 2, 1, 120, 10);
+        assertEquals(0.0, detector.update(0.01));
+        assertEquals(0.0, detector.update(Double.NaN));
+        assertEquals(0.0, detector.update(0.02));
+        assertTrue(detector.update(0.03) > 0.0);
+        for (int i = 0; i < 80; i++) {
+            double p = detector.update(i % 11 == 0 ? 3 : .01);
+            assertTrue(Double.isFinite(p) && p >= 0.0 && p <= 1.0);
+        }
+        detector.reset();
+        assertEquals(0.0, detector.update(1.0));
+        assertEquals(0.0, detector.update(1.0));
+    }
+
+    @Test
+    void microRemainsInWarmupUntilGridIsFullAndAgainAfterReset() {
+        var cfg = new MicroAlpharsixConfig();
+        cfg.setWarmupMinutes(1);
+        cfg.setWarmupM1Bars(0);
+        var spec = new InstrumentSpec("EURUSD", AssetClass.FX_MAJOR, InstrumentProfile.LIQUID_MAJOR,
+                "EUR", "USD", List.of("EUR", "USD"), 0.0001, 100_000, 1, 7, 2.5, .3, .6);
+        var detector = new MicroAlpharsixDetector(spec, cfg);
+        long t = 1_767_571_200_000L;
+        for (int i = 0; i < 299; i++) {
+            detector.onTick(NormalizedTick.of("TEST", spec, t + i * 1000L, 1.1, 1.1001, .00001), 0, 0, false);
+        }
+        assertFalse(detector.currentState().warmupComplete());
+        detector.onTick(NormalizedTick.of("TEST", spec, t + 299_000L, 1.1, 1.1001, .00001), 0, 0, false);
+        assertTrue(detector.currentState().warmupComplete());
+        detector.resetShortWindows(t + 800_000L, 0);
+        detector.onTick(NormalizedTick.of("TEST", spec, t + 800_000L, 1.1, 1.1001, .00001), 0, 0, false);
+        assertFalse(detector.currentState().warmupComplete());
+    }
+
     private static MicroFeatureSnapshot microSnap(
             long ts, boolean warmup, boolean reopen, boolean news,
             double spreadPips, double spreadRatio, double atrRatio, double volPct,
@@ -144,5 +218,24 @@ class StateMachineHysteresisAndHaltTest {
                 0.5, atrRatio, atrRatio, volPct,
                 er30s, er5m, delta30s, pb30s, pos15m, pos3m, flip120s, tickZ, bocpd
         );
+    }
+
+    @Test
+    void provisionalAtrAtMinuteRolloverPreservesClosedBaseline() {
+        var calc = new com.quant.alpharsix.engine.feature.VolatilityRatioCalc(.01, .5);
+        for (int i = 0; i < 5; i++) calc.onClosedM1Bar(101, 99, 100);
+        assertEquals(2, calc.computeLiveAtrM1_5(0, 60_000), 1e-9);
+        assertEquals(1.8, calc.computeLiveAtrM1_5(0, 90_000), 1e-9);
+        assertEquals(2, calc.computeLiveAtrM1_5(0, 120_000), 1e-9);
+    }
+
+    @Test
+    void quietSecondsDoNotDuplicateTheLastSpreadObservation() {
+        var sampler = new com.quant.alpharsix.engine.buffer.SecondGridSampler();
+        sampler.onTick(0, 100, 1, null);
+        sampler.onTick(1_000, 101, 4, null);
+        sampler.onTick(120_000, 101, 1, null);
+        sampler.onTick(121_000, 101, 1, null);
+        assertEquals(1, sampler.medianSpread60m(), 1e-9);
     }
 }

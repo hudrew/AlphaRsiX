@@ -149,7 +149,9 @@ public final class DashboardDataExporter {
                     if (ind == null) continue;
                     TimeframeAlpharsixState regSt = res.latestProvisionalSnapshot() != null
                             ? res.latestProvisionalSnapshot().states().get(tf) : null;
-                    tfRadar.put(tf.name(), serializeRadarCell(ind, regSt));
+                    var cell = serializeRadarCell(ind, regSt);
+                    addCausalFlow(cell, res, tf);
+                    tfRadar.put(tf.name(), cell);
                 }
             }
             radarBySymbol.put(sym, tfRadar);
@@ -199,6 +201,8 @@ public final class DashboardDataExporter {
         List<Map<String, Object>> compactFrames = downsampleFrames(allFrames, 360);
         Map<String, Object> matrixPayload = new LinkedHashMap<>();
         matrixPayload.put("runId", runMeta.runId());
+        matrixPayload.put("tickProvenance", runMeta.tickProvenance().name());
+        matrixPayload.put("microDegradedReason", runMeta.tickProvenance().microDegradedReason());
         matrixPayload.put("updatedAtUtcMs", System.currentTimeMillis());
         matrixPayload.put("frameCount", compactFrames.size());
         matrixPayload.put("latestBySymbol", latestBySymbol);
@@ -263,6 +267,8 @@ public final class DashboardDataExporter {
         // Write manifest.json
         Map<String, Object> manifest = new LinkedHashMap<>();
         manifest.put("runId", runMeta.runId());
+        manifest.put("tickProvenance", runMeta.tickProvenance().name());
+        manifest.put("microDegradedReason", runMeta.tickProvenance().microDegradedReason());
         manifest.put("engineVersion", runMeta.engineVersion());
         manifest.put("configHash", runMeta.configHash());
         manifest.put("createdAtUtcMs", runMeta.createdAtUtcMs());
@@ -473,6 +479,25 @@ public final class DashboardDataExporter {
         return m;
     }
 
+    private static void addCausalFlow(Map<String, Object> cell, SymbolBacktestPipeline.SymbolRunResult res, Timeframe tf) {
+        var snapshot = res.latestProvisionalSnapshot();
+        if (snapshot == null || res.barsByTf() == null) return;
+        var bars = res.barsByTf().getOrDefault(tf == Timeframe.MICRO ? Timeframe.M1 : tf, List.of());
+        for (int i = bars.size() - 1; i >= 0; i--) {
+            var bar = bars.get(i);
+            if (bar.bar().closeTimeUtcMs() > snapshot.utcTimestampMs()) continue;
+            var flow = bar.orderFlow();
+            if (flow != null && flow.utcTimestampMs() > 0 && flow.utcTimestampMs() <= snapshot.utcTimestampMs()
+                    && Double.isFinite(flow.buyRatio()) && flow.buyRatio() >= 0 && flow.buyRatio() <= 1
+                    && (flow.buyVolume() > 0 || flow.sellVolume() > 0)) {
+                cell.put("flowUtcMs", flow.utcTimestampMs());
+                cell.put("flowBuyRatio", round3(flow.buyRatio()));
+                cell.put("flowSourceMode", flow.sourceMode());
+            }
+            return;
+        }
+    }
+
     private static Map<String, Object> serializeRadarCell(IndicatorSnapshot ind, TimeframeAlpharsixState regSt) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("utcMs", ind.utcTimestampMs());
@@ -512,6 +537,8 @@ public final class DashboardDataExporter {
         root.put("symbol", res.spec().symbol());
         root.put("profile", res.spec().profile().name());
         root.put("dataQuality", res.dataQuality());
+        root.put("evaluationCutUtcMs", res.evaluationCutUtcMs());
+        root.put("evaluationSplitPolicy", "SHARED_UTC_PURGE_EMBARGO");
         root.put("productionEvidence", ProductionEvidenceGate.assess(runMeta, res.dataQuality()));
 
         Map<String, Object> oosMap = new LinkedHashMap<>();
@@ -526,6 +553,10 @@ public final class DashboardDataExporter {
             tfObj.put("confusionLabels", List.of("HIGH_VOL_TREND", "HIGH_VOL_CHOP", "NORMAL_MOMENTUM", "LOW_VOL_RANGE", "HALT"));
             tfObj.put("confusionMatrix", r.confusionMatrix().rawMatrix());
             tfObj.put("trendPrecision", round4(r.confusionMatrix().precision(MarketAlpharsix.HIGH_VOL_TREND)));
+            tfObj.put("directionalTrendPrecision", r.directionalTrendPredictions() == 0
+                    ? null : round4(r.directionalTrendPrecision()));
+            tfObj.put("directionalTrendHits", r.directionalTrendHits());
+            tfObj.put("directionalTrendPredictions", r.directionalTrendPredictions());
             tfObj.put("chopPrecision", round4(r.confusionMatrix().precision(MarketAlpharsix.HIGH_VOL_CHOP)));
             tfObj.put("aiTrendPrecision", round4(r.aiConfusionMatrix().precision(MarketAlpharsix.HIGH_VOL_TREND)));
             tfObj.put("aiChopPrecision", round4(r.aiConfusionMatrix().precision(MarketAlpharsix.HIGH_VOL_CHOP)));
@@ -572,6 +603,8 @@ public final class DashboardDataExporter {
         m.put("macroAlignmentScore", snap.macroAlignmentScore());
         m.put("overallAlignmentScore", snap.overallAlignmentScore());
         m.put("summaryBadge", snap.summaryBadge());
+        m.put("tickProvenance", snap.tickProvenance().name());
+        m.put("microDegradedReason", snap.tickProvenance().microDegradedReason());
 
         Map<String, Object> states = new LinkedHashMap<>();
         for (Timeframe tf : Timeframe.PUBLIC_TIMEFRAMES) {

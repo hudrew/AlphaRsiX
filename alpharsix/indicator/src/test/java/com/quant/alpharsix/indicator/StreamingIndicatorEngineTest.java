@@ -144,6 +144,29 @@ class StreamingIndicatorEngineTest {
     }
 
     @Test
+    void executionHaltMutesAllBarLevelAlertsWithoutFreezingIndicators() {
+        var cfg = IndicatorConfig.defaults();
+        cfg.getAlerts().setCooldownSec(0);
+        cfg.getAlerts().setMonitoredTimeframes(List.of());
+        for (Timeframe tf : Timeframe.BAR_DETECTOR_TIMEFRAMES) {
+            var active = new StreamingIndicatorEngine(xauSpec(), cfg);
+            var halted = new StreamingIndicatorEngine(xauSpec(), cfg);
+            double open = 2500;
+            for (int i = 0; i < 55; i++) {
+                double close = open + (i < 25 ? -3.0 : 4.5);
+                var b = bar(tf, i, open, Math.max(open, close) + 1.2, Math.min(open, close) - 1, close, 260);
+                var direction = i < 25 ? MarketDirection.BEARISH : MarketDirection.BULLISH;
+                active.onClosedBar(b, MarketAlpharsix.HIGH_VOL_TREND, direction);
+                halted.onClosedBar(b, MarketAlpharsix.HIGH_VOL_TREND, direction, true);
+                open = close;
+            }
+            assertFalse(active.emittedAlerts().isEmpty(), tf + " control must produce an alert");
+            assertTrue(halted.emittedAlerts().isEmpty(), tf + " execution HALT must mute alerts");
+            assertEquals(active.latestSnapshot(tf), halted.latestSnapshot(tf), tf + " structure still updates");
+        }
+    }
+
+    @Test
     void filtersAlertsByMonitoredSymbolsEnabledFlagAndMinSeverity() {
         // 1. Only EURUSD monitored -> XAUUSD must emit zero alerts while indicators still compute
         IndicatorConfig onlyEurCfg = IndicatorConfig.defaults();
@@ -265,6 +288,7 @@ class StreamingIndicatorEngineTest {
 
         // 1. Trigger upside liquidity sweep reversal above the highest sweep level below 2630
         double targetSweep = klBefore.sweepZones().stream()
+                .filter(level -> "SWEEP_HIGH".equals(level.role()))
                 .mapToDouble(l -> l.price())
                 .filter(p -> p >= klBefore.referencePrice())
                 .min()
@@ -315,5 +339,38 @@ class StreamingIndicatorEngineTest {
                 MarketAlpharsix.NORMAL_MOMENTUM, MarketDirection.BULLISH);
         assertThrows(IllegalStateException.class, () -> engine.seedHistoricalBar(
                 bar(Timeframe.M5, 7, 2502.0, 2504.0, 2501.0, 2503.0, 60L)));
+    }
+
+    @Test
+    void relativeSqueezeTracksCompressionAcrossEurUsdM5AndGoldH4() {
+        var eur = new InstrumentSpec("EURUSD", AssetClass.FX_MAJOR, InstrumentProfile.LIQUID_MAJOR,
+                "EUR", "USD", List.of("USD"), .0001, 100000, 1, 7, 2.5, .3, .6);
+        assertCompressed(eur, Timeframe.M5, 1.12);
+        assertCompressed(xauSpec(), Timeframe.H4, 2500);
+    }
+
+    private static void assertCompressed(InstrumentSpec spec, Timeframe tf, double basePrice) {
+        var relative = new StreamingIndicatorEngine(spec, IndicatorConfig.defaults());
+        var absoluteConfig = IndicatorConfig.defaults();
+        absoluteConfig.getBoll().setRelativeSqueeze(false);
+        var absolute = new StreamingIndicatorEngine(spec, absoluteConfig);
+        IndicatorSnapshot result = null;
+        IndicatorSnapshot legacy = null;
+        boolean premature = false;
+        for (int i = 0; i < 160; i++) {
+            double amplitude = (i < 130 ? .03 : .008) * basePrice;
+            double close = basePrice + (i % 2 == 0 ? amplitude : -amplitude);
+            long ts = 1_700_000_000_000L + i * tf.durationMs();
+            var b = new Bar("TEST", spec.symbol(), tf, ts, ts + tf.durationMs(),
+                    close, close * 1.001, close * .999, close, 100, true);
+            result = relative.onClosedBar(b, MarketAlpharsix.NORMAL_MOMENTUM, MarketDirection.NEUTRAL);
+            legacy = absolute.onClosedBar(b, MarketAlpharsix.NORMAL_MOMENTUM, MarketDirection.NEUTRAL);
+            if (i < 100 && result.bollSqueeze()) premature = true;
+        }
+        assertFalse(premature, "Relative squeeze requires an earlier comparison window");
+        assertNotNull(result);
+        assertNotNull(legacy);
+        assertTrue(result.bollSqueeze(), "Compression should be relative to prior volatility");
+        assertFalse(legacy.bollSqueeze(), "Absolute mode must preserve the old percentage ceiling");
     }
 }

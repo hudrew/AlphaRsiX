@@ -8,6 +8,7 @@ import com.quant.alpharsix.backtest.signal.HaltToxicityAnalyzer;
 import com.quant.alpharsix.backtest.signal.StandardHorizonSignalProbe;
 import com.quant.alpharsix.backtest.signal.UnconditionalBaseline;
 import com.quant.alpharsix.common.enums.MarketAlpharsix;
+import com.quant.alpharsix.common.enums.MarketDirection;
 import com.quant.alpharsix.common.enums.Timeframe;
 import com.quant.alpharsix.common.model.InstrumentSpec;
 
@@ -38,8 +39,14 @@ public final class AcceptanceEvaluator {
             UnconditionalBaseline.BaselineResult baseline,
             List<GateCheck> gates,
             boolean allGatesPassed,
-            boolean diagnosticOnly
-    ) {}
+            boolean diagnosticOnly,
+            int directionalTrendHits,
+            int directionalTrendPredictions
+    ) {
+        public double directionalTrendPrecision() {
+            return directionalTrendPredictions == 0 ? 0.0 : (double) directionalTrendHits / directionalTrendPredictions;
+        }
+    }
 
     public static TimeframeEvalResult evaluate(
             CompactEvalSeries points,
@@ -56,11 +63,18 @@ public final class AcceptanceEvaluator {
         ConfusionMatrix cm = new ConfusionMatrix();
         ConfusionMatrix aiCm = new ConfusionMatrix();
         int n = points.size();
+        int directionalHits = 0;
+        int directionalPredictions = 0;
         for (int i = 0; i < n; i++) {
             if (!points.isValidHorizon(i) || points.truthAlpharsix(i) == null) continue;
             MarketAlpharsix truth = points.truthAlpharsix(i);
             MarketAlpharsix pred = points.predictedAlpharsix(i);
             cm.record(truth, pred);
+            if (pred == MarketAlpharsix.HIGH_VOL_TREND) {
+                directionalPredictions++;
+                if (truth == pred && points.truthDirection(i) != MarketDirection.NEUTRAL
+                        && points.truthDirection(i) == points.predictedDirection(i)) directionalHits++;
+            }
             MarketAlpharsix aiReg = points.aiEffectiveAlpharsix(i) != null ? points.aiEffectiveAlpharsix(i) : pred;
             aiCm.record(truth, aiReg);
         }
@@ -82,12 +96,13 @@ public final class AcceptanceEvaluator {
         UnconditionalBaseline.BaselineResult baseline =
                 UnconditionalBaseline.evaluate(points, tf, spec);
 
+        double directionalPrecision = directionalPredictions == 0 ? 0.0 : (double) directionalHits / directionalPredictions;
         List<GateCheck> gates = new ArrayList<>();
         boolean diagnosticOnly = false;
 
         if (tf == Timeframe.MICRO) {
             // Section 7.1: 6 Hard Gates for MICRO
-            double tp = cm.precision(MarketAlpharsix.HIGH_VOL_TREND);
+            double tp = directionalPrecision;
             double cp = cm.precision(MarketAlpharsix.HIGH_VOL_CHOP);
             double tof = cm.trendOppositeFalseAlarmRate();
             double cof = cm.chopOppositeFalseAlarmRate();
@@ -114,7 +129,7 @@ public final class AcceptanceEvaluator {
             gates.add(new GateCheck(
                     "L1-4 Forward Separation Delta_TC",
                     sep.trendMeanFwdReturnAtr() > 0.0 && sep.chopMeanFwdReturnAtr() < 0.0
-                            && sep.deltaTcAtr() >= 0.25 && sep.deltaTcPValue() < 0.01 && sep.volHierarchyOrdered(),
+                            && sep.deltaTcAtr() >= 0.25 && sep.returnInference().sufficient() && sep.deltaTcPValue() < 0.01 && sep.volHierarchyOrdered(),
                     String.format("DeltaTC=%.3f ATR (p=%.4f)", sep.deltaTcAtr(), sep.deltaTcPValue()),
                     "DeltaTC>=0.25 ATR, p<0.01"
             ));
@@ -142,7 +157,7 @@ public final class AcceptanceEvaluator {
             ));
         } else if (tf.isIntraday()) {
             // Section 7.2: Per-timeframe L2 gates, with M5 used for the H1 confluence check.
-            double tp = cm.precision(MarketAlpharsix.HIGH_VOL_TREND);
+            double tp = directionalPrecision;
             double cp = cm.precision(MarketAlpharsix.HIGH_VOL_CHOP);
             double tof = cm.trendOppositeFalseAlarmRate();
             double cof = cm.chopOppositeFalseAlarmRate();
@@ -154,13 +169,13 @@ public final class AcceptanceEvaluator {
             ));
             gates.add(new GateCheck(
                     "L2-2 Bar Lag & Flip Stability",
-                    trendEp.meanLag() <= 1.5 && flipRate <= 1.5,
+                    trendEp.detectedEpisodes() > 0 && trendEp.meanLag() <= 1.5 && flipRate <= 1.5,
                     String.format("MeanLag=%.2f bars Flips=%.2f/10bar", trendEp.meanLag(), flipRate),
                     "MeanLag<=1.5 bar, Flips<=1.5/10bar"
             ));
             gates.add(new GateCheck(
                     "L2-3 Forward Separation Delta_TC",
-                    sep.volHierarchyOrdered() && sep.deltaTcAtr() >= 0.30 && sep.deltaTcPValue() < 0.05,
+                    sep.volHierarchyOrdered() && sep.deltaTcAtr() >= 0.30 && sep.returnInference().sufficient() && sep.deltaTcPValue() < 0.05,
                     String.format("DeltaTC=%.3f ATR (p=%.4f)", sep.deltaTcAtr(), sep.deltaTcPValue()),
                     "DeltaTC>=0.30 ATR, p<0.05"
             ));
@@ -182,7 +197,7 @@ public final class AcceptanceEvaluator {
             diagnosticOnly = points.size() < 500;
             gates.add(new GateCheck(
                     "L3-1 Macro Vol Hierarchy & Direction Consistency",
-                    sep.volHierarchyOrdered() && sep.deltaTcAtr() >= 0.0,
+                    sep.volHierarchyOrdered() && sep.deltaTcAtr() >= (diagnosticOnly ? 0.0 : 0.30),
                     String.format("VolOrdered=%s DeltaTC=%.3f ATR (n=%d)", sep.volHierarchyOrdered(), sep.deltaTcAtr(), points.size()),
                     diagnosticOnly ? "Diagnostic (<500 bars)" : "VolOrdered & DeltaTC>=0.30"
             ));
@@ -191,7 +206,7 @@ public final class AcceptanceEvaluator {
         boolean allPassed = gates.stream().allMatch(GateCheck::passed);
         return new TimeframeEvalResult(
                 tf, splitType, points.size(), cm, aiCm, trendEp, chopEp, flipRate,
-                sep, haltTox, quantProbe, aiProbe, baseline, gates, allPassed, diagnosticOnly
+                sep, haltTox, quantProbe, aiProbe, baseline, gates, allPassed, diagnosticOnly, directionalHits, directionalPredictions
         );
     }
 }

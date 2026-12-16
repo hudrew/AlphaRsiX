@@ -128,14 +128,14 @@ public final class SecondGridSampler {
         activeSecondsObserved++;
 
         // Update 60m spread median (only when real quote observed or valid spread)
-        if (curSpread > 0.0) {
+        if (curTickCount > 0 && curSpread > 0.0) {
             spreadMedian60m.add(curSpread);
         }
 
         // Update 30m median of 30s range
-        if (gridSize >= 30) {
+        if (curTickCount > 0 && gridSize >= 30) {
             double r30 = computeRangeSec(30);
-            range30sMedian30m.add(r30);
+            if (r30 > 0.0) range30sMedian30m.add(r30);
         }
 
         // Update 10s tick rate buckets
@@ -365,11 +365,10 @@ public final class SecondGridSampler {
     public double computeTickRateZScore() {
         double current10s = currentTenSecondTickCount();
         double z30 = computeZ(current10s, tick30mSize, tick30mSum, tick30mSumSq);
-        if (tick24hSize < 30) {
-            return z30;
+        if (tick30mSize < 30 && tick24hSize >= 30) {
+            return computeZ(current10s, tick24hSize, tick24hSum, tick24hSumSq);
         }
-        double z24 = computeZ(current10s, tick24hSize, tick24hSum, tick24hSumSq);
-        return Math.min(z30, z24);
+        return z30; // The local baseline is not suppressed by busier trading sessions.
     }
 
     private static double computeZ(double x, int n, double sum, double sumSq) {
@@ -391,6 +390,10 @@ public final class SecondGridSampler {
 
     public double medianSpread60m() {
         return spreadMedian60m.median();
+    }
+
+    public boolean hasFiveMinuteWindow() {
+        return gridSize >= 299; // current second plus 299 completed observations
     }
 
     public int spreadSampleCount() {

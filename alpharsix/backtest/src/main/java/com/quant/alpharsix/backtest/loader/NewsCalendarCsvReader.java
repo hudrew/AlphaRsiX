@@ -24,6 +24,11 @@ public final class NewsCalendarCsvReader {
     private NewsCalendarCsvReader() {}
 
     public static List<CalendarEvent> load(Path csvPath, int blackoutBeforeSec, int blackoutAfterSec) throws IOException {
+        return load(csvPath, blackoutBeforeSec, blackoutAfterSec, CalendarRules.loadDefault());
+    }
+
+    public static List<CalendarEvent> load(Path csvPath, int blackoutBeforeSec, int blackoutAfterSec,
+                                           CalendarRules rules) throws IOException {
         List<CalendarEvent> events = new ArrayList<>();
         if (csvPath == null || !Files.exists(csvPath)) {
             return events;
@@ -41,7 +46,7 @@ public final class NewsCalendarCsvReader {
                     }
                 }
                 String[] c = parseCsvLine(line);
-                if (c.length < 6) continue;
+                if (c.length < 6 || (c.length > 11 && "TEMPLATE".equalsIgnoreCase(c[11].trim()))) continue;
                 try {
                     seq++;
                     String id = c[0].isBlank() ? ("EVT_" + seq) : c[0].trim();
@@ -53,11 +58,14 @@ public final class NewsCalendarCsvReader {
                     String actual = c.length > 6 ? c[6].trim() : "";
                     String forecast = c.length > 7 ? c[7].trim() : "";
                     String prev = c.length > 8 ? c[8].trim() : "";
+                    String category = c.length > 9 && !c[9].isBlank()
+                            ? c[9].trim().toUpperCase(Locale.ROOT) : EconomicCalendarService.inferCategory(name);
+                    CalendarRules.Window window = rules.blackoutFor(category, importance, blackoutBeforeSec, blackoutAfterSec);
                     events.add(new CalendarEvent(
                             id, currency, country, importance, name,
                             eventUtcMs,
-                            eventUtcMs - blackoutBeforeSec * 1000L,
-                            eventUtcMs + blackoutAfterSec * 1000L,
+                            eventUtcMs - window.beforeSec() * 1000L,
+                            eventUtcMs + window.afterSec() * 1000L,
                             actual, forecast, prev
                     ));
                 } catch (Exception ignored) {

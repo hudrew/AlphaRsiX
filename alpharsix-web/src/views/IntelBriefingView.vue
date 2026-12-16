@@ -36,6 +36,8 @@
 
       <SessionBriefingPanel />
 
+      <ForecastAccuracyPanel />
+
       <el-card shadow="never">
         <template #header>
           <div class="card-hdr">
@@ -172,6 +174,7 @@
 </template>
 
 <script setup lang="ts">
+import ForecastAccuracyPanel from '@/components/ForecastAccuracyPanel.vue';
 import { ref, reactive, computed, onMounted } from 'vue';
 import { useRouter } from 'vue-router';
 import { ElMessage } from 'element-plus';

@@ -50,6 +50,8 @@ public class BarAlpharsixConfig {
 
     private double normalDiDiffMin = 4.0;
 
+    private double rangeHoldEr10Max = 0.40;
+
     public BarAlpharsixConfig copy() {
         BarAlpharsixConfig c = new BarAlpharsixConfig();
         c.warmupBars = this.warmupBars;
@@ -91,6 +93,7 @@ public class BarAlpharsixConfig {
         c.rangeHoldVolPctMax = this.rangeHoldVolPctMax;
         c.rangeHoldAdxMax = this.rangeHoldAdxMax;
         c.normalDiDiffMin = this.normalDiDiffMin;
+        c.rangeHoldEr10Max = this.rangeHoldEr10Max;
         return c;
     }
 
@@ -172,4 +175,6 @@ public class BarAlpharsixConfig {
     public void setRangeHoldAdxMax(double rangeHoldAdxMax) { this.rangeHoldAdxMax = rangeHoldAdxMax; }
     public double getNormalDiDiffMin() { return normalDiDiffMin; }
     public void setNormalDiDiffMin(double normalDiDiffMin) { this.normalDiDiffMin = normalDiDiffMin; }
+    public double getRangeHoldEr10Max() { return rangeHoldEr10Max; }
+    public void setRangeHoldEr10Max(double value) { this.rangeHoldEr10Max = value; }
 }

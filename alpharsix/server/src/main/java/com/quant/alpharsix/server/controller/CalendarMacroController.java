@@ -173,7 +173,7 @@ public class CalendarMacroController {
                 eventId,
                 ctx.getOutputDir().resolve("dashboard_data"),
                 ctx.loadRegistrySafe(),
-                System.currentTimeMillis()
+                System.currentTimeMillis(), ctx.getMacroFactorService()
         );
     }
 
@@ -207,9 +207,6 @@ public class CalendarMacroController {
         String symbol = req != null && req.symbol() != null && !req.symbol().isBlank() ? req.symbol() : "XAUUSD";
         boolean force = req != null && Boolean.TRUE.equals(req.force());
         boolean pushWebhook = req != null && Boolean.TRUE.equals(req.pushWebhook());
-        return ctx.getSessionBriefingService().generateOrGet(
-                session, symbol, force, pushWebhook,
-                ctx.loadAiConfigSafe(), ctx.loadIndicatorConfigSafe(), ctx.createCalendarService(), ctx.loadRegistrySafe()
-        );
+        return ctx.generateTrackedBriefing(session, symbol, force, pushWebhook);
     }
 }

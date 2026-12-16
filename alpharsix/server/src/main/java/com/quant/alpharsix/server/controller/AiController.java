@@ -14,15 +14,11 @@ import com.quant.alpharsix.backtest.loader.Mt5CsvTickFeed;
 import com.quant.alpharsix.backtest.loader.SyntheticTickFeed;
 import com.quant.alpharsix.backtest.metrics.AiAttributionAnalyzer;
 import com.quant.alpharsix.backtest.metrics.EmpiricalRagBuilder;
-import com.quant.alpharsix.common.enums.MarketDirection;
-import com.quant.alpharsix.common.enums.MarketAlpharsix;
 import com.quant.alpharsix.common.enums.Timeframe;
 import com.quant.alpharsix.common.model.Bar;
 import com.quant.alpharsix.common.model.CalendarEvent;
 import com.quant.alpharsix.common.model.EngineRunMeta;
 import com.quant.alpharsix.common.model.InstrumentSpec;
-import com.quant.alpharsix.common.model.MultiTimeframeSnapshot;
-import com.quant.alpharsix.common.model.TimeframeAlpharsixState;
 import com.quant.alpharsix.engine.config.AlpharsixEngineConfig;
 import com.quant.alpharsix.indicator.config.IndicatorConfig;
 import com.quant.alpharsix.server.dto.ControlPlaneDtos;
@@ -44,7 +40,6 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.EnumMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -253,49 +248,18 @@ public class AiController {
     public Object onDemandAiDiagnose(@Valid @RequestBody AlpharsixPortalContext.DiagnoseRequest req) {
         String sym = req.symbol().trim().toUpperCase(Locale.ROOT);
         Timeframe targetTf = Timeframe.valueOf(req.timeframe().trim().toUpperCase(Locale.ROOT));
-        MarketAlpharsix alpharsix = req.alpharsix() != null ? MarketAlpharsix.valueOf(req.alpharsix().trim().toUpperCase(Locale.ROOT)) : MarketAlpharsix.NORMAL_MOMENTUM;
-        MarketDirection dir = req.direction() != null ? MarketDirection.valueOf(req.direction().trim().toUpperCase(Locale.ROOT)) : MarketDirection.NEUTRAL;
-        long ts = req.utcTimestampMs() > 0 ? req.utcTimestampMs() : System.currentTimeMillis();
-
-        Map<Timeframe, TimeframeAlpharsixState> stateMap = new EnumMap<>(Timeframe.class);
-        for (Timeframe tf : Timeframe.PUBLIC_TIMEFRAMES) {
-            boolean isTarget = tf == targetTf;
-            stateMap.put(tf, new TimeframeAlpharsixState(
-                    tf,
-                    isTarget ? alpharsix : MarketAlpharsix.NORMAL_MOMENTUM,
-                    isTarget ? dir : MarketDirection.NEUTRAL,
-                    (isTarget ? alpharsix : MarketAlpharsix.NORMAL_MOMENTUM).defaultBias(),
-                    isTarget ? req.confidence() : 0.60,
-                    true,
-                    true,
-                    ts - tf.durationMs(),
-                    isTarget ? req.atrRatio() : 1.0,
-                    isTarget ? req.volPercentile() : 0.5,
-                    isTarget ? req.efficiencyRatio() : 0.35,
-                    isTarget ? req.rangePosition() : 0.5,
-                    isTarget && req.adx() != null ? req.adx() : Double.NaN,
-                    isTarget && req.choppinessIndex() != null ? req.choppinessIndex() : Double.NaN,
-                    isTarget ? req.extraScore() : 0.0,
-                    "ON_DEMAND_DIAGNOSE"
-            ));
-        }
-        MultiTimeframeSnapshot snap = new MultiTimeframeSnapshot(
-                sym, ts, req.closePrice(), req.spreadPips(), req.executionHaltActive(),
-                req.executionHaltActive() ? "ON_DEMAND_HALT" : null,
-                stateMap,
-                dir.sign() * 50,
-                req.intradayAlignmentScore(),
-                req.macroAlignmentScore(),
-                req.overallAlignmentScore(),
-                "前端按需诊断快照"
-        );
+        long now = System.currentTimeMillis();
+        long ts = req.utcTimestampMs() != null && req.utcTimestampMs() > 0 ? req.utcTimestampMs() : now;
+        if (ts > now) throw new IllegalArgumentException("Diagnosis timestamp cannot be in the future");
+        var market = new PublishedDiagnosisContext(ctx, jsonMapper).load(sym, targetTf, ts);
 
         AiAdvisorConfig aiCfg = ctx.loadAiConfigSafe();
         if ("off".equalsIgnoreCase(aiCfg.getMode())) {
             aiCfg.setMode("mock");
         }
         aiCfg.setCacheFilePath(ctx.getOutputDir().resolve("ai_cache.jsonl").toString());
-        return resilientOps.assessAlpharsixResilient(aiCfg, snap, targetTf);
+        return resilientOps.assessAlpharsixResilient(aiCfg, market.snapshot(), targetTf,
+                market.bars(), market.features());
     }
 
     @Operation(summary = "评估宏观财经新闻语义冲击等级（Resilience4j 熔断保护）")

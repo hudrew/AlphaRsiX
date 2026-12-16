@@ -1,6 +1,7 @@
 package com.quant.alpharsix.backtest.labeler;
 
 import com.quant.alpharsix.common.enums.MarketAlpharsix;
+import com.quant.alpharsix.common.enums.MarketDirection;
 
 /**
  * Post-hoc objective ground-truth labeler for L1 MICRO (180s forward horizon, excluding market-gap boundaries).
@@ -67,7 +68,9 @@ public final class MicroGroundTruthLabeler {
             } else {
                 truth = MarketAlpharsix.NORMAL_MOMENTUM;
             }
-            s.setTruth(i, truth, true);
+            MarketDirection direction = truth != MarketAlpharsix.HIGH_VOL_TREND ? MarketDirection.NEUTRAL
+                    : netSigned > 0 ? MarketDirection.BULLISH : MarketDirection.BEARISH;
+            s.setTruth(i, truth, direction, true);
         }
     }
 }

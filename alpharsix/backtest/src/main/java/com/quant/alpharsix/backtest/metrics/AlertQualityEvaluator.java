@@ -1,6 +1,8 @@
 package com.quant.alpharsix.backtest.metrics;
 
 import com.quant.alpharsix.backtest.SymbolBacktestPipeline;
+import com.quant.alpharsix.backtest.labeler.CompactEvalSeries;
+import com.quant.alpharsix.common.model.InstrumentSpec;
 import com.quant.alpharsix.common.enums.MarketDirection;
 import com.quant.alpharsix.common.enums.Timeframe;
 import com.quant.alpharsix.common.model.AlertSignal;
@@ -11,6 +13,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
 
 /**
  * Post-hoc backtest quality evaluator for technical indicator & order-flow alert rules.
@@ -55,86 +58,37 @@ public final class AlertQualityEvaluator {
             List<SymbolAlertStats> bySymbolAndType
     ) {}
 
-    public static AlertQualityReport evaluate(List<SymbolBacktestPipeline.SymbolRunResult> results) {
-        if (results == null || results.isEmpty()) {
-            return new AlertQualityReport(0, 0.0, 0.0, 0.0, List.of(), List.of());
-        }
+    private static final long MICRO_HORIZON_MS = 300_000L;
+    private static final long MAX_QUOTE_GAP_MS = 30_000L;
 
+    public record SymbolObservations(String symbol, List<Observation> observations) {
+        public SymbolObservations { observations = List.copyOf(observations); }
+    }
+
+    public record Observation(String type, String category, boolean aligned,
+                              double netForwardAtr, double mfeAtr, double maeAtr) {}
+
+    public static AlertQualityReport evaluate(List<SymbolBacktestPipeline.SymbolRunResult> results) {
+        return evaluate(results, SymbolBacktestPipeline.SymbolRunResult::alertQualityObservations);
+    }
+
+    public static AlertQualityReport evaluate(List<SymbolBacktestPipeline.SymbolRunResult> results,
+            Function<SymbolBacktestPipeline.SymbolRunResult, SymbolObservations> observations) {
         Map<String, Bucket> byType = new LinkedHashMap<>();
         Map<String, Bucket> bySymType = new LinkedHashMap<>();
         Bucket global = new Bucket("GLOBAL", "ALL");
-
-        for (SymbolBacktestPipeline.SymbolRunResult res : results) {
-            if (res == null || res.indicatorAlerts() == null || res.indicatorAlerts().isEmpty()) {
-                continue;
-            }
-            String symbol = res.spec().symbol();
-            double minAtrFloor = Math.max(res.spec().pipSize(), 1e-8);
-
-            // Build timestamp -> index lookup per bar timeframe for O(1) alert matching
-            Map<Timeframe, List<SymbolBacktestPipeline.BarWithFeatures>> barsByTf = res.barsByTf();
-            Map<Timeframe, Map<Long, Integer>> tsIndexByTf = new HashMap<>();
-            if (barsByTf != null) {
-                for (Map.Entry<Timeframe, List<SymbolBacktestPipeline.BarWithFeatures>> e : barsByTf.entrySet()) {
-                    List<SymbolBacktestPipeline.BarWithFeatures> list = e.getValue();
-                    if (list == null || list.isEmpty()) continue;
-                    Map<Long, Integer> idxMap = new HashMap<>(list.size() * 2);
-                    for (int i = 0; i < list.size(); i++) {
-                        idxMap.put(list.get(i).bar().closeTimeUtcMs(), i);
-                    }
-                    tsIndexByTf.put(e.getKey(), idxMap);
+        if (results != null) for (var res : results) {
+            if (res == null) continue;
+            SymbolObservations symbol = observations.apply(res);
+            if (symbol == null) continue;
+            for (Observation obs : symbol.observations()) {
+                boolean hit = obs.netForwardAtr() > 0.0;
+                Bucket type = byType.computeIfAbsent(obs.type(), k -> new Bucket(obs.type(), obs.category()));
+                Bucket symType = bySymType.computeIfAbsent(symbol.symbol() + "|" + obs.type(),
+                        k -> new Bucket(symbol.symbol(), obs.type()));
+                for (Bucket bucket : List.of(global, type, symType)) {
+                    bucket.record(hit, obs.netForwardAtr(), obs.mfeAtr(), obs.maeAtr(), obs.aligned());
                 }
-            }
-
-            for (AlertSignal sig : res.indicatorAlerts()) {
-                if (sig == null || sig.direction() == null || sig.direction() == MarketDirection.NEUTRAL) {
-                    continue;
-                }
-                Long oosStart = res.oosStartUtcMs().get(sig.timeframe());
-                if (oosStart == null || sig.utcTimestampMs() < oosStart) continue;
-                int dirSign = sig.direction().sign();
-                if (dirSign == 0) continue;
-
-                Timeframe barTf = sig.timeframe() == Timeframe.MICRO ? Timeframe.M1 : sig.timeframe();
-                List<SymbolBacktestPipeline.BarWithFeatures> bars = barsByTf != null ? barsByTf.get(barTf) : null;
-                Map<Long, Integer> idxMap = tsIndexByTf.get(barTf);
-                if (bars == null || idxMap == null) continue;
-
-                Integer idxObj = idxMap.get(sig.utcTimestampMs());
-                if (idxObj == null) continue;
-                int idx = idxObj;
-                int horizon = forwardHorizonBars(sig.timeframe());
-                if (idx + horizon >= bars.size()) continue;
-
-                double entryPrice = sig.triggerPrice();
-                if (!Double.isFinite(entryPrice) || entryPrice <= 0.0) {
-                    entryPrice = bars.get(idx).bar().close();
-                }
-
-                // Causal local ATR reference from bars [idx-13 .. idx]
-                double atrRef = estimateLocalAtr(bars, idx, 14, minAtrFloor);
-
-                double maxFav = 0.0;
-                double maxAdv = 0.0;
-                for (int k = 1; k <= horizon; k++) {
-                    var fb = bars.get(idx + k).bar();
-                    double fav = dirSign > 0 ? (fb.high() - entryPrice) : (entryPrice - fb.low());
-                    double adv = dirSign > 0 ? (entryPrice - fb.low()) : (fb.high() - entryPrice);
-                    if (fav > maxFav) maxFav = fav;
-                    if (adv > maxAdv) maxAdv = adv;
-                }
-                double futureClose = bars.get(idx + horizon).bar().close();
-                double fwdRetAtr = ((futureClose - entryPrice) * dirSign) / atrRef;
-                double mfeAtr = maxFav / atrRef;
-                double maeAtr = maxAdv / atrRef;
-                boolean hit = fwdRetAtr > 0.0;
-
-                global.record(hit, fwdRetAtr, mfeAtr, maeAtr, sig.alpharsixAligned());
-                byType.computeIfAbsent(sig.alertType(), k -> new Bucket(sig.alertType(), sig.category()))
-                        .record(hit, fwdRetAtr, mfeAtr, maeAtr, sig.alpharsixAligned());
-                String symKey = symbol + "|" + sig.alertType();
-                bySymType.computeIfAbsent(symKey, k -> new Bucket(symbol, sig.alertType()))
-                        .record(hit, fwdRetAtr, mfeAtr, maeAtr, sig.alpharsixAligned());
             }
         }
 
@@ -191,6 +145,105 @@ public final class AlertQualityEvaluator {
         );
     }
 
+    public static SymbolObservations evaluateSymbol(InstrumentSpec spec, List<AlertSignal> alerts,
+            Map<Timeframe, Long> oosStart, Map<Timeframe, List<SymbolBacktestPipeline.BarWithFeatures>> barsByTf,
+            CompactEvalSeries quotes) {
+        List<Observation> results = new ArrayList<>();
+        if (alerts == null || quotes == null || quotes.isEmpty() || oosStart == null) {
+            return new SymbolObservations(spec.symbol(), results);
+        }
+        Map<Timeframe, Map<Long, Integer>> indices = new HashMap<>();
+        for (AlertSignal sig : alerts) {
+            if (sig == null || sig.direction() == null || sig.direction() == MarketDirection.NEUTRAL
+                    || sig.timeframe() == null || !spec.symbol().equals(sig.symbol())) continue;
+            Long start = oosStart.get(sig.timeframe());
+            if (start == null || sig.utcTimestampMs() < start) continue;
+            long entryTime = sig.utcTimestampMs();
+            int successor = quotes.findFirstAtOrAfter(-1, entryTime + 1);
+            int previous = successor < 0 ? quotes.size() - 1 : successor - 1;
+            if (previous < 0 || entryTime - quotes.utcMs(previous) > MAX_QUOTE_GAP_MS) continue;
+            double spread = quotes.spreadPips(previous), slip = spec.defaultSlippageNormalPips();
+            if (!Double.isFinite(spread) || spread < 0.0 || !Double.isFinite(slip) || slip < 0.0) continue;
+            double cost = (spread + 2.0 * slip) * spec.pipSize();
+            Observation obs;
+            if (sig.timeframe() == Timeframe.MICRO) {
+                obs = micro(sig, spec, quotes, previous, cost);
+            } else {
+                List<SymbolBacktestPipeline.BarWithFeatures> bars = barsByTf == null
+                        ? null : barsByTf.get(sig.timeframe());
+                if (bars == null || bars.isEmpty()) continue;
+                Integer idx = indices.computeIfAbsent(sig.timeframe(), key -> closeIndices(bars)).get(entryTime);
+                obs = idx == null ? null : closedBars(sig, spec, bars, idx, cost);
+            }
+            if (obs != null) results.add(obs);
+        }
+        return new SymbolObservations(spec.symbol(), results);
+    }
+
+    private static Map<Long, Integer> closeIndices(List<SymbolBacktestPipeline.BarWithFeatures> bars) {
+        Map<Long, Integer> indices = new HashMap<>();
+        for (int i = 0; i < bars.size(); i++) indices.put(bars.get(i).bar().closeTimeUtcMs(), i);
+        return indices;
+    }
+
+    private static Observation micro(AlertSignal sig, InstrumentSpec spec, CompactEvalSeries s, int entryIdx,
+                                     double cost) {
+        long maturity = sig.utcTimestampMs() + MICRO_HORIZON_MS;
+        int end = s.findFirstAtOrAfter(entryIdx, maturity);
+        if (end < 0 || s.utcMs(end) - maturity > MAX_QUOTE_GAP_MS) return null;
+        double atr = s.atrBase(entryIdx);
+        Excursions path = new Excursions(entryPrice(sig, s.mid(entryIdx)), sig.direction().sign());
+        for (int i = entryIdx + 1; i <= end; i++) {
+            long gap = s.utcMs(i) - s.utcMs(i - 1);
+            if (gap < 0 || gap > MAX_QUOTE_GAP_MS) return null;
+            path.record(s.high(i), s.low(i));
+        }
+        double scale = Double.isFinite(atr) ? Math.max(spec.pipSize(), atr) : spec.pipSize();
+        return path.finish(sig, s.mid(end), scale, cost);
+    }
+
+    private static Observation closedBars(AlertSignal sig, InstrumentSpec spec,
+            List<SymbolBacktestPipeline.BarWithFeatures> bars, int idx, double cost) {
+        int end = idx + forwardHorizonBars(sig.timeframe());
+        if (end >= bars.size()) return null;
+        Excursions path = new Excursions(entryPrice(sig, bars.get(idx).bar().close()), sig.direction().sign());
+        for (int i = idx + 1; i <= end; i++) {
+            var bar = bars.get(i).bar();
+            if (!bar.closed() || bar.openTimeUtcMs() != bars.get(i - 1).bar().closeTimeUtcMs()) return null;
+            path.record(bar.high(), bar.low());
+        }
+        double atr = estimateLocalAtr(bars, idx, 14, spec.pipSize());
+        return path.finish(sig, bars.get(end).bar().close(), atr, cost);
+    }
+
+    private static double entryPrice(AlertSignal sig, double fallback) {
+        return Double.isFinite(sig.triggerPrice()) && sig.triggerPrice() > 0.0 ? sig.triggerPrice() : fallback;
+    }
+
+    private static final class Excursions {
+        private final double entry;
+        private final int direction;
+        private double favorable;
+        private double adverse;
+
+        Excursions(double entry, int direction) {
+            this.entry = entry;
+            this.direction = direction;
+        }
+
+        void record(double high, double low) {
+            favorable = Math.max(favorable, direction > 0 ? high - entry : entry - low);
+            adverse = Math.max(adverse, direction > 0 ? entry - low : high - entry);
+        }
+
+        Observation finish(AlertSignal signal, double exit, double atr, double cost) {
+            if (!Double.isFinite(exit) || !Double.isFinite(entry) || exit <= 0.0 || entry <= 0.0
+                    || !Double.isFinite(favorable) || !Double.isFinite(adverse)) return null;
+            return new Observation(signal.alertType(), signal.category(), signal.alpharsixAligned(),
+                    ((exit - entry) * direction - cost) / atr, favorable / atr, adverse / atr);
+        }
+    }
+
     private static int forwardHorizonBars(Timeframe tf) {
         if (tf == null) return 4;
         return switch (tf) {
@@ -226,7 +279,7 @@ public final class AlertQualityEvaluator {
     }
 
     private static String grade(int count, double winRate, double avgFwdAtr) {
-        if (count < 3) return "N/A";
+        if (count < 20) return "N/A";
         if (winRate >= 0.58 && avgFwdAtr >= 0.20) return "A";
         if (winRate >= 0.52 && avgFwdAtr >= 0.05) return "B";
         if (winRate >= 0.45 && avgFwdAtr >= -0.05) return "C";

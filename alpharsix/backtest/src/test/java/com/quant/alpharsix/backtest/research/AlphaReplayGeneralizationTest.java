@@ -54,6 +54,7 @@ class AlphaReplayGeneralizationTest {
         var manifest = AlphaReplay.JSON.readTree(outA.resolve("manifest.json").toFile());
         assertEquals("SINGLE_INSTRUMENT_PILOT", manifest.path("universe_scope").asText());
         assertEquals("xauusd-pilot.yaml", manifest.path("plan_file").asText());
+        assertFalse(manifest.has("engine_replay_policy"));
         assertEquals("NY_17_V2", manifest.path("session").asText());
         assertEquals(1, manifest.path("plan").path("symbols").size());
         assertEquals("XAUUSD", manifest.path("plan").path("symbols").get(0).asText());
@@ -87,6 +88,7 @@ class AlphaReplayGeneralizationTest {
         var manifest = AlphaReplay.JSON.readTree(out.resolve("manifest.json").toFile());
         assertEquals("MULTI_SYMBOL_FAMILY", manifest.path("universe_scope").asText());
         assertEquals("alpha-001.yaml", manifest.path("plan_file").asText());
+        assertEquals("FROZEN_ALPHA_001_EXCLUSIVE_BAR_DWELL", manifest.path("engine_replay_policy").asText());
         assertEquals(4, manifest.path("plan").path("symbols").size());
 
         var labels = AlphaReplay.JSON.readTree(out.resolve("labels.json").toFile());

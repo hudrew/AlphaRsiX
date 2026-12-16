@@ -49,6 +49,8 @@ import java.util.concurrent.TimeUnit;
 public final class HybridAiAlpharsixAdvisor implements AiAlpharsixAdvisor, AutoCloseable {
     private static final Logger log = LoggerFactory.getLogger(HybridAiAlpharsixAdvisor.class);
 
+    private static final String MOCK_MODEL = "mock-deterministic-v1.8";
+
     private final AiAdvisorConfig config;
     private final HistoricalPatternMemoryStore ragStore;
     private final MarketFeatureTools featureTools;
@@ -136,6 +138,13 @@ public final class HybridAiAlpharsixAdvisor implements AiAlpharsixAdvisor, AutoC
             Timeframe targetTimeframe,
             List<Bar> recentBars
     ) {
+        return assessAlpharsix(snapshot, targetTimeframe, recentBars, null);
+    }
+
+    public AiAlpharsixAssessment assessAlpharsix(
+            MultiTimeframeSnapshot snapshot, Timeframe targetTimeframe, List<Bar> recentBars,
+            MarketFeatureTools.PublishedFeatures features
+    ) {
         TimeframeAlpharsixState quant = snapshot.states().get(targetTimeframe);
         if (quant == null) {
             throw new IllegalArgumentException("Snapshot does not contain timeframe " + targetTimeframe);
@@ -147,25 +156,27 @@ public final class HybridAiAlpharsixAdvisor implements AiAlpharsixAdvisor, AutoC
                 ? "mock"
                 : primaryOpt.map(p -> p.getVendor() + ":" + p.getId()).orElse(config.getProvider());
         String effectiveModel = isMockMode
-                ? "mock-deterministic-v1.8"
+                ? MOCK_MODEL
                 : primaryOpt.map(AiAdvisorConfig.ModelProfile::getModelName).orElse(config.effectiveModelName(AiTaskType.ALPHARSIX_REVIEW));
 
         // Build deterministic masked prompt fingerprint BEFORE any AI call (reused inside StateGraph)
-        List<HistoricalPatternMemoryStore.RagMatch> ragMatches = ragStore.findTopSimilar(quant, 2);
+        List<HistoricalPatternMemoryStore.RagMatch> ragMatches = features == null ? ragStore.findTopSimilar(quant, 2) : List.of();
         String ragSummary = ragStore.formatRagSummary(ragMatches);
         String ragTopLabel = ragMatches.isEmpty() ? "常规结构形态" : ragMatches.get(0).archetype().labelCn();
         double ragContWin = ragMatches.isEmpty() ? 0.50 : ragMatches.get(0).archetype().continuationWinRate();
         String maskedInput = TemporalPromptMasker.buildMaskedAlpharsixPrompt(
-                snapshot, targetTimeframe, recentBars, ragSummary);
-        String inputHash = DeterministicAiResponseCache.sha256Key(
-                effectiveProvider, effectiveModel, config.getPromptVersion(), maskedInput);
+                snapshot, targetTimeframe, recentBars, ragSummary)
+                + (features == null ? "" : features.maskedPromptSuffix());
+        TemporalPromptMasker.assertNoTemporalLeakage(maskedInput);
+        String inputHash = reviewCacheKey(effectiveProvider, effectiveModel, maskedInput);
 
         if ("off".equalsIgnoreCase(config.getMode())) {
             return quantFallback(snapshot, targetTimeframe, quant, inputHash, "off", "quant-only", "AI 模式已关闭，直接使用纯量化判定。", 0L);
         }
 
         // 1. Check SHA-256 deterministic cache first
-        Optional<AiAlpharsixAssessment> cached = cache.get(inputHash);
+        Optional<AiAlpharsixAssessment> cached = cache.get(inputHash)
+                .filter(hit -> effectiveProvider.equals(hit.provider()) && effectiveModel.equals(hit.model()));
         if (cached.isPresent()) {
             AiAlpharsixAssessment hit = enforceHaltHardGuardrail(cached.get(), snapshot, quant);
             return new AiAlpharsixAssessment(
@@ -188,14 +199,15 @@ public final class HybridAiAlpharsixAdvisor implements AiAlpharsixAdvisor, AutoC
 
         // 2. Execute Spring AI Alibaba 2.0 StateGraph workflow under strict timeout
         long startNs = System.nanoTime();
-        String usedProvider = effectiveProvider;
-        String usedModel = effectiveModel;
+        boolean mockFallback = "live".equalsIgnoreCase(config.getMode()) && primaryWorkflow == mockWorkflow;
+        String usedProvider = mockFallback ? "mock_fallback" : effectiveProvider;
+        String usedModel = mockFallback ? MOCK_MODEL : effectiveModel;
         AlpharsixStructuredAiService.StructuredAlpharsixOutput out = null;
         Exception primaryFailure = null;
 
         Future<AlpharsixStructuredAiService.StructuredAlpharsixOutput> future =
                 inferenceExecutor.submit(() -> primaryWorkflow.execute(
-                        snapshot, targetTimeframe, recentBars, ragSummary, ragTopLabel, ragContWin, maskedInput));
+                        snapshot, targetTimeframe, recentBars, ragSummary, ragTopLabel, ragContWin, maskedInput, features));
         try {
             out = future.get(Math.max(100L, primaryTimeoutMs), TimeUnit.MILLISECONDS);
         } catch (Exception ex) {
@@ -217,10 +229,10 @@ public final class HybridAiAlpharsixAdvisor implements AiAlpharsixAdvisor, AutoC
                 if (fbWorkflow != mockWorkflow) {
                     Future<AlpharsixStructuredAiService.StructuredAlpharsixOutput> fbFuture =
                             inferenceExecutor.submit(() -> fbWorkflow.execute(
-                                    snapshot, targetTimeframe, recentBars, ragSummary, ragTopLabel, ragContWin, maskedInput));
+                                    snapshot, targetTimeframe, recentBars, ragSummary, ragTopLabel, ragContWin, maskedInput, features));
                     try {
                         out = fbFuture.get(fbBudgetMs, TimeUnit.MILLISECONDS);
-                        usedProvider = fb.getVendor() + ":" + fb.getId() + "(fallback)";
+                        usedProvider = fb.getVendor() + ":" + fb.getId();
                         usedModel = fb.getModelName();
                     } catch (Exception fbEx) {
                         fbFuture.cancel(true);
@@ -248,7 +260,7 @@ public final class HybridAiAlpharsixAdvisor implements AiAlpharsixAdvisor, AutoC
                 snapshot.utcTimestampMs(),
                 usedProvider,
                 usedModel,
-                inputHash,
+                reviewCacheKey(usedProvider, usedModel, maskedInput),
                 aiAlpharsix,
                 aiDir,
                 aiConf,
@@ -260,8 +272,17 @@ public final class HybridAiAlpharsixAdvisor implements AiAlpharsixAdvisor, AutoC
                 false
         );
         AiAlpharsixAssessment guarded = enforceHaltHardGuardrail(raw, snapshot, quant);
-        cache.put(guarded);
+        if (!mockFallback) {
+            cache.put(guarded);
+        }
         return guarded;
+    }
+
+    private String reviewCacheKey(String provider, String model, String maskedInput) {
+        // Earlier live entries can contain unmarked mock/failover output; never reuse those keys.
+        String version = "mock".equals(provider) ? config.getPromptVersion()
+                : "provider-isolation-v2:" + config.getPromptVersion();
+        return DeterministicAiResponseCache.sha256Key(provider, model, version, maskedInput);
     }
 
     @Override

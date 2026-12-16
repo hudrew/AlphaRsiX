@@ -25,6 +25,7 @@ public final class BocpdDetector {
     private double[] nextBeta;
 
     private int activeMaxLen;
+    private int effectiveSteps;
     private double latestCpProb = 0.0;
 
     public BocpdDetector(
@@ -66,6 +67,7 @@ public final class BocpdDetector {
         alpha[0] = alpha0;
         beta[0] = beta0;
         activeMaxLen = 0;
+        effectiveSteps = 0;
         latestCpProb = 0.0;
     }
 
@@ -101,9 +103,11 @@ public final class BocpdDetector {
             // Changepoint branch (r_t = 0)
             cpMass += weighted * hazard;
 
-            // Growth branch (r_t = r + 1)
             int nextR = Math.min(r + 1, maxRunLength);
-            nextProbs[nextR] += weighted * (1.0 - hazard);
+            double growthMass = weighted * (1.0 - hazard);
+            if (growthMass > 0.0) {
+                combineGrowthPosterior(r, nextR, obs, growthMass);
+            }
         }
 
         nextProbs[0] = cpMass;
@@ -113,7 +117,6 @@ public final class BocpdDetector {
 
         if (totalMass <= 1e-300 || !Double.isFinite(totalMass)) {
             reset();
-            latestCpProb = 1.0;
             return latestCpProb;
         }
 
@@ -128,27 +131,6 @@ public final class BocpdDetector {
         nextAlpha[0] = alpha0;
         nextBeta[0] = beta0;
 
-        for (int r = 0; r <= prevMax; r++) {
-            int nextR = r + 1;
-            if (nextR > maxRunLength) {
-                continue;
-            }
-            double k = kappa[r];
-            double m = mu[r];
-            double a = alpha[r];
-            double b = beta[r];
-            double kNew = k + 1.0;
-            double mNew = (k * m + obs) / kNew;
-            double aNew = a + 0.5;
-            double diff = obs - m;
-            double bNew = b + 0.5 * (k * diff * diff) / kNew;
-
-            nextMu[nextR] = mNew;
-            nextKappa[nextR] = kNew;
-            nextAlpha[nextR] = aNew;
-            nextBeta[nextR] = bNew;
-        }
-
         // Swap buffers
         double[] tmp;
         tmp = runLengthProbs; runLengthProbs = nextProbs; nextProbs = tmp;
@@ -158,11 +140,29 @@ public final class BocpdDetector {
         tmp = beta; beta = nextBeta; nextBeta = tmp;
         activeMaxLen = newMax;
 
+        if (effectiveSteps < 3 && ++effectiveSteps < 3) return 0.0;
         double cp = runLengthProbs[0];
         if (newMax >= 1) cp += runLengthProbs[1];
         if (newMax >= 2) cp += runLengthProbs[2];
         latestCpProb = Math.max(0.0, Math.min(1.0, cp));
         return latestCpProb;
+    }
+
+    // The cap combines two growth branches. Project their mixture into one
+    // Normal-Inverse-Gamma posterior using branch-mass-weighted parameters.
+    private void combineGrowthPosterior(int previous, int next, double obs, double mass) {
+        double k = kappa[previous];
+        double mean = mu[previous];
+        double diff = obs - mean;
+        double mergedMass = nextProbs[next] + mass;
+        double incoming = mass / mergedMass;
+        double retained = 1.0 - incoming;
+        nextMu[next] = retained * nextMu[next] + incoming * (mean + diff / (k + 1.0));
+        nextKappa[next] = retained * nextKappa[next] + incoming * (k + 1.0);
+        nextAlpha[next] = retained * nextAlpha[next] + incoming * (alpha[previous] + 0.5);
+        nextBeta[next] = retained * nextBeta[next]
+                + incoming * (beta[previous] + 0.5 * k * diff * diff / (k + 1.0));
+        nextProbs[next] = mergedMass;
     }
 
     public double latestChangepointProb() {

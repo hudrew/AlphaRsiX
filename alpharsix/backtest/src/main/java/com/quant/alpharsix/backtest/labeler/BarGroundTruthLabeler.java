@@ -1,6 +1,7 @@
 package com.quant.alpharsix.backtest.labeler;
 
 import com.quant.alpharsix.common.enums.MarketAlpharsix;
+import com.quant.alpharsix.common.enums.MarketDirection;
 import com.quant.alpharsix.common.enums.Timeframe;
 
 /**
@@ -61,7 +62,9 @@ public final class BarGroundTruthLabeler {
             } else {
                 truth = MarketAlpharsix.NORMAL_MOMENTUM;
             }
-            s.setTruth(i, truth, true);
+            MarketDirection direction = truth != MarketAlpharsix.HIGH_VOL_TREND ? MarketDirection.NEUTRAL
+                    : netSigned > 0 ? MarketDirection.BULLISH : MarketDirection.BEARISH;
+            s.setTruth(i, truth, direction, true);
         }
     }
 }
