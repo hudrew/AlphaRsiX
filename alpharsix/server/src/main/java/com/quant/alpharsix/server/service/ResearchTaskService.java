@@ -45,7 +45,10 @@ public class ResearchTaskService {
         String fingerprint = CryptoHashUtils.sha256Hex(key);
         return switch (action) {
             case "complete", "publish" -> verifyAndExecute(database, fingerprint, action, body);
-            case "factor_list" -> factorRequest(database, fingerprint, body);
+            case "factor_list" -> devTask(database, fingerprint, "list", body);
+            case "factor_retry" -> retryFactorTask(database, fingerprint, body);
+            case "fail" -> body.containsKey("reason") ? devTask(database, fingerprint, "fail", body)
+                    : request(database, fingerprint, action, body);
             case "factor_readiness", "factor_submit" -> checkFactorInput(database, fingerprint, action, body);
             default -> request(database, fingerprint, action, body);
         };
@@ -95,13 +98,24 @@ public class ResearchTaskService {
         }
     }
 
-    private static JsonNode factorRequest(JdbcClient database, String fingerprint, Map<String, ?> body)
+    private JsonNode retryFactorTask(JdbcClient database, String fingerprint, Map<String, ?> body) throws IOException {
+        var identity = devTask(database, fingerprint, "retry_lookup", body);
+        if (identity.has("error")) return identity;
+        var status = inputReadiness.check(identity);
+        if (status != ResearchInputReadiness.Status.READY) {
+            return JsonYamlUtils.jsonMapper().createObjectNode().put("error", 409).put("reason", status.name());
+        }
+        var checked = new LinkedHashMap<String, Object>(body);
+        checked.put("checked", identity);
+        return devTask(database, fingerprint, "retry", checked);
+    }
+
+    private static JsonNode devTask(JdbcClient database, String fingerprint, String operation, Map<String, ?> body)
             throws IOException {
         var json = JsonYamlUtils.jsonMapper();
         try {
-            String response = database.sql("select ah.factor_train_request(?,?,cast(? as jsonb))::text")
-                    .params(fingerprint, "list", json.writeValueAsString(body))
-                    .query(String.class).single();
+            String response = database.sql("select ah.dev_task_control(?,?,cast(? as jsonb))::text")
+                    .params(fingerprint, operation, json.writeValueAsString(body)).query(String.class).single();
             return json.readTree(response);
         } catch (DataAccessException ex) {
             if (ex.getMostSpecificCause() instanceof SQLException sqlError

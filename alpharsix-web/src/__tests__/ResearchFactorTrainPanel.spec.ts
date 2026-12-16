@@ -61,6 +61,31 @@ describe('research TRAIN UI', () => {
       expect(api).toHaveBeenCalledTimes(2);
     } finally { wrapper.unmount(); }
   });
+  it('shows a safe failure reason and sends the expected attempt only after confirmation', async () => {
+    const api = vi.mocked(apiRequest);
+    const failed = { ...training, tasks: [{ id: 'task-1', state: 'FAILED', epoch: 3, canRetry: true,
+      failureReason: 'ARTIFACT_INVALID', dataset: 'fixture-dataset', experiment: 'registered-plan',
+      createdAt: '2026-12-16T00:00:00Z', retryHistory: [] }] };
+    api.mockResolvedValueOnce(failed).mockResolvedValueOnce({ id: 'task-1', retryNumber: 1 })
+      .mockResolvedValueOnce({ ...training, tasks: [{ ...failed.tasks[0], state: 'QUEUED', canRetry: false,
+        retryHistory: [{ seq: 1, priorEpoch: 3, reason: 'ARTIFACT_INVALID', requestedAt: '2026-12-16T00:00:01Z' }] }] });
+    const wrapper = mount(Panel, { global: { stubs: {
+      ...stubs,
+      ElTable: { template: '<div><slot /></div>' },
+      ElTableColumn: { template: '<span><slot :row="{id: \'task-1\', dataset: \'fixture-dataset\', experiment: \'registered-plan\'}" /></span>' },
+      ElPopconfirm: { emits: ['confirm'], template: '<div><slot name="reference" /><button @click="$emit(\'confirm\')">确认复跑</button></div>' }
+    } } });
+    try {
+      await flushPromises();
+      await wrapper.findAll('button').find((b) => b.text() === '查看结果')!.trigger('click');
+      expect(wrapper.text()).toContain('结果文件缺失、完整性或摘要核验失败');
+      expect(api).toHaveBeenCalledTimes(1);
+      await wrapper.findAll('button').find((b) => b.text() === '确认复跑')!.trigger('click');
+      await flushPromises();
+      expect(api).toHaveBeenNthCalledWith(2, '/research/factor-train/tasks/task-1/retry', 'POST', { epoch: 3 });
+      expect(wrapper.text()).toContain('保留第 3 次尝试的失败记录');
+    } finally { wrapper.unmount(); }
+  });
   it('shows the disabled state without exposing a submission action', async () => {
     vi.mocked(apiRequest).mockResolvedValueOnce({ disabled: true });
     const wrapper = mount(Panel, { global: { stubs } });

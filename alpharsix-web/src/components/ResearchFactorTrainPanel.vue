@@ -45,6 +45,25 @@
         任务状态：{{ selectedTask.state }}。暂无经过校验的结果。
       </p>
       <p v-else-if="selected && !selectedTask" role="status">已记录任务 {{ selected }}；若不在最近 50 条中，请到研究任务页核对。</p>
+      <p v-if="selectedTask?.state === 'FAILED'" role="status">
+        失败原因：{{ failureLabel(selectedTask.failureReason) }}
+      </p>
+      <div v-if="selectedTask?.retryHistory?.length">
+        <strong>历史复跑</strong>
+        <ul>
+          <li v-for="record in selectedTask.retryHistory" :key="record.seq">
+            第 {{ record.seq }} 次手动复跑 · {{ formatUtc(record.requestedAt) }} ·
+            保留第 {{ record.priorEpoch }} 次尝试的失败记录：{{ failureLabel(record.reason) }}
+          </li>
+        </ul>
+      </div>
+      <el-popconfirm v-if="selectedTask?.canRetry"
+        title="使用同一冻结版本重新排队？原尝试记录保留，不会改用其他数据。"
+        @confirm="retry(selectedTask)">
+        <template #reference>
+          <el-button size="small" type="warning" :disabled="busy">复跑失败任务</el-button>
+        </template>
+      </el-popconfirm>
       <template v-if="summary">
         <h3>{{ factor === 'mtf_01' ? 'MTF-01 · 多周期同向' : 'REV-01 · VWAP 偏离' }} · TRAIN</h3>
         <p>候选事件 {{ summary.samples }}，仅供训练研究，不代表盲测通过或实盘盈利。</p>
@@ -68,7 +87,24 @@ import { usePolling } from '@/composables/usePolling';
 type Factor = 'mtf_01' | 'rev_01';
 type Registration = { experiment: string; dataset: string; startMs: number; endMs: number; symbols: string[] };
 type Summary = { classification: string; samples: number; results: Record<string, Record<string, number | null>> };
-type Task = { id: string; state: string; experiment: string; dataset: string; createdAt: string; summary?: Summary };
+type RetryRecord = { seq: number; priorEpoch: number; reason: string; requestedAt: string };
+type Task = {
+  id: string; state: string; experiment: string; dataset: string; createdAt: string; summary?: Summary;
+  epoch?: number; failureReason?: string; canRetry?: boolean; retryHistory?: RetryRecord[];
+};
+const failureText: Record<string, string> = {
+  INPUT_NOT_MOUNTED: 'DEV 执行器没有挂载这份已登记数据。',
+  INPUT_INVALID: '清单或实验登记与执行器收到的数据不一致。',
+  STAGING_UNAVAILABLE: '执行器无法创建任务输出目录。',
+  RECONCILIATION_TIMEOUT: '回放和对账超时。',
+  RECONCILIATION_FAILED: '回放或结算对账失败。',
+  ARTIFACT_INVALID: '结果文件缺失、完整性或摘要核验失败。',
+  LEASE_EXPIRED: '执行器租约到期，没有完成本次尝试。',
+  UNKNOWN: '旧任务未记录具体失败原因。'
+};
+function failureLabel(reason?: string) {
+  return failureText[reason || 'UNKNOWN'] || failureText.UNKNOWN;
+}
 type Status = { disabled?: boolean; queueEnabled?: boolean; registrations: Registration[]; tasks: Task[] };
 
 const endpoint = '/research/factor-train';
@@ -168,6 +204,17 @@ function submit() {
     }
     if (!active) return;
     selected.value = submitted.id;
+    await load();
+  });
+}
+function retry(task: Task | undefined) {
+  if (!task?.canRetry || !task.epoch) return;
+  const expectedEpoch = task.epoch;
+  return run(async () => {
+    await apiRequest(endpoint + '/tasks/' + encodeURIComponent(task.id) + '/retry', 'POST',
+      { epoch: expectedEpoch });
+    if (!active) return;
+    selected.value = task.id;
     await load();
   });
 }

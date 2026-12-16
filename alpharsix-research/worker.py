@@ -140,19 +140,29 @@ def handle(root: Path, staging: Path, key: str, *, sealed_handoff: bool = False,
     ref = dict(id=str(uuid.UUID(lease['id'])),epoch=int(lease['epoch']))
     workspace = staging / str(uuid.UUID(lease['workspace']))
     dest = workspace / f"{ref['id']}-{ref['epoch']}"
+    reason = 'INPUT_INVALID'
     try:
         if registered_root:
+            reason = 'INPUT_NOT_MOUNTED'
             root = resolve_registered_input(root, lease)
+        reason = 'INPUT_INVALID'
         doc = read_manifest(root, expected_sha256=lease['input']).document
         verify_assignment(doc, lease)
+        reason = 'STAGING_UNAVAILABLE'
         workspace.mkdir(exist_ok=True)
-        run_reconciliation(root, dest, key, ref)
+        reason = 'RECONCILIATION_FAILED'
+        try:
+            run_reconciliation(root, dest, key, ref)
+        except TimeoutError:
+            reason = 'RECONCILIATION_TIMEOUT'
+            raise
+        reason = 'ARTIFACT_INVALID'
         summary = verify_outputs(dest)
         if summary['input_sha256'] != lease['input'] or sorted(summary['results']) != lease['symbols']:
             raise ValueError('summary does not match assignment')
     except Exception as exc:
         try:
-            request(key, 'fail', **ref)
+            request(key, 'fail', reason=reason, **ref)
         except (OSError, RuntimeError, http.client.HTTPException) as reporting_error:
             exc.add_note(f'Could not report failure: {reporting_error}')
         raise
