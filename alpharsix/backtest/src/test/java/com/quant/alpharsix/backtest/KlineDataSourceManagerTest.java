@@ -21,6 +21,24 @@ import static org.junit.jupiter.api.Assertions.*;
 class KlineDataSourceManagerTest {
 
     @Test
+    void checkedInDefaultsUseDirectEastmoneyAndKeepYahooAsBackup() throws Exception {
+        Path root = Path.of("").toAbsolutePath();
+        while (root != null && !Files.isRegularFile(root.resolve("config/kline-datasources.yaml"))) {
+            root = root.getParent();
+        }
+        assertNotNull(root, "Run against the checked-in configuration");
+        var config = KlineDataSourceConfig.loadYamlOrDefault(root.resolve("config/kline-datasources.yaml"));
+        assertEquals("eastmoney-direct", config.getActiveSourceId());
+        var primary = config.findSource("eastmoney-direct");
+        var backup = config.findSource("yahoo-query1");
+        assertTrue(primary.isEnabled());
+        assertEquals("DIRECT", primary.getProxyPolicy());
+        assertTrue(backup.isEnabled());
+        assertTrue(backup.getPriority() > primary.getPriority());
+        assertTrue(config.isAutoSwitchEnabled());
+    }
+
+    @Test
     void sinaUsesSupportedProbeWithoutBecomingGoldPrimary(@TempDir Path tempDir) throws Exception {
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         var requested = new java.util.concurrent.atomic.AtomicReference<String>();

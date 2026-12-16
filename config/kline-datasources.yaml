@@ -1,5 +1,5 @@
 # K-Line Market Data Source Registry & Health Check / Auto-Switch Configuration
-activeSourceId: "yahoo-query1"
+activeSourceId: "eastmoney-direct"
 autoSwitchEnabled: true
 autoFailbackEnabled: true
 autoHealthCheckEnabled: false

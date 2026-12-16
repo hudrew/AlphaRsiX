@@ -1,5 +1,6 @@
 package com.quant.alpharsix.server;
 
+import com.quant.alpharsix.server.framework.persistence.WebhookUrlMigration;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.boot.data.redis.autoconfigure.DataRedisAutoConfiguration;
@@ -34,6 +35,10 @@ import java.util.TimeZone;
 public class AlpharsixServerApplication {
 
     public static void main(String[] args) {
+        if (java.util.Arrays.asList(args).contains(WebhookUrlMigration.COMMAND)) {
+            WebhookUrlMigration.run(args);
+            return;
+        }
         TimeZone.setDefault(TimeZone.getTimeZone("UTC"));
         SpringApplication.run(AlpharsixServerApplication.class, args);
     }
