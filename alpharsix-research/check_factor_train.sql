@@ -3,6 +3,7 @@ BEGIN;
 CREATE ROLE factor_browser_fixture;
 GRANT USAGE ON SCHEMA ah TO factor_browser_fixture;
 GRANT EXECUTE ON FUNCTION ah.factor_train_request(text,text,jsonb) TO factor_browser_fixture;
+GRANT EXECUTE ON FUNCTION ah.factor_train_guard(text,text,jsonb) TO factor_browser_fixture;
 INSERT INTO ah.workspace(id,code) VALUES ('00000000-0000-0000-0000-000000000001','factor-test'),('00000000-0000-0000-0000-000000000002','factor-other');
 INSERT INTO ah.principal(id) VALUES ('00000000-0000-0000-0000-000000000003'),('00000000-0000-0000-0000-000000000004');
 INSERT INTO ah.membership VALUES
@@ -26,7 +27,7 @@ INSERT INTO ah.experiment(workspace_id,id,version_id,plan_sha,approved,symbols) 
 SET LOCAL ROLE factor_browser_fixture;
 DO $$
 DECLARE k text:=repeat('a',64); e text:='00000000-0000-0000-0000-000000000020';
-        l jsonb; a jsonb; b jsonb; rejected int;
+        l jsonb; a jsonb; b jsonb; guarded jsonb; rejected int;
 BEGIN
  l:=ah.factor_train_request(k,'list','{}');
  IF jsonb_array_length(l->'registrations') IS DISTINCT FROM 1 OR l#>>'{registrations,0,experiment}' IS DISTINCT FROM e
@@ -40,8 +41,20 @@ BEGIN
  END LOOP;
  IF ah.factor_train_request(k,'submit',jsonb_build_object('factor','custom','experiment',e))->>'error' IS DISTINCT FROM '400'
  THEN RAISE EXCEPTION 'unknown factor accepted'; END IF;
- a:=ah.factor_train_request(k,'submit',jsonb_build_object('factor','mtf_01','experiment',e));
- b:=ah.factor_train_request(k,'submit',jsonb_build_object('factor','rev_01','experiment',e));
+ guarded:=ah.factor_train_guard(k,'lookup',jsonb_build_object('experiment',e));
+ IF guarded->>'input' IS DISTINCT FROM repeat('1',64)
+    OR guarded->>'plan' IS DISTINCT FROM repeat('e',64)
+    OR guarded->'symbols' IS DISTINCT FROM '["XAUUSD"]'::jsonb
+ THEN RAISE EXCEPTION 'guard looked up a different registered identity'; END IF;
+ IF ah.factor_train_guard(repeat('b',64),'lookup',jsonb_build_object('experiment',e))->>'error' IS DISTINCT FROM '403'
+    OR ah.factor_train_guard(k,'lookup',jsonb_build_object('experiment','00000000-0000-0000-0000-000000000021'))->>'error' IS DISTINCT FROM '403'
+    OR ah.factor_train_guard(k,'lookup',jsonb_build_object('experiment','00000000-0000-0000-0000-000000000023'))->>'error' IS DISTINCT FROM '403'
+ THEN RAISE EXCEPTION 'guard leaked identity outside authorized TRAIN registry'; END IF;
+ IF ah.factor_train_guard(k,'submit',jsonb_build_object('experiment',e,'factor','mtf_01','checked',
+      guarded || jsonb_build_object('plan',repeat('0',64))))->>'error' IS DISTINCT FROM '409'
+ THEN RAISE EXCEPTION 'mismatched preflight allowed submission'; END IF;
+ a:=ah.factor_train_guard(k,'submit',jsonb_build_object('factor','mtf_01','experiment',e,'checked',guarded));
+ b:=ah.factor_train_guard(k,'submit',jsonb_build_object('factor','rev_01','experiment',e,'checked',guarded));
  IF a->>'id' IS NULL OR a->>'id' IS DISTINCT FROM b->>'id' OR b->>'factor' IS DISTINCT FROM 'rev_01'
  THEN RAISE EXCEPTION 'factor view duplicated task'; END IF;
  l:=ah.factor_train_request(k,'list','{}');

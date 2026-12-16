@@ -21,7 +21,12 @@
         <el-button type="primary" :disabled="!ready || busy" @click="submit">
           提交计算
         </el-button>
+        <el-button :loading="checking" :disabled="!experiment || busy" @click="checkReadiness">重新检查数据</el-button>
       </div>
+      <p v-if="checking" role="status">正在检查已登记的数据包…</p>
+      <el-alert v-else-if="checkError" type="error" :closable="false" :title="checkError" />
+      <el-alert v-else-if="readiness" :type="readiness.ready ? 'success' : 'warning'" :closable="false"
+        :title="reasonText[readiness.reason] || '数据包尚不可用。'" />
       <el-table :data="status.tasks" size="small" empty-text="暂无 TRAIN 任务">
         <el-table-column prop="state" label="任务状态" width="125" />
         <el-table-column label="训练数据">
@@ -56,7 +61,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onUnmounted, ref } from 'vue';
+import { computed, onUnmounted, ref, watch } from 'vue';
 import { apiRequest, formatUtc } from '@/api/client';
 import { usePolling } from '@/composables/usePolling';
 
@@ -74,7 +79,24 @@ const selected = ref('');
 const busy = ref(false);
 const error = ref('');
 let active = true;
-const ready = computed(() => status.value?.queueEnabled
+type Readiness = { ready: boolean; reason: string };
+const readiness = ref<Readiness>();
+const checking = ref(false);
+const checkError = ref('');
+let checkVersion = 0;
+const reasonText: Record<string, string> = {
+  READY: '数据包已通过完整性检查，可以提交训练。',
+  INPUT_NOT_CONFIGURED: '服务器尚未设置只读 DEV 输入挂载。',
+  CHECK_BUSY: '另一个数据包正在检查，请稍后重试。',
+  BUNDLE_NOT_MOUNTED: '没有找到与登记一致的数据目录，请检查 DEV 输入挂载。',
+  MANIFEST_MISSING: '数据目录中缺少 manifest.json。',
+  MANIFEST_MISMATCH: '清单与登记的摘要、品种、实验计划或文件列表不一致。',
+  ARTIFACT_MISSING: '数据包缺少报价、特征、标签或结算文件。',
+  ARTIFACT_MISMATCH: '文件摘要与清单不一致，或文件在读取时发生了变化。',
+  CHECK_LIMIT: '数据包超出网页检查上限或超时，请用小批量分区，并在执行器侧预检。',
+  INPUT_UNREADABLE: '无法安全读取数据包，请检查只读挂载、文件类型和权限。'
+};
+const ready = computed(() => !checking.value && readiness.value?.ready === true && status.value?.queueEnabled
   && status.value.registrations.some((r) => r.experiment === experiment.value));
 const selectedTask = computed(() => status.value?.tasks.find((t) => t.id === selected.value));
 const summary = computed(() => selectedTask.value?.summary?.classification === 'TRAIN' ? selectedTask.value.summary : null);
@@ -115,12 +137,35 @@ async function run(action: () => Promise<void>) {
     busy.value = false;
   }
 }
+async function checkReadiness() {
+  const id = experiment.value;
+  const version = ++checkVersion;
+  readiness.value = undefined;
+  checkError.value = '';
+  checking.value = !!id;
+  if (!id) return;
+  try {
+    const result = await apiRequest<Readiness>(endpoint + '/' + encodeURIComponent(id) + '/readiness');
+    if (active && version === checkVersion) readiness.value = result;
+  } catch (e) {
+    if (active && version === checkVersion) checkError.value = e instanceof Error ? e.message : '无法检查数据包';
+  } finally {
+    if (active && version === checkVersion) checking.value = false;
+  }
+}
+watch(experiment, () => { void checkReadiness(); });
 function refresh() { return run(load); }
 function submit() {
   if (!ready.value) return;
   const payload = { experiment: experiment.value, factor: factor.value };
   return run(async () => {
-    const submitted = await apiRequest<{ id: string; factor: Factor }>(endpoint, 'POST', payload);
+    let submitted: { id: string; factor: Factor };
+    try {
+      submitted = await apiRequest<{ id: string; factor: Factor }>(endpoint, 'POST', payload);
+    } catch (e) {
+      if (active && experiment.value === payload.experiment) await checkReadiness();
+      throw e;
+    }
     if (!active) return;
     selected.value = submitted.id;
     await load();

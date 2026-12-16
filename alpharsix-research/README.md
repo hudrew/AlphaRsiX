@@ -103,3 +103,13 @@ uv run --frozen python research_preflight.py /offline/dev/bundle --expected-mani
 摘要使用可信登记中已确认的值，不从待检查目录自行取值。命令只读，不计算收益、不创建任务或报告。成功返回 `ARTIFACTS_READY`（退出码 0），表示清单摘要、DEV 类型、品种范围、费用模型/必要汇率引用及本地文件摘要通过检查；不代表已配置执行器、已验证原始行情来源或已通过正式验收。失败返回 `NOT_READY`（退出码 2）和机器可读的原因与文件名（如 `MISSING_ARTIFACT`、`ARTIFACT_SHA_MISMATCH`）。非 DEV 清单在读取任何行情或标签文件前停止；不把 HOLDOUT 目录挂给 DEV。
 
 `research_contracts.py` 维护离线因果检查，`replay_inputs.py` 维护回放输入契约，`trial_ledger.py` 保存现有试验记录逻辑。原有 `research.py`、`worker.py` 和因子脚本入口不变；这次预检是本机 CLI，不改变网页提交状态或隔离队列权限。
+
+
+### 网页提交前的就绪状态
+
+应用升级隔离研究库至 V9.2 后，管理员还需向既有研究 HTTP 运行角色授予：
+`GRANT EXECUTE ON FUNCTION ah.factor_train_guard(text,text,jsonb) TO <research_http_role>;`。
+给 Java 服务设置 `ALPHARSIX_RESEARCH_DEV_INPUT_DIR` 为 Linux 上的绝对只读目录，并将**同一不可变 DEV 输入快照**挂给 Python 执行器（多分区模式使用 `ALPHA_WORKER_REGISTERED_ROOT=1`）。
+两端根目录路径可以不同，子目录均名为登记的清单 SHA-256。不要挂载保留区。未配置或不可安全遍历时，网页禁止提交；现有通用研究任务入口的行为不变。
+
+网页只在选中实验或手动重查时显示就绪状态，提交服务端会再次核对数据包并在同一数据库事务重新比对登记。单次网页预检最多流式读取 256 MiB 制品，检查预算 5 秒，同一服务只并发一个检查。超限时建议缩小训练分区；可用 Python CLI 单独诊断，不会自动跳过网页门禁。结果不是数据准入证明或盈利结论，DEV worker 仍会独立核对其挂载。

@@ -5348,6 +5348,39 @@
         ]
       }
     },
+    "/api/research/factor-train/{experiment}/readiness": {
+      "get": {
+        "operationId": "factorReadiness",
+        "summary": "Check bytes of a registered TRAIN bundle on the shared DEV read-only mount",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "experiment",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Readiness boolean and reason code; no filesystem paths or raw data"
+          },
+          "403": {
+            "description": "No MANAGE permission or experiment unavailable"
+          },
+          "503": {
+            "description": "Research database or guard unavailable"
+          }
+        }
+      }
+    },
     "/api/research/factor-train": {
       "get": {
         "operationId": "factorTrain",

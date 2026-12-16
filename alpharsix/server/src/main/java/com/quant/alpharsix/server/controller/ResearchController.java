@@ -51,6 +51,12 @@ public class ResearchController {
         return execute(request, "factor_list", Map.of());
     }
 
+    @GetMapping("/factor-train/{experiment}/readiness")
+    public ResponseEntity<?> factorReadiness(HttpServletRequest request, @PathVariable UUID experiment)
+            throws IOException {
+        return execute(request, "factor_readiness", Map.of("experiment", experiment));
+    }
+
     @PostMapping("/factor-train")
     public ResponseEntity<?> submitFactorTrain(HttpServletRequest request, @RequestBody FactorSubmission body)
             throws IOException {
@@ -112,6 +118,9 @@ public class ResearchController {
         var result = tasks.execute((String) request.getAttribute("research.key"), action, body);
         if (!result.has("error")) return reply(200, JsonYamlUtils.jsonMapper().convertValue(result, Map.class));
         int status = result.path("error").intValue();
+        if (status == 409 && "factor_submit".equals(action) && result.path("reason").isTextual()) {
+            return reply(409, Map.of("error", "输入就绪检查未通过", "reason", result.path("reason").textValue()));
+        }
         String message = switch (status) {
             case 403 -> "没有研究权限或凭据已失效";
             case 503 -> "研究库未启用";
