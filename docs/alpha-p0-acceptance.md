@@ -192,3 +192,5 @@ L3 镜像构建的 `mvn clean verify` 和前端构建步骤复用同源缓存，
 - 边界验证：Linux Java 25 定向 13 项通过；本地两项改动合并后的 Python 定向 32 项通过。
 - 隔离 PostgreSQL 16 应用 V2–V9，通过领取、续租、回执、发布与越权拒绝验证。错误的 manifest 摘要被拒绝，未留下登记票据；匹配清单只产生一次成功发布。
 - 真实独立封存服务、线上工作器部署、生产角色、真实训练和回放仍未开启。运行配置与失败恢复边界见 [独立制品验真](../alpharsix-research/independent-artifact-store.md)。
+
+**补测：独立验证程序 → 隔离 PostgreSQL 端到端通过。** Linux 下以已构建的 server 普通 JAR 和锁定依赖直接启动验证主类，使用临时 PostgreSQL 16（V2–V9）、专用低权限验真角色、独立 Ed25519 签名的合成清单和只读封存挂载。程序返回预期任务 ID；数据库核对为 SUCCEEDED、仅一份制品及一次已消费回执。离线缓存缺少 Spring Boot loader 打包依赖，单文件可执行启动包和 PropertiesLauncher 未验证；没有连接生产环境。
