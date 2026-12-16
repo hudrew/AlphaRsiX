@@ -157,16 +157,24 @@ public final class MicroTableExporter {
             throw new IllegalArgumentException("Pinned costs require TRAIN, --slippage-calibration and "
                     + BrokerCostAdmission.PIN_SETTING);
         }
-        export(config, out, train, planArg, slipCalPath, registrarKey, pinnedCostSha);
+        export(config, out, train, planArg, slipCalPath, registrarKey, pinnedCostSha, null);
+    }
+
+    static void exportPrivate(Path config, Path plan, Path costs, Path out, String costPin,
+                              PrivateHoldoutTickAdmission admission) throws Exception {
+        export(config, out, null, plan.toAbsolutePath().toString(), costs, null, costPin, Objects.requireNonNull(admission));
     }
 
     private static void export(Path config, Path out, Path train, String planArg,
-                               Path slipCalPath, String registrarKey, String pinnedCostSha) throws Exception {
+                               Path slipCalPath, String registrarKey, String pinnedCostSha,
+                               PrivateHoldoutTickAdmission holdout) throws Exception {
         Path planPath = resolvePlanPath(config, planArg);
         String planKey = planPath.getFileName().toString();
         Path instrumentsPath = config.resolve("instruments.yaml");
         byte[] pinnedPlan = pinnedCostSha == null ? null : BrokerCostAdmission.snapshot(planPath);
         byte[] pinnedSpecs = pinnedCostSha == null ? null : BrokerCostAdmission.snapshot(instrumentsPath);
+        Path enginePath = config.resolve("alpharsix-engine-default.yaml");
+        byte[] privateEngine = holdout == null ? null : BrokerCostAdmission.snapshot(enginePath);
         var plan = pinnedPlan == null ? JsonYamlMappers.yaml().readValue(planPath.toFile(), Plan.class)
                 : JsonYamlMappers.yaml().readValue(pinnedPlan, Plan.class);
         var calendarRule = MarketRuleRegistry.requireCalendar(plan.calendar());
@@ -182,7 +190,12 @@ public final class MicroTableExporter {
         String planHash = pinnedPlan == null ? hash(planPath) : CryptoHashUtils.sha256Hex(pinnedPlan);
         versions.put(planKey, planHash);
         versions.put("instruments.yaml", pinnedSpecs == null ? hash(instrumentsPath) : CryptoHashUtils.sha256Hex(pinnedSpecs));
-        versions.put("alpharsix-engine-default.yaml", hash(config.resolve("alpharsix-engine-default.yaml")));
+        versions.put("alpharsix-engine-default.yaml",
+                privateEngine == null ? hash(enginePath) : CryptoHashUtils.sha256Hex(privateEngine));
+        if (holdout != null) {
+            holdout.verifyInputs(planHash, versions.get("instruments.yaml"),
+                    versions.get("alpharsix-engine-default.yaml"), calibration.sha256());
+        }
         if (calibration != null) {
             versions.put("slippage_calibration", calibration.sha256());
         }
@@ -190,7 +203,8 @@ public final class MicroTableExporter {
         var registrar = train == null ? null : TrainingTickAdmission.Registrar.load(train, registrarKey);
         if (registrar != null) versions.put("train_registrar_public_key", registrar.keyHash());
 
-        Files.createDirectory(out);
+        if (holdout == null) Files.createDirectory(out);
+        else PrivateHoldoutMicroExporter.createPrivateOutput(out);
         Path quotesTmp = Files.createTempDirectory(out, ".micro-quotes-");
         var sources = new TreeMap<String, Object>();
         var specs = new TreeMap<String, InstrumentSpec>();
@@ -204,16 +218,17 @@ public final class MicroTableExporter {
                 try (var admitted = registrar == null ? null : TrainingTickAdmission.stage(
                         train, symbol, versions.get("instruments.yaml"), registrar)) {
                     var registered = registry.require(symbol);
-                    Path input = admitted == null ? null : admitted.csv();
-                    String id = input == null ? "SYNTHETIC_DEMO" : "MT5_TRAIN";
-                    String raw = input == null ? "generator-v1-" + plan.hours() : admitted.partition().rawSha256();
+                    Path input = holdout != null ? holdout.csv() : admitted == null ? null : admitted.csv();
+                    String id = "SYNTHETIC_DEMO";
+                    String raw = "generator-v1-" + plan.hours();
                     String specHash = versions.get("instruments.yaml");
                     ResearchPartition partition;
                     if (input == null) {
                         partition = new ResearchPartition("DEMO", id, Long.MIN_VALUE, Long.MAX_VALUE,
                                 "synthetic", plan.clock(), calendarRule.name(), plan.instrumentType(), raw, specHash, symbol, Map.of());
                     } else {
-                        partition = admitted.partition();
+                        partition = holdout != null ? holdout.partition() : admitted.partition();
+                        raw = partition.rawSha256();
                         if (!partition.clock().equals(plan.clock()) || !partition.calendar().equals(plan.calendar())) {
                             throw new IllegalArgumentException("Partition clock/calendar mismatch for " + symbol);
                         }
@@ -222,8 +237,10 @@ public final class MicroTableExporter {
                         }
                         trainStart = partition.startMs();
                         trainEnd = partition.endMs();
-                        versions.put(symbol + ".json", admitted.proofHash());
-                        versions.put(symbol + ".json.sig", admitted.signatureHash());
+                        if (admitted != null) {
+                            versions.put(symbol + ".json", admitted.proofHash());
+                            versions.put(symbol + ".json.sig", admitted.signatureHash());
+                        }
                         id = partition.venue() + "/" + partition.source();
                     }
                     if (calibration != null && calibration.scope() != null) {
@@ -240,7 +257,8 @@ public final class MicroTableExporter {
                     var feed = input == null ? SyntheticTickFeed.defaultDemo(spec, plan.hours())
                             : new Mt5CsvTickFeed(id, input, spec, MarketRuleRegistry.clockConverter(partition.clock()),
                             (int) (plan.gapMs() / 1000L));
-                    var cfg = EngineConfigLoader.loadYaml(config.resolve("alpharsix-engine-default.yaml"));
+                    var cfg = privateEngine == null ? EngineConfigLoader.loadYaml(enginePath)
+                            : EngineConfigLoader.loadYaml(privateEngine);
                     if (cfg.getMarketGapResetSec() * 1000L != plan.gapMs()) {
                         throw new IllegalArgumentException("Engine marketGapResetSec mismatch with plan gapMs");
                     }
@@ -250,14 +268,18 @@ public final class MicroTableExporter {
                     var sampler = new MicroEventSampler(engine, indicators, plan.version(), raw + "|" + specHash, id);
                     if (input == null) {
                         SyntheticTickFeed.generateWarmupBars(spec).forEach(sampler::seed);
-                    } else {
+                    } else if (holdout == null) {
                         ResearchWarmupLoader.seedFromTrainPartition(train, symbol, partition, versions, sampler::seed);
                     }
 
                     final long startMs = trainStart, endMs = trainEnd;
+                    long[] privateTickCount = {0};
                     try (feed; var quotesOut = new DataOutputStream(new BufferedOutputStream(
                             Files.newOutputStream(quotesTmp.resolve(symbol + ".bin"))))) {
                         feed.streamTicks(t -> {
+                            if (holdout != null && ++privateTickCount[0] > PrivateHoldoutTickAdmission.MAX_TICKS) {
+                                throw new IllegalArgumentException("Private raw Tick count exceeds 500000");
+                            }
                             if (!Double.isFinite(t.bid()) || !Double.isFinite(t.ask()) || t.bid() <= 0 || t.ask() < t.bid()
                                     || (input != null && (t.utcTimestampMs() < startMs || t.utcTimestampMs() >= endMs))) {
                                 throw new IllegalArgumentException("Invalid training partition " + symbol);
@@ -355,12 +377,20 @@ public final class MicroTableExporter {
 
             var manifest = new LinkedHashMap<String, Object>();
             manifest.put("schema", 1);
-            manifest.put("kind", "MICRO_WIDE_TABLES");
+            manifest.put("kind", holdout == null ? "MICRO_WIDE_TABLES" : "PRIVATE_HOLDOUT_MICRO_WIDE_TABLES");
             manifest.put("plan_file", planKey);
             manifest.put("universe_scope", plan.universeScope());
             manifest.put("plan", plan);
-            manifest.put("classification", train == null ? "SYNTHETIC" : "TRAIN");
-            if (train != null) {
+            manifest.put("classification", holdout != null
+                    ? (holdout.fixture() ? "SYNTHETIC" : "HOLDOUT")
+                    : (train == null ? "SYNTHETIC" : "TRAIN"));
+            if (holdout != null) {
+                manifest.put("holdout_window", new TreeMap<>(Map.of("start_ms", trainStart, "end_ms", trainEnd)));
+                manifest.put("holdout_registration_sha256", holdout.registrationSha());
+                manifest.put("holdout_signature_sha256", holdout.signatureSha());
+                manifest.put("holdout_custodian_key_sha256", holdout.keySha());
+                manifest.put("frozen_strategy_sha256", holdout.strategySha());
+            } else if (train != null) {
                 manifest.put("training_window", new TreeMap<>(Map.of("start_ms", trainStart, "end_ms", trainEnd)));
             }
             manifest.put("execution_cost_evidence", costEvidence(calibration, usedSessions));

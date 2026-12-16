@@ -22,6 +22,11 @@ public final class EngineConfigLoader {
         return JsonYamlMappers.yaml().readValue(path.toFile(), AlpharsixEngineConfig.class);
     }
 
+    /** Parse the exact bounded bytes independently bound to a private custody grant. */
+    public static AlpharsixEngineConfig loadYaml(byte[] bytes) throws IOException {
+        return JsonYamlMappers.yaml().readValue(bytes, AlpharsixEngineConfig.class);
+    }
+
     public static EngineRunMeta createRunMeta(AlpharsixEngineConfig config, String mode) {
         return createRunMeta(config, mode, System.currentTimeMillis());
     }
