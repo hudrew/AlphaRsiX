@@ -115,12 +115,17 @@ public final class MicroTableExporter {
     ) {}
 
     public static void main(String[] args) throws Exception {
-        run(args, System.getenv(TrainingTickAdmission.KEY_SETTING));
+        run(args, System.getenv(TrainingTickAdmission.KEY_SETTING), System.getenv(BrokerCostAdmission.PIN_SETTING));
     }
 
     static void run(String[] args, String registrarKey) throws Exception {
+        run(args, registrarKey, null);
+    }
+
+    static void run(String[] args, String registrarKey, String pinnedCostSha) throws Exception {
         String planArg = null;
         Path slipCalPath = null;
+        boolean requirePinned = pinnedCostSha != null;
         List<String> positional = new ArrayList<>();
         for (int i = 0; i < args.length; i++) {
             String arg = args[i];
@@ -129,6 +134,8 @@ public final class MicroTableExporter {
                 planArg = args[++i];
             } else if (arg.startsWith("--plan=")) {
                 planArg = arg.substring("--plan=".length());
+            } else if ("--require-pinned-costs".equals(arg)) {
+                requirePinned = true;
             } else if ("--slippage-calibration".equals(arg)) {
                 if (i + 1 >= args.length) throw new IllegalArgumentException("Missing value for --slippage-calibration");
                 slipCalPath = Path.of(args[++i]);
@@ -140,29 +147,42 @@ public final class MicroTableExporter {
         }
         if (positional.size() < 2 || positional.size() > 3) {
             throw new IllegalArgumentException(
-                    "MicroTableExporter [--plan FILE] [--slippage-calibration FILE] CONFIG NEW_OUTPUT [TRAIN_DIRECTORY]");
+                    "MicroTableExporter [--plan FILE] [--slippage-calibration FILE] [--require-pinned-costs]"
+                            + " CONFIG NEW_OUTPUT [TRAIN_DIRECTORY]");
         }
         var config = Path.of(positional.get(0));
         var out = Path.of(positional.get(1));
         var train = positional.size() == 3 ? Path.of(positional.get(2)) : null;
-        export(config, out, train, planArg, slipCalPath, registrarKey);
+        if (requirePinned && (pinnedCostSha == null || pinnedCostSha.isBlank() || slipCalPath == null || train == null)) {
+            throw new IllegalArgumentException("Pinned costs require TRAIN, --slippage-calibration and "
+                    + BrokerCostAdmission.PIN_SETTING);
+        }
+        export(config, out, train, planArg, slipCalPath, registrarKey, pinnedCostSha);
     }
 
     private static void export(Path config, Path out, Path train, String planArg,
-                               Path slipCalPath, String registrarKey) throws Exception {
+                               Path slipCalPath, String registrarKey, String pinnedCostSha) throws Exception {
         Path planPath = resolvePlanPath(config, planArg);
         String planKey = planPath.getFileName().toString();
-        var plan = JsonYamlMappers.yaml().readValue(planPath.toFile(), Plan.class);
+        Path instrumentsPath = config.resolve("instruments.yaml");
+        byte[] pinnedPlan = pinnedCostSha == null ? null : BrokerCostAdmission.snapshot(planPath);
+        byte[] pinnedSpecs = pinnedCostSha == null ? null : BrokerCostAdmission.snapshot(instrumentsPath);
+        var plan = pinnedPlan == null ? JsonYamlMappers.yaml().readValue(planPath.toFile(), Plan.class)
+                : JsonYamlMappers.yaml().readValue(pinnedPlan, Plan.class);
         var calendarRule = MarketRuleRegistry.requireCalendar(plan.calendar());
-        var registry = InstrumentRegistry.loadYaml(config.resolve("instruments.yaml"));
-        var calibration = loadCalibration(slipCalPath);
+        var registry = pinnedSpecs == null ? InstrumentRegistry.loadYaml(instrumentsPath)
+                : InstrumentRegistry.loadYaml(pinnedSpecs);
+        if (pinnedCostSha != null && (!List.of("XAUUSD").equals(plan.symbols()) || !"USD".equals(plan.accountCurrency()))) {
+            throw new IllegalArgumentException("Pinned broker costs require the single-symbol XAUUSD USD pilot");
+        }
+        var calibration = loadCalibration(slipCalPath, pinnedCostSha);
         SlippageCalibration slipCal = calibration == null ? null : calibration.value();
 
         var versions = new TreeMap<String, String>();
-        versions.put(planKey, hash(planPath));
-        for (String file : List.of("instruments.yaml", "alpharsix-engine-default.yaml")) {
-            versions.put(file, hash(config.resolve(file)));
-        }
+        String planHash = pinnedPlan == null ? hash(planPath) : CryptoHashUtils.sha256Hex(pinnedPlan);
+        versions.put(planKey, planHash);
+        versions.put("instruments.yaml", pinnedSpecs == null ? hash(instrumentsPath) : CryptoHashUtils.sha256Hex(pinnedSpecs));
+        versions.put("alpharsix-engine-default.yaml", hash(config.resolve("alpharsix-engine-default.yaml")));
         if (calibration != null) {
             versions.put("slippage_calibration", calibration.sha256());
         }
@@ -206,9 +226,15 @@ public final class MicroTableExporter {
                         versions.put(symbol + ".json.sig", admitted.signatureHash());
                         id = partition.venue() + "/" + partition.source();
                     }
+                    if (calibration != null && calibration.scope() != null) {
+                        calibration.scope().verifyPartition(symbol, partition, planHash);
+                    }
                     sources.put(symbol + "_proof", partition);
                     var binding = partition.bind(registered);
                     var spec = new InstrumentCatalog(List.of(binding)).resolve(binding.key(), partition.startMs()).spec();
+                    if (calibration != null && calibration.scope() != null && !"USD".equals(spec.quoteCurrency())) {
+                        throw new IllegalArgumentException("Pinned broker costs require USD-quoted XAUUSD");
+                    }
                     specs.put(symbol, spec);
 
                     var feed = input == null ? SyntheticTickFeed.defaultDemo(spec, plan.hours())
@@ -259,6 +285,10 @@ public final class MicroTableExporter {
                 }
             }
 
+            var usedSessions = new TreeSet<String>();
+            rowsBySymbol.values().forEach(rows -> rows.forEach(row -> usedSessions.add(row.session_code())));
+            if (calibration != null && calibration.scope() != null) calibration.scope().requireSessions(usedSessions);
+
             // Pass 2: Stream micro_features.jsonl and real-Tick pre-materialized micro_labels.jsonl
             Path featuresFile = out.resolve("micro_features.jsonl");
             Path labelsFile = out.resolve("micro_labels.jsonl");
@@ -304,7 +334,12 @@ public final class MicroTableExporter {
                         featureCount++;
                         for (LabelTemplate tpl : STANDARD_TEMPLATES) {
                             for (int dir : new int[]{1, -1}) {
-                                var lbl = evaluateMicroLabel(plan, calendarRule, spec, quotes, fx, fxSpec, row, tpl, dir, slipCal);
+                                var scope = calibration == null ? null : calibration.scope();
+                                var lbl = evaluateMicroLabel(plan, calendarRule, spec, quotes, fx, fxSpec, row, tpl, dir, slipCal, scope);
+                                if (scope != null && lbl.entry_ms() != null && lbl.exit_ms() != null) {
+                                    usedSessions.add(sessionAt(lbl.entry_ms()));
+                                    usedSessions.add(sessionAt(lbl.exit_ms()));
+                                }
                                 labelWriter.write(JSON.writeValueAsString(lbl));
                                 labelWriter.newLine();
                                 labelCount++;
@@ -328,10 +363,7 @@ public final class MicroTableExporter {
             if (train != null) {
                 manifest.put("training_window", new TreeMap<>(Map.of("start_ms", trainStart, "end_ms", trainEnd)));
             }
-            var costEvidence = new TreeMap<String, String>();
-            costEvidence.put("status", calibration == null ? "UNCALIBRATED" : "PROVIDED_UNVERIFIED");
-            if (calibration != null) costEvidence.put("slippage_calibration_sha256", calibration.sha256());
-            manifest.put("execution_cost_evidence", costEvidence);
+            manifest.put("execution_cost_evidence", costEvidence(calibration, usedSessions));
             manifest.put("config", versions);
             manifest.put("specs", specs);
             manifest.put("session", calendarRule.name());
@@ -347,41 +379,78 @@ public final class MicroTableExporter {
         }
     }
 
-    private record CalibrationSnapshot(SlippageCalibration value, String sha256) {}
+    private record CalibrationSnapshot(SlippageCalibration value, String sha256, BrokerCostAdmission.Scope scope) {}
 
-    private static CalibrationSnapshot loadCalibration(Path path) throws IOException {
+    private static CalibrationSnapshot loadCalibration(Path path, String expectedPin) throws IOException {
         if (path == null) return null;
-        if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) {
-            throw new IOException("Missing regular slippage calibration file");
+        byte[] bytes = BrokerCostAdmission.snapshot(path);
+        String sha = BrokerCostAdmission.checkPin(bytes, expectedPin);
+        var mapper = JsonYamlMappers.json();
+        var doc = mapper.readerFor(com.fasterxml.jackson.databind.JsonNode.class)
+                .with(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+                .with(com.fasterxml.jackson.core.JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
+                .<com.fasterxml.jackson.databind.JsonNode>readValue(bytes);
+        var scope = expectedPin == null ? null : BrokerCostAdmission.parse(doc);
+        var data = mapper.treeToValue(doc, SlippageCalibration.class);
+        if (data == null || data.sessions() == null || data.sessions().isEmpty()) {
+            throw new IllegalArgumentException("Slippage calibration requires session data");
         }
-        try (var in = Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS)) {
-            final int max = 1024 * 1024;
-            byte[] bytes = in.readNBytes(max + 1);
-            if (bytes.length == 0 || bytes.length > max) {
-                throw new IOException("Invalid slippage calibration size");
+        data.sessions().forEach((session, value) -> {
+            if (value == null || value.normal_pips() == null || value.stress_pips() == null
+                    || !Double.isFinite(value.normal_pips()) || !Double.isFinite(value.stress_pips())
+                    || value.normal_pips() < 0 || value.stress_pips() < value.normal_pips()) {
+                throw new IllegalArgumentException("Invalid normal/stress slippage for session " + session);
             }
-            var reader = JsonYamlMappers.json().readerFor(SlippageCalibration.class)
-                    .with(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
-                    .with(com.fasterxml.jackson.core.JsonParser.Feature.STRICT_DUPLICATE_DETECTION);
-            SlippageCalibration data = reader.readValue(bytes);
-            if (data == null || data.sessions() == null || data.sessions().isEmpty()) {
-                throw new IllegalArgumentException("Slippage calibration requires session data");
-            }
-            data.sessions().forEach((session, value) -> {
-                if (value == null || value.normal_pips() == null || value.stress_pips() == null
-                        || !Double.isFinite(value.normal_pips()) || !Double.isFinite(value.stress_pips())
-                        || value.normal_pips() < 0 || value.stress_pips() < value.normal_pips()) {
-                    throw new IllegalArgumentException("Invalid normal/stress slippage for session " + session);
-                }
-            });
-            return new CalibrationSnapshot(data, CryptoHashUtils.sha256Hex(bytes));
+        });
+        return new CalibrationSnapshot(data, sha, scope);
+    }
+
+    private static Map<String, Object> costEvidence(CalibrationSnapshot calibration, Set<String> usedSessions) {
+        var info = new TreeMap<String, Object>();
+        if (calibration == null) {
+            info.put("status", "UNCALIBRATED");
+            return info;
         }
+        info.put("slippage_calibration_sha256", calibration.sha256());
+        var scope = calibration.scope();
+        if (scope == null) {
+            info.put("status", "PROVIDED_UNVERIFIED");
+            var missing = new TreeSet<>(usedSessions);
+            missing.removeAll(calibration.value().sessions().keySet());
+            info.put("default_slippage_sessions", missing);
+            return info;
+        }
+        info.put("status", "PINNED_SCOPE_MATCHED");
+        info.put("evidence_scope", "SLIPPAGE_ONLY_NO_BROKER_ATTESTATION");
+        info.put("symbol", scope.symbol());
+        info.put("broker_symbol", scope.brokerSymbol());
+        info.put("venue", scope.venue());
+        info.put("quote_source", scope.quoteSource());
+        info.put("instrument_type", scope.instrumentType());
+        info.put("spec_sha256", scope.specSha256());
+        info.put("plan_sha256", scope.planSha256());
+        info.put("execution_evidence_sha256", scope.evidenceSha256());
+        info.put("covered_sessions", new TreeSet<>(scope.sessions()));
+        info.put("used_sessions", new TreeSet<>(usedSessions));
+        info.put("sample_start_ms", scope.sampleStartMs());
+        info.put("sample_end_ms", scope.sampleEndMs());
+        info.put("coverage_start_ms", scope.coverageStartMs());
+        info.put("coverage_end_ms", scope.coverageEndMs());
+        return info;
     }
 
     static MicroLabel evaluateMicroLabel(
             Plan p, MarketRuleRegistry.CalendarRule calendarRule, InstrumentSpec spec,
             AlphaSettlement.Quotes q, AlphaSettlement.Quotes fx, InstrumentSpec fxSpec,
             MicroEventSampler.MicroWideRow row, LabelTemplate tpl, int dir, SlippageCalibration slipCal) {
+        return evaluateMicroLabel(p, calendarRule, spec, q, fx, fxSpec, row, tpl, dir, slipCal, null);
+    }
+
+    private static MicroLabel evaluateMicroLabel(
+            Plan p, MarketRuleRegistry.CalendarRule calendarRule, InstrumentSpec spec,
+            AlphaSettlement.Quotes q, AlphaSettlement.Quotes fx, InstrumentSpec fxSpec,
+            MicroEventSampler.MicroWideRow row, LabelTemplate tpl, int dir, SlippageCalibration slipCal,
+            BrokerCostAdmission.Scope scope) {
         String costVersion = switch (p.resolvedFeeModel()) {
             case PER_LOT -> p.hasExplicitTaxesOrFinancing() ? "linear-v2" : "linear-v1";
             case BPS_OF_NOTIONAL -> p.hasExplicitTaxesOrFinancing() ? "linear-bps-v2" : "linear-bps-v1";
@@ -526,19 +595,29 @@ public final class MicroTableExporter {
         FeeModel feeModel = p.resolvedFeeModel();
         BigDecimal feeRate = feeModel == FeeModel.PER_LOT ? valueOf(spec.commissionPerLotUsd()) : p.feeBps();
 
-        double normalSlip = slipCal == null ? spec.defaultSlippageNormalPips()
-                : slipCal.normalPips(row.session_code(), spec.defaultSlippageNormalPips());
-        double stressSlip = slipCal == null ? spec.defaultSlippageStressPips()
-                : slipCal.stressPips(row.session_code(), spec.defaultSlippageStressPips());
-        // Limit entries incur zero entry slippage (maker fill at limitPx), half of two-leg slippage on exit only
-        double slipScale = "LIMIT_PULLBACK".equals(tpl.method()) ? 0.5 : 1.0;
+        boolean limit = "LIMIT_PULLBACK".equals(tpl.method());
+        double normalSlip;
+        double stressSlip;
+        if (scope == null) {
+            double slipScale = limit ? 0.5 : 1.0; // Legacy research: signal-session rates, assumed maker entry for limits.
+            normalSlip = slipScale * (slipCal == null ? spec.defaultSlippageNormalPips()
+                    : slipCal.normalPips(row.session_code(), spec.defaultSlippageNormalPips()));
+            stressSlip = slipScale * (slipCal == null ? spec.defaultSlippageStressPips()
+                    : slipCal.stressPips(row.session_code(), spec.defaultSlippageStressPips()));
+        } else {
+            String entrySession = sessionAt(entryTime), exitSession = sessionAt(exitTime);
+            scope.requireSession(entrySession);
+            scope.requireSession(exitSession);
+            normalSlip = twoLegPips(slipCal, entrySession, exitSession, limit, false);
+            stressSlip = twoLegPips(slipCal, entrySession, exitSession, limit, true);
+        }
 
         double zeroBps = settleBps(row.row_id(), tpl.method(), "ZERO", dir, entryPx, exitPx, p, spec, f1, f0,
                 0.0, feeModel, feeRate, effectiveFin, rolloverDays, explicitV2);
         double normalBps = settleBps(row.row_id(), tpl.method(), "NORMAL", dir, entryPx, exitPx, p, spec, f1, f0,
-                normalSlip * slipScale, feeModel, feeRate, effectiveFin, rolloverDays, explicitV2);
+                normalSlip, feeModel, feeRate, effectiveFin, rolloverDays, explicitV2);
         double stressBps = settleBps(row.row_id(), tpl.method(), "STRESS", dir, entryPx, exitPx, p, spec, f1, f0,
-                stressSlip * slipScale, feeModel, feeRate, effectiveFin, rolloverDays, explicitV2);
+                stressSlip, feeModel, feeRate, effectiveFin, rolloverDays, explicitV2);
 
         return new MicroLabel(
                 row.row_id(), row.instrument_id(), tpl.code(), tpl.method(), dir,
@@ -550,6 +629,20 @@ public final class MicroTableExporter {
                 zeroBps, normalBps, stressBps,
                 "OK", ""
         );
+    }
+
+    private static String sessionAt(long utcMs) {
+        int hour = (int) (Math.floorMod(utcMs, 86_400_000L) / 3_600_000L);
+        return MicroEventSampler.sessionCodeForUtcHour(hour);
+    }
+
+    static double twoLegPips(SlippageCalibration calibration, String entry, String exit, boolean limit, boolean stress) {
+        var entryRates = calibration.sessions().get(entry);
+        var exitRates = calibration.sessions().get(exit);
+        // USD-only pinned scope: settlement charges its argument on both legs, so take half the sum.
+        double exitRate = stress ? exitRates.stress_pips() : exitRates.normal_pips();
+        double entryRate = limit ? 0.0 : (stress ? entryRates.stress_pips() : entryRates.normal_pips());
+        return entryRate * 0.5 + exitRate * 0.5;
     }
 
     private static double settleBps(String id, String method, String scenario, int dir, double entry, double exit,
