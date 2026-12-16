@@ -19,7 +19,7 @@ let chart: echarts.ECharts | null = null;
 function render() {
   if (!chartEl.value) return;
   if (!chart) chart = echarts.init(chartEl.value);
-  const p = themeStore.resolvedTheme === 'light' ? LIGHT_CHART_PALETTE : DARK_CHART_PALETTE;
+  const p = themeStore.theme === 'light' ? LIGHT_CHART_PALETTE : DARK_CHART_PALETTE;
   const colors = [p.accentBlue, p.up, p.accentOrange, p.accentPurple];
 
   const series = (props.curves || []).map((c, idx) => ({
@@ -67,7 +67,7 @@ function onResize() {
   chart?.resize();
 }
 
-watch(() => [props.curves, themeStore.resolvedTheme], () => nextTick(render), { deep: true });
+watch(() => [props.curves, themeStore.theme], () => nextTick(render), { deep: true });
 
 onMounted(() => {
   nextTick(render);

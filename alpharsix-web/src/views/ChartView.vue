@@ -128,16 +128,15 @@
       <!-- Main chart overlay toggles -->
       <div class="toggle-grp">
         <span class="grp-lbl">主图:</span>
-        <button class="pill-toggle" :class="{ on: showEma }" @click="toggleOverlay('ema')">EMA</button>
-        <button class="pill-toggle" :class="{ on: showBoll }" @click="toggleOverlay('boll')">BOLL</button>
-        <button class="pill-toggle" :class="{ on: showVwap }" @click="toggleOverlay('vwap')">VWAP</button>
-        <button class="pill-toggle" :class="{ on: showVpvr }" @click="toggleOverlay('vpvr')">VPVR筹码</button>
-        <button class="pill-toggle" :class="{ on: showKeyLevels }" @click="toggleOverlay('keyLevels')">关键位/扫损</button>
-        <button class="pill-toggle" :class="{ on: showBombs }" @click="toggleOverlay('bombs')">资金炸弹</button>
-        <button class="pill-toggle" :class="{ on: showBands }" @click="toggleOverlay('bands')">状态底色</button>
-        <button class="pill-toggle" :class="{ on: showSignals }" @click="toggleOverlay('signals')">信号</button>
-        <button class="pill-toggle" :class="{ on: showCalendar }" @click="toggleOverlay('calendar')">财经事件</button>
-        <button class="pill-toggle" :class="{ on: showRibbon }" @click="showRibbon = !showRibbon">高周期带</button>
+        <button
+          v-for="item in OVERLAY_ITEMS"
+          :key="item.key"
+          type="button"
+          class="pill-toggle"
+          :class="{ on: overlays[item.key] }"
+          :aria-pressed="overlays[item.key]"
+          @click="toggleOverlay(item.key)"
+        >{{ item.label }}</button>
       </div>
 
       <div class="divider-v" />
@@ -150,6 +149,7 @@
           :key="tab.key"
           class="pill-toggle sub"
           :class="{ on: subMode === tab.key }"
+          :aria-pressed="subMode === tab.key"
           @click="selectSubMode(tab.key)"
         >
           {{ tab.label }}
@@ -158,13 +158,34 @@
 
       <!-- Zoom quick range presets -->
       <div class="zoom-presets">
-        <button class="range-btn" @click="applyWindowCount(60)">60根</button>
-        <button class="range-btn" @click="applyWindowCount(120)">120根</button>
-        <button class="range-btn" @click="applyWindowCount(240)">240根</button>
-        <button class="range-btn" @click="applyWindowCount(0)">全部</button>
-        <button class="range-btn reset" title="双击图表也可复位" @click="resetView">复位</button>
+        <button
+          v-for="option in CANDLE_WINDOW_OPTIONS"
+          :key="option.value"
+          type="button"
+          class="range-btn"
+          @click="selectWindowCount(option.value)"
+        >{{ option.label }}</button>
+        <button type="button" class="range-btn reset" title="双击图表也可复位" @click="resetView">复位</button>
+        <div class="divider-v" aria-hidden="true" />
+        <button
+          type="button"
+          class="range-btn defaults-btn"
+          :class="{ configured: chartPrefs.configured }"
+          :title="chartPrefs.configured ? '编辑已保存的默认指标和根数' : '设置重启后使用的默认指标和根数'"
+          aria-haspopup="dialog"
+          @click="indicatorDefaultsOpen = true"
+        >
+          <el-icon aria-hidden="true"><Setting /></el-icon>
+          默认指标
+        </button>
       </div>
     </div>
+
+    <ChartIndicatorDefaultsDialog
+      v-model="indicatorDefaultsOpen"
+      :current="currentIndicatorPrefs"
+      @saved="applySavedDefaults"
+    />
 
     <!-- On-Demand AI Diagnosis Result Banner -->
     <div v-if="diagResult" class="diag-banner">
@@ -194,7 +215,7 @@
     <!-- 3. DEEP SPACE OLED / OPTIONAL LIGHT CHART CANVAS CONTAINER -->
     <div class="canvas-shell" @dblclick="resetView">
       <!-- DataZoom-Synchronized Higher-Timeframe Top Ribbon -->
-      <div v-if="showRibbon" class="ribbon-strip">
+      <div v-if="overlays.ribbon" class="ribbon-strip">
         <div class="ribbon-rows">
           <div v-for="htf in ['M15', 'H1', 'H4']" :key="htf" class="ribbon-row">
             <span class="ribbon-tf mono">{{ htf }}</span>
@@ -212,7 +233,7 @@
       </div>
 
       <!-- Fixed Top-Left Live OHLC + Overlay HUD -->
-      <div v-if="displayBar" class="ohlc-hud mono" :style="{ top: showRibbon ? '48px' : '10px' }">
+      <div v-if="displayBar" class="ohlc-hud mono" :style="{ top: overlays.ribbon ? '48px' : '10px' }">
         <div class="hud-line">
           <span class="hud-time">{{ formatBjt(displayBar.t) }} BJT</span>
           <span>开 <b :class="barDirClass(displayBar)">{{ formatP(displayBar.o) }}</b></span>
@@ -227,28 +248,28 @@
         </div>
 
         <div class="hud-line sub-hud">
-          <template v-if="showEma">
+          <template v-if="overlays.ema">
             <span :style="{ color: pal.accentGold }">EMA9: {{ formatOpt(displayBar.ema9) }}</span>
             <span :style="{ color: pal.accentPurple }">EMA21: {{ formatOpt(displayBar.ema21) }}</span>
             <span :style="{ color: pal.accentBlue }">EMA55: {{ formatOpt(displayBar.ema55) }}</span>
             <span :style="{ color: pal.accentGray }">EMA200: {{ formatOpt(displayBar.ema200) }}</span>
           </template>
-          <template v-if="showBoll">
+          <template v-if="overlays.boll">
             <span class="hud-sep">|</span>
             <span :style="{ color: pal.accentOrange }">BOLL UP: {{ formatOpt(displayBar.bollUp) }}</span>
             <span :style="{ color: pal.accentGold }">MID: {{ formatOpt(displayBar.bollMid) }}</span>
             <span :style="{ color: pal.accentOrange }">DN: {{ formatOpt(displayBar.bollLow) }}</span>
           </template>
-          <template v-if="showVwap">
+          <template v-if="overlays.vwap">
             <span class="hud-sep">|</span>
             <span :style="{ color: pal.accentTeal }">VWAP: {{ formatOpt(displayBar.vwap) }}</span>
           </template>
-          <template v-if="showVpvr && vpData">
+          <template v-if="overlays.vpvr && vpData">
             <span class="hud-sep">|</span>
             <span :style="{ color: pal.accentGold }">POC: {{ formatP(vpData.pocPrice) }}</span>
             <span :style="{ color: pal.accentGray }">VA: [{{ formatP(vpData.valPrice) }}, {{ formatP(vpData.vahPrice) }}]</span>
           </template>
-          <template v-if="showKeyLevels && keyLevelsData?.bullBearPivot">
+          <template v-if="overlays.keyLevels && keyLevelsData?.bullBearPivot">
             <span class="hud-sep">|</span>
             <span :style="{ color: pal.accentPurple }">分水岭: {{ formatP(keyLevelsData.bullBearPivot) }}</span>
           </template>
@@ -357,10 +378,11 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue';
+import { ref, reactive, computed, watch, onMounted, onUnmounted, nextTick } from 'vue';
 import { createLatestRequestGuard } from '@/composables/latestRequest';
 import * as echarts from '@/utils/echarts';
 import { ElMessage } from 'element-plus';
+import { Setting } from '@element-plus/icons-vue';
 import { useAlpharsixStore } from '@/stores/alpharsixStore';
 import { useThemeStore } from '@/stores/themeStore';
 import { getChartPalette } from '@/styles/chartTheme';
@@ -371,16 +393,10 @@ import MultiTfSplitModal from '@/components/MultiTfSplitModal.vue';
 import { appendKeyLevelsOverlay } from '@/components/chart/keyLevelsOverlay';
 import { buildCapitalBombSeries, buildOrderFlowSubSeries } from '@/components/chart/orderFlowLayer';
 
-type SubMode = 'MACD' | 'RSI' | 'KDJ' | 'VOL' | 'ORDERFLOW' | 'ALPHARSIX';
-
-const SUB_TABS: { key: SubMode; label: string }[] = [
-  { key: 'MACD', label: 'MACD' },
-  { key: 'RSI', label: 'RSI' },
-  { key: 'KDJ', label: 'KDJ' },
-  { key: 'VOL', label: 'VOL' },
-  { key: 'ORDERFLOW', label: '订单流CVD' },
-  { key: 'ALPHARSIX', label: '量化特征' }
-];
+import ChartIndicatorDefaultsDialog from '@/components/chart/ChartIndicatorDefaultsDialog.vue';
+import { useChartIndicatorPrefStore } from '@/stores/chartIndicatorPrefStore';
+import { OVERLAY_ITEMS, SUB_TABS, CANDLE_WINDOW_OPTIONS } from '@/config/chartIndicators';
+import type { OverlayKey, SubMode, CandleWindow, ChartIndicatorPrefs } from '@/config/chartIndicators';
 
 const store = useAlpharsixStore();
 const themeStore = useThemeStore();
@@ -405,7 +421,7 @@ async function loadChartNotes() {
       `/chart/notes?symbol=${encodeURIComponent(store.selectedChartSymbol)}&timeframe=${encodeURIComponent(store.selectedChartTf)}`
     );
     chartNotes.value = Array.isArray(res?.notes) ? res.notes : [];
-    renderUnifiedChart(true);
+    renderUnifiedChart();
   } catch {
     chartNotes.value = [];
   }
@@ -454,7 +470,7 @@ async function submitChartNote() {
     });
     chartNotes.value = Array.isArray(res?.notes) ? res.notes : chartNotes.value;
     newNoteContent.value = '';
-    renderUnifiedChart(true);
+    renderUnifiedChart();
     ElMessage.success('复盘标注已保存并钉在主图 K 线上');
   } catch (e: any) {
     ElMessage.error(e.message || '保存失败');
@@ -467,26 +483,19 @@ async function deleteChartNote(id: string) {
   try {
     await apiRequest(`/chart/notes/${encodeURIComponent(id)}`, 'DELETE');
     chartNotes.value = chartNotes.value.filter((n) => n.id !== id);
-    renderUnifiedChart(true);
+    renderUnifiedChart();
   } catch (e: any) {
     ElMessage.error(e.message || '删除失败');
   }
 }
 
-// Binance / OKX overlay & sub-indicator toggles
-const DEFAULT_CANDLE_WINDOW = 60;
-const showEma = ref(true);
-const showBoll = ref(false);
-const showVwap = ref(false);
-const showVpvr = ref(true);
-const showKeyLevels = ref(true);
-const showBombs = ref(true);
-const showBands = ref(false);
-const showSignals = ref(true);
-const showCalendar = ref(true);
-const showRibbon = ref(true);
-
-const subMode = ref<SubMode>('MACD');
+const chartPrefs = useChartIndicatorPrefStore();
+const overlays = reactive({ ...chartPrefs.defaults.overlays });
+const subMode = ref<SubMode>(chartPrefs.defaults.subMode);
+const indicatorDefaultsOpen = ref(false);
+let hasManualIndicatorOverride = false;
+let hasManualZoomOverride = false;
+const windowPreset = ref<CandleWindow | null>(chartPrefs.defaults.candleWindow);
 const isFullscreen = ref(false);
 
 const payload = ref<any>(null);
@@ -498,12 +507,24 @@ const diagnosing = ref(false);
 const diagResult = ref<any>(null);
 
 let chart: echarts.ECharts | null = null;
-let currentZoomRange: { startIdx: number; endIdx: number; pinnedToRight: boolean } | null = null;
+let pinnedToRight = true;
+let activeChartKey = '';
 let lastLoadedKey = '';
 const chartRequests = createLatestRequestGuard();
 const chartRefreshWarning = ref('');
 
 const bars = computed<any[]>(() => payload.value?.bars || []);
+const currentIndicatorPrefs = computed<ChartIndicatorPrefs>(() => {
+  const visible = Math.max(1, zoomEndIdx.value - zoomStartIdx.value + 1);
+  const closest = CANDLE_WINDOW_OPTIONS
+    .filter(option => option.value !== 0)
+    .reduce((best, option) => Math.abs(option.value - visible) < Math.abs(best.value - visible) ? option : best);
+  return {
+    overlays: { ...overlays },
+    subMode: subMode.value,
+    candleWindow: windowPreset.value ?? (visible >= bars.value.length ? 0 : closest.value),
+  };
+});
 const vpData = computed<any>(() => payload.value?.volumeProfile || null);
 const keyLevelsData = computed<any>(() => payload.value?.keyLevels || null);
 
@@ -620,29 +641,35 @@ function selectTf(tf: string) {
 
 function onSymbolOrTfChange() {
   pickingAlertPrice.value = false;
-  currentZoomRange = null;
   hoverIdx.value = -1;
   diagResult.value = null;
   loadChartData();
   loadChartNotes();
 }
 
-function toggleOverlay(which: 'ema' | 'boll' | 'vwap' | 'vpvr' | 'keyLevels' | 'bombs' | 'bands' | 'signals' | 'calendar') {
-  if (which === 'ema') showEma.value = !showEma.value;
-  if (which === 'boll') showBoll.value = !showBoll.value;
-  if (which === 'vwap') showVwap.value = !showVwap.value;
-  if (which === 'vpvr') showVpvr.value = !showVpvr.value;
-  if (which === 'keyLevels') showKeyLevels.value = !showKeyLevels.value;
-  if (which === 'bombs') showBombs.value = !showBombs.value;
-  if (which === 'bands') showBands.value = !showBands.value;
-  if (which === 'signals') showSignals.value = !showSignals.value;
-  if (which === 'calendar') showCalendar.value = !showCalendar.value;
-  renderUnifiedChart(true);
+function toggleOverlay(which: OverlayKey) {
+  hasManualIndicatorOverride = true;
+  overlays[which] = !overlays[which];
+  renderUnifiedChart();
 }
 
 function selectSubMode(mode: SubMode) {
+  hasManualIndicatorOverride = true;
   subMode.value = mode;
-  renderUnifiedChart(true);
+  renderUnifiedChart();
+}
+
+function applyIndicators(prefs: ChartIndicatorPrefs) {
+  Object.assign(overlays, prefs.overlays);
+  subMode.value = prefs.subMode;
+}
+
+function applySavedDefaults(prefs: ChartIndicatorPrefs) {
+  hasManualIndicatorOverride = true;
+  hasManualZoomOverride = true;
+  applyIndicators(prefs);
+  applyWindowCount(prefs.candleWindow);
+  renderUnifiedChart();
 }
 
 function toggleFullscreen() {
@@ -650,25 +677,52 @@ function toggleFullscreen() {
   nextTick(() => chart?.resize());
 }
 
-function applyWindowCount(count: number) {
-  const n = bars.value.length;
-  if (!n || !chart) return;
-  const startIdx = count <= 0 || count >= n ? 0 : Math.max(0, n - count);
-  const endIdx = n - 1;
-  zoomStartIdx.value = startIdx;
-  zoomEndIdx.value = endIdx;
-  currentZoomRange = { startIdx, endIdx, pinnedToRight: true };
-  chart.dispatchAction({ type: 'dataZoom', startValue: startIdx, endValue: endIdx });
+function setViewport(start: number, end: number, n: number) {
+  zoomStartIdx.value = start;
+  zoomEndIdx.value = end;
+  pinnedToRight = end >= n - 2;
+}
+
+function setPresetViewport(count: CandleWindow, n: number) {
+  setViewport(count === 0 ? 0 : Math.max(0, n - count), Math.max(0, n - 1), n);
+}
+
+function applyWindowCount(count: CandleWindow) {
+  windowPreset.value = count;
+  if (!bars.value.length) return;
+  setPresetViewport(count, bars.value.length);
+  chart?.dispatchAction({
+    type: 'dataZoom', startValue: zoomStartIdx.value, endValue: zoomEndIdx.value
+  }, { silent: true });
+}
+
+function selectWindowCount(count: CandleWindow) {
+  hasManualZoomOverride = true;
+  applyWindowCount(count);
 }
 
 function resetView() {
-  applyWindowCount(DEFAULT_CANDLE_WINDOW);
+  selectWindowCount(chartPrefs.defaults.candleWindow);
+}
+
+function updateViewportForData(sameView: boolean, n: number, previousSize: number) {
+  if (!n) return;
+  if (windowPreset.value !== null) {
+    setPresetViewport(windowPreset.value, n);
+  } else if (pinnedToRight) {
+    setViewport(Math.max(0, n - 1 - (zoomEndIdx.value - zoomStartIdx.value)), n - 1, n);
+  } else {
+    setViewport(Math.min(zoomStartIdx.value, n - 1), Math.min(zoomEndIdx.value, n - 1), n);
+  }
+  if (!sameView || selectedBarIdx.value < 0 || selectedBarIdx.value >= previousSize - 1
+      || selectedBarIdx.value >= n) selectedBarIdx.value = n - 1;
 }
 
 async function loadChartData() {
   if (!store.selectedChartSymbol || (store.selectedChartTf === 'MICRO' && !microSlices.value.length)) {
     chartRequests.invalidate();
     lastLoadedKey = '';
+    activeChartKey = '';
     payload.value = null;
     chart?.clear();
     chartRefreshWarning.value = '当前品种和周期暂无可用的 K 线数据。';
@@ -689,6 +743,11 @@ async function fetchAndRender() {
   if (!sym) return;
   const key = `${sym}_${tf}_${tf === 'MICRO' ? selectedSlice.value : 'all'}`;
   const isCurrent = chartRequests.begin();
+  if (key !== activeChartKey) {
+    activeChartKey = key;
+    hasManualZoomOverride = false;
+    windowPreset.value = chartPrefs.defaults.candleWindow;
+  }
   if (lastLoadedKey && key !== lastLoadedKey) {
     // Never show candles from the preceding selection under the new instrument label.
     lastLoadedKey = '';
@@ -703,35 +762,14 @@ async function fetchAndRender() {
   try {
     const next = await fetchDataJson(file);
     if (!isCurrent()) return;
-    const isLiveUpdateSameView = key === lastLoadedKey && currentZoomRange != null;
+    const sameView = key === lastLoadedKey;
     const prevLen = bars.value.length;
     lastLoadedKey = key;
     payload.value = next;
     chartRefreshWarning.value = '';
-    const n = bars.value.length;
-
-    if (isLiveUpdateSameView && currentZoomRange && n > 0) {
-      const span = Math.max(20, currentZoomRange.endIdx - currentZoomRange.startIdx);
-      if (currentZoomRange.pinnedToRight) {
-        zoomEndIdx.value = n - 1;
-        zoomStartIdx.value = Math.max(0, n - 1 - span);
-      } else {
-        zoomStartIdx.value = Math.min(currentZoomRange.startIdx, n - 1);
-        zoomEndIdx.value = Math.min(currentZoomRange.endIdx, n - 1);
-      }
-      if (selectedBarIdx.value < 0 || selectedBarIdx.value === prevLen - 1) {
-        selectedBarIdx.value = n - 1;
-      }
-    } else {
-      const defaultSpan = Math.min(n, DEFAULT_CANDLE_WINDOW);
-      zoomStartIdx.value = Math.max(0, n - defaultSpan);
-      zoomEndIdx.value = Math.max(0, n - 1);
-      selectedBarIdx.value = Math.max(0, n - 1);
-      currentZoomRange = { startIdx: zoomStartIdx.value, endIdx: zoomEndIdx.value, pinnedToRight: true };
-    }
-
+    updateViewportForData(sameView, bars.value.length, prevLen);
     await nextTick();
-    if (isCurrent()) renderUnifiedChart(isLiveUpdateSameView);
+    if (isCurrent()) renderUnifiedChart();
   } catch {
     if (!isCurrent()) return;
     chartRefreshWarning.value = payload.value
@@ -795,7 +833,7 @@ async function runOnDemandDiagnose() {
   }
 }
 
-function renderUnifiedChart(preserveZoom = false) {
+function renderUnifiedChart() {
   if (!chartRef.value || !payload.value) return;
   if (!chart) {
     chart = echarts.init(chartRef.value, undefined, { renderer: 'canvas' });
@@ -803,7 +841,7 @@ function renderUnifiedChart(preserveZoom = false) {
     chart.on('datazoom', (evt: any) => {
       const n = bars.value.length;
       if (!n) return;
-      const batch = evt.batch ? evt.batch[0] : evt;
+      const batch = evt.batch?.[0] ?? evt;
       let sIdx = zoomStartIdx.value;
       let eIdx = zoomEndIdx.value;
       if (batch.startValue != null && batch.endValue != null) {
@@ -813,9 +851,10 @@ function renderUnifiedChart(preserveZoom = false) {
         sIdx = Math.max(0, Math.floor((batch.start / 100) * (n - 1)));
         eIdx = Math.min(n - 1, Math.ceil((batch.end / 100) * (n - 1)));
       }
-      zoomStartIdx.value = sIdx;
-      zoomEndIdx.value = eIdx;
-      currentZoomRange = { startIdx: sIdx, endIdx: eIdx, pinnedToRight: eIdx >= n - 2 };
+      if (!Number.isFinite(sIdx) || !Number.isFinite(eIdx) || eIdx < sIdx) return;
+      hasManualZoomOverride = true;
+      windowPreset.value = null;
+      setViewport(sIdx, eIdx, n);
     });
 
     chart.on('updateAxisPointer', (evt: any) => {
@@ -865,7 +904,7 @@ function renderUnifiedChart(preserveZoom = false) {
 
   // Alpharsix background bands
   const markAreas: any[] = [];
-  if (showBands.value) {
+  if (overlays.bands) {
     let spanStart = 0;
     for (let i = 1; i <= list.length; i++) {
       if (i === list.length || list[i].alpharsix !== list[spanStart].alpharsix) {
@@ -881,7 +920,7 @@ function renderUnifiedChart(preserveZoom = false) {
 
   // Transition & AI markers
   const markPoints: any[] = [];
-  if (showSignals.value) {
+  if (overlays.signals) {
     for (let i = 1; i < list.length; i++) {
       if (list[i].alpharsix !== list[i - 1].alpharsix && (list[i].alpharsix === 'HIGH_VOL_TREND' || list[i].alpharsix === 'HIGH_VOL_CHOP')) {
         const isBull = list[i].dir === 'BULLISH';
@@ -971,7 +1010,7 @@ function renderUnifiedChart(preserveZoom = false) {
     }
   ];
 
-  if (showVpvr.value && vpData.value && vpData.value.pocPrice) {
+  if (overlays.vpvr && vpData.value && vpData.value.pocPrice) {
     mainMarkLines.push({
       yAxis: vpData.value.pocPrice,
       lineStyle: { color: p.vpPoc, type: 'dotted', width: 1.2 },
@@ -990,12 +1029,12 @@ function renderUnifiedChart(preserveZoom = false) {
   }
 
   // Key Levels Confluence Zones, Bull/Bear Pivot & Liquidity Sweep Zones
-  if (showKeyLevels.value && keyLevelsData.value) {
+  if (overlays.keyLevels && keyLevelsData.value) {
     appendKeyLevelsOverlay(keyLevelsData.value, formatP, markAreas, mainMarkLines, isDarkCanvas);
   }
 
   // Economic Calendar vertical markers (NFP / CPI / FOMC / Major Events) within chart range
-  if (showCalendar.value && store.calendarEvents.length > 0 && list.length > 0) {
+  if (overlays.calendar && store.calendarEvents.length > 0 && list.length > 0) {
     const tMin = list[0].t;
     const tMax = list[list.length - 1].ct;
     const sym = store.selectedChartSymbol;
@@ -1067,7 +1106,7 @@ function renderUnifiedChart(preserveZoom = false) {
   ];
 
   // Right-anchored VPVR Volume Profile horizontal bars
-  if (showVpvr.value && vpData.value?.bins?.length) {
+  if (overlays.vpvr && vpData.value?.bins?.length) {
     const bins: any[] = vpData.value.bins;
     const maxTot = Math.max(...bins.map((b) => b.total || 0), 1);
     const vpSeriesData = bins.map((b) => [0, b.low, b.high, b.buy, b.sell, b.total]);
@@ -1115,7 +1154,7 @@ function renderUnifiedChart(preserveZoom = false) {
   }
 
   // Main Overlays: EMA 9 / 21 / 55 / 200
-  if (showEma.value) {
+  if (overlays.ema) {
     series.push(
       { name: 'EMA9', type: 'line', xAxisIndex: 0, yAxisIndex: 0, z: 6, data: list.map((b) => b.ema9 ?? null), showSymbol: false, lineStyle: { width: 1.15, color: p.accentGold }, silent: true },
       { name: 'EMA21', type: 'line', xAxisIndex: 0, yAxisIndex: 0, z: 6, data: list.map((b) => b.ema21 ?? null), showSymbol: false, lineStyle: { width: 1.15, color: p.accentPurple }, silent: true },
@@ -1125,7 +1164,7 @@ function renderUnifiedChart(preserveZoom = false) {
   }
 
   // Main Overlay: BOLL (20, 2)
-  if (showBoll.value) {
+  if (overlays.boll) {
     series.push(
       { name: 'BOLL_UP', type: 'line', xAxisIndex: 0, yAxisIndex: 0, z: 4, data: list.map((b) => b.bollUp ?? null), showSymbol: false, lineStyle: { width: 1, color: p.accentOrange }, silent: true },
       { name: 'BOLL_MID', type: 'line', xAxisIndex: 0, yAxisIndex: 0, z: 4, data: list.map((b) => b.bollMid ?? null), showSymbol: false, lineStyle: { width: 1, color: p.accentGold, type: 'dashed' }, silent: true },
@@ -1134,7 +1173,7 @@ function renderUnifiedChart(preserveZoom = false) {
   }
 
   // Main Overlay: Session VWAP
-  if (showVwap.value) {
+  if (overlays.vwap) {
     series.push({
       name: 'VWAP',
       type: 'line',
@@ -1149,7 +1188,7 @@ function renderUnifiedChart(preserveZoom = false) {
   }
 
   // Main Overlay: Capital Bomb Bubbles
-  if (showBombs.value) {
+  if (overlays.bombs) {
     const bombSeries = buildCapitalBombSeries(list, isDarkCanvas);
     if (bombSeries) {
       series.push(bombSeries);
@@ -1243,8 +1282,6 @@ function renderUnifiedChart(preserveZoom = false) {
     );
   }
 
-  const startVal = preserveZoom && currentZoomRange ? currentZoomRange.startIdx : zoomStartIdx.value;
-  const endVal = preserveZoom && currentZoomRange ? currentZoomRange.endIdx : zoomEndIdx.value;
 
   chart.setOption({
     animation: false,
@@ -1332,8 +1369,8 @@ function renderUnifiedChart(preserveZoom = false) {
       {
         type: 'inside',
         xAxisIndex: [0, 1],
-        startValue: startVal,
-        endValue: endVal,
+        startValue: zoomStartIdx.value,
+        endValue: zoomEndIdx.value,
         zoomOnMouseWheel: true,
         moveOnMouseMove: true,
         moveOnMouseWheel: false,
@@ -1342,8 +1379,8 @@ function renderUnifiedChart(preserveZoom = false) {
       {
         type: 'slider',
         xAxisIndex: [0, 1],
-        startValue: startVal,
-        endValue: endVal,
+        startValue: zoomStartIdx.value,
+        endValue: zoomEndIdx.value,
         bottom: 4,
         left: 12,
         right: 76,
@@ -1383,16 +1420,28 @@ watch(() => [store.datasetVersion, store.selectedChartSymbol, store.selectedChar
 });
 
 watch(() => themeStore.chartCanvasDark, () => {
-  renderUnifiedChart(true);
+  renderUnifiedChart();
 });
 
+let mounted = false;
+async function loadInitialChartDefaults() {
+  const loaded = await chartPrefs.loadFromServer();
+  if (!loaded || !mounted) return;
+  if (!hasManualIndicatorOverride) applyIndicators(chartPrefs.defaults);
+  if (!hasManualZoomOverride) applyWindowCount(chartPrefs.defaults.candleWindow);
+  renderUnifiedChart();
+}
+
 onMounted(() => {
+  mounted = true;
   window.addEventListener('resize', onResize);
   window.addEventListener('keydown', onKeyDown);
-  loadChartData();
+  void loadChartData();
+  void loadInitialChartDefaults();
 });
 
 onUnmounted(() => {
+  mounted = false;
   chartRequests.invalidate();
   window.removeEventListener('resize', onResize);
   window.removeEventListener('keydown', onKeyDown);
@@ -1588,7 +1637,7 @@ onUnmounted(() => {
   font-weight: 600;
 }
 
-.zoom-presets { margin-left: auto; display: flex; align-items: center; gap: 4px; }
+.zoom-presets { margin-left: auto; display: flex; align-items: center; justify-content: flex-end; gap: 4px; flex-wrap: wrap; }
 .range-btn {
   background: var(--ct-surface);
   border: 1px solid var(--ct-border);
@@ -1601,6 +1650,8 @@ onUnmounted(() => {
 }
 .range-btn:hover { color: var(--ct-text); background: var(--ct-surface-hover); }
 .range-btn.reset { color: var(--ct-dim); }
+.defaults-btn { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.defaults-btn.configured { color: var(--ct-accent); border-color: var(--ct-accent-border); }
 
 .diag-banner {
   padding: 11px 14px;

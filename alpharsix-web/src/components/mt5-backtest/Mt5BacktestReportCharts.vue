@@ -63,7 +63,7 @@ let distChart: echarts.ECharts | null = null;
 let optChart: echarts.ECharts | null = null;
 
 function palette() {
-  return themeStore.resolvedTheme === 'light' ? LIGHT_CHART_PALETTE : DARK_CHART_PALETTE;
+  return themeStore.theme === 'light' ? LIGHT_CHART_PALETTE : DARK_CHART_PALETTE;
 }
 
 function renderEquity() {
@@ -262,7 +262,7 @@ function onResize() {
   optChart?.resize();
 }
 
-watch(() => [props.equityCurve, props.diagnostics, props.optimizationPasses, distMode.value, themeStore.resolvedTheme], renderAll, { deep: true });
+watch(() => [props.equityCurve, props.diagnostics, props.optimizationPasses, distMode.value, themeStore.theme], renderAll, { deep: true });
 
 onMounted(() => {
   renderAll();

@@ -1287,4 +1287,84 @@ class ControlPlaneIntegrationTest {
         );
         assertEquals(400, tooMany.statusCode(), tooMany.body());
     }
+
+    @Test
+    void chartPreferencesPersistSeparatelyValidateAndRestoreFromHistory() throws Exception {
+        Path file = ROOT.resolve("ui-preferences.yaml");
+        Files.deleteIfExists(file);
+        HttpResponse<String> chartOnly = putUiPreferences("""
+                {"chartIndicators":{"overlays":{"ema":false,"boll":true},"subMode":"RSI","candleWindow":120}}
+                """);
+        assertEquals(200, chartOnly.statusCode(), chartOnly.body());
+        JsonNode saved = json(chartOnly).path("data");
+        assertFalse(saved.path("configured").asBoolean(true), chartOnly.body());
+        assertTrue(saved.path("chartIndicatorsConfigured").asBoolean(), chartOnly.body());
+        JsonNode firstChart = saved.path("chartIndicators");
+        assertEquals(10, firstChart.path("overlays").size());
+        assertFalse(firstChart.path("overlays").path("ema").asBoolean(true));
+        assertTrue(firstChart.path("overlays").path("boll").asBoolean());
+        assertEquals("RSI", firstChart.path("subMode").asText());
+        assertEquals(120, firstChart.path("candleWindow").asInt());
+
+        HttpResponse<String> favoriteOnly = putUiPreferences("{\"favoriteMenus\":[\"/matrix\"]}");
+        assertEquals(200, favoriteOnly.statusCode(), favoriteOnly.body());
+        assertEquals(firstChart, json(favoriteOnly).path("data").path("chartIndicators"));
+        HttpResponse<String> chartUpdate = putUiPreferences("{\"chartIndicators\":{\"candleWindow\":0}}");
+        assertEquals(200, chartUpdate.statusCode(), chartUpdate.body());
+        var updated = json(chartUpdate).path("data");
+        assertTrue(updated.path("configured").asBoolean());
+        assertEquals("/matrix", updated.path("favoriteMenus").get(0).asText());
+        assertEquals(0, updated.path("chartIndicators").path("candleWindow").asInt(-1));
+        assertEquals("MACD", updated.path("chartIndicators").path("subMode").asText());
+
+        String beforeInvalidUpdate = Files.readString(file);
+        for (String invalid : List.of("{}", "[]", "{\"favoriteMenus\":null,\"chartIndicators\":null}",
+                "{\"chartIndicators\":{\"overlays\":{\"bad\":true}}}",
+                "{\"chartIndicators\":{\"overlays\":{\"ema\":\"false\"}}}",
+                "{\"chartIndicators\":{\"subMode\":\"UNKNOWN\"}}",
+                "{\"chartIndicators\":{\"candleWindow\":999}}",
+                "{\"chartIndicators\":{\"candleWindow\":\"60\"}}",
+                "{\"chartIndicators\":{\"candleWindow\":60.5}}")) {
+            HttpResponse<String> bad = putUiPreferences(invalid);
+            assertEquals(400, bad.statusCode(), bad.body());
+            assertEquals(20002, json(bad).path("code").asInt(), bad.body());
+        }
+        assertEquals(beforeInvalidUpdate, Files.readString(file));
+
+        HttpResponse<String> history = http.send(request("/api/system/config-history?configKey=ui_preferences")
+                .GET().build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, history.statusCode(), history.body());
+        String snapId = json(history).path("data").path("snapshots").get(0).path("snapshotId").asText();
+        HttpResponse<String> rollback = http.send(request("/api/system/config-history/rollback")
+                        .header("Content-Type", "application/json")
+                        .POST(HttpRequest.BodyPublishers.ofString("{\"snapshotId\":\"" + snapId + "\"}")).build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, rollback.statusCode(), rollback.body());
+        HttpResponse<String> read = http.send(request("/api/ui/preferences").GET().build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertEquals(firstChart, json(read).path("data").path("chartIndicators"), read.body());
+
+        var favorites = http.sendAsync(uiPreferencesUpdate("{\"favoriteMenus\":[] ," +
+                "\"chartIndicators\":null}"), HttpResponse.BodyHandlers.ofString());
+        var chart = http.sendAsync(uiPreferencesUpdate("{\"chartIndicators\":{\"subMode\":\"KDJ\"}}"),
+                HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, favorites.get().statusCode());
+        assertEquals(200, chart.get().statusCode());
+        var both = json(http.send(request("/api/ui/preferences").GET().build(),
+                HttpResponse.BodyHandlers.ofString())).path("data");
+        assertTrue(both.path("configured").asBoolean());
+        assertTrue(both.path("favoriteMenus").isEmpty());
+        assertEquals("KDJ", both.path("chartIndicators").path("subMode").asText());
+        assertEquals(60, both.path("chartIndicators").path("candleWindow").asInt());
+    }
+
+    private HttpResponse<String> putUiPreferences(String body) throws Exception {
+        return http.send(uiPreferencesUpdate(body), HttpResponse.BodyHandlers.ofString());
+    }
+
+    private HttpRequest uiPreferencesUpdate(String body) {
+        return request("/api/ui/preferences").header("Content-Type", "application/json")
+                .PUT(HttpRequest.BodyPublishers.ofString(body)).build();
+    }
+
 }

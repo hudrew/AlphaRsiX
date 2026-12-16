@@ -43,7 +43,7 @@ let samples: Sample[] = [];
 const { render } = useECharts(chartElement, {
   onRender(chart) {
     if (!samples.length || disposed) return;
-    const palette = theme.resolvedTheme === 'light' ? LIGHT_CHART_PALETTE : DARK_CHART_PALETTE;
+    const palette = theme.theme === 'light' ? LIGHT_CHART_PALETTE : DARK_CHART_PALETTE;
     chart.setOption({
       useUTC: true,
       animation: false,

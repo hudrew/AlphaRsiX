@@ -98,7 +98,7 @@ describe('research TRAIN UI', () => {
       await flushPromises();
       await wrapper.get('input[value="B"]').setValue(true);
       await wrapper.get('input[value="A"]').setValue(true);
-      expect(selected.element.value).toBe('registered-plan');
+      expect((selected.element as HTMLSelectElement).value).toBe('registered-plan');
       expect(wrapper.text()).toContain('数据包已通过完整性检查，可以提交训练');
       expect(api).toHaveBeenCalledTimes(2);
       expect(api).toHaveBeenNthCalledWith(2, '/research/factor-train/registered-plan/readiness');
