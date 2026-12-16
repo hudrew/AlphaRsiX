@@ -82,7 +82,7 @@ def test_dual_routes_emit_same_train_and_separate_unsigned_holdout(tmp_path, bui
         holdout.chmod(0o700)  # pytest owns the disposable directory and can remove it.
 
 
-@pytest.mark.parametrize('reason', ['placeholder', 'bad_clock', 'nest', 'tamper', 'gap'])
+@pytest.mark.parametrize('reason', ['placeholder', 'bad_clock', 'nest', 'tamper', 'gap', 'dashboard'])
 def test_bad_scope_publishes_no_partition(tmp_path, reason):
     args = _mt5(tmp_path) if reason == 'gap' else _generic(tmp_path)
     def set_arg(k, v):
@@ -93,6 +93,8 @@ def test_bad_scope_publishes_no_partition(tmp_path, reason):
         set_arg('--clock', 'US_DST_EET')
     elif reason == 'nest':
         set_arg('--holdout-out', str(tmp_path / 'train' / 'holdout'))
+    elif reason == 'dashboard':
+        set_arg('--train-out', str(tmp_path / 'dashboard_data' / 'train'))
     elif reason == 'tamper':
         (tmp_path / 'archive' / 'quotes-0000.csv').write_bytes(b'changed')
     else:

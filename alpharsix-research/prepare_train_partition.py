@@ -12,7 +12,7 @@ import sys
 from tempfile import TemporaryDirectory
 
 import export_mt5_train
-from fetch_ticks import MANIFEST, SCHEMA, regular, utc_ms
+from fetch_ticks import MANIFEST, SCHEMA, private_destination, regular, utc_ms
 from ingest_ticks import (SUPPORTED_CALENDARS, SUPPORTED_CLOCKS, SUPPORTED_INSTRUMENT_TYPES,
                           audit_raw_csv, broker_to_utc_ms, partition_raw_csv)
 from io_utils import read_json_utf8, sha256_file, write_json_utf8
@@ -125,10 +125,10 @@ def _contains(a: Path, b: Path):
 
 
 def _output_pair(args):
-    train, holdout, source = (x.resolve() for x in (args.train_out, args.holdout_out, args.raw_input))
+    train, holdout = map(private_destination, (args.train_out, args.holdout_out))
+    source = args.raw_input.resolve()
     if (_contains(train, holdout) or _contains(train, source) or _contains(holdout, source)
-            or any(p.is_symlink() or p.exists() for p in (args.train_out, args.holdout_out))
-            or any('dashboard_data' in {part.casefold() for part in p.parts} for p in (train, holdout))):
+            or any(p.is_symlink() or p.exists() for p in (args.train_out, args.holdout_out))):
         raise ValueError('Use fresh sibling TRAIN and HOLDOUT outside raw inputs and dashboard_data')
     return train, holdout
 

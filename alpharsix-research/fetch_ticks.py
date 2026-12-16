@@ -41,6 +41,14 @@ def regular(path: Path) -> Path:
     return path
 
 
+def private_destination(path: Path) -> Path:
+    resolved = path.resolve()
+    if (any(part.casefold() == 'dashboard_data' for part in resolved.parts)
+            or any((folder / '.git').exists() for folder in (resolved, *resolved.parents))):
+        raise ValueError('Raw quotes and partitions require private output outside Git and dashboard_data')
+    return resolved
+
+
 def atomic_json(path: Path, content) -> None:
     with tempfile.TemporaryDirectory(prefix='.checkpoint-', dir=path.parent) as staging:
         tmp = Path(staging) / path.name
@@ -347,6 +355,7 @@ def main(argv=None):
     parser.add_argument('--resume', action='store_true')
     args = parser.parse_args(argv)
     try:
+        private_destination(args.out_dir)
         result = FETCH_ADAPTERS[args.route](args)
         atomic_json(args.out_dir / MANIFEST, result)
     except (OSError, ValueError, lzma.LZMAError, zipfile.BadZipFile, struct.error, csv.Error, KeyError, TypeError) as exc:

@@ -99,3 +99,16 @@ def test_zip_size_budget_is_checked_before_decompression(tmp_path, monkeypatch):
     monkeypatch.setattr(f, 'MAX_CSV_BYTES', 20)
     with zipfile.ZipFile(raw) as z, pytest.raises(ValueError, match='oversized'):
         list(f._zip_members(z))
+
+
+
+@pytest.mark.parametrize('folder', ['git', 'dashboard_data'])
+def test_quote_archive_never_writes_to_repo_or_dashboard(tmp_path, folder):
+    workspace = tmp_path / folder
+    workspace.mkdir()
+    if folder == 'git':
+        (workspace / '.git').write_text('gitdir: worktree-lock', encoding='utf-8')
+    out = workspace / 'quotes'
+    assert f.main(['--route', 'generic_utc', '--symbol', 'XAUUSD',
+                   '--input', str(tmp_path / 'candidate.csv'), '--out-dir', str(out)]) == 2
+    assert not out.exists()
