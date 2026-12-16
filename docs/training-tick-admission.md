@@ -62,7 +62,7 @@ python ingest_ticks.py audit /path/to/raw.csv --format mt5 --symbol XAUUSD \
 | `external_dukascopy` | 用 `fetch_ticks.py --route dukascopy` 按小时限流；首次仅取小区间，断点记录和原件摘要留存。下载失败不能记入已完成休市块。 | UTC |
 | `external_exness` | 由操作者获得获准的月度 ZIP/CSV 后，用 `fetch_ticks.py --route exness` 本地校验和解包。 | UTC |
 | `external_generic_utc` | 核对提供方、品种和范围，再归档合法的 UTC 双边 CSV。 | UTC |
-| `mt5_throttled_python` | 在 Windows 上用独立 `/portable`、只读账户、低优先级和分片休眠；[MetaTrader Python SDK 的时间输入与返回字段以 UTC 为准](https://www.mql5.com/en/docs/python_metatrader5/mt5copyticksrange_py)，不能套用 MQL5 服务器时间偏移。 | UTC |
+| `mt5_throttled_python` | Windows 独立 `/portable` 只读终端；低优先级分片导出。先将 SDK 原始时间与已知 UTC 样本交叉核对，再明确传入时钟；请求的研究起止时间与清单窗口仍使用 UTC。 | `US_DST_EET` / `EU_DST_EET` / `UTC`（经核对） |
 | `mt5_mql5_readonly` | 用本页 Bybit 命令；脚本的 `ChunkMinutes`（5–240）、`ThrottleSleepMs`（0–5000）和 `FlushEachChunk` 可从小批次调起。仅接受明确完成的清单。 | 经核实的终端服务器时钟 |
 
 1. **分区。** 在受控数据目录运行 `prepare_train_partition.py --help`；指定需人工提供的真实许可引用、受核对的品种规格和两个不同的目的目录。原始归档、TRAIN 和记载 HOLDOUT 的目录互相分离。TRAIN 工作器只挂载准入后的 TRAIN 目录；不要挂载父目录或 HOLDOUT。文件权限只是辅助，实际隔离靠分开的账号和挂载。任何目录的首次生成运行均不等同于正式签名。
@@ -89,4 +89,6 @@ python alpharsix-research/prepare_train_partition.py --route external_generic_ut
   --train-out "$DATA/train_xauusd" --holdout-out "$DATA/holdout_xauusd"
 ```
 
-以上假定研究用的合约是 CFD 且日历经复核。若真实品种或日历不同，选用相应登记类型和计划，不能套用示例。同一 CLI 切到 `mt5_throttled_python` 时，`--raw-input` 指向[只读 Windows 导出](../scripts/mt5-tick-exporter/README.md)生成的完整归档、时钟仍为 UTC；切到 `mt5_mql5_readonly` 时，指向带 `export.tsv` 的目录，使用已核验的 MQL5 时钟。成交候选只能从另一份**仅覆盖 TRAIN** 的完整 MQL5 导出提取（`--export-dir` 及先行成交窗）。不能将独立保留区加载到开发试点或 DEV 工作器。
+单次 MT5 Python 导出的 31 天和节流上限不变。跨月按从早到晚传入多个已完成目录，例如 `--raw-input "$RAW_JAN" "$RAW_FEB" "$RAW_MAR" "$RAW_APR" "$RAW_MAY" "$RAW_JUN"`。外部归档允许不重叠的间隔；MT5 Python 归档必须首尾连续。准备工具会检查每份清单的范围和 CSV 字节哈希，且只在单独的 HOLDOUT 目录保存合并清单。MQL5 路线仍使用一个带 `export.tsv` 的已完成目录。示例不代表行情完整性或实盘验收。
+
+以上假定研究用的合约是 CFD 且日历经复核。若真实品种或日历不同，选用相应登记类型和计划，不能套用示例。同一 CLI 切到 `mt5_throttled_python` 时，使用[只读 Windows 导出](../scripts/mt5-tick-exporter/README.md)生成的完整归档，并传入与各归档清单一致的已核实时钟；切到 `mt5_mql5_readonly` 时，指向带 `export.tsv` 的目录，使用已核验的 MQL5 时钟。成交候选只能从另一份**仅覆盖 TRAIN** 的完整 MQL5 导出提取（`--export-dir` 及先行成交窗）。不能将独立保留区加载到开发试点或 DEV 工作器。

@@ -15,10 +15,11 @@ from datetime import timedelta
 from ingest_ticks import (SUPPORTED_CALENDARS, SUPPORTED_CLOCKS, SUPPORTED_INSTRUMENT_TYPES,
                           broker_to_utc_ms, parse_broker_datetime)
 from io_utils import sha256_file
+from research_symbols import SYMBOL
 
 DOMAIN = b"AlphaRsiX/TRAIN-TICK/v1\n"
 KEY_PREFIX = bytes.fromhex("302a300506032b6570032100")
-SYMBOL = re.compile(r"[A-Z0-9_]{1,24}")
+
 SHA = re.compile(r"[0-9a-f]{64}")
 WARMUP = {"H1": 3_600_000, "H4": 14_400_000, "D1": 86_400_000}
 

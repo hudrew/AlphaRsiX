@@ -68,7 +68,7 @@ def test_zip_csv_archive_hashes_source_and_ordered_extracted_bytes(tmp_path, pro
     header = ('Provider,' if provider else '') + 'Symbol,Timestamp,Bid,Ask\n'
     prefix = 'Exness,' if provider else ''
     with zipfile.ZipFile(raw, 'w') as z:
-        z.writestr('nested/B.csv', header + prefix + 'XAUUSD,2025-01-06T01:00:00Z,2680.1,2680.2\n')
+        z.writestr('nested/B.csv', header + prefix + 'XAUUSD,2025-01-06T01:00:00.123456Z,2680.1,2680.2\n')
         z.writestr('nested/A.csv', header + prefix + 'XAUUSD,2025-01-06T00:00:00Z,2680.1,2680.2\n')
     out = tmp_path / 'out'
     assert f.main(['--route', 'exness', '--symbol', 'XAUUSD', '--input', str(raw), '--out-dir', str(out)]) == 0
@@ -89,7 +89,7 @@ def test_zip_refuses_escape_and_links(tmp_path, member, mode):
         z.writestr(info, 'not extracted')
     out = tmp_path / 'out'
     assert f.main(['--route', 'exness', '--symbol', 'XAUUSD', '--input', str(raw), '--out-dir', str(out)]) == 2
-    assert not (out / f.MANIFEST).exists() and not (tmp_path / 'escape.csv').exists()
+    assert not out.exists() and not (tmp_path / 'escape.csv').exists()
 
 
 def test_zip_size_budget_is_checked_before_decompression(tmp_path, monkeypatch):
@@ -112,3 +112,23 @@ def test_quote_archive_never_writes_to_repo_or_dashboard(tmp_path, folder):
     assert f.main(['--route', 'generic_utc', '--symbol', 'XAUUSD',
                    '--input', str(tmp_path / 'candidate.csv'), '--out-dir', str(out)]) == 2
     assert not out.exists()
+
+
+def test_local_archive_preserves_microseconds_and_cleans_up_late_failure(tmp_path):
+    good = b'timestamp,bid,ask\n2025-01-06T01:00:00.123456Z,2680.1,2680.2\n'
+    inputs = tmp_path / 'inputs'
+    inputs.mkdir()
+    (inputs / 'a.csv').write_bytes(good)
+    bad = inputs / 'b.csv'
+    bad.write_bytes(b'timestamp,bid,ask\n2025-01-06T02:00:00Z,2680.3,2680.2\n')
+    out = tmp_path / 'out'
+    argv = ['--route', 'generic_utc', '--symbol', 'XAUUSD', '--input', str(inputs), '--out-dir', str(out)]
+    assert f.main(argv) == 2
+    assert not out.exists() and not list(tmp_path.glob('.archive-*'))
+    bad.unlink()
+    assert f.main(argv) == 0
+    doc = read_json_utf8(out / f.MANIFEST)
+    assert doc['files'][0]['first_ms'] == f.parse_iso_utc_ms('2025-01-06T01:00:00.123456Z')
+    assert (out / 'quotes-0000.csv').read_bytes() == good
+    assert f.main(argv) == 2
+    assert (out / 'quotes-0000.csv').read_bytes() == good

@@ -17,7 +17,7 @@ import urllib.error
 import urllib.request
 import zipfile
 
-from ingest_ticks import get_source_adapter
+from ingest_ticks import get_source_adapter, parse_iso_utc_ms
 from io_utils import read_json_utf8, sha256_file, write_json_utf8
 
 HOUR_MS = 3_600_000
@@ -259,7 +259,11 @@ def _check_csv(path, adapter, symbol):
                 raise ValueError('Invalid quote CSV shape')
             timestamp = cells[-3] if adapter.name == 'exness' else cells[0]
             if not timestamp.strip().isdigit():
-                utc_ms(timestamp.strip())
+                text = timestamp.strip().strip('"').strip("'")
+                if dt.datetime.fromisoformat(text).utcoffset() != dt.timedelta(0):
+                    raise ValueError('Archive CSV timestamps require an explicit UTC time')
+                if parse_iso_utc_ms(text) <= 0:
+                    raise ValueError('Expected UTC time after the Unix epoch')
             tick = adapter.parse_line(','.join(cells), ',', 'UTC', None, None)
             if (tick.status != 'OK' or tick.single_sided or not tick.utc_ms or tick.utc_ms < 0
                     or (last is not None and tick.utc_ms < last)):
@@ -301,7 +305,21 @@ def local_archive(args):
         raise ValueError('Local archive requires --input and a new output directory')
     formats = {'.csv', '.zip'} if args.route == 'exness' else {'.csv'}
     sources = _input_files(args.input, formats)
-    args.out_dir.mkdir(parents=True, exist_ok=False)
+    if args.out_dir.exists() or args.out_dir.is_symlink():
+        raise ValueError('Local archive requires a new output directory')
+    args.out_dir.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='.archive-', dir=args.out_dir.parent) as scratch:
+        staging = Path(scratch) / 'ready'
+        staging.mkdir(mode=0o700)
+        result = _stage_local_archive(args, sources, staging)
+        write_json_utf8(staging / MANIFEST, result)
+        if args.out_dir.exists() or args.out_dir.is_symlink():
+            raise ValueError('An output directory appeared during archive preparation')
+        staging.rename(args.out_dir)
+    return result
+
+
+def _stage_local_archive(args, sources, staging):
     adapter = get_source_adapter(args.route)
     entries, originals, cumulative = [], [], 0
 
@@ -309,7 +327,7 @@ def local_archive(args):
         nonlocal cumulative
         if len(entries) >= MAX_MEMBERS:
             raise ValueError('Exceeded archive CSV budget')
-        dest = args.out_dir / f'quotes-{len(entries):04d}.csv'
+        dest = staging / f'quotes-{len(entries):04d}.csv'
         with dest.open('xb') as out:
             cumulative += _copy_bounded(fh, out, min(MAX_CSV_BYTES, MAX_ARCHIVE_BYTES - cumulative))
         first, last = _check_csv(dest, adapter, args.broker_symbol or args.symbol)
@@ -357,7 +375,8 @@ def main(argv=None):
     try:
         private_destination(args.out_dir)
         result = FETCH_ADAPTERS[args.route](args)
-        atomic_json(args.out_dir / MANIFEST, result)
+        if args.route == 'dukascopy':
+            atomic_json(args.out_dir / MANIFEST, result)
     except (OSError, ValueError, lzma.LZMAError, zipfile.BadZipFile, struct.error, csv.Error, KeyError, TypeError) as exc:
         print(f'Archive not completed: {exc}', file=sys.stderr)
         return 2

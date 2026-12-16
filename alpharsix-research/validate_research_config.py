@@ -12,10 +12,11 @@ from pathlib import Path
 import re
 
 from ingest_ticks import SOURCE_ADAPTERS, SUPPORTED_CLOCKS, _detect_delimiter, get_source_adapter
+from research_symbols import SYMBOL
 
 MAX_BYTES = 1024 * 1024
 KEY = re.compile(r"([A-Za-z][A-Za-z0-9_-]*):(?: +(.+))?$")
-SYMBOL = re.compile(r"[A-Z0-9._-]{2,24}")
+
 PLACEHOLDER = re.compile(r"\b(?:REVIEW|TODO|PLACEHOLDER)(?:\b|_)", re.I)
 CALENDARS = {"NY_17_V2", "UTC_22_V2", "UTC_00", "UTC_00_V2"}
 TYPES = {"SPOT", "FUTURES", "EQUITY", "ETF", "PERP", "CFD"}
@@ -55,11 +56,16 @@ def _scalar(s):
 
 def parse_config(data):
     rows = []
+    document_started = False
     for n, raw in enumerate(data.decode("utf-8").splitlines(), 1):
         # Strip comments only outside double-quoted strings.
         parts = re.findall(r'"(?:[^"\\]|\\.)*"|[^"#]+|#.*|."', raw)
         clean = "".join(p for p in parts[:next((i for i,p in enumerate(parts) if p.startswith("#")), len(parts))]).rstrip()
         if not clean.strip():
+            continue
+        # Jackson may emit a single document-start marker before its mapping.
+        if clean == "---" and not rows and not document_started:
+            document_started = True
             continue
         if "\t" in clean:
             raise ValueError(f"Unsupported indentation on line {n}")
@@ -72,13 +78,21 @@ def parse_config(data):
         else:
             rows.append((indent, val, n))
 
+    def sequence_item(value):
+        return value == "-" or value.startswith("- ")
+
     def block(i, indent):
         if i >= len(rows) or rows[i][0] != indent:
             raise ValueError("Missing YAML block")
-        is_list = rows[i][1] == "-" or rows[i][1].startswith("- ")
+        is_list = sequence_item(rows[i][1])
         obj = [] if is_list else {}
         while i < len(rows) and rows[i][0] == indent:
             _, value, n = rows[i]
+            if is_list and not sequence_item(value):
+                # An indentless sequence ends when the parent mapping resumes.
+                if KEY.fullmatch(value):
+                    break
+                raise ValueError(f"Mixed sequence/mapping on line {n}")
             i += 1
             if is_list:
                 if value == "-":
@@ -93,7 +107,10 @@ def parse_config(data):
             if not match or match[1] in obj:
                 raise ValueError(f"Unsupported or duplicate YAML key on line {n}")
             if match[2] is None:
-                obj[match[1]], i = block(i, indent + 2)
+                child_indent = indent + 2
+                if i < len(rows) and rows[i][0] == indent and sequence_item(rows[i][1]):
+                    child_indent = indent
+                obj[match[1]], i = block(i, child_indent)
             else:
                 obj[match[1]] = _scalar(match[2])
         return obj, i

@@ -2,11 +2,11 @@
 import argparse
 from collections import Counter, defaultdict
 from pathlib import Path
-import re
 import subprocess
 import sys
 
 from io_utils import read_json_utf8, write_json_utf8
+from research_symbols import SYMBOL
 
 HERE = Path(__file__).resolve().parent
 
@@ -16,7 +16,7 @@ def preflight(train, key, instruments, plan, micro):
 
     symbols = read_config(plan).get('symbols')
     if (not isinstance(symbols, list) or not symbols or len(symbols) > 32
-            or any(not isinstance(x, str) or not re.fullmatch(r'[A-Z0-9]{3,16}', x) for x in symbols)
+            or any(not isinstance(x, str) or not SYMBOL.fullmatch(x) for x in symbols)
             or len(set(symbols)) != len(symbols)):
         raise ValueError('Invalid configured research symbols')
     if micro and symbols != ['XAUUSD']:
