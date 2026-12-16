@@ -610,7 +610,10 @@ def audit_raw_csv(
     out_dir: Path,
     *,
     source_format: str = 'mt5',
+    verify_mt5_flags: bool = False,
 ) -> dict[str, Any]:
+    if verify_mt5_flags and source_format != 'mt5':
+        raise ValueError('Native flags verification requires --format mt5')
     if not SYMBOL_RE.match(symbol):
         raise ValueError(f'Invalid symbol: {symbol}')
     if clock not in SUPPORTED_CLOCKS:
@@ -624,7 +627,12 @@ def audit_raw_csv(
     last_ask: float | None = None
     last_ts: int | None = None
 
+    verified_native = 0
+    rejected_native = 0
+    native_header = ('<DATE>', '<TIME>', '<BID>', '<ASK>', '<LAST>', '<VOLUME>', '<FLAGS>')
     for raw_csv in input_files:
+        if verify_mt5_flags:
+            last_bid = last_ask = None  # no quote state carried between files
         file_hash = hashlib.sha256()
         with raw_csv.open('rb') as bf:
             delimiter = '\t'
@@ -637,10 +645,36 @@ def audit_raw_csv(
                 if not header_checked:
                     header_checked = True
                     delimiter = _detect_delimiter(line)
+                    if verify_mt5_flags:
+                        actual = tuple(col.strip().upper() for col in line.split(delimiter))
+                        if actual != native_header:
+                            raise ValueError(f'Native MT5 verification requires the exact FLAGS header: {raw_csv.name}')
                     if adapter.is_header(line):
                         continue
                 stats.total_rows += 1
                 parsed = adapter.parse_line(line, delimiter, clock, last_bid, last_ask)
+                if verify_mt5_flags:
+                    cols = [col.strip() for col in line.split(delimiter)]
+                    flags = cols[6] if len(cols) == 7 else ''
+                    # Bit 2 indicates a Bid update, bit 4 an Ask update.
+                    # Do not guess prices or trust inputs whose mask contradicts the CSV.
+                    presence = ((2 if cols[2] else 0) | (4 if cols[3] else 0)) if len(cols) == 7 else 0
+                    flag_value = int(flags) if re.fullmatch(r'[0-9]{1,10}', flags) else -1
+                    reason = (
+                        presence == 0 or not 0 <= flag_value <= 0xffffffff
+                        or flag_value & 6 != presence or parsed.status != 'OK'
+                        or parsed.utc_ms is None
+                        or (last_ts is not None and parsed.utc_ms < last_ts)
+                        or (parsed.single_sided and
+                            (last_bid is None or last_ask is None or last_ts is None
+                             or parsed.utc_ms - last_ts > GAP_THRESHOLD_MS))
+                    )
+                    if reason:
+                        rejected_native += 1
+                        last_bid = last_ask = None  # reseed with a valid full quote
+                        continue
+                    if parsed.single_sided:
+                        verified_native += 1
                 if parsed.single_sided:
                     stats.single_sided_rows += 1
                 if parsed.status == 'MALFORMED':
@@ -659,6 +693,13 @@ def audit_raw_csv(
     report = stats.to_dict()
     report['raw_files'] = file_hashes
     report['raw_sha256'] = _combine_raw_hashes(file_hashes)
+    if verify_mt5_flags:
+        report['native_mt5_flags'] = {
+            'passed': stats.valid_rows > 0 and rejected_native == 0,
+            'verified_single_sided_updates': verified_native,
+            'rejected_rows': rejected_native,
+            'scope': 'diagnostic_only_not_train_admission',
+        }
 
     out_dir.mkdir(parents=True, exist_ok=True)
     write_json_utf8(out_dir / 'data_quality_report.json', report)
@@ -944,6 +985,8 @@ def main(argv: list[str] | None = None) -> int:
     p_audit.add_argument('--symbol', required=True)
     p_audit.add_argument('--clock', default='US_DST_EET', choices=sorted(SUPPORTED_CLOCKS))
     p_audit.add_argument('--out', type=Path, required=True)
+    p_audit.add_argument('--verify-mt5-flags', action='store_true',
+                         help='Validate native MT5 quote-change flags for diagnosis only; no TRAIN proof')
 
     p_part = sub.add_parser('partition', help='Physically split raw Tick CSV(s) into isolated TRAIN and HOLDOUT')
     p_part.add_argument('raw_inputs', type=Path, nargs='+', help='One or more raw CSV files or a directory')
@@ -971,10 +1014,16 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.cmd == 'audit':
         report = audit_raw_csv(
-            args.raw_inputs, args.symbol, args.clock, args.out, source_format=args.source_format
+            args.raw_inputs, args.symbol, args.clock, args.out, source_format=args.source_format,
+            verify_mt5_flags=args.verify_mt5_flags,
         )
         print(f'AUDIT {report["symbol"]} ({args.source_format}): valid={report["valid_rows"]}/{report["total_rows"]} '
               f'clean={report["clean_original_bid_ask"]} out={args.out}')
+        native = report.get('native_mt5_flags')
+        if native is not None:
+            print(f'Native MT5 flags: verified updates={native["verified_single_sided_updates"]}, '
+                  f'rejected rows={native["rejected_rows"]} (diagnostic only)')
+            return 0 if native['passed'] else 2
         return 0
 
     res = partition_raw_csv(
