@@ -2,6 +2,7 @@ import { defineStore } from 'pinia';
 import { ref, computed, watch } from 'vue';
 import { ElMessage, ElNotification } from 'element-plus';
 import { apiRequest, fetchDataJson } from '@/api/client';
+import { useFavoriteMenuStore } from '@/stores/favoriteMenuStore';
 
 function readBoolPref(key: string, fallback: boolean): boolean {
   try {
@@ -714,7 +715,14 @@ export const useAlpharsixStore = defineStore('alpharsix', () => {
         await refreshDataSources();
         await refreshSystemStatus();
       });
-      es.addEventListener('CONFIG_CHANGED', async () => {
+      es.addEventListener('CONFIG_CHANGED', async (ev: MessageEvent) => {
+        try {
+          const parsed = JSON.parse(ev.data || '{}');
+          const configKey = parsed?.payload?.configKey;
+          if (!configKey || configKey === 'ui_preferences') {
+            void useFavoriteMenuStore().loadFromServer();
+          }
+        } catch {}
         await refreshSystemStatus();
         await refreshAlertConfig();
       });

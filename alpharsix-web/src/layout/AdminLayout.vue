@@ -22,14 +22,61 @@
 
       <div class="aside-nav" aria-label="主导航">
         <el-menu
-          :default-active="activeMenuKey"
+          :default-active="displayedActiveMenuKey"
           :default-openeds="openMenuKeys"
           :collapse="collapsed"
           :collapse-transition="false"
-          :unique-opened="!menuFilter.trim()"
           class="admin-tree-menu"
           @select="onMenuSelect"
         >
+          <!-- TOP-LEVEL FAVORITES SUB-MENU (ABOVE OVERVIEW) -->
+          <el-sub-menu
+            v-if="!menuFilter.trim()"
+            :index="FAV_SUBMENU_INDEX"
+            popper-class="fav-menu-popper"
+            class="fav-sub-menu"
+          >
+            <template #title>
+              <el-icon class="fav-star-icon"><Star /></el-icon>
+              <span class="menu-item-text">常用</span>
+              <span
+                v-if="!collapsed && favoriteBadgeCount > 0"
+                class="menu-badge mono"
+                :class="favoriteBadgeTone"
+              >
+                {{ formatBadge(favoriteBadgeCount) }}
+              </span>
+            </template>
+
+            <el-menu-item
+              v-for="leaf in favoriteStore.favoriteLeaves"
+              :key="toFavMenuIndex(leaf.key)"
+              :index="toFavMenuIndex(leaf.key)"
+              class="fav-leaf-menu-item"
+            >
+              <el-icon class="fav-leaf-icon"><component :is="leaf.icon" /></el-icon>
+              <span class="menu-item-text">{{ leaf.label }}</span>
+              <span
+                v-if="leaf.badgeKey && getBadge(leaf.badgeKey) > 0"
+                class="menu-badge mono"
+                :class="leaf.badgeTone || 'primary'"
+              >
+                {{ formatBadge(getBadge(leaf.badgeKey)) }}
+              </span>
+            </el-menu-item>
+
+            <div v-if="favoriteStore.favoriteLeaves.length === 0" class="fav-empty-hint">
+              暂无常用菜单
+            </div>
+
+            <div class="fav-menu-divider" />
+
+            <el-menu-item :index="FAV_CONFIG_INDEX" class="fav-config-item">
+              <el-icon class="fav-config-icon"><Setting /></el-icon>
+              <span class="menu-item-text">配置常用菜单</span>
+            </el-menu-item>
+          </el-sub-menu>
+
           <template v-for="domain in filteredMenuTree" :key="domain.key">
             <!-- Single-level direct entry (Overview) -->
             <el-menu-item v-if="domain.leaf" :index="domain.leaf.key">
@@ -352,6 +399,9 @@
     <!-- CTRL+K COMMAND PALETTE -->
     <CommandPalette v-model="cmdOpen" />
 
+    <!-- FAVORITE MENU CONFIGURATION MODAL -->
+    <FavoriteMenuDialog v-model="favoriteStore.dialogOpen" />
+
     <!-- GLOBAL MODAL: SUBMIT NEW ENGINE BACKTEST TASK -->
     <el-dialog v-model="store.newTaskDialogOpen" title="提交引擎离线评估任务（全 8 周期）" width="620px">
       <el-form :model="taskForm" label-width="130px" label-position="top">
@@ -513,11 +563,18 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed, watch, onMounted, onUnmounted } from 'vue';
+import { ref, reactive, computed, watch, nextTick, onMounted, onUnmounted } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage } from 'element-plus';
 import { useAlpharsixStore } from '@/stores/alpharsixStore';
 import { useThemeStore } from '@/stores/themeStore';
+import {
+  FAV_CONFIG_INDEX,
+  FAV_SUBMENU_INDEX,
+  fromFavMenuIndex,
+  toFavMenuIndex,
+  useFavoriteMenuStore,
+} from '@/stores/favoriteMenuStore';
 import { apiRequest, TFS, tfLabel, DIR_ICON, formatUtc, formatBjt } from '@/api/client';
 import {
   ADMIN_MENU_TREE,
@@ -528,6 +585,7 @@ import {
   type MenuDomain
 } from '@/config/adminMenu';
 import CommandPalette from '@/components/CommandPalette.vue';
+import FavoriteMenuDialog from '@/components/FavoriteMenuDialog.vue';
 
 interface VisitedTab {
   key: string;
@@ -541,10 +599,13 @@ const route = useRoute();
 const router = useRouter();
 const store = useAlpharsixStore();
 const themeStore = useThemeStore();
+const favoriteStore = useFavoriteMenuStore();
 
 const collapsed = ref(false);
 const menuFilter = ref('');
 const cmdOpen = ref(false);
+const activeFromFavKey = ref<string | null>(null);
+const suppressConfigActive = ref(false);
 const utcClock = ref('--:--:-- UTC');
 const submittingTask = ref(false);
 const aiFilterSym = ref('ALL');
@@ -561,9 +622,35 @@ const rawQueryTab = computed(() => {
 
 const resolvedMenu = computed(() => resolveActiveMenu(route.path, rawQueryTab.value));
 
-const activeMenuKey = computed(() => {
+const resolvedLeafKey = computed(() => {
   if (route.name === 'run-replay') return '/tasks?tab=queue';
   return resolvedMenu.value?.leaf.key || '/dashboard';
+});
+
+const activeMenuKey = computed(() => {
+  const leafKey = resolvedLeafKey.value;
+  if (
+    !menuFilter.value.trim() &&
+    activeFromFavKey.value === leafKey &&
+    favoriteStore.isFavorite(leafKey)
+  ) {
+    return toFavMenuIndex(leafKey);
+  }
+  return leafKey;
+});
+
+const displayedActiveMenuKey = computed(() =>
+  suppressConfigActive.value ? '' : activeMenuKey.value
+);
+
+watch([resolvedLeafKey, () => favoriteStore.favoriteKeys], () => {
+  if (
+    activeFromFavKey.value &&
+    (activeFromFavKey.value !== resolvedLeafKey.value ||
+      !favoriteStore.isFavorite(activeFromFavKey.value))
+  ) {
+    activeFromFavKey.value = null;
+  }
 });
 
 const breadcrumbs = computed<string[]>(() => {
@@ -610,10 +697,23 @@ const openMenuKeys = computed<string[]>(() => {
     }
     return keys;
   }
+  const keys: string[] = [FAV_SUBMENU_INDEX];
   const m = resolvedMenu.value;
-  if (!m || !m.branch) return [];
-  return [m.domain.key, m.branch.key];
+  if (m?.branch && activeFromFavKey.value !== m.leaf.key) {
+    keys.push(m.domain.key, m.branch.key);
+  }
+  return keys;
 });
+
+const favoriteBadgeCount = computed(() =>
+  favoriteStore.favoriteLeaves.reduce((acc, leaf) => acc + getBadge(leaf.badgeKey), 0)
+);
+
+const favoriteBadgeTone = computed<'danger' | 'primary'>(() =>
+  favoriteStore.favoriteLeaves.some((leaf) => leaf.badgeTone === 'danger' && getBadge(leaf.badgeKey) > 0)
+    ? 'danger'
+    : 'primary'
+);
 
 function getBadge(key?: MenuBadgeKey): number {
   if (!key) return 0;
@@ -651,6 +751,24 @@ function formatBadge(n: number): string {
 }
 
 function onMenuSelect(index: string) {
+  if (index === FAV_CONFIG_INDEX) {
+    favoriteStore.openDialog();
+    suppressConfigActive.value = true;
+    void nextTick(() => {
+      suppressConfigActive.value = false;
+    });
+    return;
+  }
+  const favKey = fromFavMenuIndex(index);
+  if (favKey) {
+    const leaf = leafIndexMap.get(favKey);
+    if (leaf) {
+      activeFromFavKey.value = favKey;
+      void router.push(buildMenuTarget(leaf));
+    }
+    return;
+  }
+  activeFromFavKey.value = null;
   const leaf = leafIndexMap.get(index);
   if (leaf) {
     void router.push(buildMenuTarget(leaf));
@@ -809,6 +927,7 @@ function onGlobalKeydown(e: KeyboardEvent) {
 let clockTimer: number | null = null;
 onMounted(() => {
   store.bootstrap();
+  void favoriteStore.loadFromServer();
   const updateClock = () => {
     utcClock.value = new Date().toISOString().slice(11, 19) + ' UTC';
   };
@@ -989,6 +1108,39 @@ async function submitTask() {
 
 .admin-tree-menu :deep(.el-menu-item.is-active) .leaf-dot {
   opacity: 1;
+}
+
+.fav-star-icon {
+  color: var(--apple-orange, #ff9f0a);
+}
+
+.fav-leaf-icon {
+  font-size: 14px !important;
+  opacity: 0.85;
+}
+
+.fav-empty-hint {
+  padding: 6px 16px 8px 38px;
+  font-size: 11.5px;
+  color: var(--text-tertiary);
+}
+
+.fav-menu-divider {
+  height: 1px;
+  margin: 4px 14px;
+  background: var(--border-hairline);
+}
+
+.fav-config-item {
+  color: var(--text-tertiary) !important;
+}
+
+.fav-config-item:hover {
+  color: var(--apple-blue) !important;
+}
+
+.fav-config-icon {
+  font-size: 13.5px !important;
 }
 
 .menu-item-text {
@@ -1440,5 +1592,52 @@ async function submitTask() {
 @media (max-width: 1180px) {
   .cmd-trigger-text,
   .cmd-trigger-kbd { display: none; }
+}
+</style>
+
+<style>
+.fav-menu-popper .fav-menu-divider {
+  height: 1px;
+  margin: 4px 12px;
+  background: var(--border-hairline);
+}
+
+.fav-menu-popper .fav-empty-hint {
+  padding: 8px 16px;
+  font-size: 12px;
+  color: var(--text-tertiary);
+}
+
+.fav-menu-popper .fav-leaf-icon,
+.fav-menu-popper .fav-config-icon {
+  font-size: 14px;
+  margin-right: 8px;
+}
+
+.fav-menu-popper .fav-config-item {
+  color: var(--text-tertiary);
+}
+
+.fav-menu-popper .fav-config-item:hover {
+  color: var(--apple-blue);
+}
+
+.fav-menu-popper .menu-badge {
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+  padding: 2px 6px;
+  border-radius: 999px;
+  margin-left: 8px;
+}
+
+.fav-menu-popper .menu-badge.danger {
+  background: var(--tint-red);
+  color: var(--apple-red);
+}
+
+.fav-menu-popper .menu-badge.primary {
+  background: var(--tint-blue);
+  color: var(--apple-blue);
 }
 </style>

@@ -117,6 +117,7 @@ class PortalServicesConfig {
         managed.put("mt5_strategies", properties.resolveSiblingConfig("mt5-strategies.yaml"));
         managed.put("mt5_backtest", properties.resolveSiblingConfig("mt5-backtest.yaml"));
         managed.put("research_plan", properties.resolveSiblingConfig("xauusd-pilot-real.yaml"));
+        managed.put("ui_preferences", properties.resolveSiblingConfig("ui-preferences.yaml"));
         return new ConfigHistoryService(properties.resolveConfigDir(), managed);
     }
 

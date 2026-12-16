@@ -67,6 +67,9 @@ class ApiAuthFilterTest {
         assertEquals(403, remote(filter, "GET", "/api/system/config-history/diff", viewer, null, null));
         assertEquals(403, remote(filter, "PUT", "/api/mt5/global", basic("admin:fixture-admin"), null, "cross-site"));
         assertEquals(200, remote(filter, "PUT", "/api/mt5/global", basic("admin:fixture-admin"), null, "same-origin"));
+        assertEquals(200, remote(filter, "GET", "/api/ui/preferences", viewer, null, null));
+        assertEquals(403, remote(filter, "PUT", "/api/ui/preferences", viewer, null, "same-origin"));
+        assertEquals(200, remote(filter, "PUT", "/api/ui/preferences", basic("admin:fixture-admin"), null, "same-origin"));
     }
 
     @Test

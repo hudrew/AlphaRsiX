@@ -39,7 +39,7 @@ public class ApiAuthFilter extends OncePerRequestFilter {
             "/api/system/status", "/api/mt5/overview", "/api/mt5/backtest/overview",
             "/api/instruments", "/api/alerts", "/api/alerts/quality", "/api/runs",
             "/api/analytics/cross-symbol", "/api/calendar/events", "/api/calendar/outlook",
-            "/api/macro/context", "/api/briefings");
+            "/api/macro/context", "/api/briefings", "/api/ui/preferences");
 
     private static final java.util.regex.Pattern VIEWER_REPLAY_PATH =
             java.util.regex.Pattern.compile("/api/runs/[a-zA-Z0-9._-]+/replay");

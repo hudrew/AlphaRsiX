@@ -208,7 +208,8 @@ class ControlPlaneIntegrationTest {
                 expected.addAll(Set.of("GET /api/research", "POST /api/research/tasks",
                         "POST /api/research/tasks/{id}/{action:cancel|publish}", "POST /api/research/worker",
                         "GET /api/runs/{runId}/replay", "GET /api/research/offline",
-                        "GET /api/research/plan", "PUT /api/research/plan"));
+                        "GET /api/research/plan", "PUT /api/research/plan",
+                        "GET /api/ui/preferences", "PUT /api/ui/preferences"));
                 assertEquals(expected, actual);
             }
         }
@@ -1182,5 +1183,105 @@ class ControlPlaneIntegrationTest {
             }
         }
         assertTrue(foundV1, afterRbWh.body());
+    }
+
+    @Test
+    void uiPreferencesPersistsYamlSnapshotsHistoryAndRollsBack() throws Exception {
+        Path prefFile = ROOT.resolve("ui-preferences.yaml");
+        Files.deleteIfExists(prefFile);
+
+        HttpResponse<String> initial = http.send(
+                request("/api/ui/preferences").GET().build(),
+                HttpResponse.BodyHandlers.ofString()
+        );
+        assertEquals(200, initial.statusCode(), initial.body());
+        assertFalse(json(initial).path("data").path("configured").asBoolean(), initial.body());
+
+        String v1Body = """
+                {
+                  "favoriteMenus": ["/chart", "/dashboard", "/matrix?tab=matrix", "/chart", "/alerts?tab=history"]
+                }
+                """;
+        HttpResponse<String> saveV1 = http.send(
+                request("/api/ui/preferences")
+                        .header("Content-Type", "application/json")
+                        .PUT(HttpRequest.BodyPublishers.ofString(v1Body))
+                        .build(),
+                HttpResponse.BodyHandlers.ofString()
+        );
+        assertEquals(200, saveV1.statusCode(), saveV1.body());
+        assertTrue(Files.isRegularFile(prefFile));
+        JsonNode v1Data = json(saveV1).path("data");
+        assertTrue(v1Data.path("saved").asBoolean());
+        assertTrue(v1Data.path("configured").asBoolean());
+        assertEquals(3, v1Data.path("favoriteMenus").size());
+        assertEquals("/chart", v1Data.path("favoriteMenus").get(0).asText());
+        assertEquals("/matrix?tab=matrix", v1Data.path("favoriteMenus").get(1).asText());
+        assertEquals("/alerts?tab=history", v1Data.path("favoriteMenus").get(2).asText());
+
+        String v2Body = """
+                {
+                  "favoriteMenus": ["/mt5-trading?tab=control"]
+                }
+                """;
+        HttpResponse<String> saveV2 = http.send(
+                request("/api/ui/preferences")
+                        .header("Content-Type", "application/json")
+                        .PUT(HttpRequest.BodyPublishers.ofString(v2Body))
+                        .build(),
+                HttpResponse.BodyHandlers.ofString()
+        );
+        assertEquals(200, saveV2.statusCode(), saveV2.body());
+        assertEquals(1, json(saveV2).path("data").path("favoriteMenus").size());
+
+        HttpResponse<String> hist = http.send(
+                request("/api/system/config-history?configKey=ui_preferences").GET().build(),
+                HttpResponse.BodyHandlers.ofString()
+        );
+        assertEquals(200, hist.statusCode(), hist.body());
+        JsonNode snaps = json(hist).path("data").path("snapshots");
+        assertTrue(snaps.isArray() && !snaps.isEmpty(), hist.body());
+        String snapId = snaps.get(0).path("snapshotId").asText();
+
+        HttpResponse<String> rollback = http.send(
+                request("/api/system/config-history/rollback")
+                        .header("Content-Type", "application/json")
+                        .POST(HttpRequest.BodyPublishers.ofString("{\"snapshotId\":\"" + snapId + "\"}"))
+                        .build(),
+                HttpResponse.BodyHandlers.ofString()
+        );
+        assertEquals(200, rollback.statusCode(), rollback.body());
+
+        HttpResponse<String> afterRb = http.send(
+                request("/api/ui/preferences").GET().build(),
+                HttpResponse.BodyHandlers.ofString()
+        );
+        assertEquals(200, afterRb.statusCode(), afterRb.body());
+        assertEquals(3, json(afterRb).path("data").path("favoriteMenus").size(), afterRb.body());
+        assertEquals("/chart", json(afterRb).path("data").path("favoriteMenus").get(0).asText());
+
+        // Validation: reject invalid key without leading slash and reject >12 entries
+        HttpResponse<String> invalidKey = http.send(
+                request("/api/ui/preferences")
+                        .header("Content-Type", "application/json")
+                        .PUT(HttpRequest.BodyPublishers.ofString("{\"favoriteMenus\":[\"chart\"]}"))
+                        .build(),
+                HttpResponse.BodyHandlers.ofString()
+        );
+        assertEquals(400, invalidKey.statusCode(), invalidKey.body());
+
+        String thirteenItems = "{\"favoriteMenus\":["
+                + java.util.stream.IntStream.rangeClosed(1, 13)
+                        .mapToObj(i -> "\"/menu-" + i + "\"")
+                        .collect(Collectors.joining(","))
+                + "]}";
+        HttpResponse<String> tooMany = http.send(
+                request("/api/ui/preferences")
+                        .header("Content-Type", "application/json")
+                        .PUT(HttpRequest.BodyPublishers.ofString(thirteenItems))
+                        .build(),
+                HttpResponse.BodyHandlers.ofString()
+        );
+        assertEquals(400, tooMany.statusCode(), tooMany.body());
     }
 }

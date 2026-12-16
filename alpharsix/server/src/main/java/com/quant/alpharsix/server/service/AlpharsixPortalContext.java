@@ -72,6 +72,7 @@ public class AlpharsixPortalContext {
     @Getter private Path mt5StrategiesConfigPath;
     @Getter private Path mt5BacktestConfigPath;
     @Getter private Path researchPlanPath;
+    @Getter private Path uiPreferencesPath;
     @Getter private Path instrumentsPath;
     @Getter private Path aiConfigPath;
     @Getter private Path tickDir;
@@ -158,6 +159,7 @@ public class AlpharsixPortalContext {
         this.mt5StrategiesConfigPath = properties.resolveSiblingConfig("mt5-strategies.yaml");
         this.mt5BacktestConfigPath = properties.resolveSiblingConfig("mt5-backtest.yaml");
         this.researchPlanPath = properties.resolveSiblingConfig("xauusd-pilot-real.yaml");
+        this.uiPreferencesPath = properties.resolveSiblingConfig("ui-preferences.yaml");
         this.instrumentsPath = properties.resolveInstrumentsPath();
         this.aiConfigPath = properties.resolveAiConfigPath();
         this.tickDir = properties.resolveTickDir();

@@ -56,6 +56,7 @@ import { computed, nextTick, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { buildMenuTarget, flattenMenuLeaves } from '@/config/adminMenu';
 import { useAlpharsixStore } from '@/stores/alpharsixStore';
+import { useFavoriteMenuStore } from '@/stores/favoriteMenuStore';
 import { useThemeStore } from '@/stores/themeStore';
 
 interface CommandItem {
@@ -73,6 +74,7 @@ const emit = defineEmits<{ (e: 'update:modelValue', v: boolean): void }>();
 
 const router = useRouter();
 const store = useAlpharsixStore();
+const favoriteStore = useFavoriteMenuStore();
 const themeStore = useThemeStore();
 
 const inputRef = ref<HTMLInputElement | null>(null);
@@ -113,6 +115,15 @@ const allItems = computed<CommandItem[]>(() => {
   }
 
   items.push(
+    {
+      id: 'act:favorite-menus',
+      title: '配置常用菜单',
+      subtitle: '自定义侧边栏顶部常用快捷入口与排序',
+      icon: 'Star',
+      kind: '动作',
+      searchText: '常用 收藏 快捷菜单 配置 favorites menu pin'.toLowerCase(),
+      run: () => favoriteStore.openDialog()
+    },
     {
       id: 'act:new-task',
       title: '新建引擎离线回测任务',
