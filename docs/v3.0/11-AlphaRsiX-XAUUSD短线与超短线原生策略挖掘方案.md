@@ -88,3 +88,19 @@ $$\text{Strategy} = \langle \text{Trigger},\ \text{Context Filter},\ \text{Order
 2. **Java 单元测试**：`MicroTableExporterTest` 验证 `MicroEventSampler` `N >= 5000` 前缀不变性、双次导出逐字节一致、穿透式 Limit 撮合反美化反例、非对称追踪止损精度及 `HALT/GAP/MARKET_CLOSED` 排除；`Mt5StrategyControlTest` 验证 `MR3` 风险乘数、方向偏置与降级归零。
 3. **Python 单元测试**：`test_strategy_miner.py` 验证 `HOLDOUT` 防火墙、因果泄露拦截、`E-Ratio` 门控、邻域平滑性检验、Top-5% 极端日剔除、正交相关性惩罚及 `slippage_calibrator.py` 滑点校准。
 4. **实盘前必经门禁**：任何在合成数据上跑出的结果均强制标记 `INSUFFICIENT_EVIDENCE`，仅在导入真实 MT5 `XAUUSD` 双边 Tick 完成 Walk-Forward 与一次性 Holdout 盲测后，方可编译独立 MQL5 EA 进行 0.01 手 30 天实盘滑点偏差（Implementation Shortfall）验证。
+
+## 4. 首轮实施：只做扫损收回原型
+
+本次实施补充：
+- 三个 TRAIN 导出入口共用签名登记。正式分区必须显式声明合约类型；CFD 必须保留 `XAUUSD.s` 等准确券商品种。未签入 SHA-256 的 H1/H4/D1 预热不加载。成交校准为缺失或已提供但未独立核验，不能仅根据报价推定真实成交。
+- 原有四族 `mine` 保留用于探索，其分段稳定性不等于样本外。首轮只使用 `sweep_validation.py`：用每折较早区间在两个预先固定的过滤阈值中选一个并冻结；随后才评分较晚且不重叠的开发区间。剔除靠近边界或直到边界后才可得的标签。
+- 同一事件和退出逻辑的未过滤版本是结构对照，不是现有 EA。没有同源、同区间、同成本口径并预先固定 SHA-256 的旧 EA 复跑制品时，报告标记旧 EA 缺失，不计算对比结论。
+
+```bash
+python strategy_miner.py materialize /path/to/java-micro /path/to/new-parquet
+python sweep_validation.py /path/to/new-parquet /path/to/fold-plan.json /path/to/new-result
+```
+
+`fold-plan.json` 采用 `{"schema":1,"folds":[...]}`。预登记 2 至 12 折，每折四个 UTC 毫秒字段：`train_start_ms`、`train_end_ms`、`test_start_ms`、`test_end_ms`，时间为左闭右开；开发测试区间互不重叠。规则、审计摘要、选择依据写到 `fold_ledger.jsonl`，对照、净收益基点、回撤及剔除最强盈利日后的结果见 `report.json`。可选 `--ea-baseline FILE --ea-sha256 HEX`，报告仅说明输入声明的可比性，不代替独立核验。
+
+此入口只读开发 TRAIN 或合成数据，产物用于研究对照，不能标记独立盲测通过、执行真实订单、自动调仓或发布策略。报价来源、真实成本及后续模拟盘须分开验收。

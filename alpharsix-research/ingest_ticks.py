@@ -16,7 +16,7 @@ Implements 07 §1 (Data Admission & Provenance) and 10 §3 (XAUUSD Pilot / Multi
 Usage:
   # Local MT5 export (single CSV or directory of monthly CSVs):
   uv run --frozen python ingest_ticks.py audit /data/mt5_xauusd/ --symbol XAUUSD --clock US_DST_EET --out /tmp/audit
-  uv run --frozen python ingest_ticks.py partition /data/mt5_xauusd/ --format mt5 --symbol XAUUSD \\
+  uv run --frozen python ingest_ticks.py partition /data/mt5_xauusd/ --format mt5 --symbol XAUUSD --instrument-type CFD --broker-symbol XAUUSD.s \\
       --venue LOCAL_MT5 --source MT5_EXPORT --license BROKER_LOCAL_2026 --instruments config/instruments.yaml \\
       --train-start 2026-01-01T00:00:00Z --holdout-start 2026-05-01T00:00:00Z \\
       --train-out /data/train_xauusd --holdout-out /data/holdout_xauusd
@@ -42,7 +42,7 @@ from io_utils import sha256_file, sha256_text, write_json_utf8
 SYMBOL_RE = re.compile(r'^[A-Z0-9._-]{2,24}$')
 SUPPORTED_CLOCKS = {'US_DST_EET', 'EU_DST_EET', 'UTC'}
 SUPPORTED_CALENDARS = {'NY_17_V2', 'UTC_22_V2', 'UTC_00', 'UTC_00_V2'}
-SUPPORTED_INSTRUMENT_TYPES = {'SPOT', 'FUTURES', 'EQUITY', 'ETF', 'PERP'}
+SUPPORTED_INSTRUMENT_TYPES = {'SPOT', 'FUTURES', 'EQUITY', 'ETF', 'PERP', 'CFD'}
 GAP_THRESHOLD_MS = 300_000
 EU_EET_ZONE = ZoneInfo('Europe/Helsinki')
 
@@ -610,7 +610,10 @@ def audit_raw_csv(
     out_dir: Path,
     *,
     source_format: str = 'mt5',
+    verify_mt5_flags: bool = False,
 ) -> dict[str, Any]:
+    if verify_mt5_flags and source_format != 'mt5':
+        raise ValueError('Native flags verification requires --format mt5')
     if not SYMBOL_RE.match(symbol):
         raise ValueError(f'Invalid symbol: {symbol}')
     if clock not in SUPPORTED_CLOCKS:
@@ -624,7 +627,12 @@ def audit_raw_csv(
     last_ask: float | None = None
     last_ts: int | None = None
 
+    verified_native = 0
+    rejected_native = 0
+    native_header = ('<DATE>', '<TIME>', '<BID>', '<ASK>', '<LAST>', '<VOLUME>', '<FLAGS>')
     for raw_csv in input_files:
+        if verify_mt5_flags:
+            last_bid = last_ask = None  # no quote state carried between files
         file_hash = hashlib.sha256()
         with raw_csv.open('rb') as bf:
             delimiter = '\t'
@@ -637,10 +645,36 @@ def audit_raw_csv(
                 if not header_checked:
                     header_checked = True
                     delimiter = _detect_delimiter(line)
+                    if verify_mt5_flags:
+                        actual = tuple(col.strip().upper() for col in line.split(delimiter))
+                        if actual != native_header:
+                            raise ValueError(f'Native MT5 verification requires the exact FLAGS header: {raw_csv.name}')
                     if adapter.is_header(line):
                         continue
                 stats.total_rows += 1
                 parsed = adapter.parse_line(line, delimiter, clock, last_bid, last_ask)
+                if verify_mt5_flags:
+                    cols = [col.strip() for col in line.split(delimiter)]
+                    flags = cols[6] if len(cols) == 7 else ''
+                    # Bit 2 indicates a Bid update, bit 4 an Ask update.
+                    # Do not guess prices or trust inputs whose mask contradicts the CSV.
+                    presence = ((2 if cols[2] else 0) | (4 if cols[3] else 0)) if len(cols) == 7 else 0
+                    flag_value = int(flags) if re.fullmatch(r'[0-9]{1,10}', flags) else -1
+                    reason = (
+                        presence == 0 or not 0 <= flag_value <= 0xffffffff
+                        or flag_value & 6 != presence or parsed.status != 'OK'
+                        or parsed.utc_ms is None
+                        or (last_ts is not None and parsed.utc_ms < last_ts)
+                        or (parsed.single_sided and
+                            (last_bid is None or last_ask is None or last_ts is None
+                             or parsed.utc_ms - last_ts > GAP_THRESHOLD_MS))
+                    )
+                    if reason:
+                        rejected_native += 1
+                        last_bid = last_ask = None  # reseed with a valid full quote
+                        continue
+                    if parsed.single_sided:
+                        verified_native += 1
                 if parsed.single_sided:
                     stats.single_sided_rows += 1
                 if parsed.status == 'MALFORMED':
@@ -659,6 +693,13 @@ def audit_raw_csv(
     report = stats.to_dict()
     report['raw_files'] = file_hashes
     report['raw_sha256'] = _combine_raw_hashes(file_hashes)
+    if verify_mt5_flags:
+        report['native_mt5_flags'] = {
+            'passed': stats.valid_rows > 0 and rejected_native == 0,
+            'verified_single_sided_updates': verified_native,
+            'rejected_rows': rejected_native,
+            'scope': 'diagnostic_only_not_train_admission',
+        }
 
     out_dir.mkdir(parents=True, exist_ok=True)
     write_json_utf8(out_dir / 'data_quality_report.json', report)
@@ -688,6 +729,7 @@ def partition_raw_csv(
     source_format: str = 'mt5',
     build_warmup: bool = True,
     mt5_delta_materialize: bool = False,
+    broker_symbol: str | None = None,
 ) -> dict[str, Any]:
     if not SYMBOL_RE.match(symbol):
         raise ValueError(f'Invalid symbol: {symbol}')
@@ -697,8 +739,12 @@ def partition_raw_csv(
         raise ValueError(f'Unsupported calendar: {calendar}')
     if instrument_type not in SUPPORTED_INSTRUMENT_TYPES:
         raise ValueError(f'Unsupported instrument_type: {instrument_type}')
-    for label, val in (('venue', venue), ('source', source), ('license', license_id)):
-        if not val or len(val) > 128 or '|' in val:
+    if broker_symbol is None and instrument_type == 'CFD':
+        raise ValueError('CFD requires an explicit broker_symbol')
+    broker_symbol = symbol if broker_symbol is None else broker_symbol
+    for label, val in (('venue', venue), ('source', source), ('license', license_id),
+                       ('broker_symbol', broker_symbol)):
+        if not val.strip() or len(val) > 128 or '|' in val:
             raise ValueError(f'Invalid provenance {label}: {val!r}')
     if train_start_ms <= 0 or train_start_ms >= holdout_start_ms:
         raise ValueError('Require 0 < train_start_ms < holdout_start_ms')
@@ -859,6 +905,12 @@ def partition_raw_csv(
         'sha256': train_sha256,
         'spec_sha256': spec_sha256,
         'raw_source_sha256': raw_source_sha256,
+        'broker_symbol': broker_symbol,
+        'warmup_sha256': {
+            tf: warmup_summary[path]['sha256']
+            for tf in ('H1', 'H4', 'D1')
+            if (path := f'warmup/{symbol}_{tf}.csv') in warmup_summary
+        },
     }
     write_json_utf8(train_out / f'{symbol}.json', train_proof)
     train_report['status'] = 'READY'
@@ -898,6 +950,7 @@ def partition_raw_csv(
             'clock': clock,
             'calendar': calendar,
             'instrument_type': instrument_type,
+            'broker_symbol': broker_symbol,
             'start_ms': holdout_start_ms,
             'end_ms': h_end,
             'holdout_start_ms': holdout_start_ms,
@@ -944,6 +997,8 @@ def main(argv: list[str] | None = None) -> int:
     p_audit.add_argument('--symbol', required=True)
     p_audit.add_argument('--clock', default='US_DST_EET', choices=sorted(SUPPORTED_CLOCKS))
     p_audit.add_argument('--out', type=Path, required=True)
+    p_audit.add_argument('--verify-mt5-flags', action='store_true',
+                         help='Validate native MT5 quote-change flags for diagnosis only; no TRAIN proof')
 
     p_part = sub.add_parser('partition', help='Physically split raw Tick CSV(s) into isolated TRAIN and HOLDOUT')
     p_part.add_argument('raw_inputs', type=Path, nargs='+', help='One or more raw CSV files or a directory')
@@ -955,7 +1010,8 @@ def main(argv: list[str] | None = None) -> int:
     p_part.add_argument('--instruments', type=Path, required=True)
     p_part.add_argument('--clock', default='US_DST_EET', choices=sorted(SUPPORTED_CLOCKS))
     p_part.add_argument('--calendar', default='NY_17_V2', choices=sorted(SUPPORTED_CALENDARS))
-    p_part.add_argument('--instrument-type', default='SPOT', choices=sorted(SUPPORTED_INSTRUMENT_TYPES))
+    p_part.add_argument('--instrument-type', required=True, choices=sorted(SUPPORTED_INSTRUMENT_TYPES))
+    p_part.add_argument('--broker-symbol', help='Exact broker instrument name; required for CFD')
     p_part.add_argument('--train-start', required=True, help='ISO-8601 UTC start of TRAIN (inclusive)')
     p_part.add_argument('--holdout-start', required=True, help='ISO-8601 UTC start of HOLDOUT (TRAIN exclusive end)')
     p_part.add_argument('--holdout-end', default=None, help='Optional ISO-8601 UTC end of HOLDOUT (exclusive)')
@@ -971,10 +1027,16 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.cmd == 'audit':
         report = audit_raw_csv(
-            args.raw_inputs, args.symbol, args.clock, args.out, source_format=args.source_format
+            args.raw_inputs, args.symbol, args.clock, args.out, source_format=args.source_format,
+            verify_mt5_flags=args.verify_mt5_flags,
         )
         print(f'AUDIT {report["symbol"]} ({args.source_format}): valid={report["valid_rows"]}/{report["total_rows"]} '
               f'clean={report["clean_original_bid_ask"]} out={args.out}')
+        native = report.get('native_mt5_flags')
+        if native is not None:
+            print(f'Native MT5 flags: verified updates={native["verified_single_sided_updates"]}, '
+                  f'rejected rows={native["rejected_rows"]} (diagnostic only)')
+            return 0 if native['passed'] else 2
         return 0
 
     res = partition_raw_csv(
@@ -987,6 +1049,7 @@ def main(argv: list[str] | None = None) -> int:
         clock=args.clock,
         calendar=args.calendar,
         instrument_type=args.instrument_type,
+        broker_symbol=args.broker_symbol,
         train_start_ms=parse_iso_utc_ms(args.train_start),
         holdout_start_ms=parse_iso_utc_ms(args.holdout_start),
         holdout_end_ms=parse_iso_utc_ms(args.holdout_end) if args.holdout_end else None,

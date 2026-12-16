@@ -139,6 +139,26 @@ class MicroTableExporterTest {
         }
     }
 
+    @Test
+    void rejectsMissingOrInvertedSessionCostBeforeExport(@TempDir Path tmp) throws Exception {
+        Path cfg = fixturesConfigDir();
+        Path calibration = tmp.resolve("slippage.json");
+        Path out = tmp.resolve("must-not-exist");
+        var args = new String[]{"--plan", "xauusd-pilot.yaml", "--slippage-calibration",
+                calibration.toString(), cfg.toString(), out.toString()};
+        for (String csv : List.of(
+                """
+                {"sessions":{"ASIA":{"normal_pips":1.2,"stress_pips":0.8}}}
+                """,
+                """
+                {"sessions":{"ASIA":{"stress_pips":1.5}}}
+                """)) {
+            Files.writeString(calibration, csv);
+            assertThrows(IllegalArgumentException.class, () -> MicroTableExporter.run(args, null));
+            assertFalse(Files.exists(out));
+        }
+    }
+
     private static void writeQuote(DataOutputStream out, long ts, double bid, double ask) throws Exception {
         out.writeLong(ts);
         out.writeDouble(bid);

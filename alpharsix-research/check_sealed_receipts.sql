@@ -62,6 +62,18 @@ BEGIN
    END IF;
    IF ah.prepare_sealed_receipt(wrk,t,1,s,inventory-'checksums.json')<>'{"error":400}'
    THEN RAISE EXCEPTION 'incomplete pinned inventory accepted'; END IF;
+   IF mode='success' THEN
+     BEGIN
+       PERFORM ah.prepare_sealed_receipt(wrk,t,1,s,inventory || jsonb_build_object('manifest.json',repeat('f',64)));
+       RAISE EXCEPTION 'mismatched pinned worker manifest accepted';
+     EXCEPTION WHEN SQLSTATE 'P0409' THEN NULL;
+     END;
+     IF EXISTS(SELECT 1 FROM ah.sealed_receipt_ticket WHERE workspace_id=w AND task_id=t)
+     THEN RAISE EXCEPTION 'mismatched worker manifest left a ticket'; END IF;
+     IF ah.prepare_sealed_receipt(wrk,t,1,s,inventory || jsonb_build_object('extra.json',digest)) <> '{"error":400}'::jsonb
+     THEN RAISE EXCEPTION 'unrecognized tenth artifact accepted'; END IF;
+     inventory:=inventory||jsonb_build_object('manifest.json',digest);
+   END IF;
    got:=ah.prepare_sealed_receipt(wrk,t,1,s,inventory);
    ticket:=(got->>'ticket')::uuid;
    IF ticket IS NULL OR ah.prepare_sealed_receipt(wrk,t,1,s,inventory) IS DISTINCT FROM got

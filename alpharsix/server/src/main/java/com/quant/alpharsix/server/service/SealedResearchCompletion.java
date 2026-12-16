@@ -54,7 +54,8 @@ public final class SealedResearchCompletion {
             requireHash(inputHash);
             symbols = symbols.stream().sorted().toList();
             inventory = Map.copyOf(inventory);
-            if (!IndependentResearchArtifactVerifier.validInventory(inventory)) {
+            if (!IndependentResearchArtifactVerifier.validInventory(inventory)
+                    || (inventory.containsKey("manifest.json") && !inputHash.equals(inventory.get("manifest.json")))) {
                 throw new IllegalArgumentException("invalid sealed inventory");
             }
         }
@@ -153,6 +154,11 @@ public final class SealedResearchCompletion {
                 } finally {
                     try { values.free(); } finally { keys.free(); }
                 }
+            } catch (SQLException failure) {
+                if ("P0409".equals(failure.getSQLState())) {
+                    throw new Rejected(409, "sealed manifest differs from the registered input");
+                }
+                throw failure;
             }
         }
 

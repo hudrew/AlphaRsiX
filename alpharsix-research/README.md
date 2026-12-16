@@ -67,3 +67,18 @@ uv run --frozen python trial_review.py /offline/experiments/trials_log.jsonl
 ```
 
 复盘按冻结输入、候选和源码摘要分组，记录重复次数、各品种的判定和具体拦截原因，并区分跑完、拒绝、出错和未跑完的批次。跑完只表示达到了试验预算，不代表因子通过。较早的日志没有批次 ID 或详细原因时不会补猜；损坏或尚未写完整的账本直接报错，不重写原始证据。复盘不改变累计试验惩罚，只供人工审阅。
+
+## 本地 Parquet 时间窗诊断回放
+
+`replay_tick_window.py` 是 XAUUSD 双小数位的离线验证入口，不是 TRAIN、HOLDOUT 或看板发布入口。先选定一个本地诊断 Parquet 分区并核对独立取得的文件 SHA-256，输入窗口为 UTC 左闭右开；最多 1 小时、50 万 Tick、128 MiB 分区文件。程序流式核对分区摘要，只解码与窗口相交的数据块，按源顺序保留同毫秒报价，再在**全新**输出目录生成 UTC CSV 和校验清单。
+
+```bash
+uv run --frozen python replay_tick_window.py \
+  --parquet /private/research-preview/XAUUSD-window.parquet \
+  --sha256 EXPECTED_PARQUET_SHA256 \
+  --start 2026-12-16T02:32:00Z --end 2026-12-16T02:33:00Z \
+  --out /private/diagnostics/new-run \
+  --jar /local/build/alpharsix-backtest-1.0.0-shaded.jar
+```
+
+不传 `--jar` 时仅生成窗口 CSV；传入本机构建的 JAR 时用 Java 25、UTC、AI off、单线程，在输出目录内隔离运行 BacktestRunner。勿将这些输出接入 LIVE 静态目录。成功后 `window.json` 记录源摘要、窗口边界、读到的数据块、行数和 JAR 摘要；没有成功清单的中间文件不能进入后续流程。这里的文件形态证明和算力优化均不代替独立数据登记、盲测或上线验收。
