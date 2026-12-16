@@ -216,6 +216,17 @@ class MicroTableExporterTest {
         }
     }
 
+    @Test
+    void pinnedUsdCostUsesEntryAndExitRatesSeparately() {
+        var calibration = new MicroTableExporter.SlippageCalibration(Map.of(
+                "ASIA", new MicroTableExporter.SessionSlippage(0.2, 0.6, 5, "EMPIRICAL"),
+                "LONDON", new MicroTableExporter.SessionSlippage(0.8, 2.0, 5, "EMPIRICAL")),
+                null, null, null, null, null, null);
+        assertEquals(0.5, MicroTableExporter.twoLegPips(calibration, "ASIA", "LONDON", false, false), 1e-9);
+        assertEquals(1.3, MicroTableExporter.twoLegPips(calibration, "ASIA", "LONDON", false, true), 1e-9);
+        assertEquals(0.4, MicroTableExporter.twoLegPips(calibration, "ASIA", "LONDON", true, false), 1e-9);
+    }
+
     private static void writeQuote(DataOutputStream out, long ts, double bid, double ask) throws Exception {
         out.writeLong(ts);
         out.writeDouble(bid);

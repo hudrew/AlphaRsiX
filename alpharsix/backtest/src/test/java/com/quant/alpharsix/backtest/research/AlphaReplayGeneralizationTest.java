@@ -330,6 +330,66 @@ class AlphaReplayGeneralizationTest {
         assertEquals("TRAIN", replayManifest.path("classification").asText());
         assertEquals("TRAIN", wideManifest.path("classification").asText());
 
+        var calPath = tmp.resolve("measured-cost.json");
+        var calibration = AlphaReplay.JSON.createObjectNode()
+                .put("schema", 1).put("kind", "BROKER_SLIPPAGE")
+                .put("symbol", "XAUUSD").put("broker_symbol", "XAUUSD.s")
+                .put("venue", "TEST_BROKER").put("quote_source", "TEST_FEED")
+                .put("instrument_type", "CFD").put("time_basis", "UTC")
+                .put("spec_sha256", AlphaReplay.hash(cfg.resolve("instruments.yaml")))
+                .put("plan_sha256", AlphaReplay.hash(planPath)).put("execution_evidence_sha256", "a".repeat(64))
+                .put("sample_start_ms", startMs - 7_200_000).put("sample_end_ms", startMs)
+                .put("coverage_start_ms", startMs).put("coverage_end_ms", endMs);
+        var sessions = calibration.putObject("sessions");
+        sessions.putObject("ASIA").put("source", "EMPIRICAL").put("samples", 10)
+                .put("normal_pips", 0.3).put("stress_pips", 0.8);
+        AlphaReplay.JSON.writeValue(calPath.toFile(), calibration);
+        String costPin = AlphaReplay.hash(calPath);
+        Path pinnedOut = tmp.resolve("pinnedCost");
+        runPinnedMicro(planPath, cfg, train, registrarKey, calPath, pinnedOut, costPin);
+        var cost = AlphaReplay.JSON.readTree(pinnedOut.resolve("micro_manifest.json").toFile()).path("execution_cost_evidence");
+        assertEquals("PINNED_SCOPE_MATCHED", cost.path("status").asText());
+        assertEquals("SLIPPAGE_ONLY_NO_BROKER_ATTESTATION", cost.path("evidence_scope").asText());
+        assertEquals(costPin, cost.path("slippage_calibration_sha256").asText());
+        assertEquals("ASIA", cost.path("used_sessions").path(0).asText());
+
+        Path tamperedCostOut = tmp.resolve("tampered-cost");
+        AlphaReplay.JSON.writeValue(calPath.toFile(), calibration.deepCopy().put("broker_symbol", "WRONG"));
+        var badPin = assertThrows(IllegalArgumentException.class,
+                () -> runPinnedMicro(planPath, cfg, train, registrarKey, calPath, tamperedCostOut, costPin));
+        assertTrue(badPin.getMessage().contains("SHA-256"));
+        var wrongInstrument = assertThrows(IllegalArgumentException.class,
+                () -> runPinnedMicro(planPath, cfg, train, registrarKey, calPath, tamperedCostOut, AlphaReplay.hash(calPath)));
+        assertTrue(wrongInstrument.getMessage().contains("identity"));
+        assertFalse(Files.exists(tamperedCostOut.resolve("micro_manifest.json")));
+
+        Path futureCostOut = tmp.resolve("future-cost");
+        AlphaReplay.JSON.writeValue(calPath.toFile(), calibration.deepCopy().put("sample_end_ms", startMs + 1000)
+                .put("coverage_start_ms", startMs + 1000));
+        var futureCost = assertThrows(IllegalArgumentException.class,
+                () -> runPinnedMicro(planPath, cfg, train, registrarKey, calPath, futureCostOut, AlphaReplay.hash(calPath)));
+        assertTrue(futureCost.getMessage().contains("TRAIN UTC window"));
+        assertFalse(Files.exists(futureCostOut.resolve("micro_manifest.json")));
+
+        Path fallbackCostOut = tmp.resolve("fallback-cost");
+        var missingSession = calibration.deepCopy();
+        missingSession.putObject("sessions").putObject("LONDON").put("source", "EMPIRICAL").put("samples", 10)
+                .put("normal_pips", 0.3).put("stress_pips", 0.8);
+        AlphaReplay.JSON.writeValue(calPath.toFile(), missingSession);
+        var absentAsia = assertThrows(IllegalArgumentException.class,
+                () -> runPinnedMicro(planPath, cfg, train, registrarKey, calPath, fallbackCostOut, AlphaReplay.hash(calPath)));
+        assertTrue(absentAsia.getMessage().contains("ASIA"));
+        assertFalse(Files.exists(fallbackCostOut.resolve("micro_manifest.json")));
+
+        Path globalCostOut = tmp.resolve("global-cost");
+        var global = calibration.deepCopy();
+        global.putObject("sessions").putObject("ASIA").put("source", "GLOBAL_FALLBACK").put("samples", 10)
+                .put("normal_pips", 0.3).put("stress_pips", 0.8);
+        AlphaReplay.JSON.writeValue(calPath.toFile(), global);
+        var globalFallback = assertThrows(IllegalArgumentException.class,
+                () -> runPinnedMicro(planPath, cfg, train, registrarKey, calPath, globalCostOut, AlphaReplay.hash(calPath)));
+        assertTrue(globalFallback.getMessage().contains("not fallback"));
+
         // Deliberately change only a past bar; unchanged signed ticks cannot vouch for it.
         Files.writeString(h1Warmup, h1.toString().replace("2640.00", "2640.01"));
         var replayTamper = assertThrows(IllegalArgumentException.class, () ->
@@ -353,6 +413,12 @@ class AlphaReplayGeneralizationTest {
                 AlphaReplay.run(new String[]{"--plan", planPath.toString(), cfg.toString(),
                         tmp.resolve("replayReject").toString(), train.toString()}, registrarKey.toString()));
         assertTrue(ex.getMessage().contains("Causal warmup violation"), ex.getMessage());
+    }
+
+    private static void runPinnedMicro(Path plan, Path cfg, Path train, Path key, Path calibration, Path out, String pin)
+            throws Exception {
+        MicroTableExporter.run(new String[]{"--plan", plan.toString(), "--require-pinned-costs", "--slippage-calibration",
+                calibration.toString(), cfg.toString(), out.toString(), train.toString()}, key.toString(), pin);
     }
 
     private static void signXauusdProof(Path train, com.fasterxml.jackson.databind.node.ObjectNode proof,
