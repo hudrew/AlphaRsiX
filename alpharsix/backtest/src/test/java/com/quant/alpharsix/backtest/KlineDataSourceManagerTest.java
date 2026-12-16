@@ -22,12 +22,19 @@ class KlineDataSourceManagerTest {
 
     @Test
     void checkedInDefaultsUseDirectEastmoneyAndKeepYahooAsBackup() throws Exception {
+        assertDirectEastmoneyWithYahooBackup(KlineDataSourceConfig.builtInDefaults(false));
         Path root = Path.of("").toAbsolutePath();
         while (root != null && !Files.isRegularFile(root.resolve("config/kline-datasources.yaml"))) {
             root = root.getParent();
         }
-        assertNotNull(root, "Run against the checked-in configuration");
-        var config = KlineDataSourceConfig.loadYamlOrDefault(root.resolve("config/kline-datasources.yaml"));
+        // In isolated Docker builds (.dockerignore excludes runtime config/), built-in defaults are verified above.
+        if (root != null) {
+            assertDirectEastmoneyWithYahooBackup(
+                    KlineDataSourceConfig.loadYamlOrDefault(root.resolve("config/kline-datasources.yaml")));
+        }
+    }
+
+    private static void assertDirectEastmoneyWithYahooBackup(KlineDataSourceConfig config) {
         assertEquals("eastmoney-direct", config.getActiveSourceId());
         var primary = config.findSource("eastmoney-direct");
         var backup = config.findSource("yahoo-query1");

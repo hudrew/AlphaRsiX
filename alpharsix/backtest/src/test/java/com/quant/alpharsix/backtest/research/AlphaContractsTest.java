@@ -36,10 +36,10 @@ class AlphaContractsTest {
         var proof = AlphaReplay.JSON.createObjectNode();
         proof.put("venue","V").put("source","S").put("symbol","EURUSD").put("kind","ORIGINAL_BID_ASK")
                 .put("license","demo").put("start_ms",1).put("end_ms",3).put("holdout_start_ms",3)
-                .put("clock","US_DST_EET").put("calendar","NY_17_V2").put("split","TRAIN")
-                .put("sha256","raw").put("spec_sha256","spec");
+                .put("clock","US_DST_EET").put("calendar","NY_17_V2").put("instrument_type","SPOT")
+                .put("split","TRAIN").put("sha256","raw").put("spec_sha256","spec");
         assertEquals("V",ResearchPartition.training(proof,"EURUSD","raw","spec").venue());
-        for (String field : List.of("license","venue","kind","clock","spec_sha256","source","holdout_start_ms")) {
+        for (String field : List.of("license","venue","kind","clock","instrument_type","spec_sha256","source","holdout_start_ms")) {
             var invalid = proof.deepCopy();
             invalid.remove(field);
             assertThrows(IllegalArgumentException.class, () -> ResearchPartition.training(invalid,"EURUSD","raw","spec"));
