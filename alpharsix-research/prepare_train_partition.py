@@ -202,14 +202,25 @@ def prepare(args):
         if train.exists() or holdout.exists() or train.is_symlink() or holdout.is_symlink():
             raise ValueError('An output directory appeared during preparation')
         # Publish HOLDOUT under the separate custodian path. Never equate chmod with an independent mount.
-        stage_holdout.rename(holdout)
         permissions = 'CUSTODIAN_MOUNT_REQUIRED'
-        if sys.platform == 'linux':
-            holdout.chmod(0o500)
-            if stat.S_IMODE(holdout.stat().st_mode) != 0o500:
-                raise ValueError('Host filesystem did not enforce HOLDOUT permissions; use Linux/WSL private storage')
-            permissions = '0500_SET_CUSTODIAN_MOUNT_REQUIRED'
-        stage_train.rename(train)
+        linux = sys.platform == 'linux'
+        if linux:
+            stage_holdout.chmod(0o700)
+            if stat.S_IMODE(stage_holdout.stat().st_mode) != 0o700:
+                raise ValueError('Use Linux/WSL private storage for HOLDOUT')
+        stage_holdout.rename(holdout)
+        try:
+            if linux:
+                holdout.chmod(0o500)
+                if stat.S_IMODE(holdout.stat().st_mode) != 0o500:
+                    raise ValueError('Host filesystem did not enforce HOLDOUT permissions; use Linux/WSL private storage')
+                permissions = '0500_SET_CUSTODIAN_MOUNT_REQUIRED'
+            stage_train.rename(train)
+        except (OSError, ValueError):
+            if linux:
+                holdout.chmod(0o700)
+            holdout.rename(stage_holdout)
+            raise
     return permissions
 
 

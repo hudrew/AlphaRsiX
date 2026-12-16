@@ -120,3 +120,59 @@ def test_mql_requires_completed_matching_export(tmp_path):
         '2025.01.06\t01:00:00.000\t2912.51\t2912.72\t0\t0\t6\t2\t0\n', encoding='utf-8')
     assert p.main(args) == 0
     (tmp_path / 'holdout').chmod(0o700)
+
+
+
+@pytest.mark.parametrize('build', [_generic, _mt5])
+def test_route_output_passes_independent_registrar_and_pilot_preflight(tmp_path, tmp_path_factory, build):
+    from pilot_tools import preflight
+    from train_registrar import main as registrar
+
+    args = build(tmp_path)
+    instruments = tmp_path / 'spec.yaml'
+    instruments.write_text('''instruments:
+  - symbol: XAUUSD
+    pipSize: 0.1
+    contractSize: 100
+    commissionPerLotUsd: 5
+    maxAbsoluteSpreadPips: 15
+    defaultSlippageNormalPips: 0.5
+    defaultSlippageStressPips: 1.5
+''', encoding='utf-8')
+    plan = tmp_path / 'plan.yaml'
+    plan.write_text('''symbols: [XAUUSD]
+clock: UTC
+calendar: NY_17_V2
+instrumentType: CFD
+feeModel: PER_LOT
+marketClosures:
+  - startMs: 1735776000000
+    endMs: 1735779600000
+''', encoding='utf-8')
+    assert p.main(args) == 0
+    train, holdout = tmp_path / 'train', tmp_path / 'holdout'
+    try:
+        registrar_root = tmp_path_factory.mktemp('separate-registrar')
+        keys = registrar_root / 'keys'
+        assert registrar(['keygen', '--out-dir', str(keys)]) == 0
+        assert registrar(['sign', '--train-dir', str(train), '--symbol', 'XAUUSD',
+                          '--private-key', str(keys / 'registrar.priv.pem'),
+                          '--instruments', str(instruments)]) == 0
+        preflight(train, keys / 'registrar.pub.der', instruments, plan, False)
+        assert not (holdout / 'XAUUSD.json.sig').exists()
+    finally:
+        holdout.chmod(0o700)
+
+
+@pytest.mark.skipif(sys.platform != 'linux', reason='Linux/WSL permissions gate')
+def test_publication_does_not_expose_either_partition_if_holdout_mode_unavailable(tmp_path, monkeypatch):
+    args = _generic(tmp_path)
+    real_chmod = Path.chmod
+
+    def pretend_permission_change(self, mode, *a, **kw):
+        if mode != 0o500:
+            return real_chmod(self, mode, *a, **kw)
+
+    monkeypatch.setattr(Path, 'chmod', pretend_permission_change)
+    assert p.main(args) == 2
+    assert not (tmp_path / 'train').exists() and not (tmp_path / 'holdout').exists()
