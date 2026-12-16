@@ -18,7 +18,6 @@ from pathlib import Path
 from sweep_validation import SYMBOL, _digest, _folds, _int_ms, _read_export_contract
 
 COLUMNS = ('entry_ms', 'exit_ms', 'entry_notional_usd', 'normal_net_usd', 'stress_net_usd')
-CONTRACT_FIELDS = ('classification', 'instrument_id', 'dataset_sha256', 'cost_evidence_sha256', 'coverage')
 SOURCE_FIELDS = ('ea_sha256', 'settings_sha256', 'deals_csv_sha256', 'source_report_sha256')
 SHA256_RE = re.compile(r'[0-9a-f]{64}')
 MAX_INPUT = 16 * 1024 * 1024
@@ -49,13 +48,19 @@ def describe(parquet_dir: Path, fold_plan: Path) -> dict:
                 any(not window['start_ms'] <= f.train_start_ms < f.test_end_ms <= window['end_ms'] for f in folds)):
             raise ValueError('Replay coverage must stay inside the declared TRAIN partition')
     cost = meta.get('execution_cost_evidence') or {'status': 'UNCALIBRATED'}
-    return {
+    result = {
         'classification': meta['classification'],
         'instrument_id': SYMBOL,
         'dataset_sha256': data_hash,
         'cost_evidence_sha256': _digest(cost),
         'coverage': [[f.test_start_ms, f.test_end_ms] for f in folds],
     }
+    if isinstance(cost, dict) and cost.get('status') == 'PINNED_SCOPE_MATCHED':
+        broker = cost.get('broker_symbol')
+        if not isinstance(broker, str) or not broker:
+            raise ValueError('Pinned cost scope must declare the exact broker symbol')
+        result['broker_symbol'] = broker
+    return result
 
 
 def _decimal(value: str) -> Decimal:
@@ -106,8 +111,8 @@ def freeze(parquet_dir: Path, fold_plan: Path, source_manifest: Path, manifest_s
     manifest = json.loads(raw)
     if not isinstance(manifest, dict) or manifest.get('schema') != 1 or manifest.get('source_kind') != 'OFFLINE_TESTER_NORMALIZED':
         raise ValueError('Expected offline normalized tester replay manifest schema 1')
-    if any(manifest.get(key) != expected[key] for key in CONTRACT_FIELDS):
-        raise ValueError('Replay claim does not match development data, costs or test coverage')
+    if any(manifest.get(key) != expected[key] for key in expected):
+        raise ValueError('Replay claim does not match development data, costs, broker symbol or test coverage')
     for key in SOURCE_FIELDS:
         if not isinstance(manifest.get(key), str) or not SHA256_RE.fullmatch(manifest[key]):
             raise ValueError(f'Missing or invalid {key}')

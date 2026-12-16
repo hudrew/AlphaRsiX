@@ -26,8 +26,13 @@ def _html(start, stress=False, *, usd='USD', tag='Strategy Tester Report', volum
     return '<html><table>' + row([tag]) + row(['Currency:', usd]) + row(['Deals']) + heading + enter + close + '</table></html>'
 
 
-def _fixture(tmp):
+def _fixture(tmp, *, pinned_broker=None):
     java, plan, _ = _case(tmp)
+    if pinned_broker is not None:
+        source = java / 'micro_manifest.json'
+        write_json_utf8(source, dict(read_json_utf8(source), execution_cost_evidence={
+            'status': 'PINNED_SCOPE_MATCHED', 'broker_symbol': pinned_broker,
+        }))
     table = tmp / 'parquet'
     materialize_micro_tables(java, table)
     spec = describe(table, plan)
@@ -42,9 +47,9 @@ def _fixture(tmp):
                           normal_file=n.name, stress_file=s.name,
                           normal_sha256=sha256_file(n), stress_sha256=sha256_file(s)))
     m = tmp / 'tester.json'
-    write_json_utf8(m, dict(spec, schema=1, kind='OFFLINE_TESTER_HTML_PAIRS', broker_symbol='XAUUSD.s',
+    write_json_utf8(m, dict(spec, schema=1, kind='OFFLINE_TESTER_HTML_PAIRS',
                            account_currency='USD', contract_units_per_lot='100',
-                           ea_sha256='1'*64, settings_sha256='2'*64, pairs=pairs))
+                           broker_symbol='XAUUSD.s', ea_sha256='1'*64, settings_sha256='2'*64, pairs=pairs))
     return table, plan, sources, m
 
 
@@ -65,6 +70,13 @@ def test_html_to_normalized_then_frozen_and_swept(tmp_path):
     report = run(table, plan, tmp_path / 'compare', frozen, digest)
     assert report['existing_ea_oos']['stress_bps']['mean_bps'] == 0.23
     assert report['status'] == 'INSUFFICIENT_EVIDENCE'
+
+
+def test_pinned_cost_broker_scope_must_match_report_contract(tmp_path):
+    table, plan, sources, m = _fixture(tmp_path, pinned_broker='XAUUSD.Other')
+    assert describe(table, plan)['broker_symbol'] == 'XAUUSD.Other'
+    with pytest.raises(ValueError, match='same data, costs and development windows'):
+        adapt(table, plan, m, sha256_file(m), sources, tmp_path / 'never')
 
 
 @pytest.mark.parametrize(('variant', 'pattern'), [('partial','partial close'), ('not_usd','explicitly declare USD'),

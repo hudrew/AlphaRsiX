@@ -121,3 +121,9 @@ python sweep_validation.py /path/to/new-parquet /path/to/fold-plan.json /path/to
 1. 先执行上面的 `freeze_ea_baseline.py describe`。将输出字段原样放进 Tester 清单，并补 `schema: 1`、`kind: "OFFLINE_TESTER_HTML_PAIRS"`、`account_currency: "USD"`、精确的 `broker_symbol`、从已核实合约规格取得的 `contract_units_per_lot`（十进制字符串）、`ea_sha256` 和 `settings_sha256`。按测试折顺序提供 `pairs`，每组包含 `window`、`offset_minutes`、`normal_file`、`normal_sha256`、`stress_file`、`stress_sha256`。文件名是报告目录内的简单文件名，不是路径。
 2. 运行 `python mt5_tester_baseline.py PARQUET FOLDS.json TESTER.json TESTER_SHA256 REPORT_DIR NEW_OUTPUT_DIR`。输出 `normalized_deals.csv`、`normalized_replay.json` 和后者的 SHA-256。正常及压力净额分别使用报告的 Profit、Swap、Commission 和存在的 Fee；用正常成交的入场名义金额作为同一笔的分母。
 3. 将上述输出交给 `freeze_ea_baseline.py freeze`。HTML 和清单本身只能证明作业提供了这些字节；还需独立核验报价来源、手续费和压力设定，不能据此放开 HOLDOUT 或实盘路由。
+
+### 券商滑点证据与合成盲测交接
+
+券商滑点只在有独立渠道预先固定报价/成本文件 SHA-256，且文件与签名 TRAIN 登记的券商、行情源、合约、规格和计划一致时，才可标为 `PINNED_SCOPE_MATCHED`。严格模式以 `ALPHARSIX_BROKER_COST_SHA256` 固定摘要，并支持显式使用 `--require-pinned-costs`；报告需提供 `--slippage-calibration` 文件、覆盖研究窗口的记录和有效时段样本。此状态仅说明滑点证据内容和范围吻合，不等于独立验真，也不证明佣金、隔夜费或真实成交质量。未固定的成本仍只能做未核验的开发研究。
+
+`synthetic_blind_handoff.py` 只验合成盲测授权与领取机制：用 `init-fixture-ledger` 初始化一次本地测试账本，由测试授权方签署匹配的报告、冻结记录、成本、代码和不重叠的合成保留段摘要，再用 `preflight` 检查、`claim` 单次领取。可用 `--help` 查看参数。回执是 `NOT_EVALUATED`，不是盲测结论。此工具没有真实保留数据路径，也不执行策略；正式盲测仍须接入数据库的一次性消费门禁、受限只读挂载和独立执行器。
