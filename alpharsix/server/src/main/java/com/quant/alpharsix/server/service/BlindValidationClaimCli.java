@@ -26,6 +26,11 @@ public final class BlindValidationClaimCli {
     private BlindValidationClaimCli() {}
 
     record Approval(UUID workspace, UUID task, String planSha, String inputSha, String approvalSha) {}
+    record Custody(UUID familyId, long start, long end) {
+        Custody {
+            if (familyId == null || start <= 0 || start >= end) throw new IllegalArgumentException("Invalid custody window");
+        }
+    }
     record Receipt(String kind, String classification, String queue, UUID workspace, UUID task, int epoch,
                    String plan_sha256, String input_sha256, String approval_sha256) {}
 
@@ -39,7 +44,10 @@ public final class BlindValidationClaimCli {
             }
             var source = new DriverManagerDataSource(url + "?sslmode=verify-full&connectTimeout=5&socketTimeout=10",
                     required(env, PREFIX + "DB_USER"), required(env, PREFIX + "DB_PASSWORD"));
-            Receipt result = claim(source, required(env, PREFIX + "VALIDATOR_FINGERPRINT"), approval);
+            var custody = new Custody(UUID.fromString(required(env, PREFIX + "CUSTODY_FAMILY_ID")),
+                    Long.parseLong(required(env, PREFIX + "CUSTODY_START_MS")),
+                    Long.parseLong(required(env, PREFIX + "CUSTODY_END_MS")));
+            Receipt result = claim(source, required(env, PREFIX + "VALIDATOR_FINGERPRINT"), approval, custody);
             System.out.println(new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(result));
         } catch (Exception refused) {
             // Never log credentials, paths, database errors, or dataset information.
@@ -75,19 +83,33 @@ public final class BlindValidationClaimCli {
                 requireSha(node.path("input_sha256").textValue()), requireSha(pinned));
     }
 
-    static Receipt claim(DataSource source, String fingerprint, Approval approval) throws Exception {
+    static Receipt claim(DataSource source, String fingerprint, Approval approval, Custody custody) throws Exception {
         requireSha(fingerprint);
         try (Connection cx = source.getConnection()) {
             cx.setAutoCommit(false);
             try {
                 requireRestrictedRole(cx);
-                try (var query = cx.prepareStatement("select ah.request(?, 'claim', '{\"queue\":\"BLIND\"}'::jsonb)::text")) {
+                try (var query = cx.prepareStatement("""
+                        select ah.claim_bound_blind(?,?,?,?,?,?,?,?)::text
+                        """)) {
                     query.setString(1, fingerprint);
+                    query.setObject(2, approval.workspace());
+                    query.setObject(3, approval.task());
+                    query.setObject(4, custody.familyId());
+                    query.setLong(5, custody.start());
+                    query.setLong(6, custody.end());
+                    query.setString(7, approval.planSha());
+                    query.setString(8, approval.inputSha());
                     query.setQueryTimeout(8);
                     try (var rows = query.executeQuery()) {
                         if (!rows.next()) throw new SQLException("Missing BLIND response");
                         var response = JsonYamlUtils.strictJsonReader().readTree(rows.getString(1));
                         Receipt receipt = checkedReceipt(response, approval);
+                        if (!custody.familyId().equals(uuid(response, "family_id"))
+                                || response.path("start_ms").asLong() != custody.start()
+                                || response.path("end_ms").asLong() != custody.end()) {
+                            throw new SQLException("Registry custody window did not match");
+                        }
                         if (rows.next()) throw new SQLException("Multiple BLIND responses");
                         cx.commit(); // No claimed receipt is returned before an authoritative commit.
                         return receipt;
@@ -103,7 +125,7 @@ public final class BlindValidationClaimCli {
     private static void requireRestrictedRole(Connection cx) throws SQLException {
         try (var query = cx.prepareStatement("""
                 select not (r.rolsuper or r.rolcreaterole or r.rolcreatedb or r.rolreplication or r.rolbypassrls)
-                   and has_function_privilege(current_user, 'ah.request(text,text,jsonb)', 'EXECUTE')
+                   and has_function_privilege(current_user, 'ah.claim_bound_blind(text,uuid,uuid,uuid,bigint,bigint,text,text)', 'EXECUTE')
                    and not has_table_privilege(current_user, 'ah.holdout_use', 'SELECT,INSERT,UPDATE,DELETE')
                    and not has_table_privilege(current_user, 'ah.task', 'SELECT,INSERT,UPDATE,DELETE')
                    and not has_table_privilege(current_user, 'ah.credential', 'SELECT,INSERT,UPDATE,DELETE')

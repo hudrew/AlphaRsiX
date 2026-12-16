@@ -67,7 +67,7 @@ class BlindValidationClaimCliTest {
                     "V2__research_registry.sql", "V3__research_tasks.sql", "V4__local_research_projection.sql",
                     "V5__seal_research_artifacts.sql", "V6__managed_research_receipts.sql",
                     "V7__independent_research_receipts.sql", "V8__require_sealed_research_publication.sql",
-                    "V9__sealed_worker_inventory.sql"}) {
+                    "V9__sealed_worker_inventory.sql", "V10__bind_private_blind_custody.sql"}) {
                 try (var migration = getClass().getResourceAsStream("/research/" + name)) {
                     assertNotNull(migration);
                     stmt.execute(new String(migration.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
@@ -76,7 +76,8 @@ class BlindValidationClaimCliTest {
             stmt.execute("""
                     create role blind_validator_fixture login password 'blind-disposable-fixture';
                     grant usage on schema ah to blind_validator_fixture;
-                    grant execute on function ah.request(text,text,jsonb) to blind_validator_fixture;
+                    grant execute on function ah.claim_bound_blind(text,uuid,uuid,uuid,bigint,bigint,text,text)
+                      to blind_validator_fixture;
                     insert into ah.workspace values ('%s','fixture');
                     insert into ah.principal(id) values ('00000000-0000-0000-0000-000000000014');
                     insert into ah.membership values ('%s','00000000-0000-0000-0000-000000000014','VALIDATOR');
@@ -101,15 +102,19 @@ class BlindValidationClaimCliTest {
                 java.util.UUID.fromString(TASK), P, D, "c".repeat(64));
         var wrong = new BlindValidationClaimCli.Approval(correct.workspace(), java.util.UUID.fromString(otherTask),
                 P, D, correct.approvalSha());
-        assertThrows(java.sql.SQLException.class, () -> BlindValidationClaimCli.claim(admin, fingerprint, correct));
-        assertThrows(IllegalArgumentException.class, () -> BlindValidationClaimCli.claim(validator, fingerprint, wrong));
+        var family = java.util.UUID.fromString("00000000-0000-0000-0000-000000000016");
+        var custody = new BlindValidationClaimCli.Custody(family, 1000, 2000);
+        var wrongScope = new BlindValidationClaimCli.Custody(family, 1010, 2000);
+        assertThrows(java.sql.SQLException.class, () -> BlindValidationClaimCli.claim(admin, fingerprint, correct, custody));
+        assertThrows(java.sql.SQLException.class, () -> BlindValidationClaimCli.claim(validator, fingerprint, wrong, custody));
+        assertThrows(java.sql.SQLException.class, () -> BlindValidationClaimCli.claim(validator, fingerprint, correct, wrongScope));
         try (var cx = admin.getConnection(); var q = cx.createStatement();
              var afterWrong = q.executeQuery("select count(*) from ah.holdout_use")) {
             assertTrue(afterWrong.next());
             assertEquals(0, afterWrong.getInt(1));
         }
-        assertEquals(correct.task(), BlindValidationClaimCli.claim(validator, fingerprint, correct).task());
-        assertThrows(IllegalArgumentException.class, () -> BlindValidationClaimCli.claim(validator, fingerprint, correct));
+        assertEquals(correct.task(), BlindValidationClaimCli.claim(validator, fingerprint, correct, custody).task());
+        assertThrows(java.sql.SQLException.class, () -> BlindValidationClaimCli.claim(validator, fingerprint, correct, custody));
         try (var cx = admin.getConnection(); var q = cx.createStatement();
              var afterCorrect = q.executeQuery("""
                      select (select count(*) from ah.holdout_use),
