@@ -128,7 +128,7 @@ public final class BaseTableExporter {
                     ResearchPartition partition;
                     if (input == null) {
                         partition = new ResearchPartition("DEMO", id, Long.MIN_VALUE, Long.MAX_VALUE,
-                                "synthetic", plan.clock(), calendarRule.name(), plan.instrumentType(), raw, specHash);
+                                "synthetic", plan.clock(), calendarRule.name(), plan.instrumentType(), raw, specHash, symbol, Map.of());
                     } else {
                         partition = admitted.partition();
                         if (!partition.clock().equals(plan.clock()) || !partition.calendar().equals(plan.calendar())) {

@@ -33,7 +33,7 @@ final class MarketRuleRegistry {
     );
 
     private static final Set<String> INSTRUMENT_TYPES = Set.of(
-            "SPOT", "FUTURES", "EQUITY", "ETF", "PERP"
+            "SPOT", "FUTURES", "EQUITY", "ETF", "PERP", "CFD"
     );
 
     private MarketRuleRegistry() {}

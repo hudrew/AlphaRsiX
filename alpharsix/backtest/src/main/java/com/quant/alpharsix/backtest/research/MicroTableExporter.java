@@ -4,6 +4,7 @@ import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.quant.alpharsix.ai.util.JsonYamlMappers;
 import com.quant.alpharsix.backtest.loader.*;
 import com.quant.alpharsix.common.model.*;
+import com.quant.alpharsix.common.util.CryptoHashUtils;
 import com.quant.alpharsix.engine.detector.DefaultMultiTimeframeEngine;
 import com.quant.alpharsix.indicator.StreamingIndicatorEngine;
 import com.quant.alpharsix.indicator.config.IndicatorConfig;
@@ -68,19 +69,19 @@ public final class MicroTableExporter {
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
-    record SessionSlippage(double normal_pips, double stress_pips) {}
+    record SessionSlippage(Double normal_pips, Double stress_pips) {}
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     record SlippageCalibration(Map<String, SessionSlippage> sessions) {
         double normalPips(String session, double fallback) {
             if (sessions == null || session == null) return fallback;
             var s = sessions.get(session);
-            return (s != null && Double.isFinite(s.normal_pips()) && s.normal_pips() >= 0.0) ? s.normal_pips() : fallback;
+            return (s != null && s.normal_pips() != null && Double.isFinite(s.normal_pips()) && s.normal_pips() >= 0.0) ? s.normal_pips() : fallback;
         }
         double stressPips(String session, double fallback) {
             if (sessions == null || session == null) return fallback;
             var s = sessions.get(session);
-            return (s != null && Double.isFinite(s.stress_pips()) && s.stress_pips() >= 0.0) ? s.stress_pips() : fallback;
+            return (s != null && s.stress_pips() != null && Double.isFinite(s.stress_pips()) && s.stress_pips() >= 0.0) ? s.stress_pips() : fallback;
         }
     }
 
@@ -154,16 +155,16 @@ public final class MicroTableExporter {
         var plan = JsonYamlMappers.yaml().readValue(planPath.toFile(), Plan.class);
         var calendarRule = MarketRuleRegistry.requireCalendar(plan.calendar());
         var registry = InstrumentRegistry.loadYaml(config.resolve("instruments.yaml"));
-        SlippageCalibration slipCal = slipCalPath == null ? null
-                : JsonYamlMappers.json().readValue(slipCalPath.toFile(), SlippageCalibration.class);
+        var calibration = loadCalibration(slipCalPath);
+        SlippageCalibration slipCal = calibration == null ? null : calibration.value();
 
         var versions = new TreeMap<String, String>();
         versions.put(planKey, hash(planPath));
         for (String file : List.of("instruments.yaml", "alpharsix-engine-default.yaml")) {
             versions.put(file, hash(config.resolve(file)));
         }
-        if (slipCalPath != null) {
-            versions.put("slippage_calibration", hash(slipCalPath));
+        if (calibration != null) {
+            versions.put("slippage_calibration", calibration.sha256());
         }
 
         var registrar = train == null ? null : TrainingTickAdmission.Registrar.load(train, registrarKey);
@@ -190,7 +191,7 @@ public final class MicroTableExporter {
                     ResearchPartition partition;
                     if (input == null) {
                         partition = new ResearchPartition("DEMO", id, Long.MIN_VALUE, Long.MAX_VALUE,
-                                "synthetic", plan.clock(), calendarRule.name(), plan.instrumentType(), raw, specHash);
+                                "synthetic", plan.clock(), calendarRule.name(), plan.instrumentType(), raw, specHash, symbol, Map.of());
                     } else {
                         partition = admitted.partition();
                         if (!partition.clock().equals(plan.clock()) || !partition.calendar().equals(plan.calendar())) {
@@ -324,6 +325,13 @@ public final class MicroTableExporter {
             manifest.put("universe_scope", plan.universeScope());
             manifest.put("plan", plan);
             manifest.put("classification", train == null ? "SYNTHETIC" : "TRAIN");
+            if (train != null) {
+                manifest.put("training_window", new TreeMap<>(Map.of("start_ms", trainStart, "end_ms", trainEnd)));
+            }
+            var costEvidence = new TreeMap<String, String>();
+            costEvidence.put("status", calibration == null ? "UNCALIBRATED" : "PROVIDED_UNVERIFIED");
+            if (calibration != null) costEvidence.put("slippage_calibration_sha256", calibration.sha256());
+            manifest.put("execution_cost_evidence", costEvidence);
             manifest.put("config", versions);
             manifest.put("specs", specs);
             manifest.put("session", calendarRule.name());
@@ -336,6 +344,37 @@ public final class MicroTableExporter {
             JSON.writeValue(out.resolve("micro_manifest.json").toFile(), manifest);
         } finally {
             deleteRecursively(quotesTmp);
+        }
+    }
+
+    private record CalibrationSnapshot(SlippageCalibration value, String sha256) {}
+
+    private static CalibrationSnapshot loadCalibration(Path path) throws IOException {
+        if (path == null) return null;
+        if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IOException("Missing regular slippage calibration file");
+        }
+        try (var in = Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS)) {
+            final int max = 1024 * 1024;
+            byte[] bytes = in.readNBytes(max + 1);
+            if (bytes.length == 0 || bytes.length > max) {
+                throw new IOException("Invalid slippage calibration size");
+            }
+            var reader = JsonYamlMappers.json().readerFor(SlippageCalibration.class)
+                    .with(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+                    .with(com.fasterxml.jackson.core.JsonParser.Feature.STRICT_DUPLICATE_DETECTION);
+            SlippageCalibration data = reader.readValue(bytes);
+            if (data == null || data.sessions() == null || data.sessions().isEmpty()) {
+                throw new IllegalArgumentException("Slippage calibration requires session data");
+            }
+            data.sessions().forEach((session, value) -> {
+                if (value == null || value.normal_pips() == null || value.stress_pips() == null
+                        || !Double.isFinite(value.normal_pips()) || !Double.isFinite(value.stress_pips())
+                        || value.normal_pips() < 0 || value.stress_pips() < value.normal_pips()) {
+                    throw new IllegalArgumentException("Invalid normal/stress slippage for session " + session);
+                }
+            });
+            return new CalibrationSnapshot(data, CryptoHashUtils.sha256Hex(bytes));
         }
     }
 

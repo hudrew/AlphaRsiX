@@ -84,6 +84,25 @@ class TrainingTickAdmissionTest {
         assertThrows(IllegalArgumentException.class, this::attempt);
     }
 
+    @Test void requiresExplicitContractTypeAndBrokerSymbolForCfd() throws Exception {
+        var missingType = proof.deepCopy();
+        missingType.remove("instrument_type");
+        sign(missingType, keys);
+        assertThrows(IllegalArgumentException.class, this::attempt);
+        sign(proof.put("instrument_type", "CFD"), keys);
+        assertThrows(IllegalArgumentException.class, this::attempt);
+        sign(proof.put("broker_symbol", "XAUUSD.s"), keys);
+        try (var admitted = attempt()) {
+            assertEquals("CFD", admitted.partition().instrumentType());
+            assertEquals("XAUUSD.s", admitted.partition().brokerSymbol());
+            assertTrue(admitted.partition().warmupSha256().isEmpty());
+            var stray = Files.createDirectory(input.resolve("warmup")).resolve("XAUUSD_H1.csv");
+            Files.writeString(stray, "unregistered warmup");
+            assertEquals(0, ResearchWarmupLoader.seedFromTrainPartition(input, "XAUUSD",
+                    admitted.partition(), new java.util.HashMap<>(), bar -> fail("Ignored warmup was seeded")));
+        }
+    }
+
     private TrainingTickAdmission attempt() throws Exception {
         return TrainingTickAdmission.stage(input, "XAUUSD", spec,
                 TrainingTickAdmission.Registrar.load(input, keyFile.toString()));

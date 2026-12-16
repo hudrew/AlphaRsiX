@@ -130,3 +130,30 @@ class WorkerOutputTest(unittest.TestCase):
         self.write_checksums()
         with self.assertRaisesRegex(ValueError, 'invalid digest: report.md'):
             worker.verify_outputs(self.dest)
+
+def test_sealed_worker_handoff_never_submits_summary_or_allows_unverified_output(tmp_path, monkeypatch):
+    root = tmp_path / 'input'
+    root.mkdir()
+    manifest = json.dumps(dict(config={'alpha-001.yaml': 'test'}, plan={'symbols': ['XAUUSD']},
+                               classification='SYNTHETIC')).encode()
+    (root / 'manifest.json').write_bytes(manifest)
+    digest = hashlib.sha256(manifest).hexdigest()
+    lease = dict(queue='DEV', classification='SYNTHETIC', symbols=['XAUUSD'], plan='test', input=digest,
+                 workspace='9826004b-3469-45f4-8340-a17add50d6f1', id='09668038-c591-4a04-bfd3-300475912083', epoch=7)
+    monkeypatch.setattr(worker, 'run_reconciliation', Mock())
+    monkeypatch.setattr(worker, 'verify_outputs', Mock(return_value=dict(input_sha256=digest, results={'XAUUSD': {}})))
+    request = Mock(side_effect=[lease, {}])
+    monkeypatch.setattr(worker, 'request', request)
+    staging = tmp_path / 'staging'
+    staging.mkdir()
+    assert worker.handle(root, staging, 'secret', sealed_handoff=True) == {
+        'state': 'pending_independent_receipt', 'workspace': lease['workspace'], 'task': lease['id'], 'epoch': 7}
+    assert [call.args[1] for call in request.call_args_list] == ['claim', 'renew']
+    assert 'summary' not in request.call_args.kwargs
+
+    request.reset_mock(side_effect=True)
+    request.side_effect = [lease, {}]
+    worker.verify_outputs.side_effect = ValueError('tampered bundle')
+    with pytest.raises(ValueError, match='tampered'):
+        worker.handle(root, staging, 'secret', sealed_handoff=True)
+    assert [call.args[1] for call in request.call_args_list] == ['claim', 'fail']

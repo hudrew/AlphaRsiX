@@ -122,7 +122,8 @@ def test_partition_clean_original_with_causal_warmup_and_disjoint_holdout(tmp_pa
         instruments_yaml=instruments,
         clock='UTC',
         calendar='NY_17_V2',
-        instrument_type='SPOT',
+        instrument_type='CFD',
+        broker_symbol='XAUUSD.s',
         train_start_ms=parse_iso_utc_ms('2026-01-05T00:00:00Z'),
         holdout_start_ms=parse_iso_utc_ms('2026-01-05T02:00:00Z'),
         holdout_end_ms=None,
@@ -138,6 +139,14 @@ def test_partition_clean_original_with_causal_warmup_and_disjoint_holdout(tmp_pa
     assert train_proof['kind'] == 'ORIGINAL_BID_ASK'
     assert train_proof['sha256'] == sha256_file(train_dir / 'XAUUSD.csv')
     assert train_proof['spec_sha256'] == sha256_file(instruments)
+    assert train_proof['instrument_type'] == 'CFD'
+    assert train_proof['broker_symbol'] == 'XAUUSD.s'
+    signed_warmup = train_proof['warmup_sha256']
+    assert {'H1', 'H4'} <= signed_warmup.keys()
+    assert signed_warmup == {
+        p.stem.removeprefix('XAUUSD_'): sha256_file(p)
+        for p in (train_dir / 'warmup').glob('XAUUSD_*.csv')
+    }
     assert res['train_report']['valid_rows'] == 12  # 2h * 6 ticks/h
 
     # Causal warmup bars must all close <= train_start_ms
@@ -177,7 +186,7 @@ def test_partition_quarantines_single_sided_by_default_and_marks_explicit_materi
     rc = ingest_main([
         'partition', str(raw),
         '--symbol', 'XAUUSD', '--venue', 'BROKER', '--source', 'MT5', '--license', 'LIC',
-        '--instruments', str(instruments), '--clock', 'UTC',
+        '--instruments', str(instruments), '--clock', 'UTC', '--instrument-type', 'SPOT',
         '--train-start', '2026-01-05T00:00:00Z', '--holdout-start', '2026-01-05T01:00:00Z',
         '--train-out', str(strict_dir),
     ])
@@ -191,7 +200,7 @@ def test_partition_quarantines_single_sided_by_default_and_marks_explicit_materi
     rc2 = ingest_main([
         'partition', str(raw),
         '--symbol', 'XAUUSD', '--venue', 'BROKER', '--source', 'MT5', '--license', 'LIC',
-        '--instruments', str(instruments), '--clock', 'UTC',
+        '--instruments', str(instruments), '--clock', 'UTC', '--instrument-type', 'SPOT',
         '--train-start', '2026-01-05T00:00:00Z', '--holdout-start', '2026-01-05T01:00:00Z',
         '--train-out', str(mat_dir),
         '--mt5-delta-materialize',
