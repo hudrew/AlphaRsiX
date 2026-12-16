@@ -7,10 +7,12 @@ input datetime TrainStart = 0;
 input datetime TrainEnd = 0;
 input datetime DealsStart = 0;
 input datetime DealsEnd = 0;
+input int ChunkMinutes = 60;
+input int ThrottleSleepMs = 150;
+input bool FlushEachChunk = true;
 
 const string BROKER_SERVER = "Bybit-Live-2";
 const string BROKER_SYMBOL = "XAUUSD.s";
-const ulong TICK_CHUNK_MS = 3600000;
 
 bool SameSource(const long login)
 {
@@ -45,12 +47,13 @@ bool ExportTicks(const int file, const long login, long &rows, long &empty_chunk
    if(FileWrite(file, "<DATE>", "<TIME>", "<BID>", "<ASK>", "<LAST>", "<VOLUME>",
                 "<FLAGS>", "time_msc", "volume_real") == 0) return false;
    ulong end = (ulong)TrainEnd * 1000;
+   ulong chunk_ms = (ulong)ChunkMinutes * 60000;
    long previous = 0;
    MqlTick ticks[];
    for(ulong start = (ulong)TrainStart * 1000; start < end && !IsStopped();)
    {
       if(!SameSource(login)) return false;
-      ulong next = start + TICK_CHUNK_MS;
+      ulong next = start + chunk_ms;
       if(next > end) next = end;
       ResetLastError();
       int count = CopyTicksRange(BROKER_SYMBOL, ticks, COPY_TICKS_ALL, start, next - 1);
@@ -69,6 +72,13 @@ bool ExportTicks(const int file, const long login, long &rows, long &empty_chunk
          previous = ms;
          rows++;
       }
+      if(FlushEachChunk)
+      {
+         ResetLastError();
+         FileFlush(file);
+         if(GetLastError() != 0) return false;
+      }
+      if(ThrottleSleepMs > 0 && !IsStopped()) Sleep(ThrottleSleepMs);
       start = next;
    }
    return !IsStopped() && rows > 0;
@@ -130,7 +140,11 @@ bool WriteManifest(const int file, const long ticks, const long deals, const lon
        && FileWrite(file, "deals_end_server", (long)DealsEnd) > 0
        && FileWrite(file, "tick_rows", ticks) > 0
        && FileWrite(file, "deal_rows", deals) > 0
-       && FileWrite(file, "empty_tick_hours", empty_chunks) > 0
+       && (ChunkMinutes != 60 || FileWrite(file, "empty_tick_hours", empty_chunks) > 0)
+       && FileWrite(file, "empty_tick_chunks", empty_chunks) > 0
+       && FileWrite(file, "chunk_minutes", ChunkMinutes) > 0
+       && FileWrite(file, "throttle_sleep_ms", ThrottleSleepMs) > 0
+       && FileWrite(file, "flush_each_chunk", FlushEachChunk ? 1 : 0) > 0
        && FileWrite(file, "digits", SymbolInfoInteger(BROKER_SYMBOL, SYMBOL_DIGITS)) > 0
        && FileWrite(file, "point", SymbolInfoDouble(BROKER_SYMBOL, SYMBOL_POINT)) > 0
        && FileWrite(file, "trade_tick_size", SymbolInfoDouble(BROKER_SYMBOL, SYMBOL_TRADE_TICK_SIZE)) > 0
@@ -154,6 +168,11 @@ void OnStart()
       || TrainStart >= TrainEnd || TrainEnd > TimeCurrent())
    {
       Print("Provide a new RunId and explicit historical windows in the verified terminal API clock.");
+      return;
+   }
+   if(ChunkMinutes < 5 || ChunkMinutes > 240 || ThrottleSleepMs < 0 || ThrottleSleepMs > 5000)
+   {
+      Print("ChunkMinutes must be 5..240 and ThrottleSleepMs must be 0..5000.");
       return;
    }
    string root = "AlphaRsiXTrain\\" + RunId + "\\";

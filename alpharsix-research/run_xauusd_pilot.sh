@@ -21,6 +21,8 @@ LAB_IMAGE=""
 SYNTHETIC=0
 POWER_DELTA_BP="2.0"
 POWER_DAYS="60,90,120"
+WITH_MICRO=0
+FOLD_PLAN=""
 
 usage() {
   cat <<'EOF'
@@ -31,6 +33,7 @@ Usage:
     --out-dir /path/to/pilot_run_out \
     [--config-dir alpharsix/test-fixtures/config] \
     [--plan config/xauusd-pilot-real.yaml] \
+    [--with-micro --fold-plan /path/to/frozen-development-folds.json] \
     [--lab-image market-alpharsix-web:1.0.0]
 
   # Synthetic self-check (verifies full 6-stage pipeline with zero real data):
@@ -49,6 +52,8 @@ while [[ $# -gt 0 ]]; do
     --plan) PLAN_FILE="$2"; shift 2 ;;
     --lab-image) LAB_IMAGE="$2"; shift 2 ;;
     --synthetic) SYNTHETIC=1; shift ;;
+    --with-micro) WITH_MICRO=1; shift ;;
+    --fold-plan) FOLD_PLAN="$(realpath -e "$2")"; shift 2 ;;
     --power-delta-bp) POWER_DELTA_BP="$2"; shift 2 ;;
     --power-days) POWER_DAYS="$2"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
@@ -84,36 +89,24 @@ if [[ -z "$PLAN_FILE" ]]; then
 fi
 PLAN_ABS="$(realpath "$PLAN_FILE")"
 
-# Pre-flight HOLDOUT/TRAIN boundary guard
+if [[ "$WITH_MICRO" -eq 0 && -n "$FOLD_PLAN" ]]; then
+  echo "ERROR: --fold-plan requires --with-micro" >&2; exit 2
+fi
+if [[ "$WITH_MICRO" -eq 1 && "$SYNTHETIC" -eq 0 && -z "$FOLD_PLAN" ]]; then
+  echo "ERROR: real --with-micro requires an explicit frozen --fold-plan" >&2; exit 2
+fi
 if [[ "$SYNTHETIC" -eq 0 ]]; then
-  if [[ ! -f "${ALPHARSIX_TRAIN_REGISTRAR_PUBLIC_KEY:-}" || ! -f "$TRAIN_DIR/XAUUSD.json.sig" ]]; then
-    echo "ERROR: TRAIN requires ALPHARSIX_TRAIN_REGISTRAR_PUBLIC_KEY and a registrar-signed XAUUSD.json.sig" >&2
-    exit 1
+  if [[ ! -d "$TRAIN_DIR" || ! -f "\${ALPHARSIX_TRAIN_REGISTRAR_PUBLIC_KEY:-}" ]]; then
+    echo "ERROR: TRAIN requires a directory and the independent registrar public key" >&2; exit 2
   fi
-  REGISTRAR_KEY="$(realpath "$ALPHARSIX_TRAIN_REGISTRAR_PUBLIC_KEY")"
+  REGISTRAR_KEY="$(realpath -e "$ALPHARSIX_TRAIN_REGISTRAR_PUBLIC_KEY")"
   if [[ "$REGISTRAR_KEY" == "$TRAIN_DIR/"* ]]; then
-    echo "ERROR: TRAIN registrar key must be stored outside the training directory" >&2
-    exit 1
+    echo "ERROR: TRAIN registrar key must be outside the training directory" >&2; exit 2
   fi
-  python3 - "$TRAIN_DIR" <<'PY'
-import json, sys
-from pathlib import Path
-
-tdir = Path(sys.argv[1])
-proof_path = tdir / 'XAUUSD.json'
-csv_path = tdir / 'XAUUSD.csv'
-if not proof_path.is_file() or not csv_path.is_file():
-    raise SystemExit(f'ERROR: Missing XAUUSD.csv or XAUUSD.json in {tdir}')
-proof = json.loads(proof_path.read_text(encoding='utf-8'))
-split = proof.get('split')
-if split != 'TRAIN':
-    raise SystemExit(f'ERROR: Refusing non-TRAIN partition split={split!r} in {tdir}')
-if proof.get('kind') != 'ORIGINAL_BID_ASK':
-    raise SystemExit(
-        f'ERROR: XAUUSD.json kind={proof.get("kind")!r}; ResearchPartition requires ORIGINAL_BID_ASK'
-    )
-print(f'Pre-flight OK: TRAIN XAUUSD [{proof["start_ms"]}, {proof["end_ms"]})')
-PY
+  OUT_TARGET="$(realpath -m "$OUT_DIR")"
+  if [[ "$OUT_TARGET" == "$TRAIN_DIR" || "$OUT_TARGET" == "$TRAIN_DIR/"* ]]; then
+    echo "ERROR: pilot output must be outside TRAIN" >&2; exit 2
+  fi
 fi
 
 mkdir -p "$OUT_DIR"
@@ -128,6 +121,11 @@ cp "$PLAN_ABS" "$STAGE_CFG/pilot-plan.yaml"
 # Prepare Python environment via uv
 uv sync --project "$REPO_ROOT/alpharsix-research" --frozen --quiet
 PY="$UV_PROJECT_ENVIRONMENT/bin/python"
+
+if [[ "$SYNTHETIC" -eq 0 ]]; then
+  "$PY" "$REPO_ROOT/alpharsix-research/pilot_tools.py" preflight \
+    "$TRAIN_DIR" "$REGISTRAR_KEY" "$STAGE_CFG/instruments.yaml" "$STAGE_CFG/pilot-plan.yaml" "$WITH_MICRO"
+fi
 
 # Resolve Java runner (either prebuilt Docker lab image or shaded jar in eclipse-temurin:25-jre)
 SHADED_JAR="$REPO_ROOT/alpharsix/backtest/target/alpharsix-backtest-1.0.0-shaded.jar"
@@ -172,6 +170,7 @@ t0=$(date +%s)
 echo "[1/5] AlphaReplay (--plan $(basename "$PLAN_ABS"))..."
 run_java_main com.quant.alpharsix.backtest.research.AlphaReplay replay
 
+
 t1=$(date +%s)
 echo "[2/5] Independent Python reconciliation (research.py)..."
 "$PY" "$REPO_ROOT/alpharsix-research/research.py" "$OUT_ABS/replay" "$OUT_ABS/report"
@@ -197,6 +196,19 @@ echo "[5/5] L1 Parquet materialization & factor_harness eval (mtf_01)..."
   --plugin mtf_01 --horizon M5x3 --trials-log "$OUT_ABS/trials_log.jsonl" \
   --out "$OUT_ABS/l1_eval_mtf01.json"
 t5=$(date +%s)
+
+if [[ "$WITH_MICRO" -eq 1 ]]; then
+  mkdir "$OUT_ABS/micro"
+  run_java_main com.quant.alpharsix.backtest.research.MicroTableExporter micro/raw
+  "$PY" "$REPO_ROOT/alpharsix-research/strategy_miner.py" materialize "$OUT_ABS/micro/raw" "$OUT_ABS/micro/parquet"
+  if [[ -z "$FOLD_PLAN" ]]; then
+    FOLD_PLAN="$OUT_ABS/micro/synthetic-folds.json"
+    "$PY" "$REPO_ROOT/alpharsix-research/pilot_tools.py" synthetic-folds "$OUT_ABS/micro/parquet" "$FOLD_PLAN"
+  fi
+  "$PY" "$REPO_ROOT/alpharsix-research/sweep_validation.py" "$OUT_ABS/micro/parquet" "$FOLD_PLAN" "$OUT_ABS/micro/sweep"
+fi
+"$PY" "$REPO_ROOT/alpharsix-research/pilot_tools.py" calibration "$OUT_ABS"
+
 
 "$PY" - "$OUT_ABS" "$SYNTHETIC" "$((t1-t0))" "$((t2-t1))" "$((t3-t2))" "$((t4-t3))" "$((t5-t4))" <<'PY'
 import json, sys

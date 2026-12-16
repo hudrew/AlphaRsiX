@@ -52,3 +52,41 @@ python ingest_ticks.py audit /path/to/raw.csv --format mt5 --symbol XAUUSD \
 - 分区命令必须显式传 `--instrument-type`；签名登记缺少 `instrument_type` 时拒绝，不再默认按现货处理。Bybit 的黄金 CFD 应使用 `--symbol XAUUSD --instrument-type CFD --broker-symbol XAUUSD.s`。研究品种是配置键，券商原始名称独立写入签名登记；合约类型不会自动设置时段、手续费、隔夜费或滑点。
 - 分区工具将预热文件 SHA-256 写入 `warmup_sha256`，键限于 `H1`、`H4`、`D1`。没有预热时写 `{}`；旧登记无此字段则视为无预热，不读取目录里碰巧存在的文件。需由独立登记方在签名前核对来源及对应时钟。
 - 两个 TRAIN 入口读取签名声明的文件，每个最多 4 MiB，验证并解析同一份字节。文件缺失、摘要不符、或 K 线收盘时间晚于 TRAIN 开始均拒绝。更换预热文件时必须重新核对并签名。
+
+## 双路线训练资料：准备、复核、签署
+
+这套工具只做**数据准备和开发验收**。数据能下载，不代表许可允许长期留存或私有云使用。没有数据许可原件、券商时间和合约规格证据时，先停在草稿。不得把 Dukascopy、Exness 报价当成 Bybit 的实盘点差、滑点或报价历史。
+
+| 选择 | 准备方式 | 时钟 |
+|---|---|---|
+| `external_dukascopy` | 用 `fetch_ticks.py --route dukascopy` 按小时限流；首次仅取小区间，断点记录和原件摘要留存。下载失败不能记入已完成休市块。 | UTC |
+| `external_exness` | 由操作者获得获准的月度 ZIP/CSV 后，用 `fetch_ticks.py --route exness` 本地校验和解包。 | UTC |
+| `external_generic_utc` | 核对提供方、品种和范围，再归档合法的 UTC 双边 CSV。 | UTC |
+| `mt5_throttled_python` | 在 Windows 上用独立 `/portable`、只读账户、低优先级和分片休眠；[MetaTrader Python SDK 的时间输入与返回字段以 UTC 为准](https://www.mql5.com/en/docs/python_metatrader5/mt5copyticksrange_py)，不能套用 MQL5 服务器时间偏移。 | UTC |
+| `mt5_mql5_readonly` | 用本页 Bybit 命令；脚本的 `ChunkMinutes`（5–240）、`ThrottleSleepMs`（0–5000）和 `FlushEachChunk` 可从小批次调起。仅接受明确完成的清单。 | 经核实的终端服务器时钟 |
+
+1. **分区。** 在受控数据目录运行 `prepare_train_partition.py --help`；指定需人工提供的真实许可引用、受核对的品种规格和两个不同的目的目录。原始归档、TRAIN 和记载 HOLDOUT 的目录互相分离。TRAIN 工作器只挂载准入后的 TRAIN 目录；不要挂载父目录或 HOLDOUT。文件权限只是辅助，实际隔离靠分开的账号和挂载。任何目录的首次生成运行均不等同于正式签名。
+2. **复核配置。** 用 `validate_research_config.py --help` 检查冻结时钟、日历、合约费用、融资、三倍日和登记摘要。样本时钟诊断只找可疑边界，不能代替与券商确认。模板中的 `REVIEW_*` 不是成本证据。
+3. **独立签署。** 登记人在 Linux/WSL 用 `train_registrar.py keygen --out-dir DIRECTORY` 在仓库、TRAIN 和共享挂载之外生成密钥。核对来源与许可后，把审核过的登记草稿保存成 `SYMBOL.json`，再用 `sign --train-dir DIR --symbol SYMBOL --private-key PEM --instruments YAML`。验证用 `verify --train-dir DIR --symbol SYMBOL --public-key DER --instruments YAML`。私钥只留在登记人的受控位置；运行方必须独立固定 DER 公钥，不从数据提交目录取公钥。
+4. **开发试点。** 先跑合成链路，再用已验签 TRAIN；`run_xauusd_pilot.sh --with-micro` 仅显式开启，结果不是盈利或盲测结论。合成测试不授权执行真实采集、保留样本验收或生产部署。
+
+### 路线 A/B 切换示例
+
+先在仓库外设定 `RAW`（原始归档根）、`SPEC`（需真实审核的品种配置）、`DATA`（训练与保留区父路径），以及 `TRAIN_FROM`、`HOLDOUT_FROM`、`HOLDOUT_UNTIL` 三个已授权的 UTC 边界。以下示例不替你选择时间窗口、券商或授权。
+
+```bash
+# 路线 A：操作者已取得获准的通用 UTC CSV
+python alpharsix-research/fetch_ticks.py --route generic_utc --symbol XAUUSD \
+  --broker-symbol "$SOURCE_SYMBOL" --input "$INCOMING_CSV" --out-dir "$RAW"
+
+# 只填写人工复核过的来源与许可引用，不要写 TBD
+: "${LICENSE_REFERENCE:?请先核对来源许可凭证}"
+python alpharsix-research/prepare_train_partition.py --route external_generic_utc \
+  --raw-input "$RAW" --symbol XAUUSD --broker-symbol "$SOURCE_SYMBOL" \
+  --venue "$SOURCE_VENUE" --source "$SOURCE_NAME" --instrument-type CFD \
+  --license "$LICENSE_REFERENCE" --instruments "$SPEC" --clock UTC --calendar NY_17_V2 \
+  --train-start "$TRAIN_FROM" --holdout-start "$HOLDOUT_FROM" --holdout-end "$HOLDOUT_UNTIL" \
+  --train-out "$DATA/train_xauusd" --holdout-out "$DATA/holdout_xauusd"
+```
+
+以上假定研究用的合约是 CFD 且日历经复核。若真实品种或日历不同，选用相应登记类型和计划，不能套用示例。同一 CLI 切到 `mt5_throttled_python` 时，`--raw-input` 指向[只读 Windows 导出](../scripts/mt5-tick-exporter/README.md)生成的完整归档、时钟仍为 UTC；切到 `mt5_mql5_readonly` 时，指向带 `export.tsv` 的目录，使用已核验的 MQL5 时钟。成交候选只能从另一份**仅覆盖 TRAIN** 的完整 MQL5 导出提取（`--export-dir` 及先行成交窗）。不能将独立保留区加载到开发试点或 DEV 工作器。

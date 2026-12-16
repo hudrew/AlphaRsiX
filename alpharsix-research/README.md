@@ -127,3 +127,26 @@ uv run --frozen python research_preflight.py /offline/dev/bundle --expected-mani
 - `MicroTableExporter --require-pinned-costs --slippage-calibration FILE CONFIG NEW_OUTPUT TRAIN_DIRECTORY` 要求预先独立固定 `ALPHARSIX_BROKER_COST_SHA256`。严格文件使用 `schema: 1`、`kind: BROKER_SLIPPAGE`、`symbol: XAUUSD`、`instrument_type: CFD`、`time_basis: UTC`，并携带券商别名、场所、报价源、规格/计划/执行证据 SHA-256，以及 `sample_start_ms`、`sample_end_ms`、`coverage_start_ms`、`coverage_end_ms`。样本区间右端不包含边界，最迟可到 TRAIN 起点。用到的 UTC 时段需要至少 5 条 `EMPIRICAL` 样本和 `normal_pips` / `stress_pips`，不允许默认值代替。旧 `slippage_calibrator.py` 产物仍可用于未核验开发研究，不会自动升级为严格凭证。固定摘要只验证文件内容与使用范围，不证明券商来源、佣金、隔夜费或真实成交质量。
 - 用 `python freeze_ea_baseline.py describe PARQUET FOLDS` 获取数据、成本摘要和开发验证窗口；`python mt5_tester_baseline.py --help` 查看如何导入成对的 USD MT5 Tester HTML，不接受实盘账户对账单。再用 `freeze_ea_baseline.py freeze` 固定规范化结果，通过 `sweep_validation.py --ea-baseline FILE --ea-sha256 SHA` 加入对比。没有分类标签的旧 EA 产物不可用于 TRAIN，请重新冻结。
 - 这条流程只接受 TRAIN 或 SYNTHETIC，基线由操作者声明，未经独立证实。不会运行 HOLDOUT、改交易路由或给策略上线背书。
+
+## 双路线开发资料工具链
+
+操作顺序和外部/MT5 时钟差异见[训练 Tick 准入手册](../docs/training-tick-admission.md#双路线训练资料准备复核签署)。
+
+| CLI | 职责 |
+|---|---|
+| `fetch_ticks.py` | 采集/归档外部原件，记录摘要；不授予使用许可。 |
+| `prepare_train_partition.py` | 选择来源、审计报价、分开落盘 TRAIN 与 HOLDOUT、输出登记草稿。 |
+| `validate_research_config.py` | 只读核对计划、成本、日历、时钟与登记摘要。 |
+| `train_registrar.py` | 独立登记角色生成 Ed25519 密钥，签署逐字节绑定的 TRAIN 登记，或只读验签。 |
+| `run_xauusd_pilot.sh --with-micro` | 默认保持旧流程；可额外做 XAUUSD 微结构开发对照。冻结报告只说明 TRAIN 功效规划。 |
+| `package_dev_bundle.py` | 将完成对账的 TRAIN/SYNTHETIC 制品打包到摘要目录，复跑 DEV 预检，不改数据库或自动开启工作器。 |
+
+从各 CLI 的 `--help` 获取准确参数及范围。DEV 打包只表示本地制品完整，仍要独立审核登记、配置两个工作器一致的只读挂载和最小权限。真实数据、成本有效性和正式盲测仍待单独验收。
+
+最小 DEV 示例（只读源制品，目标根目录须事先新建和隔离）：
+
+```bash
+python alpharsix-research/package_dev_bundle.py /verified/replay --dev-root /isolated/dev-bundles
+```
+
+发布前人工应用独立研究库迁移至 V9.3。HTTP 角色仅授予 `ah.factor_train_request(text,text,jsonb)`、`ah.factor_train_guard(text,text,jsonb)`、`ah.dev_task_control(text,text,jsonb)` 所需的执行权限。Java 用 `ALPHARSIX_RESEARCH_DEV_INPUT_DIR` 指向只读根目录；Python 工作器使用相同版本根目录与 `ALPHA_WORKER_REGISTERED_ROOT=1`。这些示例不自动改库或挂载目录。

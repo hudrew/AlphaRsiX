@@ -209,7 +209,10 @@ class ControlPlaneIntegrationTest {
                         "POST /api/research/tasks/{id}/{action:cancel|publish}", "POST /api/research/worker",
                         "GET /api/runs/{runId}/replay", "GET /api/research/offline",
                         "GET /api/research/plan", "PUT /api/research/plan",
-                        "GET /api/ui/preferences", "PUT /api/ui/preferences"));
+                        "GET /api/ui/preferences", "PUT /api/ui/preferences",
+                        "GET /api/research/factor-train", "POST /api/research/factor-train",
+                        "GET /api/research/factor-train/{experiment}/readiness",
+                        "POST /api/research/factor-train/tasks/{id}/retry"));
                 assertEquals(expected, actual);
             }
         }

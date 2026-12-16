@@ -1,0 +1,29 @@
+# Development plan for external UTC XAUUSD. Review venue hours and costs before freezing.
+symbols: [XAUUSD]
+version: xauusd-external-utc-cfd-v1
+instrumentType: CFD
+# Match the verified terminal API clock and the signed partition.
+clock: UTC
+calendar: NY_17_V2
+accountCurrency: USD
+feeModel: PER_LOT
+hours: 72
+quantity: 1
+delayMs: 250
+maxAgeMs: 5000
+gapMs: 300000
+barrierAtr: 1.5
+seed: 1729
+draws: 2000
+minimumBlocks: 60
+minimumGroup: 50
+minimumCoverage: 0.10
+requireExplicitFinancingOnRollover: true
+
+financingLongPerLotPerDayUsd: REVIEW_LONG_ROLLOVER_USD
+financingShortPerLotPerDayUsd: REVIEW_SHORT_ROLLOVER_USD
+financingTripleDay: REVIEW_TRIPLE_DAY
+marketClosures:
+  - startMs: REVIEW_CLOSURE_START_UTC_MS
+    endMs: REVIEW_CLOSURE_END_UTC_MS
+    reason: REVIEW_VENUE_CALENDAR

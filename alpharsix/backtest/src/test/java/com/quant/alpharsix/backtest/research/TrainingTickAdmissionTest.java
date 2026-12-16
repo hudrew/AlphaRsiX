@@ -103,6 +103,41 @@ class TrainingTickAdmissionTest {
         }
     }
 
+    @Test void opensslEd25519ProofStagesExactBytes() throws Exception {
+        try {
+            openssl("version");
+        } catch (IOException unavailable) {
+            org.junit.jupiter.api.Assumptions.assumeTrue(false, "OpenSSL not on PATH");
+        }
+        Path key = temp.resolve("fixture.pem");
+        openssl("genpkey", "-algorithm", "ED25519", "-out", key.toString());
+        openssl("pkey", "-in", key.toString(), "-pubout", "-outform", "DER", "-out", keyFile.toString());
+        byte[] proofBytes = new ObjectMapper().writeValueAsBytes(proof);
+        Files.write(input.resolve("XAUUSD.json"), proofBytes);
+        var payload = new java.io.ByteArrayOutputStream();
+        payload.write("AlphaRsiX/TRAIN-TICK/v1\n".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+        payload.write(proofBytes);
+        Path message = Files.write(temp.resolve("payload"), payload.toByteArray());
+        Path detached = input.resolve("XAUUSD.json.sig");
+        openssl("pkeyutl", "-sign", "-inkey", key.toString(), "-rawin", "-in", message.toString(),
+                "-out", detached.toString());
+        assertEquals(64L, Files.size(detached));
+        try (var admitted = attempt()) {
+            assertEquals(CryptoHashUtils.sha256Hex(raw), admitted.partition().rawSha256());
+        }
+    }
+
+    private static void openssl(String... arguments) throws Exception {
+        var command = new java.util.ArrayList<String>();
+        command.add("openssl");
+        command.addAll(java.util.List.of(arguments));
+        var process = new ProcessBuilder(command).redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                .redirectError(ProcessBuilder.Redirect.DISCARD).start();
+        assertTrue(process.waitFor(15, java.util.concurrent.TimeUnit.SECONDS), "OpenSSL timed out");
+        assertEquals(0, process.exitValue(), "OpenSSL command failed");
+    }
+
+
     private TrainingTickAdmission attempt() throws Exception {
         return TrainingTickAdmission.stage(input, "XAUUSD", spec,
                 TrainingTickAdmission.Registrar.load(input, keyFile.toString()));
