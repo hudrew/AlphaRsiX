@@ -23,12 +23,15 @@ public class ResearchTaskService {
     private final boolean enabled;
     private final ObjectProvider<JdbcClient> db;
     private final ResearchArtifactService artifacts;
+    private final ResearchInputReadiness inputReadiness;
 
     public ResearchTaskService(@Value("${alpharsix.research.enabled:false}") boolean enabled,
-                               ObjectProvider<JdbcClient> db, ResearchArtifactService artifacts) {
+                               ObjectProvider<JdbcClient> db, ResearchArtifactService artifacts,
+                               ResearchInputReadiness inputReadiness) {
         this.enabled = enabled;
         this.db = db;
         this.artifacts = artifacts;
+        this.inputReadiness = inputReadiness;
     }
 
     public boolean isEnabled() {
@@ -42,7 +45,11 @@ public class ResearchTaskService {
         String fingerprint = CryptoHashUtils.sha256Hex(key);
         return switch (action) {
             case "complete", "publish" -> verifyAndExecute(database, fingerprint, action, body);
-            case "factor_list", "factor_submit" -> factorRequest(database, fingerprint, action, body);
+            case "factor_list" -> devTask(database, fingerprint, "list", body);
+            case "factor_retry" -> retryFactorTask(database, fingerprint, body);
+            case "fail" -> body.containsKey("reason") ? devTask(database, fingerprint, "fail", body)
+                    : request(database, fingerprint, action, body);
+            case "factor_readiness", "factor_submit" -> checkFactorInput(database, fingerprint, action, body);
             default -> request(database, fingerprint, action, body);
         };
     }
@@ -91,13 +98,57 @@ public class ResearchTaskService {
         }
     }
 
-    private static JsonNode factorRequest(JdbcClient database, String fingerprint, String action, Map<String, ?> body)
+    private JsonNode retryFactorTask(JdbcClient database, String fingerprint, Map<String, ?> body) throws IOException {
+        var identity = devTask(database, fingerprint, "retry_lookup", body);
+        if (identity.has("error")) return identity;
+        var status = inputReadiness.check(identity);
+        if (status != ResearchInputReadiness.Status.READY) {
+            return JsonYamlUtils.jsonMapper().createObjectNode().put("error", 409).put("reason", status.name());
+        }
+        var checked = new LinkedHashMap<String, Object>(body);
+        checked.put("checked", identity);
+        return devTask(database, fingerprint, "retry", checked);
+    }
+
+    private static JsonNode devTask(JdbcClient database, String fingerprint, String operation, Map<String, ?> body)
             throws IOException {
         var json = JsonYamlUtils.jsonMapper();
         try {
-            String response = database.sql("select ah.factor_train_request(?,?,cast(? as jsonb))::text")
-                    .params(fingerprint, action.equals("factor_list") ? "list" : "submit", json.writeValueAsString(body))
-                    .query(String.class).single();
+            String response = database.sql("select ah.dev_task_control(?,?,cast(? as jsonb))::text")
+                    .params(fingerprint, operation, json.writeValueAsString(body)).query(String.class).single();
+            return json.readTree(response);
+        } catch (DataAccessException ex) {
+            if (ex.getMostSpecificCause() instanceof SQLException sqlError
+                    && ("42501".equals(sqlError.getSQLState()) || "42883".equals(sqlError.getSQLState()))) {
+                return error(503);
+            }
+            throw ex;
+        }
+    }
+
+    private JsonNode checkFactorInput(JdbcClient database, String fingerprint, String action, Map<String, ?> body)
+            throws IOException {
+        var identity = factorGuard(database, fingerprint, "lookup", Map.of("experiment", body.get("experiment")));
+        if (identity.has("error")) return identity;
+        var status = inputReadiness.check(identity);
+        if ("factor_readiness".equals(action)) {
+            return JsonYamlUtils.jsonMapper().createObjectNode()
+                    .put("ready", status == ResearchInputReadiness.Status.READY).put("reason", status.name());
+        }
+        if (status != ResearchInputReadiness.Status.READY) {
+            return JsonYamlUtils.jsonMapper().createObjectNode().put("error", 409).put("reason", status.name());
+        }
+        var authorized = new LinkedHashMap<String, Object>(body);
+        authorized.put("checked", identity);
+        return factorGuard(database, fingerprint, "submit", authorized);
+    }
+
+    private static JsonNode factorGuard(JdbcClient database, String fingerprint, String operation, Map<String, ?> body)
+            throws IOException {
+        var json = JsonYamlUtils.jsonMapper();
+        try {
+            String response = database.sql("select ah.factor_train_guard(?,?,cast(? as jsonb))::text")
+                    .params(fingerprint, operation, json.writeValueAsString(body)).query(String.class).single();
             return json.readTree(response);
         } catch (DataAccessException ex) {
             if (ex.getMostSpecificCause() instanceof SQLException sqlError

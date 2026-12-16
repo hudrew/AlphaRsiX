@@ -31,6 +31,8 @@ import java.util.UUID;
 public class ResearchController {
     private static final Set<String> WORKER_ACTIONS = Set.of("claim", "renew", "complete", "fail");
     private static final Set<String> FACTOR_IDS = Set.of("mtf_01", "rev_01");
+    private static final Set<String> FAILURE_CODES = Set.of("INPUT_NOT_MOUNTED", "INPUT_INVALID", "STAGING_UNAVAILABLE",
+            "RECONCILIATION_TIMEOUT", "RECONCILIATION_FAILED", "ARTIFACT_INVALID");
     private final ResearchTaskService tasks;
 
     public ResearchController(ResearchTaskService tasks) {
@@ -51,6 +53,12 @@ public class ResearchController {
         return execute(request, "factor_list", Map.of());
     }
 
+    @GetMapping("/factor-train/{experiment}/readiness")
+    public ResponseEntity<?> factorReadiness(HttpServletRequest request, @PathVariable UUID experiment)
+            throws IOException {
+        return execute(request, "factor_readiness", Map.of("experiment", experiment));
+    }
+
     @PostMapping("/factor-train")
     public ResponseEntity<?> submitFactorTrain(HttpServletRequest request, @RequestBody FactorSubmission body)
             throws IOException {
@@ -58,6 +66,15 @@ public class ResearchController {
             return reply(400, Map.of("error", "请选择内置因子和已登记的训练实验"));
         }
         return execute(request, "factor_submit", Map.of("experiment", body.experiment(), "factor", body.factor()));
+    }
+
+    record RetrySubmission(Integer epoch) {}
+
+    @PostMapping("/factor-train/tasks/{id}/retry")
+    public ResponseEntity<?> retryFactorTrain(HttpServletRequest request, @PathVariable UUID id,
+                                              @RequestBody RetrySubmission body) throws IOException {
+        if (body.epoch() == null || body.epoch() < 1) return reply(400, Map.of("error", "缺少失败尝试编号"));
+        return execute(request, "factor_retry", Map.of("id", id, "epoch", body.epoch()));
     }
 
     record Submission(UUID experiment) {}
@@ -76,11 +93,13 @@ public class ResearchController {
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
-    record WorkerCommand(String action, UUID id, Integer epoch, JsonNode summary, String queue) {
+    record WorkerCommand(String action, UUID id, Integer epoch, JsonNode summary, String queue, String reason) {
         Map<String, ?> parameters() {
             return switch (action) {
                 case "claim" -> queue == null ? Map.of() : Map.of("queue", queue);
                 case "complete" -> Map.of("id", id, "epoch", epoch, "summary", summary);
+                case "fail" -> reason == null ? Map.of("id", id, "epoch", epoch)
+                        : Map.of("id", id, "epoch", epoch, "reason", reason);
                 default -> Map.of("id", id, "epoch", epoch);
             };
         }
@@ -88,6 +107,7 @@ public class ResearchController {
         boolean isValid() {
             return action != null && WORKER_ACTIONS.contains(action)
                     && ("claim".equals(action) || (id != null && epoch != null && epoch > 0))
+                    && (reason == null || ("fail".equals(action) && FAILURE_CODES.contains(reason)))
                     && (!"complete".equals(action) || (summary != null && summary.isObject()));
         }
     }
@@ -112,6 +132,9 @@ public class ResearchController {
         var result = tasks.execute((String) request.getAttribute("research.key"), action, body);
         if (!result.has("error")) return reply(200, JsonYamlUtils.jsonMapper().convertValue(result, Map.class));
         int status = result.path("error").intValue();
+        if (status == 409 && ("factor_submit".equals(action) || "factor_retry".equals(action)) && result.path("reason").isTextual()) {
+            return reply(409, Map.of("error", "输入就绪检查未通过", "reason", result.path("reason").textValue()));
+        }
         String message = switch (status) {
             case 403 -> "没有研究权限或凭据已失效";
             case 503 -> "研究库未启用";

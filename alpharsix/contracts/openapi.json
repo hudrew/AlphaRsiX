@@ -705,6 +705,18 @@
       },
       "WorkerCommand": {
         "properties": {
+          "reason": {
+            "type": "string",
+            "description": "Optional safe diagnostic for a DEV fail command",
+            "enum": [
+              "INPUT_NOT_MOUNTED",
+              "INPUT_INVALID",
+              "STAGING_UNAVAILABLE",
+              "RECONCILIATION_TIMEOUT",
+              "RECONCILIATION_FAILED",
+              "ARTIFACT_INVALID"
+            ]
+          },
           "action": {
             "type": "string"
           },
@@ -5346,6 +5358,97 @@
         "tags": [
           "MT5 Strategy Control"
         ]
+      }
+    },
+    "/api/research/factor-train/tasks/{id}/retry": {
+      "post": {
+        "operationId": "retryFactorTrain",
+        "summary": "Queue one bounded manual retry of a failed TRAIN DEV task while retaining attempts",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "epoch"
+                ],
+                "properties": {
+                  "epoch": {
+                    "type": "integer",
+                    "minimum": 1
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Task ID and ordinal of the new manual retry"
+          },
+          "400": {
+            "description": "Missing or invalid attempt"
+          },
+          "403": {
+            "description": "No MANAGE permission or task outside approved TRAIN"
+          },
+          "409": {
+            "description": "State, retry budget, approval identity or input readiness forbids retry"
+          },
+          "503": {
+            "description": "Research database or retry migration unavailable"
+          }
+        }
+      }
+    },
+    "/api/research/factor-train/{experiment}/readiness": {
+      "get": {
+        "operationId": "factorReadiness",
+        "summary": "Check bytes of a registered TRAIN bundle on the shared DEV read-only mount",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "experiment",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Readiness boolean and reason code; no filesystem paths or raw data"
+          },
+          "403": {
+            "description": "No MANAGE permission or experiment unavailable"
+          },
+          "503": {
+            "description": "Research database or guard unavailable"
+          }
+        }
       }
     },
     "/api/research/factor-train": {

@@ -188,3 +188,24 @@ def test_registered_root_resolves_only_exact_assignment(tmp_path):
             worker.resolve_registered_input(registry, dict(input=value))
     with pytest.raises(FileNotFoundError):
         worker.resolve_registered_input(registry, dict(input='0' * 64))
+
+
+def test_failure_reports_only_classified_reason(tmp_path, monkeypatch):
+    root = tmp_path / 'in'
+    root.mkdir()
+    manifest = json.dumps(dict(config={'alpha-001.yaml': 'plan'}, plan={'symbols': ['XAUUSD']},
+                               classification='SYNTHETIC')).encode()
+    (root/'manifest.json').write_bytes(manifest)
+    tid = 'abcdef00-0123-0123-0123-0123456789ab'
+    lease = dict(queue='DEV', classification='SYNTHETIC', symbols=['XAUUSD'], plan='plan',
+                 input=hashlib.sha256(manifest).hexdigest(), id=tid, epoch=2,
+                 workspace='01234567-0123-0123-0123-0123456789ab')
+    staging = tmp_path / 'out'
+    staging.mkdir()
+    request = Mock(side_effect=[lease, {'id': tid}])
+    monkeypatch.setattr(worker, 'request', request)
+    monkeypatch.setattr(worker, 'run_reconciliation', Mock(side_effect=TimeoutError('private path')))
+    with pytest.raises(TimeoutError):
+        worker.handle(root, staging, 'fixture')
+    assert request.call_args.args == ('fixture', 'fail')
+    assert request.call_args.kwargs == {'id': tid, 'epoch': 2, 'reason': 'RECONCILIATION_TIMEOUT'}

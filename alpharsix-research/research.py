@@ -4,7 +4,6 @@ import hashlib
 import json
 import math
 import mmap
-import re
 import struct
 import sys
 from contextlib import ExitStack, contextmanager
@@ -15,11 +14,11 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 from io_utils import read_json_utf8, sha256_file as digest, write_json_utf8 as write
 from statistics_alpha import analyze, walk_forward
+from replay_inputs import InputContractError, read_manifest, replay_file_names, verify_replay_files
 
 DECIMAL_PREC = 80
 PRICE = D('1e-18')
 M5_MS = 300_000
-SYMBOL_RE = re.compile(r'^[A-Z0-9._-]{2,24}$')
 SUPPORTED_FEE_MODELS = {'PER_LOT', 'BPS_OF_NOTIONAL'}
 WEEKDAY_NAMES = ('MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY', 'SUNDAY')
 MONEY = {'entry_px','exit_px','qty','multiplier','fx_rate','entry_fx','gross','slippage',
@@ -368,33 +367,38 @@ def parquet(path, rows):
     pq.write_table(pa.table(columns), path)
 
 
-def run(root, dest):
-    input_manifest = root / 'manifest.json'
-    require(not input_manifest.is_symlink(), 'unexpected manifest symlink')
-    manifest_bytes = input_manifest.read_bytes()
-    manifest = json.loads(manifest_bytes)
-    manifest_sha = hashlib.sha256(manifest_bytes).hexdigest()
-    require(manifest['schema']==1 and manifest['classification'] in ['SYNTHETIC','TRAIN'], 'unauthorized split')
-    p = manifest['plan']
-    symbols = p['symbols']
-    require(isinstance(symbols, list) and len(symbols) >= 1 and len(set(symbols)) == len(symbols)
-            and all(isinstance(s, str) and SYMBOL_RE.match(s) for s in symbols), 'unexpected universe')
-    expected_scope = 'SINGLE_INSTRUMENT_PILOT' if len(symbols) == 1 else 'MULTI_SYMBOL_FAMILY'
-    universe_scope = manifest.get('universe_scope', expected_scope)
-    require(universe_scope == expected_scope, 'unexpected universe_scope')
-    account_ccy = p.get('accountCurrency') or 'USD'
-    fee_model = p.get('feeModel') or 'PER_LOT'
-    require(fee_model in SUPPORTED_FEE_MODELS, f'unsupported feeModel: {fee_model}')
-    names = {'labels.json','ledger.json'} | {s+ext for s in symbols for ext in ['.bin','.features.json']}
-    require(set(manifest['files'])==names, 'unexpected files')
-    for file in names:
-        require(not (root/file).is_symlink() and digest(root/file)==manifest['files'][file], file)
+def prepare_input(root, *, expected_sha256=None):
+    source = read_manifest(root, expected_sha256=expected_sha256)
+    manifest = source.document
+    symbols, names = replay_file_names(manifest)
+    plan = manifest['plan']
+    account_ccy = plan.get('accountCurrency') or 'USD'
+    fee_model = plan.get('feeModel') or 'PER_LOT'
+    if not isinstance(fee_model, str) or fee_model not in SUPPORTED_FEE_MODELS:
+        raise InputContractError('UNSUPPORTED_FEE_MODEL')
+    specs = manifest.get('specs')
+    if not isinstance(specs, dict) or any(not isinstance(specs.get(symbol), dict) for symbol in symbols):
+        raise InputContractError('MISSING_INSTRUMENT_SPEC')
     fx_bindings = {}
     for symbol in symbols:
-        fx_sym, fx_spec = resolve_fx_spec(manifest['specs'][symbol], p, manifest['specs'], account_ccy)
-        if fx_sym is not None:
-            require((root/(fx_sym+'.bin')).is_file(), f'MISSING_FX: missing quote file {fx_sym}.bin')
+        try:
+            fx_sym, fx_spec = resolve_fx_spec(specs[symbol], plan, specs, account_ccy)
+        except (KeyError, AttributeError, TypeError, ValueError) as exc:
+            raise InputContractError('MISSING_FX' if 'MISSING_FX' in str(exc) else 'INVALID_INSTRUMENT_SPEC') from exc
+        if fx_sym is not None and fx_sym + '.bin' not in names:
+            raise InputContractError('MISSING_FX')
         fx_bindings[symbol] = (fx_sym, fx_spec)
+    verify_replay_files(root, source, names)
+    return source, symbols, names, account_ccy, fee_model, fx_bindings
+
+
+def run(root, dest):
+    source, symbols, names, account_ccy, fee_model, fx_bindings = prepare_input(root)
+    input_manifest = root / 'manifest.json'
+    manifest, manifest_bytes, manifest_sha = source.document, source.raw, source.sha256
+    p = manifest['plan']
+    expected_scope = 'SINGLE_INSTRUMENT_PILOT' if len(symbols) == 1 else 'MULTI_SYMBOL_FAMILY'
+    universe_scope = manifest.get('universe_scope', expected_scope)
     raw_labels, raw_ledger = (read_json_utf8(root/file) for file in ('labels.json','ledger.json'))
     labels = unique(raw_labels,'sample_id','horizon','method','label_version')
     ledger = unique(raw_ledger,'sample_id','horizon','method','scenario','cost_version')

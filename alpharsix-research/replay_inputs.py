@@ -1,0 +1,117 @@
+"""Local byte validation for ALPHA-001 DEV replay inputs; not a provenance attestation."""
+from dataclasses import dataclass
+import hashlib
+import hmac
+import json
+import os
+from pathlib import Path
+import re
+import stat
+
+from research_contracts import ALLOWED_CLASSIFICATIONS
+
+SYMBOL_RE = re.compile(r'[A-Z0-9._-]{2,24}')
+SHA256 = re.compile(r'[0-9a-f]{64}')
+MAX_MANIFEST_BYTES = 4 * 1024 * 1024
+
+
+class InputContractError(ValueError):
+    def __init__(self, code, filename=None):
+        self.code = code
+        self.filename = filename
+        super().__init__(code if filename is None else f'{code}: {filename}')
+
+
+@dataclass(frozen=True)
+class ReplayManifest:
+    document: dict
+    raw: bytes
+    sha256: str
+
+
+def open_regular_file(path: Path):
+    if not stat.S_ISREG(path.lstat().st_mode):
+        raise OSError(f'not a regular file: {path.name}')
+    flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0)
+    fd = os.open(path, flags | getattr(os, 'O_BINARY', 0))
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(f'not a regular file: {path.name}')
+        return os.fdopen(fd, 'rb')
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def _unique_keys(entries):
+    result = {}
+    for key, value in entries:
+        if key in result:
+            raise InputContractError('DUPLICATE_MANIFEST_KEY', 'manifest.json')
+        result[key] = value
+    return result
+
+
+def read_manifest(root: Path, *, expected_sha256: str | None = None) -> ReplayManifest:
+    if expected_sha256 is not None and (not isinstance(expected_sha256, str) or not SHA256.fullmatch(expected_sha256)):
+        raise InputContractError('INVALID_EXPECTED_MANIFEST_SHA')
+    try:
+        if not stat.S_ISDIR(root.lstat().st_mode):
+            raise InputContractError('INVALID_INPUT_DIRECTORY')
+        with open_regular_file(root/'manifest.json') as stream:
+            content = stream.read(MAX_MANIFEST_BYTES + 1)
+    except FileNotFoundError as exc:
+        raise InputContractError('MISSING_MANIFEST', 'manifest.json') from exc
+    except OSError as exc:
+        raise InputContractError('UNREADABLE_MANIFEST', 'manifest.json') from exc
+    if len(content) > MAX_MANIFEST_BYTES:
+        raise InputContractError('MANIFEST_TOO_LARGE', 'manifest.json')
+    digest = hashlib.sha256(content).hexdigest()
+    if expected_sha256 is not None and not hmac.compare_digest(expected_sha256, digest):
+        raise InputContractError('MANIFEST_SHA_MISMATCH', 'manifest.json')
+    try:
+        doc = json.loads(content, object_pairs_hook=_unique_keys)
+    except (UnicodeError, json.JSONDecodeError) as exc:
+        raise InputContractError('INVALID_MANIFEST_JSON', 'manifest.json') from exc
+    if not isinstance(doc, dict):
+        raise InputContractError('INVALID_MANIFEST_SCHEMA', 'manifest.json')
+    return ReplayManifest(doc, content, digest)
+
+
+def replay_file_names(doc: dict) -> tuple[list[str], tuple[str, ...]]:
+    if type(doc.get('schema')) is not int or doc['schema'] != 1:
+        raise InputContractError('INVALID_MANIFEST_SCHEMA')
+    split = doc.get('classification')
+    if not isinstance(split, str) or split not in ALLOWED_CLASSIFICATIONS:
+        raise InputContractError('NON_DEV_CLASSIFICATION')
+    plan = doc.get('plan')
+    symbols = plan.get('symbols') if isinstance(plan, dict) else None
+    if not (isinstance(symbols, list) and symbols
+            and all(isinstance(symbol, str) and SYMBOL_RE.fullmatch(symbol) for symbol in symbols)
+            and len(set(symbols)) == len(symbols)):
+        raise InputContractError('INVALID_SYMBOL_UNIVERSE')
+    expected_scope = 'SINGLE_INSTRUMENT_PILOT' if len(symbols) == 1 else 'MULTI_SYMBOL_FAMILY'
+    if doc.get('universe_scope', expected_scope) != expected_scope:
+        raise InputContractError('INVALID_UNIVERSE_SCOPE')
+    names = tuple(sorted({'labels.json', 'ledger.json'} |
+                         {symbol+ext for symbol in symbols for ext in ('.bin', '.features.json')}))
+    files = doc.get('files')
+    if not isinstance(files, dict) or set(files) != set(names):
+        raise InputContractError('UNEXPECTED_FILE_INVENTORY')
+    for name in names:
+        if not isinstance(files[name], str) or not SHA256.fullmatch(files[name]):
+            raise InputContractError('INVALID_FILE_SHA', name)
+    return symbols, names
+
+
+def verify_replay_files(root: Path, manifest: ReplayManifest, names: tuple[str, ...]) -> None:
+    for name in names:
+        try:
+            with open_regular_file(root/name) as stream:
+                actual = hashlib.file_digest(stream, 'sha256').hexdigest()
+        except FileNotFoundError as exc:
+            raise InputContractError('MISSING_ARTIFACT', name) from exc
+        except OSError as exc:
+            raise InputContractError('UNREADABLE_ARTIFACT', name) from exc
+        if not hmac.compare_digest(actual, manifest.document['files'][name]):
+            raise InputContractError('ARTIFACT_SHA_MISMATCH', name)

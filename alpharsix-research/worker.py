@@ -12,6 +12,8 @@ import sys
 import time
 import uuid
 
+from replay_inputs import open_regular_file as regular_file, read_manifest
+
 DEV_CLASSIFICATIONS = {'TRAIN', 'SYNTHETIC'}
 SUBPROCESS_ENV = {'PATH', 'SYSTEMROOT', 'WINDIR', 'COMSPEC', 'PATHEXT', 'TEMP', 'TMP', 'TMPDIR',
                   'LD_LIBRARY_PATH', 'LANG', 'LC_ALL', 'LC_CTYPE'}
@@ -43,21 +45,6 @@ def unique_entries(pairs):
             raise ValueError('duplicate checksum entry')
         result[name] = value
     return result
-
-
-def regular_file(path):
-    # Nonblocking open prevents an unexpected FIFO from hanging the worker.
-    if not stat.S_ISREG(path.lstat().st_mode):
-        raise OSError(f'output is not a regular file: {path.name}')
-    flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0)
-    fd = os.open(path, flags | getattr(os, 'O_BINARY', 0))
-    try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise ValueError(f'output is not a regular file: {path.name}')
-        return os.fdopen(fd, 'rb')
-    except BaseException:
-        os.close(fd)
-        raise
 
 
 def verify_outputs(dest):
@@ -153,25 +140,29 @@ def handle(root: Path, staging: Path, key: str, *, sealed_handoff: bool = False,
     ref = dict(id=str(uuid.UUID(lease['id'])),epoch=int(lease['epoch']))
     workspace = staging / str(uuid.UUID(lease['workspace']))
     dest = workspace / f"{ref['id']}-{ref['epoch']}"
+    reason = 'INPUT_INVALID'
     try:
         if registered_root:
+            reason = 'INPUT_NOT_MOUNTED'
             root = resolve_registered_input(root, lease)
-        with regular_file(root/'manifest.json') as stream:
-            manifest = stream.read(4 * 1024 * 1024 + 1)
-        if len(manifest) > 4 * 1024 * 1024:
-            raise ValueError('research manifest exceeds bound')
-        if hashlib.sha256(manifest).hexdigest()!=lease['input']:
-            raise ValueError('wrong input')
-        doc = json.loads(manifest)
+        reason = 'INPUT_INVALID'
+        doc = read_manifest(root, expected_sha256=lease['input']).document
         verify_assignment(doc, lease)
+        reason = 'STAGING_UNAVAILABLE'
         workspace.mkdir(exist_ok=True)
-        run_reconciliation(root, dest, key, ref)
+        reason = 'RECONCILIATION_FAILED'
+        try:
+            run_reconciliation(root, dest, key, ref)
+        except TimeoutError:
+            reason = 'RECONCILIATION_TIMEOUT'
+            raise
+        reason = 'ARTIFACT_INVALID'
         summary = verify_outputs(dest)
         if summary['input_sha256'] != lease['input'] or sorted(summary['results']) != lease['symbols']:
             raise ValueError('summary does not match assignment')
     except Exception as exc:
         try:
-            request(key, 'fail', **ref)
+            request(key, 'fail', reason=reason, **ref)
         except (OSError, RuntimeError, http.client.HTTPException) as reporting_error:
             exc.add_note(f'Could not report failure: {reporting_error}')
         raise

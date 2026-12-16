@@ -7,7 +7,9 @@ import json
 from pathlib import Path
 from uuid import uuid4
 
-from factor_harness import ALLOWED_CLASSIFICATIONS, append_trial_log, evaluate_factor, plugin_ema_trend_gate
+from factor_harness import evaluate_factor, plugin_ema_trend_gate
+from research_contracts import ALLOWED_CLASSIFICATIONS
+from trial_ledger import append_trial_log
 from io_utils import read_json_utf8, sha256_file, sha256_text
 
 REGISTRY_ID = 'ema-adx-grid/v1'

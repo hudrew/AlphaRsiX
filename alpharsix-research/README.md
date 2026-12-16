@@ -93,3 +93,31 @@ uv run --frozen python replay_tick_window.py \
 选 MTF-01 或 REV-01、训练数据和冻结方案，再点「提交计算」。ALPHA-001 用同一冻结任务计算两项指标，选择决定优先看的视图；相同登记不会重复跑。结果只显示已核验摘要；训练不等于独立盲测或实盘验证。这个入口不批准实验、不打开盲测、不发布、不改公式。
 
 开发执行器原有单分区模式不变。多分区时，给同一工作空间的 DEV worker 挂载只读登记目录，以 `ALPHA_WORKER_REGISTERED_ROOT=1` 启动；目录中每个子目录名字必须是已登记的原始 `manifest.json` 的小写 SHA-256，内容为既有 ALPHA-001 回放制品。启用页面前先确认所有可提交登记的分区均已正确挂载，启动现有轮询执行器。缺失或摘要不匹配会使任务失败，不会回退到其他数据。不得挂载真实保留区。
+
+## 运行前检查 DEV 回放制品
+
+```bash
+uv run --frozen python research_preflight.py /offline/dev/bundle --expected-manifest-sha256 REGISTERED_SHA256
+```
+
+摘要使用可信登记中已确认的值，不从待检查目录自行取值。命令只读，不计算收益、不创建任务或报告。成功返回 `ARTIFACTS_READY`（退出码 0），表示清单摘要、DEV 类型、品种范围、费用模型/必要汇率引用及本地文件摘要通过检查；不代表已配置执行器、已验证原始行情来源或已通过正式验收。失败返回 `NOT_READY`（退出码 2）和机器可读的原因与文件名（如 `MISSING_ARTIFACT`、`ARTIFACT_SHA_MISMATCH`）。非 DEV 清单在读取任何行情或标签文件前停止；不把 HOLDOUT 目录挂给 DEV。
+
+`research_contracts.py` 维护离线因果检查，`replay_inputs.py` 维护回放输入契约，`trial_ledger.py` 保存现有试验记录逻辑。原有 `research.py`、`worker.py` 和因子脚本入口不变；这次预检是本机 CLI，不改变网页提交状态或隔离队列权限。
+
+
+### 网页提交前的就绪状态
+
+应用升级隔离研究库至 V9.2 后，管理员还需向既有研究 HTTP 运行角色授予：
+`GRANT EXECUTE ON FUNCTION ah.factor_train_guard(text,text,jsonb) TO <research_http_role>;`。
+给 Java 服务设置 `ALPHARSIX_RESEARCH_DEV_INPUT_DIR` 为 Linux 上的绝对只读目录，并将**同一不可变 DEV 输入快照**挂给 Python 执行器（多分区模式使用 `ALPHA_WORKER_REGISTERED_ROOT=1`）。
+两端根目录路径可以不同，子目录均名为登记的清单 SHA-256。不要挂载保留区。未配置或不可安全遍历时，网页禁止提交；现有通用研究任务入口的行为不变。
+
+网页只在选中实验或手动重查时显示就绪状态，提交服务端会再次核对数据包并在同一数据库事务重新比对登记。单次网页预检最多流式读取 256 MiB 制品，检查预算 5 秒，同一服务只并发一个检查。超限时建议缩小训练分区；可用 Python CLI 单独诊断，不会自动跳过网页门禁。结果不是数据准入证明或盈利结论，DEV worker 仍会独立核对其挂载。
+
+### DEV 任务失败与受控复跑
+
+应用升级隔离研究库到 V9.3，授权既有 HTTP 运行角色：
+`GRANT EXECUTE ON FUNCTION ah.dev_task_control(text,text,jsonb) TO <research_http_role>;`。
+更新 DEV 执行器后只回报固定失败代码，不回传异常文本、凭据或系统路径。旧执行器仍可报告失败，但未提交原因时网页会标记未知。
+
+在内置因子训练页打开失败任务，可查看原因及历史复跑。**只对同一冻结 TRAIN 实验、已失败且没有成功制品的 DEV 任务允许人工复跑**，最多两次；重新核对只读输入及审批，在原任务下分配下一次递增的尝试编号，不覆盖旧尝试或输出。取消、成功、盲测或已撤销审批的任务不可复跑。重复点击和过期执行器请求均被拒绝。
