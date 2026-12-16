@@ -131,3 +131,14 @@ python sweep_validation.py /path/to/new-parquet /path/to/fold-plan.json /path/to
 严格滑点文件最小字段：`schema: 1`、`kind: "BROKER_SLIPPAGE"`、`symbol: "XAUUSD"`、`broker_symbol`、`venue`、`quote_source`、`instrument_type: "CFD"`、`time_basis: "UTC"`、`spec_sha256`、`plan_sha256`、`execution_evidence_sha256`、`sample_start_ms`、`sample_end_ms`、`coverage_start_ms`、`coverage_end_ms` 和 `sessions`。每个用到的成交时段必须有独立样本，时段记录含 `source: "EMPIRICAL"`、`samples >= 5`、`normal_pips`、`stress_pips`，不接受全局回退。样本段不得晚于 TRAIN 开始，应用段必须覆盖整个 TRAIN。严格成本与 Tester 适配目前仅验收 USD 口径，USDx 等未核对口径不自动视为等同。
 
 格式复核：已用 MQL5 官网文章《Analyzing trading results using HTML reports》附带的公开 Tester 示例核对旧版英文表头。兼容 `Trade` / `Profit Column` 别名及空格分组数字；遇到该布局的汇总行，必须与成交行的佣金、隔夜费、收益和末余额对账。示例含 `in/out` 反手成交，仍拒绝生成配对基准，不将其误拆成普通开平两笔。该复核不代表用户的 XAUUSD 报告或实际 EA 已验收。
+
+### 独立验证进程：正式盲测代码入口（默认关闭）
+
+合成夹具的一次性 SQLite 账本仅用于测试，不是正式数据库账本。正式代码使用独立进程，复用 PostgreSQL 已有 `BLIND` 队列、`VALIDATOR` 资格和全局保留区区间消费门禁，不新增 HTTP 入口。
+
+1. `make_frozen_blind_plan.py DEV_REPORT DEV_LEDGER FREEZE_SHA HOLDOUT_DATASET_SHA HOLDOUT_COST_SHA START_MS END_MS PLAN.json` 从确切 TRAIN 开发冻结记录生成计划。保留区范围必须晚于所有开发样本外区间；最后三个身份字段由独立登记方提供，不由训练进程读取保留数据获知。程序只访问开发报告和开发账本。
+2. 独立登记方在数据库注册 `HOLDOUT`、批准 XAUUSD 实验并排队，其数据/计划摘要必须分别和清单一致。另准备仅私下固定的批准文档 `{schema:1,kind:"BLIND_FROZEN_SWEEP_APPROVAL",workspace,task,plan_sha256,input_sha256}`，将文档 SHA-256 独立分发给执行器。文件哈希与独立登记共同约束使用范围，不替代权限。
+3. 独立 Linux 执行进程需设置 `ALPHARSIX_BLIND_EXECUTION_ENABLED=true`、`ALPHARSIX_BLIND_APPROVAL_SHA256`、`ALPHARSIX_BLIND_VALIDATOR_FINGERPRINT`、`ALPHARSIX_BLIND_JDBC_URL`、`ALPHARSIX_BLIND_DB_USER`、`ALPHARSIX_BLIND_DB_PASSWORD`、`ALPHARSIX_BLIND_JAVA` 和 `ALPHARSIX_BLIND_CLASSPATH`。数据库连接使用证书校验，服务角色仅授予 `ah.request` 调用所需权限，不授予业务表访问。账号、信任根和凭证由独立运行环境注入，不写文件到仓库。
+4. 执行 `python run_claimed_blind.py APPROVAL.json PLAN.json READONLY_PARTITION`。先领取准确的数据库任务并提交，再检查只读挂载、材料精确摘要、冻结规则和已固定成本。错领回滚；领取后即占用区间，评分失败不得自动重试消费。在当前租约预算内仅输出私有汇总，不写行情、成交行或自动发布。保留区由独立保管方离线提供已物化的兼容只读 Parquet 分区，生产部署、保管方物化与结果核验/签发渠道并未启动。
+
+已用一次性临时 PostgreSQL 验证 V2–V9 的错领回滚、正确领取一次、无制品和发布副作用；用完全生成的样本验证已领取回执到汇总评分，未读任何真实保留区。

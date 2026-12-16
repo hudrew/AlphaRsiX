@@ -3,6 +3,8 @@ import json
 
 import pytest
 
+from test_frozen_blind_scorer import case, _repin
+
 from run_claimed_blind import run
 
 WS = "00000000-0000-0000-0000-000000000011"
@@ -71,3 +73,58 @@ def test_preclaim_or_postclaim_denials_cannot_score(tmp_path, failure):
     with pytest.raises(ValueError):
         run(approval, plan, tmp_path / 'never', env=env, claim=claim, readonly=mount,
             scorer=lambda *unused: pytest.fail('opened dataset without proper authority'))
+
+
+
+def test_private_bridge_runs_real_scorer_on_generated_privileged_fixture(case, tmp_path):
+    # Uses only generated fixture bytes, never a real HOLDOUT mount.
+    import dataclasses
+    from io_utils import read_json_utf8, write_json_utf8
+    root, grant = case
+    p = root / 'micro_meta.json'
+    data = read_json_utf8(p)
+    data['classification'] = 'HOLDOUT'
+    data['execution_cost_evidence'] = {'status':'PINNED_SCOPE_MATCHED',
+                                       'coverage_start_ms':grant.start_ms, 'coverage_end_ms':grant.end_ms}
+    write_json_utf8(p, data)
+    grant = _repin(root, grant)
+    approval, plan, env, receipt = _files(tmp_path)
+    plan.write_text(json.dumps(dict(read_json_utf8(plan), input_sha256=grant.dataset_sha256,
+                                    start_ms=grant.start_ms, end_ms=grant.end_ms,
+                                    freeze_sha256=grant.freeze_sha256, selection_sha256=grant.selection_sha256,
+                                    strategy_sha256=grant.strategy_sha256,
+                                    cost_evidence_sha256=grant.cost_evidence_sha256,
+                                    frozen_rule=dataclasses.asdict(grant.frozen_rule))), encoding='utf-8')
+    receipt['plan_sha256'] = hashlib.sha256(plan.read_bytes()).hexdigest()
+    receipt['input_sha256'] = grant.dataset_sha256
+    approval.write_text(json.dumps(dict(read_json_utf8(approval), plan_sha256=receipt['plan_sha256'],
+                                        input_sha256=grant.dataset_sha256)), encoding='utf-8')
+    env['ALPHARSIX_BLIND_APPROVAL_SHA256'] = receipt['approval_sha256'] = hashlib.sha256(approval.read_bytes()).hexdigest()
+    result = run(approval, plan, root, env=env, claim=lambda *_:json.dumps(receipt).encode(), readonly=lambda _:None)
+    assert result['review']['status'] == 'AGGREGATE_AWAITING_INDEPENDENT_REVIEW'
+    assert result['publishable'] is False
+    assert 'entry_ms' not in json.dumps(result)
+
+
+def test_plan_builder_uses_exact_dev_freeze_and_rejects_overlap(tmp_path):
+    from make_frozen_blind_plan import prepare
+    from sweep_validation import _digest, FrozenRule
+    from dataclasses import asdict
+    report, ledger, output = [tmp_path / f for f in ('report.json','ledger.jsonl','plan.new')]
+    dev = 'a'*64
+    entries, folds = [], []
+    for i in (1,2):
+        fold = dict(test_start_ms=1000*i,test_end_ms=1000*(i+1))
+        row = dict(fold=fold, dataset_sha256=dev, status='RULE_FROZEN', selection_sha256='b'*64,
+                   strategy_sha256='c'*64, frozen_rule=asdict(FrozenRule(.6 if i==1 else .75)))
+        frozen = _digest(row)
+        entries.append(dict(row, freeze_sha256=frozen))
+        folds.append(dict(fold=fold, freeze_sha256=frozen))
+    report.write_text(json.dumps(dict(classification='TRAIN', scope='DEVELOPMENT_OOS_ONLY',
+                                      family='sweep_reversal', dataset_sha256=dev, development_folds=folds)))
+    ledger.write_text('\n'.join(json.dumps(r) for r in entries))
+    chosen = entries[-1]['freeze_sha256']
+    with pytest.raises(ValueError, match='overlaps'):
+        prepare(report, ledger, chosen, 'd'*64, 'e'*64, 2999, 4000, output)
+    prepare(report, ledger, chosen, 'd'*64, 'e'*64, 3000, 4000, output)
+    assert json.loads(output.read_text())['frozen_rule']['min_reclaim'] == .75
