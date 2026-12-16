@@ -95,6 +95,7 @@ def test_only_injected_privileged_adapter_can_score_mock_holdout(case):
     f = root / 'micro_meta.json'
     meta = read_json_utf8(f)
     meta['classification'] = 'HOLDOUT'
+    meta['frozen_strategy_sha256'] = grant.strategy_sha256
     meta['execution_cost_evidence'] = {'status': 'PINNED_SCOPE_MATCHED', 'coverage_start_ms': grant.start_ms,
                                        'coverage_end_ms': grant.end_ms}
     write_json_utf8(f, meta)
@@ -107,6 +108,11 @@ def test_only_injected_privileged_adapter_can_score_mock_holdout(case):
     result = scorer.score_claimed_partition(root, privileged, enable_real_holdout=True)
     assert result['status'] == 'AGGREGATE_AWAITING_INDEPENDENT_REVIEW'
     assert result['stress_bps']['trades'] > 0
+    meta['frozen_strategy_sha256'] = '0'*64
+    write_json_utf8(f, meta)
+    with pytest.raises(ValueError, match='pinned cost evidence'):
+        scorer.score_claimed_partition(root, _repin(root, privileged), enable_real_holdout=True)
+    meta['frozen_strategy_sha256'] = grant.strategy_sha256
     meta['execution_cost_evidence']['coverage_end_ms'] -= 1
     write_json_utf8(f, meta)
     with pytest.raises(ValueError, match='pinned cost evidence'):

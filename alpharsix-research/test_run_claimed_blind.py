@@ -84,6 +84,7 @@ def test_private_bridge_runs_real_scorer_on_generated_privileged_fixture(case, t
     p = root / 'micro_meta.json'
     data = read_json_utf8(p)
     data['classification'] = 'HOLDOUT'
+    data['frozen_strategy_sha256'] = grant.strategy_sha256
     data['execution_cost_evidence'] = {'status':'PINNED_SCOPE_MATCHED',
                                        'coverage_start_ms':grant.start_ms, 'coverage_end_ms':grant.end_ms}
     write_json_utf8(p, data)

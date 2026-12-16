@@ -19,6 +19,9 @@ def _real_shaped_fixture(case, tmp_path, monkeypatch):
     path = root / 'micro_meta.json'
     meta = read_json_utf8(path)
     meta['classification'] = 'HOLDOUT'
+    meta['holdout_registration_sha256'] = 'f'*64
+    meta['holdout_custodian_key_sha256'] = 'e'*64
+    meta['frozen_strategy_sha256'] = grant.strategy_sha256
     meta['execution_cost_evidence'] = {'status':'PINNED_SCOPE_MATCHED',
                                       'coverage_start_ms':grant.start_ms, 'coverage_end_ms':grant.end_ms}
     write_json_utf8(path, meta)

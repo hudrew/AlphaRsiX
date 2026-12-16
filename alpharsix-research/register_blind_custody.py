@@ -68,6 +68,11 @@ def prepare(root, family_id, custodian, source_proof_sha256, output, *, syntheti
             or meta.get('classification') != expected_class or meta.get('kind') != 'MICRO_WIDE_TABLES_PARQUET'
             or not isinstance(meta.get('plan'), dict) or meta['plan'].get('symbols') != ['XAUUSD']):
         raise ValueError('Requires untouched eligible partition, never relabels TRAIN or SYNTHETIC')
+    if not synthetic_fixture and (not _is_sha(meta.get('holdout_registration_sha256'))
+                                  or meta['holdout_registration_sha256'] != source_proof_sha256
+                                  or not _is_sha(meta.get('holdout_custodian_key_sha256'))
+                                  or not _is_sha(meta.get('frozen_strategy_sha256'))):
+        raise ValueError('Partition not bound to the signed raw registration and frozen code')
     w, cost = meta.get('holdout_window'), meta.get('execution_cost_evidence')
     if (not isinstance(w, dict) or set(w) != {'start_ms','end_ms'}
             or not all(type(x) is int for x in w.values()) or not 0 < w['start_ms'] < w['end_ms']

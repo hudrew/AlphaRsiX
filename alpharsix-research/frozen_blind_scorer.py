@@ -160,6 +160,7 @@ def _read_contract(root, grant, classification):
     if not isinstance(cost, dict) or sweep._digest(cost) != grant.cost_evidence_sha256:
         raise ValueError('Blind cost evidence differs from the claim')
     if classification == 'HOLDOUT' and (
+            meta.get('frozen_strategy_sha256') != grant.strategy_sha256 or
             cost.get('status') != 'PINNED_SCOPE_MATCHED' or
             not sweep._int_ms(cost.get('coverage_start_ms')) or not sweep._int_ms(cost.get('coverage_end_ms')) or
             not cost['coverage_start_ms'] <= grant.start_ms < grant.end_ms <= cost['coverage_end_ms']):
