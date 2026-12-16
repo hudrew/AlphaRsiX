@@ -54,22 +54,35 @@ public final class MarkdownReportWriter {
         }
         sb.append("\n");
 
+        if (result.evaluationCutUtcMs() != null) {
+            sb.append("- 统一 UTC 切分点：").append(Instant.ofEpochMilli(result.evaluationCutUtcMs()))
+                    .append("；各周期在切点前后各留出一个评估窗口。\n\n");
+        }
         sb.append("## 2. Out-of-Sample (样本外) 全 8 周期三维度评估总表\n\n");
-        sb.append("| 周期 | 样本数 | TREND Prec | CHOP Prec | Δ_TC (ATR) | p-value | 滞后(Mean) | 翻转率 | 常态净期望($) | 恶劣净期望($) | AI 融合净期望($) | 红线判定 |\n");
-        sb.append("| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: |\n");
+        sb.append("| 周期 | 样本数 | TREND 形态 | TREND 方向 | CHOP Prec | Δ_TC (ATR) | p-value (n → n_eff) | 滞后(Mean) | 翻转率 | 常态净期望($) | 恶劣净期望($) | AI 融合净期望($) | 红线判定 |\n");
+        sb.append("| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: |\n");
 
         for (Timeframe tf : Timeframe.PUBLIC_TIMEFRAMES) {
             AcceptanceEvaluator.TimeframeEvalResult r = result.oosResults().get(tf);
             if (r == null) continue;
             String badge = r.diagnosticOnly() ? "DIAG" : (r.allGatesPassed() ? "PASS" : "FAIL");
+            var sample = r.separation().returnInference();
+            String direction = r.directionalTrendPredictions() == 0 ? "未验证" : String.format(Locale.ROOT,
+                    "%.1f%% (%d/%d)", 100.0 * r.directionalTrendPrecision(),
+                    r.directionalTrendHits(), r.directionalTrendPredictions());
+            String significance = (sample.sufficient() ? String.format(Locale.ROOT, "%.4f",
+                    r.separation().deltaTcPValue()) : "未验证")
+                    + " (" + (sample.rawA() + sample.rawB()) + " → "
+                    + (sample.effectiveA() + sample.effectiveB()) + ")";
             sb.append(String.format(Locale.ROOT,
-                    "| **%s** | %d | %.1f%% | %.1f%% | %+.3f | %.4f | %.2f | %.2f | %+.2f | %+.2f | %+.2f | **%s** |\n",
+                    "| **%s** | %d | %.1f%% | %s | %.1f%% | %+.3f | %s | %.2f | %.2f | %+.2f | %+.2f | %+.2f | **%s** |\n",
                     tf.name(),
                     r.sampleCount(),
                     r.confusionMatrix().precision(MarketAlpharsix.HIGH_VOL_TREND) * 100.0,
+                    direction,
                     r.confusionMatrix().precision(MarketAlpharsix.HIGH_VOL_CHOP) * 100.0,
                     r.separation().deltaTcAtr(),
-                    r.separation().deltaTcPValue(),
+                    significance,
                     r.trendEpisodes().meanLag(),
                     r.flipRate(),
                     r.quantSignalProbe().fixedNormal().netExpectancyUsd(),

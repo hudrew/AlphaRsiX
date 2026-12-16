@@ -64,4 +64,4 @@ it('opens the favorites dialog without navigating or toggling the favorites sect
   } finally {
     wrapper.unmount();
   }
-});
+}, 15_000); // Full Element Plus mount in a cold, parallel container build.

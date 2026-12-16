@@ -2,6 +2,8 @@ package com.quant.alpharsix.backtest;
 
 import com.quant.alpharsix.ai.advisor.HybridAiAlpharsixAdvisor;
 import com.quant.alpharsix.backtest.labeler.CompactEvalSeries;
+import com.quant.alpharsix.backtest.labeler.EvaluationTimeSplit;
+import com.quant.alpharsix.backtest.metrics.AlertQualityEvaluator;
 import com.quant.alpharsix.backtest.metrics.AcceptanceEvaluator;
 import com.quant.alpharsix.common.enums.MarketDirection;
 import com.quant.alpharsix.common.enums.MarketAlpharsix;
@@ -87,8 +89,23 @@ public final class SymbolBacktestPipeline {
             Map<Timeframe, IndicatorSnapshot> latestIndicators,
             Map<Timeframe, VolumeProfileSnapshot> volumeProfiles,
             Map<Timeframe, KeyLevelsSnapshot> keyLevels,
-            List<AlertSignal> indicatorAlerts
-    ) {}
+            List<AlertSignal> indicatorAlerts,
+            Long evaluationCutUtcMs,
+            AlertQualityEvaluator.SymbolObservations alertQualityObservations
+    ) {
+        public SymbolRunResult(InstrumentSpec spec, DataQualityStats dataQuality, List<AlpharsixEvent> events,
+                Map<Timeframe, List<AlpharsixSegment>> segmentsByTf, Map<Timeframe, List<BarWithFeatures>> barsByTf,
+                List<MultiTimeframeSnapshot> sampledMatrixSnapshots, MultiTimeframeSnapshot latestProvisionalSnapshot,
+                List<AiAlpharsixAssessment> aiAssessments, List<AiNewsImpact> aiNewsImpacts,
+                Map<Timeframe, AcceptanceEvaluator.TimeframeEvalResult> inSampleResults,
+                Map<Timeframe, AcceptanceEvaluator.TimeframeEvalResult> oosResults, Map<Timeframe, Long> oosStartUtcMs,
+                Map<Timeframe, IndicatorSnapshot> latestIndicators, Map<Timeframe, VolumeProfileSnapshot> volumeProfiles,
+                Map<Timeframe, KeyLevelsSnapshot> keyLevels, List<AlertSignal> indicatorAlerts) {
+            this(spec, dataQuality, events, segmentsByTf, barsByTf, sampledMatrixSnapshots, latestProvisionalSnapshot,
+                    aiAssessments, aiNewsImpacts, inSampleResults, oosResults, oosStartUtcMs, latestIndicators,
+                    volumeProfiles, keyLevels, indicatorAlerts, null, null);
+        }
+    }
 
     private static boolean isFreshAssessment(AiAlpharsixAssessment assessment, long decisionMs, long maxAgeMs) {
         return assessment != null && assessment.aiAlpharsix() != null
@@ -253,9 +270,12 @@ public final class SymbolBacktestPipeline {
             }
         });
 
-        // Stream ticks strictly causally
+        // The evaluation cut is derived from streamed source time, not from per-timeframe row counts.
+        long[] evaluationSpan = {Long.MAX_VALUE, Long.MIN_VALUE};
         feed.streamTicks(tick -> {
             long ts = tick.utcTimestampMs();
+            if (evaluationSpan[0] == Long.MAX_VALUE) evaluationSpan[0] = ts;
+            evaluationSpan[1] = ts;
 
             // Update news blackout from pre-sorted symbol news list
             if (symbolNewsEvents != null && !symbolNewsEvents.isEmpty()) {
@@ -358,16 +378,17 @@ public final class SymbolBacktestPipeline {
         }
 
         // Split IS / OOS on CompactEvalSeries and evaluate all 8 public timeframes
-        double isRatio = Math.max(0.1, Math.min(0.9, engineConfig.getInSampleRatio()));
+        Long evaluationCut = EvaluationTimeSplit.cut(evaluationSpan[0], evaluationSpan[1],
+                engineConfig.getInSampleRatio());
         Map<Timeframe, AcceptanceEvaluator.TimeframeEvalResult> isResults = new EnumMap<>(Timeframe.class);
         Map<Timeframe, AcceptanceEvaluator.TimeframeEvalResult> oosResults = new EnumMap<>(Timeframe.class);
         Map<Timeframe, Long> oosStarts = new EnumMap<>(Timeframe.class);
 
         for (Timeframe tf : Timeframe.PUBLIC_TIMEFRAMES) {
             CompactEvalSeries series = evalSeriesByTf.get(tf);
-            int splitIdx = (int) Math.floor(series.size() * isRatio);
-            CompactEvalSeries isSlice = series.slice(0, splitIdx);
-            CompactEvalSeries oosSlice = series.slice(splitIdx, series.size());
+            EvaluationTimeSplit.Slices slices = EvaluationTimeSplit.partition(series, tf, evaluationCut);
+            CompactEvalSeries isSlice = slices.inSample();
+            CompactEvalSeries oosSlice = slices.outOfSample();
             if (!oosSlice.isEmpty()) {
                 oosStarts.put(tf, oosSlice.utcMs(0));
             }
@@ -377,13 +398,16 @@ public final class SymbolBacktestPipeline {
         }
 
         DataQualityStats dq = extractDataQuality(feed, spec);
+        List<AlertSignal> alerts = indicatorEngine.emittedAlerts();
+        var alertObservations = AlertQualityEvaluator.evaluateSymbol(spec, alerts, oosStarts, barsByTf,
+                evalSeriesByTf.get(Timeframe.MICRO));
         return new SymbolRunResult(
                 spec, dq, allEvents, segmentsByTf, barsByTf,
                 matrixSnapshots, finalProvisionalSnap, aiAssessments, aiNewsImpacts, isResults, oosResults, Map.copyOf(oosStarts),
                 indicatorEngine.latestAllSnapshots(),
                 indicatorEngine.latestAllVolumeProfiles(),
                 indicatorEngine.latestAllKeyLevels(),
-                indicatorEngine.emittedAlerts()
+                alerts, evaluationCut, alertObservations
         );
     }
 

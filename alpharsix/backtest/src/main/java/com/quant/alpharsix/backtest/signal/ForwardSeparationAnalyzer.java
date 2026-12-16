@@ -37,8 +37,37 @@ public final class ForwardSeparationAnalyzer {
             int alignedWithH1Samples,
             int conflictWithH1Samples,
             int trendReturnSamples,
-            int chopReturnSamples
+            int chopReturnSamples,
+            InferenceSamples volInference,
+            InferenceSamples returnInference
     ) {}
+
+    /** Raw and non-overlapping window counts (A/B follow the two comparison groups). */
+    public record InferenceSamples(int rawA, int rawB, int effectiveA, int effectiveB, double tStat) {
+        public int n() { return rawA + rawB; }
+        public int nEff() { return effectiveA + effectiveB; }
+        public boolean sufficient() { return effectiveA >= 2 && effectiveB >= 2; }
+    }
+
+    private static final class DisjointWindows {
+        private final List<Double> groupA = new ArrayList<>();
+        private final List<Double> groupB = new ArrayList<>();
+        private long lastEnd = Long.MIN_VALUE;
+
+        void add(long start, long end, boolean a, double value) {
+            if (start <= lastEnd || !Double.isFinite(value)) return;
+            (a ? groupA : groupB).add(value);
+            lastEnd = end;
+        }
+
+        StatSignificanceCalc.TwoSampleTest test() {
+            return StatSignificanceCalc.welchTTest(toArray(groupA), toArray(groupB));
+        }
+
+        InferenceSamples counts(int rawA, int rawB, double tStat) {
+            return new InferenceSamples(rawA, rawB, groupA.size(), groupB.size(), tStat);
+        }
+    }
 
     public static SeparationResult analyze(CompactEvalSeries s, Timeframe tf, double priceEpsilon) {
         int n = s.size();
@@ -59,6 +88,8 @@ public final class ForwardSeparationAnalyzer {
 
         boolean isMicro = (tf == Timeframe.MICRO);
         int barH = tf.evalHorizonUnits();
+        DisjointWindows volWindows = new DisjointWindows();
+        DisjointWindows returnWindows = new DisjointWindows();
 
         for (int i = 0; i < n; i++) {
             if (!s.isValidHorizon(i)) continue;
@@ -85,6 +116,10 @@ public final class ForwardSeparationAnalyzer {
             MarketAlpharsix pred = s.predictedAlpharsix(i);
             if (pred != null) {
                 volByAlpharsix.get(pred).add(volAtr);
+                boolean highVol = pred == MarketAlpharsix.HIGH_VOL_TREND || pred == MarketAlpharsix.HIGH_VOL_CHOP;
+                if (highVol || pred == MarketAlpharsix.LOW_VOL_RANGE) {
+                    volWindows.add(s.utcMs(i), s.utcMs(endIdx), highVol, volAtr);
+                }
             }
 
             double netSigned = endMid - startMid;
@@ -93,6 +128,7 @@ public final class ForwardSeparationAnalyzer {
                 int dEval = predDir.sign();
                 double rFwd = dEval * (netSigned / atr);
                 trendFwd.add(rFwd);
+                returnWindows.add(s.utcMs(i), s.utcMs(endIdx), true, rFwd);
                 double mfe = dEval > 0 ? Math.max(0.0, hi - startMid) : Math.max(0.0, startMid - lo);
                 double mae = dEval > 0 ? Math.max(0.0, startMid - lo) : Math.max(0.0, hi - startMid);
                 trendMfe.add(mfe / atr);
@@ -114,6 +150,7 @@ public final class ForwardSeparationAnalyzer {
                 if (dExt != 0) {
                     double rFwd = dExt * (netSigned / atr);
                     chopFwd.add(rFwd);
+                    returnWindows.add(s.utcMs(i), s.utcMs(endIdx), false, rFwd);
                     if (stepCount > 1 && sumStepSq > 1e-12) {
                         chopVrNum.add(netSigned * netSigned);
                         chopVrDen.add(sumStepSq);
@@ -127,15 +164,15 @@ public final class ForwardSeparationAnalyzer {
             meanVol.put(r, StatSignificanceCalc.mean(toArray(volByAlpharsix.get(r))));
         }
 
-        List<Double> highVolCombined = new ArrayList<>();
-        highVolCombined.addAll(volByAlpharsix.get(MarketAlpharsix.HIGH_VOL_TREND));
-        highVolCombined.addAll(volByAlpharsix.get(MarketAlpharsix.HIGH_VOL_CHOP));
-        StatSignificanceCalc.TwoSampleTest volTest = StatSignificanceCalc.welchTTest(
-                toArray(highVolCombined), toArray(volByAlpharsix.get(MarketAlpharsix.LOW_VOL_RANGE))
-        );
+        int rawHigh = volByAlpharsix.get(MarketAlpharsix.HIGH_VOL_TREND).size()
+                + volByAlpharsix.get(MarketAlpharsix.HIGH_VOL_CHOP).size();
+        int rawRange = volByAlpharsix.get(MarketAlpharsix.LOW_VOL_RANGE).size();
+        var volTest = volWindows.test();
         boolean ordered = orderedVolatility(meanVol, volByAlpharsix);
 
-        StatSignificanceCalc.TwoSampleTest tcTest = StatSignificanceCalc.welchTTest(toArray(trendFwd), toArray(chopFwd));
+        var tcTest = returnWindows.test();
+        double trendMean = StatSignificanceCalc.mean(toArray(trendFwd));
+        double chopMean = StatSignificanceCalc.mean(toArray(chopFwd));
         double meanMfe = StatSignificanceCalc.mean(toArray(trendMfe));
         double meanMae = StatSignificanceCalc.mean(toArray(trendMae));
         double mfeMaeRatio = meanMae > 1e-9 ? meanMfe / meanMae : 0.0;
@@ -145,9 +182,9 @@ public final class ForwardSeparationAnalyzer {
                 volTest.pValue(),
                 volTest.cohenD(),
                 ordered,
-                tcTest.meanA(),
-                tcTest.meanB(),
-                tcTest.diff(),
+                trendMean,
+                chopMean,
+                trendMean - chopMean,
                 tcTest.pValue(),
                 tcTest.cohenD(),
                 mfeMaeRatio,
@@ -160,7 +197,9 @@ public final class ForwardSeparationAnalyzer {
                 alignedRet.size(),
                 conflictRet.size(),
                 trendFwd.size(),
-                chopFwd.size()
+                chopFwd.size(),
+                volWindows.counts(rawHigh, rawRange, volTest.tStat()),
+                returnWindows.counts(trendFwd.size(), chopFwd.size(), tcTest.tStat())
         );
     }
 

@@ -1,142 +1,153 @@
 package com.quant.alpharsix.backtest.loader;
 
-import com.quant.alpharsix.common.enums.AssetClass;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.quant.alpharsix.ai.util.JsonYamlMappers;
 import com.quant.alpharsix.common.model.InstrumentSpec;
+import com.quant.alpharsix.common.util.CryptoHashUtils;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
-/**
- * Lightweight, zero-maintenance historical volatility & whipsaw baseline reference
- * for major macro calendar events (NFP / CPI / FOMC / Core PCE / GDP / PMI / Jobless Claims).
- * Scales automatically by InstrumentSpec.assetClass so it remains multi-instrument generic.
- */
+/** Explicitly pinned empirical artifact; never computes or substitutes synthetic estimates online. */
 public final class CalendarImpactBaseline {
-    private CalendarImpactBaseline() {}
+    private static final Set<String> CATEGORIES = Set.of("NFP", "CPI", "PCE", "FOMC", "ECB", "BOE", "BOJ", "PMI_GDP", "JOBS");
+    private static final int MAX_BYTES = 512 * 1024;
+    private static final CalendarImpactBaseline EMPTY = new CalendarImpactBaseline(Long.MAX_VALUE, Map.of());
+    private record Sample(int count, double median15m, double p9015m, double median1h, double p901h,
+                          int count15m, int count1h) {}
+    private final long availableAt;
+    private final Map<String, Sample> rows;
 
-    public static Map<String, Object> forEvent(EconomicCalendarService.CalendarItem event, InstrumentSpec spec) {
-        if (event == null) {
-            return Map.of();
+    private CalendarImpactBaseline(long availableAt, Map<String, Sample> rows) {
+        this.availableAt = availableAt;
+        this.rows = Map.copyOf(rows);
+    }
+
+    public static CalendarImpactBaseline loadDefault() {
+        String path = System.getenv("ALPHARSIX_CALENDAR_IMPACT_BASELINE");
+        String pin = System.getenv("ALPHARSIX_CALENDAR_IMPACT_BASELINE_SHA256");
+        if (path == null || path.isBlank()) return EMPTY;
+        try {
+            return load(Path.of(path), pin);
+        } catch (RuntimeException ex) {
+            return EMPTY;
         }
-        String name = (event.eventName() == null ? "" : event.eventName()).toUpperCase(Locale.ROOT);
-        String cat = (event.category() == null ? "" : event.category()).toUpperCase(Locale.ROOT);
+    }
 
-        // Baseline gold (XAUUSD) typical 15m / 1h amplitudes in pips (1 pip = 0.1 USD for XAUUSD -> 150 pips = $15)
-        String profileName;
-        int avg15mPips;
-        int avg1hPips;
-        int whipsawProbPct;
-        String tacticalNote;
-
-        if (name.contains("NON-FARM") || name.contains("NONFARM") || name.contains("NFP") || name.contains("非农")) {
-            profileName = "美国非农就业 (NFP)";
-            avg15mPips = 160;
-            avg1hPips = 260;
-            whipsawProbPct = 68;
-            tacticalNote = "极易出现首 1~3 分钟双向扫损（薪资增速与失业率分项互相打架），建议等 M5 收盘后再确认主方向。";
-        } else if (name.contains("CPI") || name.contains("通胀") || name.contains("消费者物价")) {
-            profileName = "通胀指标 (CPI)";
-            avg15mPips = 150;
-            avg1hPips = 240;
-            whipsawProbPct = 58;
-            tacticalNote = "核心 CPI 环比权重往往大于整体 CPI；若偏离预期 >= 0.1%，首波单边延续率较高。";
-        } else if (name.contains("FOMC") || name.contains("FED") || name.contains("RATE DECISION") || name.contains("利率决议") || name.contains("POWELL") || name.contains("鲍威尔")) {
-            profileName = "央行利率决议 / 发布会";
-            avg15mPips = 180;
-            avg1hPips = 320;
-            whipsawProbPct = 74;
-            tacticalNote = "决议声明与 30 分钟后的新闻发布会常走出截然相反的两波行情，发布会前切忌重仓押单边。";
-        } else if (name.contains("PCE")) {
-            profileName = "核心 PCE 物价指数";
-            avg15mPips = 95;
-            avg1hPips = 160;
-            whipsawProbPct = 52;
-            tacticalNote = "美联储最偏爱的通胀口径，因 CPI/PPI 已先行公布，通常仅在意外偏离预期时引发大幅单边。";
-        } else if (name.contains("GDP") || name.contains("RETAIL") || name.contains("零售")) {
-            profileName = "增长 / 消费数据 (GDP / Retail)";
-            avg15mPips = 85;
-            avg1hPips = 145;
-            whipsawProbPct = 48;
-            tacticalNote = "若与当前 H1 主结构同向共振，往往形成干净的日内波段推进。";
-        } else if (name.contains("PMI") || name.contains("ISM") || name.contains("UNEMPLOYMENT") || name.contains("CLAIMS") || name.contains("初请")) {
-            profileName = "高频景气/就业指标 (PMI / 初请)";
-            avg15mPips = 70;
-            avg1hPips = 120;
-            whipsawProbPct = 45;
-            tacticalNote = "单次冲击持续时间多为 15~45 分钟，关注关键支撑/阻力共振带处是否出现资金炸弹吸收。";
-        } else if ("HIGH".equalsIgnoreCase(event.importance()) || "CENTRAL_BANK".equals(cat)) {
-            profileName = "高重要度宏观事件";
-            avg15mPips = 90;
-            avg1hPips = 155;
-            whipsawProbPct = 55;
-            tacticalNote = "高关注宏观催化，遵守黑窗前后 HALT 保护，待点差恢复常态后评估突破有效性。";
-        } else {
-            profileName = "常规宏观数据";
-            avg15mPips = 40;
-            avg1hPips = 75;
-            whipsawProbPct = 35;
-            tacticalNote = "通常难以扭转 H1/H4 既有结构，主要表现为局部测试 VWAP/POC 后的顺势延续。";
+    static CalendarImpactBaseline load(Path path, String pin) {
+        if (path == null || !Files.isRegularFile(path) || !digest(pin)) return EMPTY;
+        try (var in = Files.newInputStream(path)) {
+            byte[] bytes = in.readNBytes(MAX_BYTES + 1);
+            require(bytes.length <= MAX_BYTES && CryptoHashUtils.sha256Hex(bytes).equals(pin));
+            JsonNode doc = JsonYamlMappers.json().reader()
+                    .with(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY,
+                            DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readTree(bytes);
+            return parse(doc);
+        } catch (RuntimeException | IOException ex) {
+            System.getLogger(CalendarImpactBaseline.class.getName()).log(System.Logger.Level.WARNING,
+                    "Invalid calendar impact evidence; no historical estimate is available");
+            return EMPTY;
         }
+    }
 
-        // Scale to target instrument class (XAUUSD = 1.0x, FX majors ~0.35x pips, JPY crosses ~0.55x pips)
-        double scale = 1.0;
-        String unit = "pips";
-        if (spec != null) {
-            if (spec.assetClass() == AssetClass.METAL) {
-                scale = "XAGUSD".equalsIgnoreCase(spec.symbol()) ? 0.35 : 1.0;
-            } else if ("JPY".equalsIgnoreCase(spec.quoteCurrency())) {
-                scale = 0.55;
-            } else {
-                scale = 0.35;
-            }
+    private static CalendarImpactBaseline parse(JsonNode doc) {
+        require("alpharsix-calendar-impact-v1".equals(doc.path("schema").asText())
+                && "REVIEWED_BROKER_NATIVE_REAL".equals(doc.path("source").asText())
+                && digest(doc.path("reviewSha256").asText()) && digest(doc.path("eventsSha256").asText()));
+        String person = "[A-Za-z0-9][A-Za-z0-9_.:-]{0,95}";
+        String reviewer = doc.path("reviewer").asText();
+        String producer = doc.path("producer").asText();
+        require(reviewer.matches(person) && producer.matches(person) && !reviewer.equalsIgnoreCase(producer)
+                && doc.path("reviewId").asText().matches(person));
+        JsonNode reviewed = doc.path("reviewedAtUtcMs"), cutoff = doc.path("cutoffUtcMs");
+        require(reviewed.isIntegralNumber() && reviewed.canConvertToLong() && cutoff.isIntegralNumber()
+                && cutoff.canConvertToLong() && cutoff.asLong() > 0 && reviewed.asLong() >= cutoff.asLong());
+        JsonNode raw = doc.path("rows"), hashes = doc.path("barsSha256");
+        require(raw.isArray() && !raw.isEmpty() && raw.size() <= 2000 && hashes.isObject() && hashes.size() <= 24);
+        Map<String, Sample> rows = new HashMap<>();
+        for (JsonNode row : raw) {
+            String symbol = row.path("symbol").asText(), kind = row.path("category").asText();
+            String currency = row.path("currency").asText();
+            require(symbol.matches("[A-Z0-9][A-Z0-9._-]{1,23}") && digest(hashes.path(symbol).asText())
+                    && CATEGORIES.contains(kind) && currency.matches("[A-Z]{3}"));
+            int n = count(row.path("samples"), 20, 5000);
+            Sample item = new Sample(n, magnitude(row, "median15m"), magnitude(row, "p9015m"),
+                    magnitude(row, "median1h"), magnitude(row, "p901h"),
+                    count(row.path("dualSweeps15m"), 0, n), count(row.path("dualSweeps1h"), 0, n));
+            require(item.p9015m >= item.median15m && item.p901h >= item.median1h
+                    && item.median1h >= item.median15m && item.p901h >= item.p9015m && item.count1h >= item.count15m);
+            require(rows.putIfAbsent(key(symbol, kind, currency), item) == null);
         }
-        int scaled15m = Math.max(8, (int) Math.round(avg15mPips * scale));
-        int scaled1h = Math.max(15, (int) Math.round(avg1hPips * scale));
+        return new CalendarImpactBaseline(reviewed.asLong(), rows);
+    }
 
-        String priceDelta15m = spec != null
-                ? String.format(Locale.US, "%.2f", scaled15m * spec.pipSize())
-                : String.valueOf(scaled15m);
-        String priceDelta1h = spec != null
-                ? String.format(Locale.US, "%.2f", scaled1h * spec.pipSize())
-                : String.valueOf(scaled1h);
-
+    public Map<String, Object> lookup(EconomicCalendarService.CalendarItem event, InstrumentSpec spec, long nowUtcMs) {
+        if (event == null || spec == null || availableAt >= Math.min(event.eventUtcMs(), nowUtcMs)
+                || event.source() == null || event.source().isBlank() || Set.of("TEMPLATE", "SEED", "UNKNOWN", "SYNTHETIC")
+                    .contains(event.source().toUpperCase(Locale.ROOT))
+                || event.affectedSymbols() == null || !event.affectedSymbols().contains(spec.symbol())
+                || !Double.isFinite(spec.pipSize()) || spec.pipSize() <= 0) return unavailable();
+        String currency = event.currency() == null ? "" : event.currency().toUpperCase(Locale.ROOT);
+        String category = category(event, currency);
+        Sample sample = rows.get(key(spec.symbol(), category, currency));
+        if (sample == null) return unavailable();
+        double pip = spec.pipSize();
         Map<String, Object> out = new LinkedHashMap<>();
-        out.put("profileName", profileName);
-        out.put("avg15mPips", scaled15m);
-        out.put("avg1hPips", scaled1h);
-        out.put("avg15mPriceMove", priceDelta15m);
-        out.put("avg1hPriceMove", priceDelta1h);
-        out.put("unit", unit);
-        out.put("whipsawProbPct", whipsawProbPct);
-        out.put("tacticalNote", tacticalNote);
-        out.put("surpriseNumericDiff", computeSurpriseNumericDiff(event.actual(), event.forecast()));
+        out.put("status", "REVIEWED_HISTORY");
+        out.put("profileName", category + " / " + currency);
+        out.put("sampleCount", sample.count);
+        out.put("median15mPips", sample.median15m / pip);
+        out.put("p9015mPips", sample.p9015m / pip);
+        out.put("median1hPips", sample.median1h / pip);
+        out.put("p901hPips", sample.p901h / pip);
+        out.put("dualSweep15mPct", 100.0 * sample.count15m / sample.count);
+        out.put("dualSweep1hPct", 100.0 * sample.count1h / sample.count);
+        // Retain older field names for callers; the status and new fields expose true definitions.
+        out.put("avg15mPips", sample.median15m / pip);
+        out.put("avg1hPips", sample.median1h / pip);
+        out.put("avg15mPriceMove", String.format(Locale.ROOT, "%.6g", sample.median15m));
+        out.put("avg1hPriceMove", String.format(Locale.ROOT, "%.6g", sample.median1h));
+        out.put("unit", "pips");
+        out.put("whipsawProbPct", 100.0 * sample.count15m / sample.count);
+        out.put("tacticalNote", "");
+        out.put("surpriseNumericDiff", "");
         return out;
     }
 
-    private static String computeSurpriseNumericDiff(String actual, String forecast) {
-        Double a = parseFirstNumber(actual);
-        Double f = parseFirstNumber(forecast);
-        if (a == null || f == null) {
-            return "";
-        }
-        double diff = a - f;
-        String suffix = (actual != null && actual.contains("%")) ? "%" : (actual != null && actual.toUpperCase(Locale.ROOT).contains("K") ? "K" : "");
-        return String.format(Locale.US, "%+.2f%s", diff, suffix);
+    private static String category(EconomicCalendarService.CalendarItem event, String currency) {
+        String value = event.category() == null ? "" : event.category().toUpperCase(Locale.ROOT);
+        if (!"CENTRAL_BANK".equals(value)) return value;
+        String name = event.eventName() == null ? "" : event.eventName().toUpperCase(Locale.ROOT);
+        if ("EUR".equals(currency) && name.contains("ECB")) return "ECB";
+        if ("GBP".equals(currency) && name.contains("BOE")) return "BOE";
+        if ("JPY".equals(currency) && name.contains("BOJ")) return "BOJ";
+        return "";
     }
 
-    private static Double parseFirstNumber(String text) {
-        if (text == null || text.isBlank()) {
-            return null;
-        }
-        java.util.regex.Matcher m = java.util.regex.Pattern.compile("[-+]?\\d+(?:\\.\\d+)?").matcher(text.replace(",", ""));
-        if (!m.find()) {
-            return null;
-        }
-        try {
-            return Double.parseDouble(m.group());
-        } catch (NumberFormatException ex) {
-            return null;
-        }
+    private static Map<String, Object> unavailable() {
+        return Map.of("status", "UNAVAILABLE", "sampleCount", 0);
+    }
+
+    private static boolean digest(String text) { return text != null && text.matches("[a-f0-9]{64}"); }
+    private static String key(String symbol, String kind, String currency) { return symbol + ":" + kind + ":" + currency; }
+    private static int count(JsonNode value, int lo, int hi) {
+        require(value.isIntegralNumber() && value.canConvertToInt() && value.asInt() >= lo && value.asInt() <= hi);
+        return value.asInt();
+    }
+    private static double magnitude(JsonNode row, String field) {
+        JsonNode node = row.path(field);
+        double value = node.asDouble(Double.NaN);
+        require(node.isNumber() && Double.isFinite(value) && value >= 0 && value <= 1e12);
+        return value;
+    }
+    private static void require(boolean expr) {
+        if (!expr) throw new IllegalArgumentException("Invalid calendar impact artifact");
     }
 }

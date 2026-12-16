@@ -86,6 +86,18 @@ class AcceptanceEvaluatorTest {
         assertEquals(0.0, probe.fixedNormal().winRate());
     }
 
+    @Test
+    void wrongTrendDirectionIsNotADirectionalTruePositive() {
+        var series = new CompactEvalSeries(16);
+        addSignal(series, MarketDirection.BULLISH, 3.0);
+        addSignal(series, MarketDirection.BULLISH, -3.0);
+        var result = AcceptanceEvaluator.evaluate(series, Timeframe.M5, "OOS", SPEC);
+        assertEquals(1.0, result.confusionMatrix().precision(MarketAlpharsix.HIGH_VOL_TREND));
+        assertEquals(2, result.directionalTrendPredictions());
+        assertEquals(1, result.directionalTrendHits());
+        assertEquals(.5, result.directionalTrendPrecision());
+    }
+
     private static AcceptanceEvaluator.GateCheck h1ConfluenceGate(CompactEvalSeries series) {
         return AcceptanceEvaluator.evaluate(series, Timeframe.M5, "OOS", SPEC)
                 .gates().stream().filter(check -> check.name().startsWith("L2-4")).findFirst().orElseThrow();

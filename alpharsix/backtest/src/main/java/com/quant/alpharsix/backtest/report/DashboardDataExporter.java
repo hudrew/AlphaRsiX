@@ -537,6 +537,8 @@ public final class DashboardDataExporter {
         root.put("symbol", res.spec().symbol());
         root.put("profile", res.spec().profile().name());
         root.put("dataQuality", res.dataQuality());
+        root.put("evaluationCutUtcMs", res.evaluationCutUtcMs());
+        root.put("evaluationSplitPolicy", "SHARED_UTC_PURGE_EMBARGO");
         root.put("productionEvidence", ProductionEvidenceGate.assess(runMeta, res.dataQuality()));
 
         Map<String, Object> oosMap = new LinkedHashMap<>();
@@ -551,6 +553,10 @@ public final class DashboardDataExporter {
             tfObj.put("confusionLabels", List.of("HIGH_VOL_TREND", "HIGH_VOL_CHOP", "NORMAL_MOMENTUM", "LOW_VOL_RANGE", "HALT"));
             tfObj.put("confusionMatrix", r.confusionMatrix().rawMatrix());
             tfObj.put("trendPrecision", round4(r.confusionMatrix().precision(MarketAlpharsix.HIGH_VOL_TREND)));
+            tfObj.put("directionalTrendPrecision", r.directionalTrendPredictions() == 0
+                    ? null : round4(r.directionalTrendPrecision()));
+            tfObj.put("directionalTrendHits", r.directionalTrendHits());
+            tfObj.put("directionalTrendPredictions", r.directionalTrendPredictions());
             tfObj.put("chopPrecision", round4(r.confusionMatrix().precision(MarketAlpharsix.HIGH_VOL_CHOP)));
             tfObj.put("aiTrendPrecision", round4(r.aiConfusionMatrix().precision(MarketAlpharsix.HIGH_VOL_TREND)));
             tfObj.put("aiChopPrecision", round4(r.aiConfusionMatrix().precision(MarketAlpharsix.HIGH_VOL_CHOP)));

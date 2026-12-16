@@ -105,6 +105,7 @@ public final class EconomicCalendarService {
     // The MT5 bridge emits a calendar refresh every 30 minutes.
     private static final long MT5_CALENDAR_MAX_AGE_MS = 45 * 60_000L;
     private final CalendarRules rules;
+    private final CalendarImpactBaseline impactBaseline;
     private final Mt5LocalQuoteStore mt5LocalQuoteStore;
 
     public EconomicCalendarService(Path tickDir, int blackoutBeforeSec, int blackoutAfterSec) {
@@ -134,6 +135,7 @@ public final class EconomicCalendarService {
                                    OutboundHttpClientFactory httpFactory, Mt5LocalQuoteStore mt5LocalQuoteStore,
                                    CalendarRules rules) {
         this.rules = rules;
+        this.impactBaseline = CalendarImpactBaseline.loadDefault();
         this.calendarCsvPath = tickDir.resolve("news_calendar.csv");
         this.blackoutBeforeSec = Math.max(60, blackoutBeforeSec);
         this.blackoutAfterSec = Math.max(60, blackoutAfterSec);
@@ -578,7 +580,7 @@ public final class EconomicCalendarService {
         result.put("timeframeBreakdown", tfBreakdown);
         result.put("scenarios", scenarios);
         result.put("postEventVerdict", postEventVerdict);
-        result.put("historicalImpact", CalendarImpactBaseline.forEvent(targetEvent, spec));
+        result.put("historicalImpact", impactBaseline.lookup(targetEvent, spec, nowUtcMs));
         return result;
     }
 

@@ -17,6 +17,9 @@ public final class CompactEvalSeries {
     private static final byte FLAG_VALID_HORIZON = 1;
     private static final byte FLAG_AI_VETOED = 2;
 
+    private static final byte FLAG_TRUTH_BULL = 4;
+    private static final byte FLAG_TRUTH_BEAR = 8;
+
     private long[] utcMs;
     private float[] mid;
     private float[] high;
@@ -167,7 +170,22 @@ public final class CompactEvalSeries {
     }
 
     public void setTruth(int i, MarketAlpharsix truth, boolean validHorizon) {
+        setTruth(i, truth, MarketDirection.NEUTRAL, validHorizon);
+    }
+
+    public MarketDirection truthDirection(int i) {
+        if ((flags[i] & FLAG_TRUTH_BULL) != 0) return MarketDirection.BULLISH;
+        if ((flags[i] & FLAG_TRUTH_BEAR) != 0) return MarketDirection.BEARISH;
+        return MarketDirection.NEUTRAL;
+    }
+
+    public void setTruth(int i, MarketAlpharsix truth, MarketDirection direction, boolean validHorizon) {
         truthAlpharsix[i] = (byte) (truth != null ? truth.ordinal() : -1);
+        flags[i] &= ~(FLAG_TRUTH_BULL | FLAG_TRUTH_BEAR);
+        if (validHorizon && truth == MarketAlpharsix.HIGH_VOL_TREND) {
+            if (direction == MarketDirection.BULLISH) flags[i] |= FLAG_TRUTH_BULL;
+            if (direction == MarketDirection.BEARISH) flags[i] |= FLAG_TRUTH_BEAR;
+        }
         if (validHorizon) {
             flags[i] |= FLAG_VALID_HORIZON;
         } else {

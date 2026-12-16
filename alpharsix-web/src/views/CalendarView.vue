@@ -228,24 +228,21 @@
                 </div>
               </div>
 
-              <!-- Historical Event Volatility & Whipsaw Baseline -->
-              <div
-                v-if="outlook.historicalImpact && outlook.historicalImpact.profileName"
-                class="hist-impact-box"
-              >
+              <div v-if="outlook.historicalImpact?.status === 'REVIEWED_HISTORY'" class="hist-impact-box">
                 <div class="hist-impact-hdr">
                   <b class="hist-impact-title">历史冲击参考 · {{ outlook.historicalImpact.profileName }}</b>
-                  <span class="mono hist-impact-nums">
-                    15m均幅 ~{{ outlook.historicalImpact.avg15mPips }}p ({{ outlook.historicalImpact.avg15mPriceMove }}) ·
-                    1h均幅 ~{{ outlook.historicalImpact.avg1hPips }}p ({{ outlook.historicalImpact.avg1hPriceMove }}) ·
-                    首波扫损率 {{ outlook.historicalImpact.whipsawProbPct }}%
-                    <b v-if="outlook.historicalImpact.surpriseNumericDiff" class="hist-surprise">
-                      预期差 {{ outlook.historicalImpact.surpriseNumericDiff }}
-                    </b>
-                  </span>
+                  <span class="mono hist-impact-nums">样本 {{ outlook.historicalImpact.sampleCount }} 个</span>
                 </div>
-                <div class="hist-impact-note">{{ outlook.historicalImpact.tacticalNote }}</div>
+                <div class="hist-impact-note">
+                  15m 中位 / P90：{{ Number(outlook.historicalImpact.median15mPips).toFixed(1) }} /
+                  {{ Number(outlook.historicalImpact.p9015mPips).toFixed(1) }}p ·
+                  1h 中位 / P90：{{ Number(outlook.historicalImpact.median1hPips).toFixed(1) }} /
+                  {{ Number(outlook.historicalImpact.p901hPips).toFixed(1) }}p ·
+                  双扫率 15m / 1h：{{ Number(outlook.historicalImpact.dualSweep15mPct).toFixed(1) }}% /
+                  {{ Number(outlook.historicalImpact.dualSweep1hPct).toFixed(1) }}%
+                </div>
               </div>
+              <div v-else class="hist-impact-note">暂无经核验的同品种、同类历史事件样本</div>
 
               <el-empty
                 v-if="!outlook.hasLiveIndicatorData"
