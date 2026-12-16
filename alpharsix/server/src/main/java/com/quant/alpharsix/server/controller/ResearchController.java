@@ -6,12 +6,14 @@ import com.quant.alpharsix.common.util.CryptoHashUtils;
 import com.quant.alpharsix.server.framework.util.JsonYamlUtils;
 import com.quant.alpharsix.server.framework.web.RawResponse;
 import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.dao.DataAccessException;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.*;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.web.bind.annotation.*;
 
+import java.sql.SQLException;
 import java.util.*;
 
 /** Database credentials stay server-side. Single SQL statements own the complete state transition. */
@@ -19,6 +21,8 @@ import java.util.*;
 @RawResponse
 @RequestMapping("/api/research")
 public class ResearchController {
+    private static final String PUBLICATION_CONFLICT_SQLSTATE = "P0409";
+
     private final boolean enabled;
     private final ObjectProvider<JdbcClient> db;
     private final ObjectMapper json = JsonYamlUtils.jsonMapper();
@@ -65,8 +69,17 @@ public class ResearchController {
         String fingerprint = CryptoHashUtils.sha256Hex(key);
         String payload = json.writeValueAsString(body);
         if (payload.length()>65536) return reply(413,Map.of("error","摘要过大"));
-        String response = db.getObject().sql("select ah.request(?,?,cast(? as jsonb))::text")
-                .params(fingerprint,op,payload).query(String.class).single();
+        String response;
+        try {
+            response = db.getObject().sql("select ah.request(?,?,cast(? as jsonb))::text")
+                    .params(fingerprint,op,payload).query(String.class).single();
+        } catch (DataAccessException ex) {
+            if ("publish".equals(op) && ex.getMostSpecificCause() instanceof SQLException sqlError
+                    && PUBLICATION_CONFLICT_SQLSTATE.equals(sqlError.getSQLState())) {
+                return reply(409,Map.of("error","发布需要已批准且独立核验的制品回执"));
+            }
+            throw ex;
+        }
         JsonNode result = json.readTree(response);
         if (result.has("error")) {
             int status = result.get("error").asInt();

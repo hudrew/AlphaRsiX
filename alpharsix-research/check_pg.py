@@ -81,11 +81,19 @@ assert request(worker,'complete',id=tid,epoch=2,
 for _ in range(2):
     assert request(worker,'complete',id=tid,epoch=2,summary=report)=={'id':tid}
 assert request(viewer,'list')['tasks']==[]
-for _ in range(2):
-    assert request(admin,'publish',id=tid)=={'id':tid}
-assert request(viewer,'list')['tasks'][0]['summary']['samples']==report['samples']
+assert sql(f"""
+ SET ROLE alpha_test;
+ DO $$ BEGIN
+   PERFORM ah.request('{admin}','publish',jsonb_build_object('id','{tid}'));
+   RAISE EXCEPTION 'summary-only publication succeeded';
+ EXCEPTION WHEN SQLSTATE 'P0409' THEN NULL;
+ END $$;
+""") == ''
+assert request(admin,'list')['tasks'][0]['summary']['samples']==report['samples']
+assert request(viewer,'list')['tasks']==[]
 assert request(viewer2,'list')['tasks']==[]
-assert sql('select count(*) from ah.artifact')==sql('select count(*) from ah.publication')=='1'
+assert sql('select count(*) from ah.artifact')=='1'
+assert sql('select count(*) from ah.publication')=='0'
 sql(f"update ah.credential set revoked=true where fingerprint='{viewer}'")
 assert request(viewer,'list')=={'error':403}
 for workspace, actor in [(w,admin),(w2,admin2)]:

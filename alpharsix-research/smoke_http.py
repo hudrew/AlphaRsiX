@@ -45,9 +45,10 @@ def review():
     assert task['summary']['samples']==284
     for stats in task['summary']['results'].values():
         assert stats['A']==stats['B']+stats['C']+stats['D']
-    call('/api/research/tasks/'+task['id']+'/publish',method='POST')
-    assert call('/api/research',viewer=True)['tasks'][0]['summary']==task['summary']
-    print('PASS: synthetic reconciliation, review, viewer visibility after approval')
+    denied = call('/api/research/tasks/'+task['id']+'/publish',409,'POST')
+    assert '独立核验' in denied['error']
+    assert not call('/api/research',viewer=True)['tasks']
+    print('PASS: synthetic reconciliation and summary-only publication denied')
 
 
 if __name__=='__main__':

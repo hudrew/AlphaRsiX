@@ -10,7 +10,7 @@ export ALPHA_CHECK_TAG="verify-$(openssl rand -hex 6)"
 export UV_PROJECT_ENVIRONMENT=$tmp/env
 # Freeze the verifier and consumer together for both runs.
 mkdir "$tmp/research"
-cp "$r"/*.py "$r"/*.sh "$r"/{pyproject.toml,uv.lock,compose.check.yml} "$tmp/research/"
+cp "$r"/*.py "$r"/*.sh "$r"/{pyproject.toml,uv.lock,compose.check.yml,check_sealed_receipts.sql} "$tmp/research/"
 r=$tmp/research
 python3 "$r/check_contracts.py"
 uv sync --project "$r" --frozen

@@ -33,7 +33,7 @@
 | 已关闭（代码侧 · 2026-12-14）· 结论误读 | [statistics_alpha.py](../../alpharsix-research/statistics_alpha.py) 已新增严格优先级四结论判定器 `evaluate_verdict()`（`INVALID_INPUT → INSUFFICIENT_EVIDENCE → FAILED → PASSED`），接入 `minimumCoverage`、`minEconomicDeltaBp`、`alphaLevel`、压力滑点与可执行 B 曲线校验；新增 [power_alpha.py](../../alpharsix-research/power_alpha.py) 同步分块功效与误报率估算脚本 | 四类夹具及 B<0 拒绝反例均已单测覆盖；开发/合成数据仍强制保持 `INSUFFICIENT_EVIDENCE`，待真实训练区导入后运行功效脚本冻结正式门槛 |
 | 已关闭（代码侧 · 2026-12-14）· 标签定义 | [research.py](../../alpharsix-research/research.py) 为 `REV-01` 独立计算方向无关统一中间价前瞻收益 `mid_return`（`MID_PRICE_UNIFIED`），与按 M5 方向选边的 `market_return`（`EXECUTION_SIDE`）分列（`rev` vs `rev_exec`）；[statistics_alpha.py](../../alpharsix-research/statistics_alpha.py) 五分层（20/40/60/80%）用训练切点并显式标记 `duplicate_cuts` | 双语单测与端到端回归通过 |
 | 已关闭（代码侧 · 2026-12-14）· 可执行性 | [AlphaReplay](../../alpharsix/backtest/src/main/java/com/quant/alpharsix/backtest/research/AlphaReplay.java) 输出 `trading_days` 接入 `analyze(..., all_days=...)` 纳入零事件交易日；[research.py](../../alpharsix-research/research.py) 与 [statistics_alpha.py](../../alpharsix-research/statistics_alpha.py) 接线 `momentum_filter_baseline`、`static_session_filter_baseline` 及 A/B/动量/静态时段四路独立单持仓曲线 | 双语单测与 4 品种/XAUUSD 端到端报告均已验证 |
-| 高 · 授权和制品 | [研究控制器](../../alpharsix/server/src/main/java/com/quant/alpharsix/server/controller/ResearchController.java) 与 V3 函数接收摘要，聚合投影不能单独证明原件完整 | 服务端先验证不可变制品及内容摘要，再用短事务核对身份、任务及租约。替换文件、伪造汇总或过期回写均不得生成发布记录 |
+| 高 · 授权和制品 | V6 独立核验制品字节，在短事务内复核身份和租约。V7 新发布必须绑定同一尝试的已完成回执，并复查审批与登记。仅有工作器摘要的任务可供内部复核 | 真实环境仍需配置独立封存存储、验真身份与调用链，再验证权限、并发和恢复 |
 
 ## 3. 还需补齐哪些文档
 

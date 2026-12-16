@@ -1,9 +1,10 @@
--- Disposable synthetic database only. Roll fixtures back after exercising V6.
+-- Disposable synthetic database only. Roll fixtures back after exercising independent review and publication.
 BEGIN;
 DO $test$
 DECLARE
   w uuid:=gen_random_uuid(); f uuid:=gen_random_uuid(); manager uuid:=gen_random_uuid();
-  worker uuid:=gen_random_uuid(); other_worker uuid:=gen_random_uuid();
+  worker uuid:=gen_random_uuid(); other_worker uuid:=gen_random_uuid(); reader uuid:=gen_random_uuid();
+  viewer text:=repeat('d',64);
   mgr text:=repeat('a',64); wrk text:=repeat('b',64); other_key text:=repeat('c',64);
   v uuid; e uuid; t uuid; s uuid; ticket uuid; item text; mode text;
   lease jsonb; doc jsonb; got jsonb; inventory jsonb; raw bytea; digest text;
@@ -17,11 +18,13 @@ BEGIN
  THEN RAISE EXCEPTION 'runtime role can forge a sealed receipt'; END IF;
  INSERT INTO ah.workspace VALUES(w,w::text);
  INSERT INTO ah.queue VALUES(w,'DEV',true),(w,'BLIND',true);
- INSERT INTO ah.principal(id) VALUES(manager),(worker),(other_worker);
- INSERT INTO ah.membership VALUES(w,manager,'MANAGE'),(w,worker,'WORKER'),(w,other_worker,'WORKER');
+ INSERT INTO ah.principal(id) VALUES(manager),(worker),(other_worker),(reader);
+ INSERT INTO ah.membership VALUES(w,manager,'MANAGE'),(w,worker,'WORKER'),(w,other_worker,'WORKER'),
+                                 (w,reader,'READ');
  INSERT INTO ah.credential VALUES(mgr,w,manager,now()+interval '1 hour'),
                                  (wrk,w,worker,now()+interval '1 hour'),
-                                 (other_key,w,other_worker,now()+interval '1 hour');
+                                 (other_key,w,other_worker,now()+interval '1 hour'),
+                                 (viewer,w,reader,now()+interval '1 hour');
  FOREACH mode IN ARRAY ARRAY['legacy','success','expired','cancel','revoked','changed','reclaim','blind'] LOOP
    v:=gen_random_uuid(); e:=gen_random_uuid(); s:=gen_random_uuid();
    digest:=encode(sha256(convert_to(v::text,'UTF8')),'hex');
@@ -76,6 +79,23 @@ BEGIN
      IF (SELECT count(*) FROM ah.artifact WHERE workspace_id=w AND task_id=t)<>1
         OR (SELECT count(*) FROM ah.outbox WHERE workspace_id=w AND task_id=t AND event_type='complete')<>1
      THEN RAISE EXCEPTION 'completion was not stored exactly once'; END IF;
+     IF ah.request(viewer,'list','{}')->'tasks' <> '[]'::jsonb
+     THEN RAISE EXCEPTION 'unpublished result visible to reader'; END IF;
+     UPDATE ah.experiment SET approved=false WHERE workspace_id=w AND id=e;
+     BEGIN
+       PERFORM ah.request(mgr,'publish',jsonb_build_object('id',t));
+       RAISE EXCEPTION 'withdrawn approval allowed publication';
+     EXCEPTION WHEN SQLSTATE 'P0409' THEN NULL;
+     END;
+     UPDATE ah.experiment SET approved=true WHERE workspace_id=w AND id=e;
+     FOR retry IN 1..2 LOOP
+       IF ah.request(mgr,'publish',jsonb_build_object('id',t)) <> jsonb_build_object('id',t)
+       THEN RAISE EXCEPTION 'verified publication or retry failed'; END IF;
+     END LOOP;
+     IF (SELECT count(*) FROM ah.publication WHERE workspace_id=w AND task_id=t)<>1
+        OR (SELECT count(*) FROM ah.outbox WHERE workspace_id=w AND task_id=t AND event_type='publish')<>1
+        OR ah.request(viewer,'list','{}')#>>'{tasks,0,summary,samples}' IS DISTINCT FROM '0'
+     THEN RAISE EXCEPTION 'verified publication was not stored or visible exactly once'; END IF;
      CONTINUE;
    END IF;
    IF mode='expired' THEN UPDATE ah.sealed_receipt_ticket SET expires_at=clock_timestamp() WHERE id=ticket;
@@ -94,6 +114,9 @@ BEGIN
    THEN RAISE EXCEPTION 'unexpected finalization for %',mode; END IF;
    IF EXISTS(SELECT 1 FROM ah.artifact WHERE workspace_id=w AND task_id=t)
    THEN RAISE EXCEPTION 'fenced task got an artifact: %',mode; END IF;
+   IF ah.request(mgr,'publish',jsonb_build_object('id',t)) <> '{"error":403}'::jsonb
+      OR EXISTS(SELECT 1 FROM ah.publication WHERE workspace_id=w AND task_id=t)
+   THEN RAISE EXCEPTION 'fenced task was published: %',mode; END IF;
    UPDATE ah.credential SET revoked=false WHERE fingerprint=wrk;
    UPDATE ah.task SET state='FAILED',lease_until=null WHERE workspace_id=w AND id=t;
  END LOOP;

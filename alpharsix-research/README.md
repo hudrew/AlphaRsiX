@@ -37,7 +37,7 @@ Java 入口为 com.quant.alpharsix.backtest.research.AlphaReplay，参数是配�
 |---|---|
 | GET /api/research | 已认证管理者获取最近 50 条任务及待处理数量，查看者只获已审核的数字摘要。功能关闭时返回 disabled |
 | POST /api/research/tasks | 管理者提交实验 UUID，必须带 Idempotency-Key。同键异体冲突 409 |
-| POST /api/research/tasks/{id}/cancel 或 publish | 管理者取消或确认发布。确认发布只改变测试空间内的可见性 |
+| POST /api/research/tasks/{id}/cancel 或 publish | 管理者取消或确认发布。发布需要已批准且独立验真的制品回执，发布后本空间读者可见 |
 | POST /api/research/worker | X-Research-Key 单独鉴权。claim、renew、complete、fail 绑定空间、机器、队列和尝试序号。60 秒租约，15 秒续租，最多三次领取 |
 
 临时库仅开 DEV 队列。worker.py 只运行预挂载的单个开发分区，拒绝真实保留区。重复揭盲防护使用单独合成账本测试。待投递数仅代表本地研究投影积压，不向外部系统广播。数据库中断先暂停领取，核对未结束的尝试、制品摘要和审计。恢复副本时禁用队列和凭据，废弃旧租约，核对独立消耗记录后才考虑恢复。回退只停研究执行器并关闭隔离应用，保留数据库与记录。已升级研究库不要用旧版 Flyway 直接启动。现有线上服务无需切换。
