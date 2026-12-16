@@ -129,3 +129,5 @@ python sweep_validation.py /path/to/new-parquet /path/to/fold-plan.json /path/to
 `synthetic_blind_handoff.py` 只验合成盲测授权与领取机制：用 `init-fixture-ledger` 初始化一次本地测试账本，由测试授权方签署匹配的报告、冻结记录、成本、代码和不重叠的合成保留段摘要，再用 `preflight` 检查、`claim` 单次领取。可用 `--help` 查看参数。回执是 `NOT_EVALUATED`，不是盲测结论。此工具没有真实保留数据路径，也不执行策略；正式盲测仍须接入数据库的一次性消费门禁、受限只读挂载和独立执行器。
 
 严格滑点文件最小字段：`schema: 1`、`kind: "BROKER_SLIPPAGE"`、`symbol: "XAUUSD"`、`broker_symbol`、`venue`、`quote_source`、`instrument_type: "CFD"`、`time_basis: "UTC"`、`spec_sha256`、`plan_sha256`、`execution_evidence_sha256`、`sample_start_ms`、`sample_end_ms`、`coverage_start_ms`、`coverage_end_ms` 和 `sessions`。每个用到的成交时段必须有独立样本，时段记录含 `source: "EMPIRICAL"`、`samples >= 5`、`normal_pips`、`stress_pips`，不接受全局回退。样本段不得晚于 TRAIN 开始，应用段必须覆盖整个 TRAIN。严格成本与 Tester 适配目前仅验收 USD 口径，USDx 等未核对口径不自动视为等同。
+
+格式复核：已用 MQL5 官网文章《Analyzing trading results using HTML reports》附带的公开 Tester 示例核对旧版英文表头。兼容 `Trade` / `Profit Column` 别名及空格分组数字；遇到该布局的汇总行，必须与成交行的佣金、隔夜费、收益和末余额对账。示例含 `in/out` 反手成交，仍拒绝生成配对基准，不将其误拆成普通开平两笔。该复核不代表用户的 XAUUSD 报告或实际 EA 已验收。

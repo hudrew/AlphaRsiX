@@ -96,3 +96,31 @@ def test_ambiguous_or_out_of_scope_reports_are_rejected_before_output(tmp_path, 
     with pytest.raises(ValueError, match=pattern):
         adapt(table, plan, m, sha256_file(m), sources, target)
     assert not target.exists()
+
+
+
+
+def test_legacy_english_format_with_grouped_amounts_and_reconciled_footer():
+    from mt5_tester_baseline import _trades
+
+    start = 1_736_150_400_000
+    raw = (
+        '<table><tr><td>Strategy Tester Report</td></tr><tr><td>Currency:</td><td>USD</td></tr>'
+        '<tr>' + ''.join(f'<td>{name}</td>' for name in (
+            'Time','Trade','Symbol','Type','Direction','Volume','Price','Order',
+            'Commission','Swap','Profit Column','Balance','Comment')) + '</tr>'
+        '<tr><td>2025.01.06 10:00:01</td><td>1</td><td></td><td>balance</td><td></td><td></td><td></td>'
+        '<td></td><td>0</td><td>0</td><td>1 000.00</td><td>1 000.00</td><td></td></tr>'
+        '<tr><td>2025.01.06 10:00:02</td><td>2</td><td>XAUUSD.s</td><td>buy</td><td>in</td><td>0.5</td>'
+        '<td>2&nbsp;000.00</td><td>2</td><td>-0.50</td><td>0.00</td><td>0.00</td><td>999.50</td><td></td></tr>'
+        '<tr><td>2025.01.06 10:00:06</td><td>3</td><td>XAUUSD.s</td><td>sell</td><td>out</td><td>0.5</td>'
+        '<td>2 001.00</td><td>3</td><td>-0.50</td><td>-0.40</td><td>8.00</td><td>1 006.60</td><td></td></tr>'
+        '<tr><td colspan="8"></td><td>-1.00</td><td>-0.40</td><td>8.00</td><td>1 006.60</td><td></td></tr></table>'
+    )
+    closed = _trades(raw.encode(), 'XAUUSD.s', 120, [start - 86_400_000, start + 86_400_000])
+    assert len(closed) == 1
+    assert float(closed[0].entry_price) == 2000
+    assert float(closed[0].net) == 6.6
+    invalid = raw.replace('<td>-1.00</td>', '<td>-2.00</td>')
+    with pytest.raises(ValueError, match='totals do not reconcile'):
+        _trades(invalid.encode(), 'XAUUSD.s', 120, [start - 86_400_000, start + 86_400_000])

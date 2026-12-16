@@ -78,16 +78,44 @@ def _deal_table(raw):
               if cell.casefold().rstrip(':') in {'currency', 'deposit currency'}]
     if not values or any(v != 'USD' for v in values):
         raise ValueError('Tester report must explicitly declare USD account currency')
-    starts = [i for i, row in enumerate(p.rows)
-              if tuple(c.casefold() for c in row[:len(HEADER)]) == HEADER]
+    starts = [i for i, row in enumerate(p.rows) if _column_names(row)[:len(HEADER)] == HEADER]
     if len(starts) != 1:
         raise ValueError('Expected one standard MT5 Deals header with commission, swap and profit')
-    cols = tuple(c.casefold() for c in p.rows[starts[0]])
+    cols = _column_names(p.rows[starts[0]])
     tails = {('profit', 'balance'), ('profit', 'balance', 'comment')}
     tails |= {('fee', *tail) for tail in tuple(tails)}
     if cols[len(HEADER):] not in tails:
         raise ValueError('Unsupported MT5 Deals columns; fees must not be silently ignored')
-    return [row for row in p.rows[starts[0]+1:] if any(row)], cols
+    rows = [row for row in p.rows[starts[0]+1:] if any(row)]
+    if rows and len(rows[-1]) == 6 and rows[-1][0] == rows[-1][-1] == '' and 'fee' not in cols:
+        footer = rows.pop()
+        _verify_legacy_footer(rows, footer, cols)
+    return rows, cols
+
+
+def _column_names(row):
+    aliases = {'trade': 'deal', 'profit column': 'profit'}
+    return tuple(aliases.get(cell.casefold(), cell.casefold()) for cell in row)
+
+
+def _report_decimal(value):
+    # Legacy English reports may use groups of three digits separated by spaces.
+    if re.fullmatch(r'-?[0-9]{1,3}(?: [0-9]{3})+(?:\.[0-9]+)?', value):
+        value = value.replace(' ', '')
+    return _decimal(value)
+
+
+def _verify_legacy_footer(rows, footer, cols):
+    if not rows or any(len(row) != len(cols) for row in rows):
+        raise ValueError('Malformed rows before legacy MT5 totals')
+    trades = [row for row in rows if row[3].casefold() != 'balance']
+    with localcontext() as ctx:
+        ctx.prec = 120
+        actual = [sum(_report_decimal(row[cols.index(name)]) for row in trades)
+                  for name in ('commission', 'swap', 'profit')]
+    actual.append(_report_decimal(rows[-1][cols.index('balance')]))
+    if actual != [_report_decimal(value) for value in footer[1:5]]:
+        raise ValueError('Legacy MT5 totals do not reconcile to deals')
 
 
 def _trades(raw, symbol, offset, window):
@@ -114,9 +142,9 @@ def _trades(raw, symbol, offset, window):
             raise ValueError('Unsupported, non-matching symbol, or non-simple Tester deal')
         if not window[0] <= epoch < window[1]:
             raise ValueError('Tester deal outside the declared development fold')
-        vol, price = (_decimal(row[i]) for i in (5, 6))
-        comm, swap, profit = (_decimal(row[cols.index(name)]) for name in ('commission', 'swap', 'profit'))
-        fee = _decimal(row[cols.index('fee')]) if 'fee' in cols else Decimal(0)
+        vol, price = (_report_decimal(row[i]) for i in (5, 6))
+        comm, swap, profit = (_report_decimal(row[cols.index(name)]) for name in ('commission', 'swap', 'profit'))
+        fee = _report_decimal(row[cols.index('fee')]) if 'fee' in cols else Decimal(0)
         with localcontext() as ctx:
             ctx.prec = 120
             net = comm + swap + profit + fee
