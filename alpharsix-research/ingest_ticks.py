@@ -255,13 +255,14 @@ class ExnessTickAdapter:
         self, line: str, delimiter: str, clock: str, last_bid: float | None, last_ask: float | None
     ) -> ParsedTick:
         cols = [c.strip().strip('"').strip("'") for c in line.split(delimiter)]
-        if len(cols) < 5:
+        if len(cols) not in (4, 5):
             return ParsedTick('MALFORMED', None, None, None, False, 0)
+        # The documented CSV begins with Symbol; legacy exports prefix provider.
         try:
-            utc_ms = parse_iso_utc_ms(cols[2])
+            utc_ms = parse_iso_utc_ms(cols[-3])
         except Exception:
             return ParsedTick('MALFORMED', None, None, None, False, 0)
-        return _validate_bid_ask(utc_ms, cols[3], cols[4], last_bid, last_ask)
+        return _validate_bid_ask(utc_ms, cols[-2], cols[-1], last_bid, last_ask)
 
 
 class DukascopyTickAdapter:
