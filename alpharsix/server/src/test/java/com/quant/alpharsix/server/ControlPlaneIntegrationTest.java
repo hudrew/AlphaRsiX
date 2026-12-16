@@ -209,13 +209,23 @@ class ControlPlaneIntegrationTest {
                         "POST /api/research/tasks/{id}/{action:cancel|publish}", "POST /api/research/worker",
                         "GET /api/runs/{runId}/replay", "GET /api/research/offline",
                         "GET /api/research/plan", "PUT /api/research/plan",
-                        "GET /api/ui/preferences", "PUT /api/ui/preferences",
+                        "GET /api/ui/preferences", "PUT /api/ui/preferences", "GET /api/forecast/accuracy",
                         "GET /api/research/factor-train", "POST /api/research/factor-train",
                         "GET /api/research/factor-train/{experiment}/readiness",
                         "POST /api/research/factor-train/tasks/{id}/retry"));
                 assertEquals(expected, actual);
             }
         }
+    }
+
+    @Test
+    void forecastAccuracyReturnsEmptyEvidenceWithoutChangingState() throws Exception {
+        var response = http.send(request("/api/forecast/accuracy").GET().build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, response.statusCode(), response.body());
+        var overall = com.quant.alpharsix.server.framework.util.JsonYamlUtils.jsonMapper().readTree(response.body()).path("data").path("overall");
+        assertEquals(0, overall.path("forecasts").asInt(-1), response.body());
+        assertEquals(0, overall.path("observed").asInt(-1), response.body());
+        assertFalse(overall.path("directionHitRate").isNumber(), response.body());
     }
 
     @Test
@@ -554,8 +564,9 @@ class ControlPlaneIntegrationTest {
                         .POST(HttpRequest.BodyPublishers.ofString(diagBody)).build(),
                 HttpResponse.BodyHandlers.ofString()
         );
-        assertEquals(200, diagResp.statusCode(), diagResp.body());
-        assertTrue(diagResp.body().contains("reasoningSummary"));
+        // Historical request with fabricated browser fields must not fabricate a server-side context.
+        assertEquals(400, diagResp.statusCode(), diagResp.body());
+        assertTrue(diagResp.body().contains("Published diagnosis data unavailable"), diagResp.body());
 
         // 5. On-demand News Impact API
         String newsBody = "{\"symbol\":\"XAUUSD\",\"currency\":\"USD\",\"importance\":\"HIGH\",\"eventName\":\"US Non-Farm Payrolls (NFP)\"}";

@@ -21,7 +21,7 @@ docker run --rm --network host --user "$(id -u):$(id -g)" -e TZ=UTC -e HOME=/tmp
   -B -ntp $MVN_OFFLINE_FLAG -Dmaven.repo.local=/tmp/.m2/repository -Duser.timezone=UTC \
     -pl common,engine,indicator,backtest -am \
     -DfailIfNoTests=false -Dsurefire.failIfNoSpecifiedTests=false \
-    -Dtest="CommonModelContractTest,PrefixInvarianceTest,StateMachineHysteresisAndHaltTest,StreamingIndicatorEngineTest,AlertAndSessionRegressionTest,AiAttributionAnalyzerTest,AcceptanceEvaluatorTest,ForwardSeparationAnalyzerTest,HybridAiAlpharsixAdvisorTest,SessionBriefingCalendarScopeTest,EconomicCalendarServiceTest,MacroFactorServiceTest,Mt5TickProvenanceTest,P1FeaturesTest,ExternalDataSourceHubTest,DataSourceResilienceTest,BrokerTimeConverterTest,MarketGapAndAggregatorTest,AlphaContractsTest,TrainingTickAdmissionTest,AlphaSettlementTest,AlphaReplayGeneralizationTest,BaseTableExporterTest,MicroTableExporterTest,Mt5StrategyControlTest" \
+    -Dtest="CommonModelContractTest,PrefixInvarianceTest,StateMachineHysteresisAndHaltTest,StreamingIndicatorEngineTest,AlertAndSessionRegressionTest,AiAttributionAnalyzerTest,AcceptanceEvaluatorTest,ForwardSeparationAnalyzerTest,HybridAiAlpharsixAdvisorTest,SessionBriefingCalendarScopeTest,EconomicCalendarServiceTest,MacroFactorServiceTest,Mt5TickProvenanceTest,P1FeaturesTest,DirectionalForecastSynthesizerTest,ForecastAccuracyTrackerTest,ExternalDataSourceHubTest,DataSourceResilienceTest,BrokerTimeConverterTest,MarketGapAndAggregatorTest,AlphaContractsTest,TrainingTickAdmissionTest,AlphaSettlementTest,AlphaReplayGeneralizationTest,BaseTableExporterTest,MicroTableExporterTest,Mt5StrategyControlTest" \
     test
 
 echo "PASS: L2 incremental Java verification complete"

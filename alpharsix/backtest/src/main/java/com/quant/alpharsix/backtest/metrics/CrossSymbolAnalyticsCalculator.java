@@ -377,8 +377,8 @@ public final class CrossSymbolAnalyticsCalculator {
             double refPrice = Double.isFinite(snap.latestMid()) ? snap.latestMid()
                     : (kl != null ? kl.referencePrice() : 0.0);
 
-            if (kl != null && kl.confluenceZones() != null && refPrice > 0) {
-                double atr = Math.max(kl.atrEstimate(), spec.pipSize());
+            if (kl != null && kl.confluenceZones() != null && refPrice > 0 && Double.isFinite(refPrice) && Double.isFinite(kl.atrEstimate()) && kl.atrEstimate() > 0) {
+                double atr = kl.atrEstimate();
                 for (KeyLevelZone z : kl.confluenceZones()) {
                     if (z.centerPrice() < refPrice && (nearestSup == null || z.centerPrice() > nearestSup)) {
                         nearestSup = z.centerPrice();
@@ -402,8 +402,6 @@ public final class CrossSymbolAnalyticsCalculator {
                         score += 4.0;
                         reasons.add(String.format(Locale.US, "临近关键阻力/支撑(%.1f ATR)", roomAtr));
                     }
-                } else {
-                    score += 12.0; // Open air / breakout zone
                 }
             }
 

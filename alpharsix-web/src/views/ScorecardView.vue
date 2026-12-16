@@ -32,6 +32,7 @@
     </el-card>
 
     <template v-if="activeTab === 'overview'">
+    <ForecastAccuracyPanel />
     <el-alert v-if="m" type="warning" :closable="false" show-icon title="实盘验收：未验证"
       :description="productionEvidenceReason" />
 
@@ -167,6 +168,7 @@
 </template>
 
 <script setup lang="ts">
+import ForecastAccuracyPanel from '@/components/ForecastAccuracyPanel.vue';
 import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue';
 import * as echarts from '@/utils/echarts';
 import { useAlpharsixStore } from '@/stores/alpharsixStore';

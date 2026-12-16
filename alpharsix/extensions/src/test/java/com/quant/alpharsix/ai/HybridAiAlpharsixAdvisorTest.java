@@ -3,6 +3,8 @@ package com.quant.alpharsix.ai;
 import com.quant.alpharsix.ai.advisor.HybridAiAlpharsixAdvisor;
 import com.quant.alpharsix.ai.config.AiAdvisorConfig;
 import com.quant.alpharsix.ai.service.AlpharsixStructuredAiService;
+import com.quant.alpharsix.ai.service.MarketFeatureTools;
+import com.quant.alpharsix.ai.service.MarketFeatureTools.PublishedFeatures;
 import com.quant.alpharsix.common.enums.MarketDirection;
 import com.quant.alpharsix.common.enums.MarketAlpharsix;
 import com.quant.alpharsix.common.enums.Timeframe;
@@ -65,6 +67,30 @@ class HybridAiAlpharsixAdvisorTest {
             assertEquals(first.inputHash(), second.inputHash());
             assertEquals(first.aiAlpharsix(), second.aiAlpharsix());
         }
+    }
+
+    @Test
+    void publishedFeaturesVaryTheReviewCacheAndToolsClear() {
+        AiAdvisorConfig cfg = AiAdvisorConfig.defaults();
+        cfg.setMode("mock");
+        cfg.setCacheFilePath("");
+        var first = new PublishedFeatures("PUBLISHED", "RSI=+30", "pivot=+1 ATR", "BEARISH", "in 3min USD");
+        var revised = new PublishedFeatures("PUBLISHED", "RSI=+30", "pivot=+1 ATR", "BEARISH", "in 4min USD");
+
+        try (HybridAiAlpharsixAdvisor advisor = new HybridAiAlpharsixAdvisor(cfg)) {
+            var snap = buildSnapshot(MarketAlpharsix.HIGH_VOL_TREND, 0.55, -60);
+            var r1 = advisor.assessAlpharsix(snap, Timeframe.MICRO, List.of(), first);
+            var r2 = advisor.assessAlpharsix(snap, Timeframe.MICRO, List.of(), revised);
+            assertNotEquals(r1.inputHash(), r2.inputHash());
+        }
+        var tools = new MarketFeatureTools();
+        tools.setThreadContext(Map.of("MICRO", "test"), "NO_ACTIVE_HALT", first);
+        assertEquals("RSI=+30", tools.getPublishedTechnicalIndicators());
+        assertEquals("pivot=+1 ATR", tools.getMaskedKeyLevels());
+        assertTrue(tools.getMacroRiskStatus().contains("BEARISH"));
+        assertEquals("in 3min USD", tools.getUpcomingAffectedCalendarEvents());
+        tools.clearThreadContext();
+        assertEquals("Unavailable", tools.getUpcomingAffectedCalendarEvents());
     }
 
     @Test

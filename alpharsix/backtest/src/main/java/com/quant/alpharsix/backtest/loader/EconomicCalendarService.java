@@ -8,6 +8,7 @@ import com.quant.alpharsix.backtest.datasource.Mt5LocalQuoteStore;
 import com.quant.alpharsix.backtest.datasource.OutboundHttpClientFactory;
 import com.quant.alpharsix.common.enums.AssetClass;
 import com.quant.alpharsix.common.enums.MarketDirection;
+import com.quant.alpharsix.backtest.metrics.DirectionalForecastSynthesizer;
 import com.quant.alpharsix.common.model.InstrumentSpec;
 
 import java.io.BufferedReader;
@@ -149,6 +150,11 @@ public final class EconomicCalendarService {
             seedStandardMacroSchedule(registry, Instant.now());
         }
         return loadRawRecords(registry);
+    }
+
+    /** A missing direct source is unknown, not an affirmative quiet calendar. */
+    public synchronized List<CalendarItem> listForecastEvents(InstrumentRegistry registry) throws IOException {
+        return Files.isRegularFile(calendarCsvPath) ? listEvents(registry, false) : null;
     }
 
     public synchronized CalendarItem upsertEvent(CalendarUpsertRequest req, InstrumentRegistry registry) throws IOException {
@@ -389,6 +395,13 @@ public final class EconomicCalendarService {
             InstrumentRegistry registry,
             long nowUtcMs
     ) throws IOException {
+        return buildIndicatorLinkageOutlook(rawSymbol, requestedEventId, dashboardDataDir, registry, nowUtcMs, null);
+    }
+
+    public Map<String, Object> buildIndicatorLinkageOutlook(
+            String rawSymbol, String requestedEventId, Path dashboardDataDir, InstrumentRegistry registry,
+            long nowUtcMs, MacroFactorService macroService
+    ) throws IOException {
         String symbol = (rawSymbol == null || rawSymbol.isBlank()) ? "" : rawSymbol.trim().toUpperCase(Locale.ROOT);
         InstrumentSpec spec = symbol.isEmpty() ? null : registry.find(symbol);
         if (spec == null) {
@@ -400,7 +413,7 @@ public final class EconomicCalendarService {
             symbol = spec.symbol();
         }
 
-        List<CalendarItem> allEvents = listEvents(registry, true);
+        List<CalendarItem> allEvents = listEvents(registry, false);
         final String targetSym = symbol;
         List<CalendarItem> symEvents = allEvents.stream()
                 .filter(e -> e.affectedSymbols().contains(targetSym))
@@ -487,6 +500,15 @@ public final class EconomicCalendarService {
 
         int techScore = weightSum > 0 ? (int) Math.round(weightedScore / weightSum) : 0;
         String techBias = techScore >= 25 ? "BULLISH" : (techScore <= -25 ? "BEARISH" : "NEUTRAL");
+        var synthesis = DirectionalForecastSynthesizer.fromDashboardContext(
+                dashboardDataDir, symbol, nowUtcMs, macroService,
+                macroService == null ? Map.of() : macroService.peekCachedContext(),
+                Files.exists(calendarCsvPath) ? allEvents : null);
+        // Legacy unversioned fixtures keep their display fields; a versioned publication uses shared synthesis.
+        if (synthesis.asOfUtcMs() > 0 || Files.isRegularFile(dashboardDataDir.resolve("manifest.json"))) {
+            techScore = (int) Math.round(synthesis.score());
+            techBias = synthesis.bias();
+        }
         String techBiasLabel;
         if (techScore >= 40) techBiasLabel = overboughtTfs.size() >= 2 ? "多头强势（高位超买防利好兑现回撤）" : "多头多周期顺势共振";
         else if (techScore >= 18) techBiasLabel = "温和偏多结构";
@@ -529,6 +551,7 @@ public final class EconomicCalendarService {
 
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("symbol", symbol);
+        result.put("forecastSynthesis", synthesis);
         result.put("generatedAtUtcMs", nowUtcMs);
         result.put("hasLiveIndicatorData", !tfBreakdown.isEmpty());
         result.put("targetEvent", targetEvent);
@@ -547,7 +570,7 @@ public final class EconomicCalendarService {
         result.put("overallAlignmentScore", overallAlign);
         result.put("macroAlignmentScore", macroAlign);
         result.put("intradayAlignmentScore", intradayAlign);
-        result.put("executionHaltActive", haltActive);
+        result.put("executionHaltActive", haltActive || "HALT".equals(synthesis.status()));
         result.put("squeezeTimeframes", squeezeTfs);
         result.put("overboughtTimeframes", overboughtTfs);
         result.put("oversoldTimeframes", oversoldTfs);

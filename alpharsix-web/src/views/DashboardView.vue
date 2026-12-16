@@ -385,9 +385,13 @@ function jumpScore(sym: string) {
 async function loadOverviewExtras() {
   await store.refreshLatestBriefing();
   try {
-    const res = await apiRequest('/cross-symbol/radar');
-    const opps = Array.isArray(res?.opportunities) ? res.opportunities : [];
-    topOpportunities.value = opps.slice(0, 3);
+    const res = await apiRequest('/analytics/cross-symbol');
+    const opps = Array.isArray(res?.analytics?.opportunities) ? res.analytics.opportunities : [];
+    topOpportunities.value = opps.slice(0, 3).map((opp: any) => ({
+      ...opp,
+      direction: opp.forecastSynthesis?.bias ?? opp.bias,
+      executionHaltActive: opp.executionHaltActive || opp.forecastSynthesis?.status === 'HALT'
+    }));
   } catch {
     topOpportunities.value = [];
   }

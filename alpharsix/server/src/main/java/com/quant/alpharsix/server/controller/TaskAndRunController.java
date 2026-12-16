@@ -32,6 +32,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
+import com.quant.alpharsix.backtest.metrics.DirectionalForecastSynthesizer;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -58,7 +59,8 @@ public class TaskAndRunController {
     public Map<String, Object> getCrossSymbolAnalytics() throws IOException {
         Path crossFile = ctx.getOutputDir().resolve("dashboard_data/cross_symbol_analytics.json");
         if (Files.exists(crossFile)) {
-            return jsonMapper.readValue(crossFile.toFile(), new TypeReference<>() {});
+            Map<String, Object> payload = jsonMapper.readValue(crossFile.toFile(), new TypeReference<>() {});
+            return attachOpportunityForecasts(crossFile.getParent(), payload);
         }
         return Map.of("analytics", Map.of(
                 "symbolCount", 0,
@@ -67,6 +69,41 @@ public class TaskAndRunController {
                 "correlationMatrix", Map.of("timeframe", "H1", "symbols", List.of(), "matrix", List.of(), "highCorrelationPairs", List.of()),
                 "opportunities", List.of()
         ));
+    }
+
+    private Map<String, Object> attachOpportunityForecasts(Path dashboard, Map<String, Object> payload) throws IOException {
+        if (!(payload.get("analytics") instanceof Map<?, ?> analytics)
+                || !(analytics.get("opportunities") instanceof List<?> opportunities)) return payload;
+        var rows = opportunities.stream().filter(Map.class::isInstance).map(item -> (Map<?, ?>) item).toList();
+        var symbols = rows.stream().map(row -> row.get("symbol")).filter(String.class::isInstance)
+                .map(String.class::cast).distinct().toList();
+        if (symbols.isEmpty()) return payload;
+
+        var macro = ctx.getMacroFactorService();
+        var calendar = ctx.createCalendarService().listForecastEvents(ctx.loadRegistrySafe());
+        var forecasts = DirectionalForecastSynthesizer.fromDashboardContexts(dashboard, symbols,
+                System.currentTimeMillis(), macro, macro == null ? Map.of() : macro.peekCachedContext(), calendar);
+        var enriched = rows.stream().map(row -> {
+            var copy = copyStringKeys(row);
+            var forecast = forecasts.get(copy.get("symbol"));
+            if (forecast != null && (forecast.runId().isBlank() || forecast.runId().equals(payload.get("runId")))) {
+                copy.put("forecastSynthesis", forecast);
+            }
+            return copy;
+        }).toList();
+        var enrichedAnalytics = copyStringKeys(analytics);
+        enrichedAnalytics.put("opportunities", enriched);
+        var result = new LinkedHashMap<>(payload);
+        result.put("analytics", enrichedAnalytics);
+        return result;
+    }
+
+    private static Map<String, Object> copyStringKeys(Map<?, ?> source) {
+        Map<String, Object> copy = new LinkedHashMap<>();
+        source.forEach((key, value) -> {
+            if (key instanceof String string) copy.put(string, value);
+        });
+        return copy;
     }
 
     @Operation(summary = "A/B 对比两个历史运行批次")

@@ -149,7 +149,9 @@ public final class DashboardDataExporter {
                     if (ind == null) continue;
                     TimeframeAlpharsixState regSt = res.latestProvisionalSnapshot() != null
                             ? res.latestProvisionalSnapshot().states().get(tf) : null;
-                    tfRadar.put(tf.name(), serializeRadarCell(ind, regSt));
+                    var cell = serializeRadarCell(ind, regSt);
+                    addCausalFlow(cell, res, tf);
+                    tfRadar.put(tf.name(), cell);
                 }
             }
             radarBySymbol.put(sym, tfRadar);
@@ -475,6 +477,25 @@ public final class DashboardDataExporter {
         }
         m.put("bins", bins);
         return m;
+    }
+
+    private static void addCausalFlow(Map<String, Object> cell, SymbolBacktestPipeline.SymbolRunResult res, Timeframe tf) {
+        var snapshot = res.latestProvisionalSnapshot();
+        if (snapshot == null || res.barsByTf() == null) return;
+        var bars = res.barsByTf().getOrDefault(tf == Timeframe.MICRO ? Timeframe.M1 : tf, List.of());
+        for (int i = bars.size() - 1; i >= 0; i--) {
+            var bar = bars.get(i);
+            if (bar.bar().closeTimeUtcMs() > snapshot.utcTimestampMs()) continue;
+            var flow = bar.orderFlow();
+            if (flow != null && flow.utcTimestampMs() > 0 && flow.utcTimestampMs() <= snapshot.utcTimestampMs()
+                    && Double.isFinite(flow.buyRatio()) && flow.buyRatio() >= 0 && flow.buyRatio() <= 1
+                    && (flow.buyVolume() > 0 || flow.sellVolume() > 0)) {
+                cell.put("flowUtcMs", flow.utcTimestampMs());
+                cell.put("flowBuyRatio", round3(flow.buyRatio()));
+                cell.put("flowSourceMode", flow.sourceMode());
+            }
+            return;
+        }
     }
 
     private static Map<String, Object> serializeRadarCell(IndicatorSnapshot ind, TimeframeAlpharsixState regSt) {

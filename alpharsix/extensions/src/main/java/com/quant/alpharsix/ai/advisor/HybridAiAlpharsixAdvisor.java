@@ -138,6 +138,13 @@ public final class HybridAiAlpharsixAdvisor implements AiAlpharsixAdvisor, AutoC
             Timeframe targetTimeframe,
             List<Bar> recentBars
     ) {
+        return assessAlpharsix(snapshot, targetTimeframe, recentBars, null);
+    }
+
+    public AiAlpharsixAssessment assessAlpharsix(
+            MultiTimeframeSnapshot snapshot, Timeframe targetTimeframe, List<Bar> recentBars,
+            MarketFeatureTools.PublishedFeatures features
+    ) {
         TimeframeAlpharsixState quant = snapshot.states().get(targetTimeframe);
         if (quant == null) {
             throw new IllegalArgumentException("Snapshot does not contain timeframe " + targetTimeframe);
@@ -153,12 +160,14 @@ public final class HybridAiAlpharsixAdvisor implements AiAlpharsixAdvisor, AutoC
                 : primaryOpt.map(AiAdvisorConfig.ModelProfile::getModelName).orElse(config.effectiveModelName(AiTaskType.ALPHARSIX_REVIEW));
 
         // Build deterministic masked prompt fingerprint BEFORE any AI call (reused inside StateGraph)
-        List<HistoricalPatternMemoryStore.RagMatch> ragMatches = ragStore.findTopSimilar(quant, 2);
+        List<HistoricalPatternMemoryStore.RagMatch> ragMatches = features == null ? ragStore.findTopSimilar(quant, 2) : List.of();
         String ragSummary = ragStore.formatRagSummary(ragMatches);
         String ragTopLabel = ragMatches.isEmpty() ? "常规结构形态" : ragMatches.get(0).archetype().labelCn();
         double ragContWin = ragMatches.isEmpty() ? 0.50 : ragMatches.get(0).archetype().continuationWinRate();
         String maskedInput = TemporalPromptMasker.buildMaskedAlpharsixPrompt(
-                snapshot, targetTimeframe, recentBars, ragSummary);
+                snapshot, targetTimeframe, recentBars, ragSummary)
+                + (features == null ? "" : features.maskedPromptSuffix());
+        TemporalPromptMasker.assertNoTemporalLeakage(maskedInput);
         String inputHash = reviewCacheKey(effectiveProvider, effectiveModel, maskedInput);
 
         if ("off".equalsIgnoreCase(config.getMode())) {
@@ -198,7 +207,7 @@ public final class HybridAiAlpharsixAdvisor implements AiAlpharsixAdvisor, AutoC
 
         Future<AlpharsixStructuredAiService.StructuredAlpharsixOutput> future =
                 inferenceExecutor.submit(() -> primaryWorkflow.execute(
-                        snapshot, targetTimeframe, recentBars, ragSummary, ragTopLabel, ragContWin, maskedInput));
+                        snapshot, targetTimeframe, recentBars, ragSummary, ragTopLabel, ragContWin, maskedInput, features));
         try {
             out = future.get(Math.max(100L, primaryTimeoutMs), TimeUnit.MILLISECONDS);
         } catch (Exception ex) {
@@ -220,7 +229,7 @@ public final class HybridAiAlpharsixAdvisor implements AiAlpharsixAdvisor, AutoC
                 if (fbWorkflow != mockWorkflow) {
                     Future<AlpharsixStructuredAiService.StructuredAlpharsixOutput> fbFuture =
                             inferenceExecutor.submit(() -> fbWorkflow.execute(
-                                    snapshot, targetTimeframe, recentBars, ragSummary, ragTopLabel, ragContWin, maskedInput));
+                                    snapshot, targetTimeframe, recentBars, ragSummary, ragTopLabel, ragContWin, maskedInput, features));
                     try {
                         out = fbFuture.get(fbBudgetMs, TimeUnit.MILLISECONDS);
                         usedProvider = fb.getVendor() + ":" + fb.getId();

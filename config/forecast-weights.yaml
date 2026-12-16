@@ -1,0 +1,10 @@
+# Relative weights for uncalibrated research scenario synthesis.
+timeframes:
+  D1: 20
+  H4: 22
+  H1: 20
+  M30: 12
+  M15: 10
+  M10: 6
+  M5: 5
+  MICRO: 5

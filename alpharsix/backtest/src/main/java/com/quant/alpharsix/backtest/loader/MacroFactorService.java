@@ -91,6 +91,14 @@ public final class MacroFactorService {
         this.autoSwitchCallback = callback;
     }
 
+    /** Read the last usable snapshot without HTTP, disk writes or provider failover. */
+    public Map<String, Object> peekCachedContext() {
+        var current = cachedSnapshot;
+        long ttlMs = Math.max(15_000L, configSupplier.get().getMacro().getCacheTtlSec() * 1000L);
+        return current != null && System.currentTimeMillis() - lastFetchedUtcMs < ttlMs
+                ? current : Map.of();
+    }
+
     public Map<String, Object> getContext(boolean forceRefresh) {
         ExternalSourcesConfig extCfg = configSupplier.get();
         long ttlMs = Math.max(15_000L, extCfg.getMacro().getCacheTtlSec() * 1000L);

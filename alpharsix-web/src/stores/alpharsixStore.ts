@@ -383,7 +383,9 @@ export const useAlpharsixStore = defineStore('alpharsix', () => {
           ? apiRequest('/alerts').catch(() => fetchDataJson<any>('alerts_live.json').catch(() => null))
           : fetchDataJson<any>('alerts_live.json').catch(() => null)),
         fetchDataJson<any>('alert_quality.json').catch(() => null),
-        fetchDataJson<any>('cross_symbol_analytics.json').catch(() => null),
+        (apiOnline.value
+          ? apiRequest('/analytics/cross-symbol').catch(() => fetchDataJson<any>('cross_symbol_analytics.json').catch(() => null))
+          : fetchDataJson<any>('cross_symbol_analytics.json').catch(() => null)),
         Promise.all(syms.map(async (sym) => [
           sym, await fetchDataJson<any[]>(`${sym}/ai_assessments.json`).catch(() => [])
         ] as const))

@@ -16,6 +16,7 @@ import com.quant.alpharsix.common.enums.MarketDirection;
 import com.quant.alpharsix.common.enums.MarketAlpharsix;
 import com.quant.alpharsix.common.enums.Timeframe;
 import com.quant.alpharsix.common.model.AlertSignal;
+import com.quant.alpharsix.backtest.metrics.DirectionalForecastSynthesizer;
 import com.quant.alpharsix.indicator.config.IndicatorConfig;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -137,9 +138,12 @@ public final class SessionBriefingService {
                     ? macroFactorService.getContext(false)
                     : Map.of("alpharsixLabel", "未同步", "summary", "");
 
-            List<EconomicCalendarService.CalendarItem> upcoming24h = calendarService != null && registry != null
-                    ? relevantEvents(calendarService.listEvents(registry, true), symbol, now.toEpochMilli())
-                    : List.of();
+            List<EconomicCalendarService.CalendarItem> calendarEvents = calendarService != null && registry != null
+                    ? calendarService.listForecastEvents(registry) : null;
+            List<EconomicCalendarService.CalendarItem> upcoming24h = calendarEvents != null
+                    ? relevantEvents(calendarEvents, symbol, now.toEpochMilli()) : List.of();
+            var synthesis = DirectionalForecastSynthesizer
+                    .fromDashboardContext(dashDir, symbol, now.toEpochMilli(), macroFactorService, macroCtx, calendarEvents);
 
             // Extract focus symbol metrics
             JsonNode latestSym = matrixRoot != null ? matrixRoot.path("latestBySymbol").path(symbol) : null;
@@ -178,6 +182,10 @@ public final class SessionBriefingService {
 
             // Build text context for AI prompt
             StringBuilder ctxText = new StringBuilder();
+            ctxText.append("Research scenario heuristic (not calibrated): ")
+                    .append(synthesis.status()).append(", ").append(synthesis.bias())
+                    .append(", score=").append(synthesis.score()).append(", confidence=").append(synthesis.confidence())
+                    .append(", event risk=").append(synthesis.calendarRiskLevel()).append("\n");
             ctxText.append("时段: ").append(sessionLabelCn(sessionCode))
                     .append(" (北京时间 ").append(now.atZone(BJT).format(BJT_FULL_FMT)).append(")\n");
             ctxText.append("主观察品种: ").append(symbol).append(" 现价=").append(livePrice > 0 ? String.format(Locale.US, "%.4g", livePrice) : "待同步")
@@ -232,13 +240,14 @@ public final class SessionBriefingService {
             record.put("generatedAtUtcMs", now.toEpochMilli());
             record.put("generatedAtBjt", now.atZone(BJT).format(BJT_FULL_FMT) + " BJT");
             record.put("generatedBy", generatedBy);
+            record.put("forecastSynthesis", synthesis);
             record.put("elapsedMs", elapsedMs);
             record.put("fromCache", false);
             record.put("livePrice", livePrice);
             record.put("overallAlignmentScore", alignScore);
             record.put("macroAlpharsixLabel", macroCtx.getOrDefault("alpharsixLabel", "平稳"));
             record.put("headline", finalOut.headline());
-            record.put("marketBias", finalOut.marketBias());
+            record.put("marketBias", synthesis.bias());
             record.put("macroThemeCn", finalOut.macroThemeCn());
             record.put("keyFocusPoints", finalOut.keyFocusPoints() != null ? finalOut.keyFocusPoints() : List.of());
             record.put("bullScenarioCn", finalOut.bullScenarioCn());
