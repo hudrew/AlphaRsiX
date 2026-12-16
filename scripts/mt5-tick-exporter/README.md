@@ -9,12 +9,12 @@
 .\run_low_priority.ps1 -TerminalPath 'D:\MT5-Research\terminal64.exe' `
   -PythonPath 'D:\mt5-readonly-env\Scripts\python.exe' -Venue 'Bybit-Live-2' `
   -Symbol 'XAUUSD' -BrokerSymbol 'XAUUSD.s' -Start '2025-09-01T00:00:00Z' `
-  -End '2025-09-01T02:00:00Z' -OutDir 'D:\PrivateResearch\quotes-01' -ChunkHours 1 -SleepMs 300
+  -End '2025-09-01T02:00:00Z' -Clock 'US_DST_EET' -OutDir 'D:\PrivateResearch\quotes-01' -ChunkHours 1 -SleepMs 300
 ```
 
-启动器将专用终端和导出进程绑定到指定 `-CoreMask`（默认第 0 号逻辑核）并降低 CPU 优先级。如果尚未启动已配置的专用终端，可显式加 `-LaunchTerminal`；初始化失败时先检查终端状态，不要切到实盘进程使用。SDK 的[请求及响应均使用 UTC](https://www.mql5.com/en/docs/python_metatrader5/mt5copyticksrange_py)，输出窗口为左闭右开，不用 MQL5 导出器的经纪商墙钟设置。
+启动器将专用终端和导出进程绑定到指定 `-CoreMask`（默认第 0 号逻辑核）并降低 CPU 优先级。如果尚未启动已配置的专用终端，可显式加 `-LaunchTerminal`；启动时会短暂等待并有限次重试连接；若仍失败，检查独立终端。Start 和 End 必须带时区偏移，窗口与清单边界是实际 UTC。Clock（直接调用 Python 时为 --clock）应选实测的券商 SDK 时钟 US_DST_EET、EU_DST_EET 或 UTC。SDK 参数始终使用 UTC-aware datetime 承载所选服务器时间，不受 Windows 本地时区影响。CSV 保留服务器时间；后续切分须采用清单中的同一时钟。示例不是时钟证明，旧默认 UTC 归档请先核实源时钟。先以 5 分钟样本比对；夏令时重复小时若有报价，工具停止而不猜测归属。
 
-同一目录续传需要 `-Resume`，且窗口、券商、品种和分片时长不变。每片的哈希和窗口都会核对；异常和空片不同，空片只是该次接口未返回数据，不等价于已证明休市。只有完成所有分片才写 `raw_archive_manifest.json`。导出过程被非正常终止而留下 `.export.lock` 时，先确认没有其他导出进程，再手动清除此锁并续传。存档和输出均应在仓库外；归档不是签署的 TRAIN，不代表数据许可、完整交易时段覆盖或实盘成本已核实。
+同一目录续传需要 `-Resume`，且窗口、券商、品种、时钟和分片时长不变。每片的哈希和窗口都会核对；异常和空片不同，空片只是该次接口未返回数据，不等价于已证明休市。只有完成所有分片才写 `raw_archive_manifest.json`。导出过程被非正常终止而留下 `.export.lock` 时，先确认没有其他导出进程，再手动清除此锁并续传。存档和输出均应在仓库外；归档不是签署的 TRAIN，不代表数据许可、完整交易时段覆盖或实盘成本已核实。
 
 合成测试不导入 MetaTrader5：
 

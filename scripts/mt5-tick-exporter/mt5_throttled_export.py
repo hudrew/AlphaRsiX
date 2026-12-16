@@ -13,7 +13,7 @@ import tempfile
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'alpharsix-research'))
-from ingest_ticks import parse_iso_utc_ms, utc_ms_to_broker_parts
+from ingest_ticks import SUPPORTED_CLOCKS, broker_to_utc_ms, parse_iso_utc_ms, utc_ms_to_broker_parts
 from io_utils import read_json_utf8, sha256_file, write_json_utf8
 
 CHUNK_SCHEMA = 'ALPHARSIX_MT5_THROTTLED_ARCHIVE_V1'
@@ -46,20 +46,59 @@ def terminal_path(path):
     return path.resolve()
 
 
+def _wall_time(ms, clock):
+    day, hour, millis = utc_ms_to_broker_parts(ms, clock)
+    return datetime.fromisoformat(f"{day.replace('.', '-')}T{hour}+00:00") + timedelta(milliseconds=millis)
+
+
+def _offset(ms, clock):
+    return _wall_time(ms, clock) - (EPOCH + timedelta(milliseconds=ms))
+
+
+def _sdk_ranges(start, end, clock):
+    """SDK takes UTC-aware datetimes carrying the configured server-wall epoch.
+
+    Split a chunk at a clock transition. The range is inclusive in SDK seconds,
+    so query through its right edge and keep the UTC checkpoint half-open.
+    """
+    while start < end:
+        offset = _offset(start, clock)
+        right = end
+        if _offset(end - 1000, clock) != offset:
+            lo, hi = start // 1000, (end - 1000) // 1000
+            while hi - lo > 1:
+                mid = (lo + hi) // 2
+                if _offset(mid * 1000, clock) == offset:
+                    lo = mid
+                else:
+                    hi = mid
+            right = hi * 1000
+        yield start, right, EPOCH + timedelta(milliseconds=start) + offset, (
+            EPOCH + timedelta(milliseconds=right) + offset)
+        start = right
+
+
 class TerminalReader:
-    """Only price history and read-only identity checks; all times are SDK UTC."""
-    def __init__(self, mt5, path, venue):
+    """Only price history and read-only identity checks; checkpoint bounds are physical UTC."""
+    def __init__(self, mt5, path, venue, clock, startup_attempts=1):
         self.mt5, self.path, self.venue, self.identity = mt5, path, venue, None
+        self.clock, self.startup_attempts = clock, startup_attempts
 
     def __enter__(self):
-        if not self.mt5.initialize(str(self.path), timeout=10_000, portable=True):
-            raise ValueError('Could not connect to the dedicated portable terminal')
-        try:
-            self._check()
-        except BaseException:
+        for attempt in range(self.startup_attempts):
+            if self.mt5.initialize(str(self.path), timeout=10_000, portable=True):
+                try:
+                    term = self.mt5.terminal_info()
+                    if term is not None and term.connected:
+                        self._check()
+                        return self
+                except BaseException:
+                    self.mt5.shutdown()
+                    raise
             self.mt5.shutdown()
-            raise
-        return self
+            if attempt + 1 < self.startup_attempts:
+                time.sleep(2)
+        raise ValueError('Could not connect to the dedicated portable terminal')
 
     def __exit__(self, *_):
         self.mt5.shutdown()
@@ -80,14 +119,31 @@ class TerminalReader:
         info = self.mt5.symbol_info(symbol)
         if info is None or not info.select:
             raise ValueError('Select the matching broker symbol in the dedicated terminal Market Watch')
-        ticks = self.mt5.copy_ticks_range(symbol, EPOCH + timedelta(milliseconds=start),
-                                         EPOCH + timedelta(milliseconds=end), self.mt5.COPY_TICKS_ALL)
-        # Query to the next whole second and enforce [start,end) at millisecond precision.
-        if ticks is None or self.mt5.last_error()[0] != 1:
-            raise ValueError('Terminal returned incomplete quote history; no checkpoint was advanced')
-        self._check()
-        return ticks
-
+        result = []
+        for left, right, sdk_start, sdk_end in _sdk_ranges(start, end, self.clock):
+            ticks = self.mt5.copy_ticks_range(symbol, sdk_start, sdk_end, self.mt5.COPY_TICKS_ALL)
+            if ticks is None or self.mt5.last_error()[0] != 1:
+                raise ValueError('Terminal returned incomplete quote history; no checkpoint was advanced')
+            self._check()
+            if len(result) + len(ticks) > MAX_CHUNK_ROWS:
+                raise ValueError('Terminal result exceeded chunk row budget; retry with smaller --chunk-hours')
+            for tick in ticks:
+                wall_ms = int(tick['time_msc'])
+                if int(tick['time']) != wall_ms // 1000:
+                    raise ValueError('Mismatched terminal quote seconds and milliseconds')
+                wall = EPOCH + timedelta(milliseconds=wall_ms)
+                if sdk_end <= wall < sdk_end + timedelta(seconds=1):
+                    continue  # Inclusive SDK endpoint belongs to the next UTC checkpoint.
+                ms = broker_to_utc_ms(wall.replace(tzinfo=None), self.clock)
+                if not left <= ms < right or _wall_time(ms, self.clock) != wall:
+                    raise ValueError('Terminal quote is outside its requested window or has ambiguous server time')
+                # Reject repeated DST hours rather than assign ticks to the wrong fold.
+                if self.clock != 'UTC' and any(_wall_time(ms + shift, self.clock) == wall
+                                               for shift in (-HOUR_MS, HOUR_MS)):
+                    raise ValueError('Terminal quote has ambiguous server time')
+                row = {key: tick[key] for key in ('bid', 'ask', 'last', 'volume', 'flags')}
+                result.append(dict(row, time_msc=ms, time=ms // 1000))
+        return result
 
 def _atomic_json(path, payload):
     with tempfile.NamedTemporaryFile(dir=path.parent, prefix='.json-', delete=False) as tmp:
@@ -103,7 +159,7 @@ def _archive_entry(path, start, end, rows):
     return dict(file=path.name, sha256=sha256_file(path), start_ms=start, end_ms=end, rows=rows)
 
 
-def _write_chunk(path, ticks, start, end):
+def _write_chunk(path, ticks, start, end, broker_clock):
     prev, count = start, 0
     if len(ticks) > MAX_CHUNK_ROWS:
         raise ValueError('Terminal result exceeded chunk row budget; retry with smaller --chunk-hours')
@@ -126,7 +182,7 @@ def _write_chunk(path, ticks, start, end):
                 if (not 0 < bid <= ask < float('inf') or not 0 <= last < float('inf')
                         or volume < 0 or not 1 <= flags <= 255):
                     raise ValueError('Invalid original bid/ask snapshot, last, volume or flags')
-                day, clock, millis = utc_ms_to_broker_parts(ms, 'UTC')
+                day, clock, millis = utc_ms_to_broker_parts(ms, broker_clock)
                 writer.writerow((day, f'{clock}.{millis:03}', bid, ask, last, volume, flags))
                 count += 1
             tmp.flush()
@@ -162,12 +218,12 @@ def _checkpoint(path, scope, limits, resume):
     return chunks
 
 
-def export(reader, *, out, symbol, broker_symbol, venue, start, end, chunk_hours=2,
+def export(reader, *, out, symbol, broker_symbol, venue, start, end, clock, chunk_hours=2,
            sleep_ms=300, resume=False, sleeper=time.sleep):
     if (not re.fullmatch(r'[A-Za-z0-9_.-]{1,32}', symbol)
             or not re.fullmatch(r'[A-Za-z0-9_.-]{1,64}', broker_symbol)
             or not re.fullmatch(r'[A-Za-z0-9_. -]{1,80}', venue)
-            or not 0 < start < end or start % 1_000 or end % 1_000
+            or clock not in SUPPORTED_CLOCKS or not 0 < start < end or start % 1_000 or end % 1_000
             or end - start > MAX_HOURS * HOUR_MS or not 1 <= chunk_hours <= 4 or not 0 <= sleep_ms <= 5_000):
         raise ValueError('Invalid source, bounded UTC window (max 31 days), chunk hours or throttle')
     if out.is_symlink() or out.is_junction():
@@ -180,14 +236,14 @@ def export(reader, *, out, symbol, broker_symbol, venue, start, end, chunk_hours
     with lock.open('x', encoding='utf-8'):
         pass
     try:
-        return _export_locked(reader, out, symbol, broker_symbol, venue, start, end, chunk_hours, sleep_ms,
+        return _export_locked(reader, out, symbol, broker_symbol, venue, start, end, clock, chunk_hours, sleep_ms,
                               resume, sleeper)
     finally:
         lock.unlink()
 
 
-def _export_locked(reader, out, symbol, broker_symbol, venue, start, end, chunk_hours, sleep_ms, resume, sleeper):
-    scope = dict(schema=CHUNK_SCHEMA, clock='UTC', venue=venue, symbol=symbol, broker_symbol=broker_symbol,
+def _export_locked(reader, out, symbol, broker_symbol, venue, start, end, clock, chunk_hours, sleep_ms, resume, sleeper):
+    scope = dict(schema=CHUNK_SCHEMA, clock=clock, venue=venue, symbol=symbol, broker_symbol=broker_symbol,
                  start_ms=start, end_ms=end, chunk_hours=chunk_hours)
     limits = [*range(start, end, chunk_hours * HOUR_MS), end]
     checkpoint = out / 'export_checkpoint.json'
@@ -205,7 +261,7 @@ def _export_locked(reader, out, symbol, broker_symbol, venue, start, end, chunk_
         path = _chunk_path(out, left, right)
         if path.is_symlink() or (path.exists() and not _regular(path)):
             raise ValueError('Destination chunk is not a regular file')
-        chunks.append(_write_chunk(path, reader.read(broker_symbol, left, right), left, right))
+        chunks.append(_write_chunk(path, reader.read(broker_symbol, left, right), left, right, clock))
         _atomic_json(checkpoint, dict(scope=scope, chunks=chunks))
         if sleep_ms and right < end:
             sleeper(sleep_ms / 1_000)
@@ -229,6 +285,9 @@ def main(argv=None):
     parser.add_argument('--broker-symbol', required=True)
     parser.add_argument('--start', type=utc_whole_second, required=True)
     parser.add_argument('--end', type=utc_whole_second, required=True)
+    parser.add_argument('--clock', required=True, choices=sorted(SUPPORTED_CLOCKS),
+                        help='Independently verified SDK server clock; start/end remain ISO instants')
+    parser.add_argument('--wait-for-terminal', action='store_true', help='Retry read-only connection after launch')
     parser.add_argument('--chunk-hours', type=int, default=2)
     parser.add_argument('--sleep-ms', type=int, default=300)
     parser.add_argument('--out-dir', type=Path, required=True)
@@ -242,9 +301,9 @@ def main(argv=None):
         path = terminal_path(args.terminal_path)
         # Optional SDK in a separate Windows environment, never a research dependency.
         import MetaTrader5 as mt5
-        with TerminalReader(mt5, path, args.venue) as reader:
+        with TerminalReader(mt5, path, args.venue, args.clock, 3 if args.wait_for_terminal else 1) as reader:
             report = export(reader, out=args.out_dir, symbol=args.symbol, broker_symbol=args.broker_symbol,
-                            venue=args.venue, start=args.start, end=args.end, chunk_hours=args.chunk_hours,
+                            venue=args.venue, start=args.start, end=args.end, clock=args.clock, chunk_hours=args.chunk_hours,
                             sleep_ms=args.sleep_ms, resume=args.resume)
     except (ImportError, OSError, KeyError, TypeError, ValueError) as error:
         parser.exit(2, f'Export stopped: {error}\n')

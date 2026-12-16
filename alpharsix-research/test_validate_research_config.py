@@ -65,3 +65,36 @@ def test_clock_sample_external_formats(config, tmp_path, capsys, fmt, sample_tex
     assert diag["sample_format"] == fmt
     assert diag["utc_hours"]["winter"]["monday_first"] == [0]
     assert main(config + opts + ["--clock", "US_DST_EET"]) == 2
+
+
+def test_jackson_indentless_lists_pass_config_preflight(config, capsys):
+    instruments, plan = Path(config[1]), Path(config[3])
+    instruments.write_text("---\n" + instruments.read_text().replace("  - symbol: XAUUSD", '- symbol: "XAUUSD"')
+                           .replace("\n    ", "\n  "))
+    plan.write_text("---\n" + plan.read_text().replace("symbols: [XAUUSD]", 'symbols:\n- "XAUUSD"')
+                    .replace("\n  - startMs:", "\n- startMs:").replace("\n    ", "\n  "))
+    assert main(config + ["--train-start-ms", "1736000000000", "--train-end-ms", "1736086400000"]) == 0
+    assert json.loads(capsys.readouterr().out)["symbols"] == ["XAUUSD"]
+
+
+@pytest.mark.parametrize("invalid", [
+    b"---\nsymbols:\n- XAUUSD\n---\nclock: UTC\n",
+    b"symbols:\n- XAUUSD\nsymbols:\n- EURUSD\n",
+    b"symbols:\n- &alias\n",
+    b"- XAUUSD\nclock: UTC\n",
+])
+def test_indentless_sequence_does_not_relax_yaml_rejections(invalid):
+    with pytest.raises(ValueError):
+        parse_config(invalid)
+
+
+def test_shared_research_symbol_grammar():
+    from pilot_tools import SYMBOL as pilot_symbol
+    from train_registrar import SYMBOL as registrar_symbol
+    from validate_research_config import SYMBOL
+
+    assert SYMBOL is registrar_symbol is pilot_symbol
+    for valid in ("XAUUSD", "XAUUSD.S", "A0_1-2", "1A"):
+        assert SYMBOL.fullmatch(valid)
+    for invalid in ("_AB", ".AB", "-AB", "X", "XAUUSD.s", "../AB", "A" * 25):
+        assert not SYMBOL.fullmatch(invalid)

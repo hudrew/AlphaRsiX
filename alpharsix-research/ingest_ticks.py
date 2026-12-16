@@ -604,6 +604,15 @@ def _format_canonical_line(
 
 # ---------------- Public Audit & Partition Entrypoints ----------------
 
+
+def _input_keys(input_files: list[Path], keys: list[str] | None):
+    if keys is None:
+        return [path.name for path in input_files]
+    if len(keys) != len(input_files) or len(set(keys)) != len(keys):
+        raise ValueError('Each raw input needs a unique inventory key')
+    return keys
+
+
 def audit_raw_csv(
     raw_inputs: Path | list[Path],
     symbol: str,
@@ -612,6 +621,8 @@ def audit_raw_csv(
     *,
     source_format: str = 'mt5',
     verify_mt5_flags: bool = False,
+    raw_file_keys: list[str] | None = None,
+    include_file_ranges: bool = False,
 ) -> dict[str, Any]:
     if verify_mt5_flags and source_format != 'mt5':
         raise ValueError('Native flags verification requires --format mt5')
@@ -631,7 +642,10 @@ def audit_raw_csv(
     verified_native = 0
     rejected_native = 0
     native_header = ('<DATE>', '<TIME>', '<BID>', '<ASK>', '<LAST>', '<VOLUME>', '<FLAGS>')
-    for raw_csv in input_files:
+    file_ranges = {}
+    for raw_csv, key in zip(input_files, _input_keys(input_files, raw_file_keys)):
+        first_ms = last_ms = None
+        initial_rows = stats.total_rows
         if verify_mt5_flags:
             last_bid = last_ask = None  # no quote state carried between files
         file_hash = hashlib.sha256()
@@ -689,9 +703,16 @@ def audit_raw_csv(
                     continue
                 last_bid, last_ask, last_ts = parsed.bid, parsed.ask, parsed.utc_ms
                 stats.record_valid(parsed.utc_ms, parsed.bid, parsed.ask, parsed.decimals)
-        file_hashes[raw_csv.name] = file_hash.hexdigest()
+                if include_file_ranges:
+                    first_ms = parsed.utc_ms if first_ms is None else first_ms
+                    last_ms = parsed.utc_ms
+        file_hashes[key] = file_hash.hexdigest()
+        if include_file_ranges:
+            file_ranges[key] = dict(first_ms=first_ms, last_ms=last_ms, rows=stats.total_rows - initial_rows)
 
     report = stats.to_dict()
+    if include_file_ranges:
+        report['raw_file_ranges'] = file_ranges
     report['raw_files'] = file_hashes
     report['raw_sha256'] = _combine_raw_hashes(file_hashes)
     if verify_mt5_flags:
@@ -731,6 +752,7 @@ def partition_raw_csv(
     build_warmup: bool = True,
     mt5_delta_materialize: bool = False,
     broker_symbol: str | None = None,
+    raw_file_keys: list[str] | None = None,
 ) -> dict[str, Any]:
     if not SYMBOL_RE.match(symbol):
         raise ValueError(f'Invalid symbol: {symbol}')
@@ -781,7 +803,7 @@ def partition_raw_csv(
         if holdout_fh is not None:
             holdout_fh.write(header_line + '\n')
 
-        for raw_csv in input_files:
+        for raw_csv, key in zip(input_files, _input_keys(input_files, raw_file_keys)):
             file_hash = hashlib.sha256()
             with raw_csv.open('rb') as bf:
                 delimiter = '\t'
@@ -843,7 +865,7 @@ def partition_raw_csv(
                             line, delimiter, adapter, parsed, clock, mt5_delta_materialize
                         )
                         holdout_fh.write(out_line + '\n')
-            file_hashes[raw_csv.name] = file_hash.hexdigest()
+            file_hashes[key] = file_hash.hexdigest()
     finally:
         train_fh.close()
         if holdout_fh is not None:

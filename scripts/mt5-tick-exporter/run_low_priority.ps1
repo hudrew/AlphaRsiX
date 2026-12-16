@@ -8,6 +8,7 @@ param(
   [Parameter(Mandatory)][string]$BrokerSymbol,
   [Parameter(Mandatory)][string]$Start,
   [Parameter(Mandatory)][string]$End,
+  [Parameter(Mandatory)][ValidateSet("US_DST_EET","EU_DST_EET","UTC")][string]$Clock,
   [Parameter(Mandatory)][string]$OutDir,
   [ValidateRange(1,4)][int]$ChunkHours=2,
   [ValidateRange(0,5000)][int]$SleepMs=300,
@@ -47,8 +48,13 @@ try {
   $terminal.ProcessorAffinity=[IntPtr]$CoreMask
   $params=@((Join-Path $PSScriptRoot 'mt5_throttled_export.py'),
     '--terminal-path',$exe,'--venue',$Venue,'--symbol',$Symbol,'--broker-symbol',$BrokerSymbol,
-    '--start',$Start,'--end',$End,'--out-dir',$OutDir,'--chunk-hours',$ChunkHours,'--sleep-ms',$SleepMs)
+    '--start',$Start,'--end',$End,'--clock',$Clock,'--out-dir',$OutDir,'--chunk-hours',$ChunkHours,'--sleep-ms',$SleepMs)
   if ($Resume) { $params+='--resume' }
+  if (!$matches -and $LaunchTerminal) {
+    Start-Sleep -Seconds 2
+    if ($terminal.HasExited) { throw "The dedicated portable terminal exited during startup." }
+    $params+="--wait-for-terminal"
+  }
   & $py @params
   if ($LASTEXITCODE -ne 0) { throw "Read-only export stopped (exit $LASTEXITCODE)." }
 } finally {

@@ -176,3 +176,104 @@ def test_publication_does_not_expose_either_partition_if_holdout_mode_unavailabl
     monkeypatch.setattr(Path, 'chmod', pretend_permission_change)
     assert p.main(args) == 2
     assert not (tmp_path / 'train').exists() and not (tmp_path / 'holdout').exists()
+
+
+MONTHS = [f'2025-{month:02d}-01T00:00:00Z' for month in range(1, 8)]
+
+
+def _multi(tmp, mt5):
+    from ingest_ticks import utc_ms_to_broker_parts
+
+    archives = []
+    for index, (start, end) in enumerate(zip(MONTHS, MONTHS[1:])):
+        root = tmp / f'month-{index}'
+        archives.append(root)
+        if mt5:
+            root.mkdir()
+            # Exporters can reuse basenames. Keep each digest distinct and auditable.
+            quote = root / 'chunk-0.csv'
+            day, time, ms = utc_ms_to_broker_parts(f.utc_ms(start), 'US_DST_EET')
+            quote.write_text('<DATE>\t<TIME>\t<BID>\t<ASK>\t<LAST>\t<VOLUME>\t<FLAGS>\n'
+                             f'{day}\t{time}.{ms:03d}\t26{80 + index}.11\t26{80 + index}.42\t0\t0\t6\n',
+                             encoding='utf-8')
+            left, right = map(f.utc_ms, (start, end))
+            write_json_utf8(root / f.MANIFEST, dict(
+                schema=p.MT5_SCHEMA, venue=VENUE, broker_symbol='XAUUSD', symbol='XAUUSD',
+                clock='US_DST_EET', chunks=[dict(file=quote.name, sha256=sha256_file(quote),
+                rows=1, start_ms=left, end_ms=right)], rows=1, empty_chunks=0, start_ms=left, end_ms=right))
+        else:
+            quote = tmp / f'quotes-{index}.csv'
+            quote.write_text(f'timestamp,bid,ask\n{start},26{80 + index}.11,26{80 + index}.42\n',
+                             encoding='utf-8')
+            assert f.main(['--route', 'generic_utc', '--symbol', 'XAUUSD', '--input', str(quote),
+                           '--out-dir', str(root)]) == 0
+    args = _common(tmp, archives[0], 'mt5_throttled_python' if mt5 else 'external_generic_utc')
+    args[args.index('--train-start') + 1] = MONTHS[0]
+    args[args.index('--holdout-start') + 1] = MONTHS[4]
+    args[args.index('--holdout-end') + 1] = MONTHS[6]
+    if mt5:
+        args[args.index('--clock') + 1] = 'US_DST_EET'
+    args[args.index('--raw-input') + 1:args.index('--symbol')] = list(map(str, archives))
+    return args, archives
+
+
+@pytest.mark.parametrize('mt5', [False, True])
+def test_six_monthly_archives_make_four_month_train_and_two_month_holdout(tmp_path, mt5):
+    args, roots = _multi(tmp_path, mt5)
+    assert p.main(args) == 0
+    train, holdout = tmp_path / 'train', tmp_path / 'holdout'
+    try:
+        proof = read_json_utf8(train / 'registration.draft.json')
+        assert (proof['start_ms'], proof['end_ms']) == tuple(map(f.utc_ms, (MONTHS[0], MONTHS[4])))
+        assert len((train / 'XAUUSD.csv').read_text().splitlines()) == 5
+        assert len((holdout / 'XAUUSD.csv').read_text().splitlines()) == 3
+        assert '2684.11' not in (train / 'XAUUSD.csv').read_text()
+        assert read_json_utf8(holdout / 'registration.draft.json')['end_ms'] == f.utc_ms(MONTHS[-1])
+        receipt = read_json_utf8(holdout / f.MANIFEST)
+        assert [entry['manifest_sha256'] for entry in receipt['archives']] == [
+            sha256_file(root / f.MANIFEST) for root in roots]
+        assert not (train / f.MANIFEST).exists()
+    finally:
+        holdout.chmod(0o700)
+
+
+@pytest.mark.parametrize('issue', ['reversed', 'overlap', 'gap', 'wrong_clock', 'wrong_symbol',
+                                  'different_hash', 'missing_manifest', 'false_window', 'nested_output'])
+def test_rejects_unsafe_multi_archive_sets(tmp_path, issue):
+    args, roots = _multi(tmp_path, True)
+    if issue == 'reversed':
+        args[args.index('--raw-input') + 1:args.index('--symbol')] = list(map(str, reversed(roots)))
+    elif issue == 'nested_output':
+        args[args.index('--train-out') + 1] = str(roots[-1] / 'train')
+    elif issue == 'missing_manifest':
+        (roots[-1] / f.MANIFEST).unlink()
+    elif issue == 'different_hash':
+        (roots[-1] / 'chunk-0.csv').write_bytes(b'tampered')
+    else:
+        path = roots[-1] / f.MANIFEST
+        doc = read_json_utf8(path)
+        if issue == 'wrong_clock':
+            doc['clock'] = 'UTC'
+        elif issue == 'wrong_symbol':
+            doc['broker_symbol'] = 'XAUUSD.p'
+        elif issue in ('gap', 'overlap'):
+            diff = 1000 if issue == 'gap' else -1000
+            doc['start_ms'] += diff
+            doc['chunks'][0]['start_ms'] += diff
+        elif issue == 'false_window':
+            # Change a CSV to fall outside its declared interval; even a matching hash must not admit it.
+            quote = roots[-1] / 'chunk-0.csv'
+            quote.write_text(quote.read_text().replace('2025.06.01', '2025.07.01'), encoding='utf-8')
+            doc['chunks'][0]['sha256'] = sha256_file(quote)
+        write_json_utf8(path, doc)
+    assert p.main(args) == 2
+    assert not (tmp_path / 'train').exists() and not (tmp_path / 'holdout').exists()
+    assert not (roots[-1] / 'train').exists()
+
+
+def test_rejects_overlapping_external_quote_intervals(tmp_path):
+    args, roots = _multi(tmp_path, False)
+    index = args.index('--raw-input') + 1
+    args.insert(index + 1, str(roots[0]))
+    assert p.main(args) == 2
+    assert not (tmp_path / 'holdout').exists()

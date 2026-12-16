@@ -96,7 +96,7 @@ if [[ "$WITH_MICRO" -eq 1 && "$SYNTHETIC" -eq 0 && -z "$FOLD_PLAN" ]]; then
   echo "ERROR: real --with-micro requires an explicit frozen --fold-plan" >&2; exit 2
 fi
 if [[ "$SYNTHETIC" -eq 0 ]]; then
-  if [[ ! -d "$TRAIN_DIR" || ! -f "\${ALPHARSIX_TRAIN_REGISTRAR_PUBLIC_KEY:-}" ]]; then
+  if [[ ! -d "$TRAIN_DIR" || ! -f "${ALPHARSIX_TRAIN_REGISTRAR_PUBLIC_KEY:-}" ]]; then
     echo "ERROR: TRAIN requires a directory and the independent registrar public key" >&2; exit 2
   fi
   REGISTRAR_KEY="$(realpath -e "$ALPHARSIX_TRAIN_REGISTRAR_PUBLIC_KEY")"
@@ -115,7 +115,11 @@ OUT_ABS="$(realpath "$OUT_DIR")"
 # Stage plan file alongside config inside isolated temp config copy so container sees everything cleanly
 STAGE_CFG="$OUT_ABS/.config_stage"
 mkdir -p "$STAGE_CFG"
-cp "$CONFIG_DIR/instruments.yaml" "$CONFIG_DIR/alpharsix-engine-default.yaml" "$STAGE_CFG/"
+ENGINE_DEFAULT="$CONFIG_DIR/alpharsix-engine-default.yaml"
+if [[ ! -e "$ENGINE_DEFAULT" && ! -L "$ENGINE_DEFAULT" ]]; then
+  ENGINE_DEFAULT="$REPO_ROOT/alpharsix/test-fixtures/config/alpharsix-engine-default.yaml"
+fi
+cp "$CONFIG_DIR/instruments.yaml" "$ENGINE_DEFAULT" "$STAGE_CFG/"
 cp "$PLAN_ABS" "$STAGE_CFG/pilot-plan.yaml"
 
 # Prepare Python environment via uv
@@ -220,16 +224,19 @@ d1, d2, d3, d4, d5 = sys.argv[3:8]
 manifest = json.loads((out / 'replay' / 'manifest.json').read_text(encoding='utf-8'))
 summary = json.loads((out / 'report' / 'summary.json').read_text(encoding='utf-8'))
 l1 = json.loads((out / 'l1_eval_mtf01.json').read_text(encoding='utf-8'))
-xau = (summary.get('results') or {}).get('XAUUSD') or {}
-verdict = xau.get('verdict') or xau.get('conclusion') or 'UNKNOWN'
+verdicts = []
+for symbol in summary['symbols']:
+    result = (summary.get('results') or {}).get(symbol) or {}
+    verdict = result.get('verdict') or result.get('conclusion') or 'UNKNOWN'
+    verdicts.append(f'- **{symbol} Verdict**: `{verdict}` ({result.get("conclusion", "")})')
 
 lines = [
-    '# XAUUSD 单品种试点全链路运行摘要',
+    '# AlphaRsiX TRAIN 试点全链路运行摘要',
     '',
     f'- **Universe Scope**: `{manifest.get("universe_scope")}`',
     f'- **Classification**: `{manifest.get("classification")}` ({"SYNTHETIC_SMOKE" if synthetic else "ISOLATED_TRAIN"})',
     f'- **Plan Version**: `{manifest["plan"]["version"]}`',
-    f'- **XAUUSD Verdict**: `{verdict}` ({xau.get("conclusion", "")})',
+    *verdicts,
     f'- **Reconciliation**: `0 diff` (verified=`{summary.get("verified")}`)',
     f'- **L1 Factor Eval (`mtf_01` / `M5x3`)**: elapsed `{l1.get("elapsed_ms")} ms`, causal_check_passed=`{l1.get("causal_check_passed")}`',
     '',

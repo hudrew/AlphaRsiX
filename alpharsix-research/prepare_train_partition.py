@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
+import json
 from datetime import timedelta
 from pathlib import Path
 import re
@@ -15,7 +17,7 @@ import export_mt5_train
 from fetch_ticks import MANIFEST, SCHEMA, private_destination, regular, utc_ms
 from ingest_ticks import (SUPPORTED_CALENDARS, SUPPORTED_CLOCKS, SUPPORTED_INSTRUMENT_TYPES,
                           audit_raw_csv, broker_to_utc_ms, partition_raw_csv)
-from io_utils import read_json_utf8, sha256_file, write_json_utf8
+from io_utils import sha256_file, write_json_utf8
 
 MT5_SCHEMA = 'ALPHARSIX_MT5_THROTTLED_ARCHIVE_V1'
 HEX_SHA = re.compile(r'[0-9a-f]{64}')
@@ -26,10 +28,13 @@ def _manifest(root: Path):
     p = regular(root / MANIFEST)
     if p.stat().st_size > 4 * 1024**2:
         raise ValueError('Archive manifest exceeds size limit')
-    doc = read_json_utf8(p)
+    raw = p.read_bytes()
+    if len(raw) > 4 * 1024**2:
+        raise ValueError('Archive manifest exceeds size limit')
+    doc = json.loads(raw.decode('utf-8-sig'))
     if not isinstance(doc, dict):
         raise ValueError('Expected archive manifest object')
-    return doc
+    return doc, hashlib.sha256(raw).hexdigest()
 
 
 def _files(root: Path, items: list):
@@ -52,31 +57,52 @@ def _files(root: Path, items: list):
     return files
 
 
-def _external(args, fmt):
+def _valid_window(start, end):
+    if type(start) is not int or type(end) is not int or not 0 < start < end:
+        raise ValueError('Invalid archive window')
+    return start, end
+
+
+def _external(args, root, fmt):
     if args.clock != 'UTC':
         raise ValueError('External archives require UTC')
-    doc = _manifest(args.raw_input)
+    doc, digest = _manifest(root)
     expected_symbol = args.broker_symbol or args.symbol
     if ((doc.get('schema'), doc.get('route'), doc.get('clock'), doc.get('symbol')) != (
             SCHEMA, fmt, 'UTC', args.symbol)
             or doc.get('broker_symbol', args.symbol) != expected_symbol):
         raise ValueError('External archive scope does not match route and requested instrument')
-    return _files(args.raw_input, doc.get('files')), doc, fmt
+    items = doc.get('files')
+    files = _files(root, items)
+    if fmt == 'dukascopy':
+        start, end = _valid_window(doc.get('start_ms'), doc.get('end_ms'))
+        windows = [(start, end, None, False)] * len(items)
+    else:
+        windows = []
+        for item in items:
+            first, last = item.get('first_ms'), item.get('last_ms')
+            if type(last) is not int:
+                raise ValueError('Invalid external CSV endpoint')
+            left, right = _valid_window(first, last + 1)
+            if windows and windows[-1][1] > left:
+                raise ValueError('External archive files must be ordered and nonoverlapping')
+            windows.append((left, right, None, True))
+        start, end = windows[0][0], windows[-1][1]
+    return files, doc, fmt, digest, (start, end), windows
 
 
-def _python_mt5(args):
-    if args.clock != 'UTC':
-        raise ValueError('MT5 Python SDK archives are UTC')
-    doc = _manifest(args.raw_input)
+def _python_mt5(args, root):
+    doc, digest = _manifest(root)
     if ((doc.get('schema'), doc.get('clock'), doc.get('venue'), doc.get('symbol'), doc.get('broker_symbol')) != (
-            MT5_SCHEMA, 'UTC', args.venue, args.symbol, args.broker_symbol or args.symbol)):
+            MT5_SCHEMA, args.clock, args.venue, args.symbol, args.broker_symbol or args.symbol)
+            or doc.get('route', 'mt5_throttled_python') != 'mt5_throttled_python'):
         raise ValueError('MT5 archive scope mismatch')
     items = doc.get('chunks')
-    paths = _files(args.raw_input, items)
-    first = last = doc.get('start_ms')
-    if type(first) is not int or first <= 0:
-        raise ValueError('Invalid archive start')
+    paths = _files(root, items)
+    first, end_ms = _valid_window(doc.get('start_ms'), doc.get('end_ms'))
+    last = first
     rows = empty = 0
+    windows = []
     for item in items:
         count, start, end = (item.get(key) for key in ('rows', 'start_ms', 'end_ms'))
         if (not all(type(v) is int for v in (count, start, end)) or count < 0 or start != last or end <= start):
@@ -84,14 +110,15 @@ def _python_mt5(args):
         last = end
         rows += count
         empty += count == 0
-    if (last != doc.get('end_ms') or rows != doc.get('rows') or empty != doc.get('empty_chunks')
-            or first > args.train_start or last < (args.holdout_end or args.holdout_start)):
+        windows.append((start, end, count, False))
+    if last != end_ms or type(doc.get('rows')) is not int or rows != doc['rows'] or not rows or (
+            type(doc.get('empty_chunks')) is not int or empty != doc['empty_chunks']):
         raise ValueError('MT5 archive coverage or row counts do not match')
-    return paths, doc, 'mt5'
+    return paths, doc, 'mt5', digest, (first, last), windows
 
 
-def _mql5(args):
-    path = regular(args.raw_input / 'export.tsv')
+def _mql5(args, root):
+    path = regular(root / 'export.tsv')
     if path.stat().st_size > 64 * 1024:
         raise ValueError('MQL5 completion record exceeds size limit')
     with path.open(encoding='utf-8-sig', newline='') as fd:
@@ -105,19 +132,63 @@ def _mql5(args):
                   for k in ('train_start_server', 'train_end_server'))
     if start > args.train_start or end < (args.holdout_end or args.holdout_start):
         raise ValueError('Completed MQL5 archive does not cover requested windows')
-    ticks = regular(args.raw_input / 'ticks.csv')
+    ticks = regular(root / 'ticks.csv')
     return [ticks], dict(schema='ALPHARSIX_MQL5_ARCHIVE_V1', clock=args.clock,
                          tick_rows=int(fields['tick_rows']), files=[dict(file=ticks.name, sha256=sha256_file(ticks))],
-                         completion_sha256=sha256_file(path)), 'mt5'
+                         completion_sha256=sha256_file(path)), 'mt5', None, (start, end), [(start, end, int(fields['tick_rows']), False)]
 
 
 ROUTES = {
-    'external_dukascopy': lambda args: _external(args, 'dukascopy'),
-    'external_exness': lambda args: _external(args, 'exness'),
-    'external_generic_utc': lambda args: _external(args, 'generic_utc'),
+    'external_dukascopy': lambda args, root: _external(args, root, 'dukascopy'),
+    'external_exness': lambda args, root: _external(args, root, 'exness'),
+    'external_generic_utc': lambda args, root: _external(args, root, 'generic_utc'),
     'mt5_throttled_python': _python_mt5,
     'mt5_mql5_readonly': _mql5,
 }
+
+
+def _archive_set(args):
+    if args.route == 'mt5_mql5_readonly' and len(args.raw_input) != 1:
+        raise ValueError('MQL5 uses a single export.tsv completion record')
+    paths, keys, hashes, windows, receipts = [], [], {}, {}, []
+    first = last = None
+    fmt = None
+    multi = len(args.raw_input) > 1
+    mt5 = args.route == 'mt5_throttled_python'
+    for index, root in enumerate(args.raw_input, start=1):
+        files, doc, fmt, digest, (start, end), ranges = ROUTES[args.route](args, root)
+        if last is not None and (start < last or mt5 and start != last):
+            raise ValueError('Archives must be ordered, nonoverlapping and contiguous for MT5 Python')
+        first = start if first is None else first
+        last = end
+        receipts.append(dict(manifest_sha256=digest, manifest=doc))
+        items = doc['chunks'] if mt5 else doc['files']
+        for path, item, window in zip(files, items, ranges, strict=True):
+            # Exporters reuse basenames across archives; keep the full ordered digest inventory.
+            key = f'{index:06d}/{path.name}' if multi else path.name
+            paths.append(path)
+            keys.append(key)
+            hashes[key] = item['sha256']
+            windows[key] = window
+    if mt5 and (first > args.train_start or last < (args.holdout_end or args.holdout_start)):
+        raise ValueError('MT5 archive set does not cover requested windows')
+    receipt = dict(schema='ALPHARSIX_RAW_ARCHIVE_SET_V1', route=args.route,
+                   archives=receipts) if multi else receipts[0]['manifest']
+    return paths, keys, hashes, windows, receipt, fmt
+
+
+def _matches_file_ranges(actual, expected):
+    for key, (start, end, count, exact) in expected.items():
+        entry = actual[key]
+        first, last = entry['first_ms'], entry['last_ms']
+        if count is not None and entry['rows'] != count:
+            return False
+        if first is None:
+            if exact:
+                return False
+        elif not start <= first <= last < end or exact and (first != start or last != end - 1):
+            return False
+    return True
 
 
 def _contains(a: Path, b: Path):
@@ -126,8 +197,8 @@ def _contains(a: Path, b: Path):
 
 def _output_pair(args):
     train, holdout = map(private_destination, (args.train_out, args.holdout_out))
-    source = args.raw_input.resolve()
-    if (_contains(train, holdout) or _contains(train, source) or _contains(holdout, source)
+    sources = [root.resolve() for root in args.raw_input]
+    if (_contains(train, holdout) or any(_contains(train, src) or _contains(holdout, src) for src in sources)
             or any(p.is_symlink() or p.exists() for p in (args.train_out, args.holdout_out))):
         raise ValueError('Use fresh sibling TRAIN and HOLDOUT outside raw inputs and dashboard_data')
     return train, holdout
@@ -161,32 +232,30 @@ def prepare(args):
     regular(args.instruments)
     if not args.license_id.strip() or PLACEHOLDER.search(args.license_id):
         raise ValueError('An actual provenance license reference is required; placeholders are prohibited')
-    if args.raw_input.is_symlink() or not args.raw_input.is_dir():
+    if not args.raw_input or any(root.is_symlink() or not root.is_dir() for root in args.raw_input):
         raise ValueError('Expected a completed local archive directory')
     train, holdout = _output_pair(args)
     if not args.train_start < args.holdout_start or (
             args.holdout_end is not None and args.holdout_end <= args.holdout_start):
         raise ValueError('Invalid TRAIN/HOLDOUT boundaries')
-    paths, manifest, fmt = ROUTES[args.route](args)
-    hashes = {item['file']: item['sha256'] for item in (
-        manifest['chunks'] if args.route == 'mt5_throttled_python' else manifest['files'])}
+    paths, keys, hashes, windows, manifest, fmt = _archive_set(args)
     for path in (train, holdout):
         path.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix='.train-preflight-', dir=train.parent) as workspace, (
             TemporaryDirectory(prefix='.holdout-preflight-', dir=holdout.parent)) as private:
         scratch, private_scratch = Path(workspace), Path(private)
         stage_train, stage_holdout = scratch / 'train', private_scratch / 'holdout'
-        audit = audit_raw_csv(paths, args.symbol, args.clock, scratch / 'audit', source_format=fmt)
-        expected_rows = manifest.get('rows', manifest.get('tick_rows'))
+        audit = audit_raw_csv(paths, args.symbol, args.clock, scratch / 'audit', source_format=fmt,
+                              raw_file_keys=keys, include_file_ranges=True)
         if (not audit['clean_original_bid_ask'] or audit.get('raw_files') != hashes
-                or expected_rows is not None and expected_rows != audit['total_rows']):
+                or not _matches_file_ranges(audit['raw_file_ranges'], windows)):
             raise ValueError('Raw archive failed quote audit or completion inventory check')
         result = partition_raw_csv(
             paths, symbol=args.symbol, venue=args.venue, source=args.source, license_id=args.license_id,
             instruments_yaml=args.instruments, clock=args.clock, calendar=args.calendar,
             instrument_type=args.instrument_type, train_start_ms=args.train_start,
             holdout_start_ms=args.holdout_start, holdout_end_ms=args.holdout_end, train_out=stage_train,
-            holdout_out=stage_holdout, source_format=fmt, broker_symbol=args.broker_symbol,
+            holdout_out=stage_holdout, source_format=fmt, broker_symbol=args.broker_symbol, raw_file_keys=keys,
         )
         if (result['status'] != 'READY' or not result.get('holdout_sealed')
                 or result['train_report']['raw_files'] != hashes):
@@ -227,7 +296,8 @@ def prepare(args):
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--route', required=True, choices=ROUTES)
-    p.add_argument('--raw-input', type=Path, required=True)
+    p.add_argument('--raw-input', type=Path, required=True, nargs='+',
+                   help='Completed archives in chronological order (MQL5: one directory)')
     p.add_argument('--symbol', required=True)
     p.add_argument('--broker-symbol')
     p.add_argument('--instrument-type', choices=sorted(SUPPORTED_INSTRUMENT_TYPES), required=True)

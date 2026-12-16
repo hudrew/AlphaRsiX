@@ -22,7 +22,9 @@ describe('offline TRAIN route guide', () => {
         .toEqual(['Python 独立终端', 'MQL5 只读脚本']);
       expect(wrapper.text()).toContain('先试 5 分钟');
       expect(wrapper.text()).toContain('--route mt5_throttled_python');
-      expect(wrapper.text()).toContain('--clock UTC');
+      expect(wrapper.text()).toContain('--clock "$BROKER_CLOCK"');
+      expect(wrapper.text()).toContain('-Clock $BrokerClock');
+      expect(wrapper.text()).toContain('uv run --project alpharsix-research --frozen python');
       await wrapper.get('select').setValue('mt5_mql5_readonly');
       expect(wrapper.text()).toContain('export_mt5_train.py bounds');
       expect(wrapper.text()).toContain('--clock "$BROKER_CLOCK"');
@@ -46,6 +48,7 @@ describe('offline TRAIN route guide', () => {
       expect(copy).toHaveBeenCalledTimes(2);
       expect(copy.mock.calls[0][0]).toContain('run_low_priority.ps1');
       expect(copy.mock.calls[0][0]).not.toContain('-LaunchTerminal');
+      expect(copy.mock.calls[0][0]).toContain('-Clock ');
       expect(copy.mock.calls[1][0]).toContain('--route mt5_throttled_python');
       expect(copy.mock.calls[1][0]).toContain('--license "$LICENSE_REFERENCE"');
       expect(fetch).not.toHaveBeenCalled();
