@@ -349,6 +349,14 @@ export const ADMIN_MENU_TREE: MenuDomain[] = [
             keywords: ['research', 'alpha', '盲测', '审批']
           },
           {
+            key: '/research?tab=factors',
+            path: '/research',
+            tab: 'factors',
+            label: '内置因子训练计算',
+            icon: 'DataAnalysis',
+            keywords: ['factor', '因子', 'MTF', 'REV', '训练']
+          },
+          {
             key: '/research?tab=plan',
             path: '/research',
             tab: 'plan',

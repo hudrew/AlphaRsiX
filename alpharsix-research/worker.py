@@ -132,7 +132,19 @@ def verify_assignment(doc, lease):
         raise ValueError('wrong registered universe')
 
 
-def handle(root: Path, staging: Path, key: str, *, sealed_handoff: bool = False):
+def resolve_registered_input(root: Path, lease: dict) -> Path:
+    """An authenticated assignment names a digest, never a client path."""
+    digest = lease.get('input')
+    if not isinstance(digest, str) or not re.fullmatch(r'[0-9a-f]{64}', digest):
+        raise ValueError('invalid registered input digest')
+    child = root / digest
+    if not stat.S_ISDIR(root.lstat().st_mode) or not stat.S_ISDIR(child.lstat().st_mode):
+        raise ValueError('registered input is not a local directory')
+    return child
+
+
+def handle(root: Path, staging: Path, key: str, *, sealed_handoff: bool = False,
+           registered_root: bool = False):
     lease = request(key, 'claim', queue='DEV')
     if not lease:
         return 'idle'
@@ -142,7 +154,12 @@ def handle(root: Path, staging: Path, key: str, *, sealed_handoff: bool = False)
     workspace = staging / str(uuid.UUID(lease['workspace']))
     dest = workspace / f"{ref['id']}-{ref['epoch']}"
     try:
-        manifest = (root/'manifest.json').read_bytes()
+        if registered_root:
+            root = resolve_registered_input(root, lease)
+        with regular_file(root/'manifest.json') as stream:
+            manifest = stream.read(4 * 1024 * 1024 + 1)
+        if len(manifest) > 4 * 1024 * 1024:
+            raise ValueError('research manifest exceeds bound')
         if hashlib.sha256(manifest).hexdigest()!=lease['input']:
             raise ValueError('wrong input')
         doc = json.loads(manifest)
@@ -178,6 +195,9 @@ if __name__=='__main__':
     flag = os.environ.get('ALPHA_WORKER_SEALED_HANDOFF', '0')
     if flag not in {'0', '1'}:
         raise ValueError('expected ALPHA_WORKER_SEALED_HANDOFF=0 or 1')
+    registry = os.environ.get('ALPHA_WORKER_REGISTERED_ROOT', '0')
+    if registry not in {'0', '1'}:
+        raise ValueError('expected ALPHA_WORKER_REGISTERED_ROOT=0 or 1')
     result = handle(Path(sys.argv[1]), Path(sys.argv[2]), os.environ.pop('ALPHA_WORKER_KEY'),
-                    sealed_handoff=flag == '1')
+                    sealed_handoff=flag == '1', registered_root=registry == '1')
     print(json.dumps(result) if flag == '1' else result)

@@ -157,3 +157,34 @@ def test_sealed_worker_handoff_never_submits_summary_or_allows_unverified_output
     with pytest.raises(ValueError, match='tampered'):
         worker.handle(root, staging, 'secret', sealed_handoff=True)
     assert [call.args[1] for call in request.call_args_list] == ['claim', 'fail']
+
+
+def test_registered_root_resolves_only_exact_assignment(tmp_path):
+    import hashlib
+    import json
+    from unittest.mock import Mock, patch
+
+    registry = tmp_path / 'registry'
+    registry.mkdir()
+    staging = tmp_path / 'staging'
+    staging.mkdir()
+    manifest = json.dumps(dict(config={'alpha-001.yaml': 'plan'}, plan={'symbols': ['XAUUSD']},
+                               classification='TRAIN')).encode()
+    digest = hashlib.sha256(manifest).hexdigest()
+    child = registry / digest
+    child.mkdir()
+    (child / 'manifest.json').write_bytes(manifest)
+    lease = dict(queue='DEV', classification='TRAIN', symbols=['XAUUSD'], plan='plan', input=digest,
+                 workspace='01234567-0123-0123-0123-0123456789ab', id='abcdef00-0123-0123-0123-0123456789ab', epoch=1)
+    request = Mock(side_effect=[lease, {'id': lease['id']}])
+    runner = Mock()
+    summary = {'input_sha256': digest, 'results': {'XAUUSD': {}}}
+    with patch.object(worker, 'request', request), patch.object(worker, 'run_reconciliation', runner), \
+            patch.object(worker, 'verify_outputs', return_value=summary):
+        assert worker.handle(registry, staging, 'fixture', registered_root=True) == {'id': lease['id']}
+    assert runner.call_args.args[0] == child
+    for value in ('../holdout', '/tmp/fake', None):
+        with pytest.raises(ValueError, match='invalid registered input digest'):
+            worker.resolve_registered_input(registry, dict(input=value))
+    with pytest.raises(FileNotFoundError):
+        worker.resolve_registered_input(registry, dict(input='0' * 64))
