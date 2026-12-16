@@ -42,6 +42,7 @@ public class ResearchTaskService {
         String fingerprint = CryptoHashUtils.sha256Hex(key);
         return switch (action) {
             case "complete", "publish" -> verifyAndExecute(database, fingerprint, action, body);
+            case "factor_list", "factor_submit" -> factorRequest(database, fingerprint, action, body);
             default -> request(database, fingerprint, action, body);
         };
     }
@@ -85,6 +86,23 @@ public class ResearchTaskService {
             if (ex.getMostSpecificCause() instanceof SQLException sqlError) {
                 if ("publish".equals(action) && "P0409".equals(sqlError.getSQLState())) return error(409);
                 if ("complete".equals(action) && "42501".equals(sqlError.getSQLState())) return error(403);
+            }
+            throw ex;
+        }
+    }
+
+    private static JsonNode factorRequest(JdbcClient database, String fingerprint, String action, Map<String, ?> body)
+            throws IOException {
+        var json = JsonYamlUtils.jsonMapper();
+        try {
+            String response = database.sql("select ah.factor_train_request(?,?,cast(? as jsonb))::text")
+                    .params(fingerprint, action.equals("factor_list") ? "list" : "submit", json.writeValueAsString(body))
+                    .query(String.class).single();
+            return json.readTree(response);
+        } catch (DataAccessException ex) {
+            if (ex.getMostSpecificCause() instanceof SQLException sqlError
+                    && ("42501".equals(sqlError.getSQLState()) || "42883".equals(sqlError.getSQLState()))) {
+                return error(503);
             }
             throw ex;
         }

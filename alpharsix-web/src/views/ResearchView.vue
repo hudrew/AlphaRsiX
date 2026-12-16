@@ -1,8 +1,8 @@
 <template>
   <div class="page-section">
     <AdminPageHeader
-      :title="activeTab === 'plan' ? '研究计划与离线报告' : 'Alpha 隔离研究与审批发布'"
-      :subtitle="activeTab === 'plan' ? '维护单品种先行研究试点计划并审阅离线统计验收报告' : '隔离态研究任务队列、DEV/BLIND 边界治理与人工复核发布'"
+      :title="activeTab === 'factors' ? '内置因子训练计算' : activeTab === 'plan' ? '研究计划与离线报告' : 'Alpha 隔离研究与审批发布'"
+      :subtitle="activeTab === 'factors' ? '使用已登记 TRAIN 数据运行冻结实验' : activeTab === 'plan' ? '维护单品种先行研究试点计划并审阅离线统计验收报告' : '隔离态研究任务队列、DEV/BLIND 边界治理与人工复核发布'"
       :icon="activeTab === 'plan' ? 'Reading' : 'Checked'"
     >
       <template #tags>
@@ -13,6 +13,7 @@
       <template #actions>
         <el-radio-group v-model="activeTab" size="small">
           <el-radio-button value="tasks">研究任务与审批发布</el-radio-button>
+          <el-radio-button value="factors">内置因子训练计算</el-radio-button>
           <el-radio-button value="plan">研究计划与离线报告</el-radio-button>
         </el-radio-group>
         <el-button size="small" :loading="busy" @click="refresh">刷新</el-button>
@@ -145,6 +146,9 @@
       </el-card>
     </template>
 
+    <template v-else-if="activeTab === 'factors'">
+      <ResearchFactorTrainPanel />
+    </template>
     <template v-else>
       <ResearchPlanCard />
       <ResearchOfflinePanel />
@@ -158,6 +162,7 @@ import { apiRequest, formatUtc } from '@/api/client';
 import { usePolling } from '@/composables/usePolling';
 import { useUrlTab } from '@/composables/useUrlTab';
 import AdminPageHeader from '@/components/AdminPageHeader.vue';
+import ResearchFactorTrainPanel from '@/components/ResearchFactorTrainPanel.vue';
 import ResearchPlanCard from '@/components/ResearchPlanCard.vue';
 import ResearchOfflinePanel from '@/components/ResearchOfflinePanel.vue';
 
@@ -166,7 +171,7 @@ type TaskRow = { id: string; queue_code?: string; state?: string; published?: bo
 type Status = { disabled?: boolean; manage?: boolean; pending?: number; experiments?: string[]; tasks: TaskRow[] };
 
 const columns = { A: '全部 A', B: '同向 B', C: '逆向 C', D: '中性 D', coverage: '覆盖率', delta: 'B−C (bp)', rankIC: 'RankIC', holm: '校正 p' };
-const { activeTab } = useUrlTab(['tasks', 'plan'] as const, 'tasks');
+const { activeTab } = useUrlTab(['tasks', 'plan', 'factors'] as const, 'tasks');
 const data = ref<Status>();
 const busy = ref(false);
 const error = ref('');

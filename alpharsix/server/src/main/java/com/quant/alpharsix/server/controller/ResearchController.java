@@ -30,6 +30,7 @@ import java.util.UUID;
 @RequestMapping("/api/research")
 public class ResearchController {
     private static final Set<String> WORKER_ACTIONS = Set.of("claim", "renew", "complete", "fail");
+    private static final Set<String> FACTOR_IDS = Set.of("mtf_01", "rev_01");
     private final ResearchTaskService tasks;
 
     public ResearchController(ResearchTaskService tasks) {
@@ -40,6 +41,23 @@ public class ResearchController {
     public ResponseEntity<?> list(HttpServletRequest request) throws IOException {
         if (!tasks.isEnabled()) return reply(200, Map.of("disabled", true));
         return execute(request, "list", Map.of());
+    }
+
+    record FactorSubmission(UUID experiment, String factor) {}
+
+    @GetMapping("/factor-train")
+    public ResponseEntity<?> factorTrain(HttpServletRequest request) throws IOException {
+        if (!tasks.isEnabled()) return reply(200, Map.of("disabled", true));
+        return execute(request, "factor_list", Map.of());
+    }
+
+    @PostMapping("/factor-train")
+    public ResponseEntity<?> submitFactorTrain(HttpServletRequest request, @RequestBody FactorSubmission body)
+            throws IOException {
+        if (body.experiment() == null || body.factor() == null || !FACTOR_IDS.contains(body.factor())) {
+            return reply(400, Map.of("error", "请选择内置因子和已登记的训练实验"));
+        }
+        return execute(request, "factor_submit", Map.of("experiment", body.experiment(), "factor", body.factor()));
     }
 
     record Submission(UUID experiment) {}

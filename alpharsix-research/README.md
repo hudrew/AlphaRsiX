@@ -82,3 +82,14 @@ uv run --frozen python replay_tick_window.py \
 ```
 
 不传 `--jar` 时仅生成窗口 CSV；传入本机构建的 JAR 时用 Java 25、UTC、AI off、单线程，在输出目录内隔离运行 BacktestRunner。勿将这些输出接入 LIVE 静态目录。成功后 `window.json` 记录源摘要、窗口边界、读到的数据块、行数和 JAR 摘要；没有成功清单的中间文件不能进入后续流程。这里的文件形态证明和算力优化均不代替独立数据登记、盲测或上线验收。
+
+## 网页内置因子训练计算
+
+在 **量化评估与数据 → Alpha 隔离研究 → 内置因子训练计算** 打开 `/research?tab=factors`。
+已有研究库需先应用 V9.1，并由 DBA 向应用运行角色授予
+`GRANT EXECUTE ON FUNCTION ah.factor_train_request(text,text,jsonb) TO <research_http_role>;`
+（角色还需原有的 schema USAGE，不需要给表读写权限）。只对已认证且具备 MANAGE 能力的账号显示当前工作空间的已审批 TRAIN 登记；DEV 队列关闭时不可提交。不要把未获许可的源数据登记为 TRAIN。
+
+选 MTF-01 或 REV-01、训练数据和冻结方案，再点「提交计算」。ALPHA-001 用同一冻结任务计算两项指标，选择决定优先看的视图；相同登记不会重复跑。结果只显示已核验摘要；训练不等于独立盲测或实盘验证。这个入口不批准实验、不打开盲测、不发布、不改公式。
+
+开发执行器原有单分区模式不变。多分区时，给同一工作空间的 DEV worker 挂载只读登记目录，以 `ALPHA_WORKER_REGISTERED_ROOT=1` 启动；目录中每个子目录名字必须是已登记的原始 `manifest.json` 的小写 SHA-256，内容为既有 ALPHA-001 回放制品。启用页面前先确认所有可提交登记的分区均已正确挂载，启动现有轮询执行器。缺失或摘要不匹配会使任务失败，不会回退到其他数据。不得挂载真实保留区。

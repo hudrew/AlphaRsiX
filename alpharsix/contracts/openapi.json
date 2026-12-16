@@ -5348,6 +5348,81 @@
         ]
       }
     },
+    "/api/research/factor-train": {
+      "get": {
+        "operationId": "factorTrain",
+        "summary": "List approved TRAIN registrations and DEV task summaries for the signed-in manager",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Catalog or disabled state"
+          },
+          "403": {
+            "description": "No MANAGE permission"
+          },
+          "503": {
+            "description": "Research database or adapter unavailable"
+          }
+        }
+      },
+      "post": {
+        "operationId": "submitFactorTrain",
+        "summary": "Submit or reuse a registered TRAIN experiment without publishing it",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "experiment",
+                  "factor"
+                ],
+                "properties": {
+                  "experiment": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "factor": {
+                    "type": "string",
+                    "enum": [
+                      "mtf_01",
+                      "rev_01"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Existing or new DEV task ID and selected factor view"
+          },
+          "400": {
+            "description": "Missing experiment or unsupported factor"
+          },
+          "403": {
+            "description": "Unapproved, out-of-scope or non-TRAIN experiment"
+          },
+          "409": {
+            "description": "DEV queue unavailable or task conflict"
+          },
+          "503": {
+            "description": "Research database or adapter unavailable"
+          }
+        }
+      }
+    },
     "/api/research": {
       "get": {
         "operationId": "list",
