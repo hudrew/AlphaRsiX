@@ -23,6 +23,7 @@ from typing import Any
 from io_utils import write_json_utf8
 
 SESSIONS = ('ASIA', 'LONDON', 'OVERLAP', 'NY', 'ROLLOVER')
+DEFAULT_MIN_SLIPPAGE_SAMPLES = 30
 
 
 def session_for_utc_hour(hour: int) -> str:
@@ -87,7 +88,7 @@ def calibrate_from_deals(
     pip_size: float = 0.1,
     default_normal_pips: float = 0.5,
     default_stress_pips: float = 1.5,
-    min_session_samples: int = 30,
+    min_session_samples: int = DEFAULT_MIN_SLIPPAGE_SAMPLES,
     venue: str | None = None,
     broker_symbol: str | None = None,
 ) -> dict[str, Any]:

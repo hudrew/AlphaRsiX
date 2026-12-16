@@ -1,5 +1,32 @@
 # 真实训练 Tick 准入
 
+## Bybit XAUUSD.s 只读导出
+
+在 `Bybit-Live-2` 的 MT5 终端中运行 [AlpharsixExportTrain.mq5](../scripts/mql5/AlpharsixExportTrain.mq5)。脚本只调用历史行情及历史成交读取接口，将文件写入 `MQL5/Files/AlphaRsiXTrain/<RunId>/`。`XAUUSD.s` 应已在市场报价窗口选中。每次使用新 RunId。仅在 `export.tsv` 存在时继续准备登记；它记录实际行数、空行情块和终端合约规格。
+
+先用 `export_mt5_train.py bounds` 将获准的 UTC 窗口转换为脚本输入框的四个时间。下例日期只演示命令格式。`--clock` 必须是已核实的该终端 API 时钟。若原生报价窗口与 API 返回时间不同，应先用同一笔已有诊断报价校对。已有的冬季样本只能核对该日期的偏移。
+
+```bash
+python alpharsix-research/export_mt5_train.py bounds --clock US_DST_EET \
+  --train-start 2025-09-01T00:00:00Z --train-end 2025-09-15T00:00:00Z \
+  --deals-start 2025-08-01T00:00:00Z --deals-end 2025-09-01T00:00:00Z
+```
+
+Tick 查询按小时分块，逐块终点为排他边界前一毫秒。`ticks.csv` 留存 MT5 接口返回的 Bid、Ask、毫秒、顺序和更新标记。MT5 会在快照中返回未更新一侧的最近有效值，因此审计这份文件时使用严格完整双边检查。下方的原生稀疏 CSV `--verify-mt5-flags` 专用于界面导出里空着未更新一侧的格式。终端返回错误或部分历史超时会使本次导出缺少完成清单。空块仍需结合券商交易日历复核覆盖。
+
+用同样的四个窗口和时钟运行 `prepare`，传入终端导出目录与新的本地输出目录。它核对区间、行数、双边报价与成交品种，按原字节留存 `XAUUSD.csv` 和 `deals-server.csv`。`deals.csv` 将成交时间转换为 UTC，并可按订单号匹配早于成交的原始请求价格。如果持有原始请求日志，可加 `--requests FILE --request-evidence REFERENCE`。日志列为 `order_ticket,symbol,side,time_utc_ms,requested_price`。MT5 历史订单里的 `ORDER_PRICE_OPEN` 独立保留，只有与原始请求日志成功匹配的成交会进入滑点校准候选。默认至少需要 30 笔具备请求价的成交。
+
+```bash
+python alpharsix-research/export_mt5_train.py prepare /path/to/mt5/export /path/to/new/train-draft \
+  --clock US_DST_EET \
+  --train-start 2025-09-01T00:00:00Z --train-end 2025-09-15T00:00:00Z \
+  --deals-start 2025-08-01T00:00:00Z --deals-end 2025-09-01T00:00:00Z
+```
+
+配置草案为 [CFD 计划](../config/xauusd-bybit-train.yaml) 和 [品种规格模板](../config/xauusd-bybit-instruments.template.yaml)。以终端导出快照核对合约乘数、价格单位及手数步长，另核对券商佣金、时段与市场休市。`--instruments FILE` 将审核过的规格文件摘要写进登记草稿，`--license-reference REFERENCE` 记录可复查的许可凭证。现场输出 `XAUUSD.registration.draft.json`，格式见 [登记模板](../alpharsix/contracts/examples/xauusd-bybit-train-registration.template.json)。其中 `holdout_start_ms` 保守取获准 TRAIN 的排他终点，脚本只读取前述两段授权窗口。独立登记方核验并签署最终 `XAUUSD.json` 后，才可把签名、证明和 CSV 放入 TRAIN 目录。
+
+## 签名与登记
+
 `AlphaReplay` 和 `BaseTableExporter` 的 TRAIN 模式要求独立登记方签名。合成演示不用配密钥；旧的未签署训练文件不再接收，也不会自动改记为合成数据。
 
 - 从受控、训练输入目录以外的位置将登记方 Ed25519 公钥（X.509 SubjectPublicKeyInfo DER）配置到 `ALPHARSIX_TRAIN_REGISTRAR_PUBLIC_KEY`。数据提交者不应有权限替换该配置或密钥，登记私钥不应出现在工作器、输入文件夹或仓库。
