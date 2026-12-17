@@ -212,9 +212,24 @@ class ControlPlaneIntegrationTest {
                         "GET /api/ui/preferences", "PUT /api/ui/preferences", "GET /api/forecast/accuracy",
                         "GET /api/research/factor-train", "POST /api/research/factor-train",
                         "GET /api/research/factor-train/{experiment}/readiness",
-                        "POST /api/research/factor-train/tasks/{id}/retry"));
+                        "POST /api/research/factor-train/tasks/{id}/retry",
+                        "POST /api/mt5/backtest/jobs/{jobId}/what-if", "POST /api/mt5/backtest/portfolio-analysis"));
                 assertEquals(expected, actual);
             }
+        }
+    }
+
+    @Test
+    void newReadOnlyBacktestAnalysisDoesNotAcceptBridgeCredentials() throws Exception {
+        for (String path : List.of("/api/mt5/backtest/jobs/missing/what-if",
+                "/api/mt5/backtest/portfolio-analysis")) {
+            var res = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
+                    .header("X-MT5-Bridge-Token", BRIDGE_TOKEN).header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString("{}")).build(), HttpResponse.BodyHandlers.ofString());
+            assertEquals(401, res.statusCode(), res.body());
+            var invalid = http.send(request(path).header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString("{}")).build(), HttpResponse.BodyHandlers.ofString());
+            assertEquals(400, invalid.statusCode(), invalid.body());
         }
     }
 

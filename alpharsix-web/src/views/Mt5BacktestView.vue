@@ -554,6 +554,12 @@
       </el-tab-pane>
 
       <!-- ==================== TAB 4: AGENT & AUTO ARCHIVE SETTINGS ==================== -->
+      <el-tab-pane label="What-If 归因" name="what-if" lazy>
+        <Mt5WhatIfSimulatorPanel :jobs="jobs.filter(job => job.status === 'COMPLETED')" />
+      </el-tab-pane>
+      <el-tab-pane label="组合相关性" name="portfolio" lazy>
+        <Mt5PortfolioCorrelationPanel :archives="archives" />
+      </el-tab-pane>
       <el-tab-pane label="Agent 与自动存档配置" name="settings">
         <Mt5BacktestSettingsPanel :cfg-form="cfgForm" :saving="savingCfg" @save="saveAutoCfg" />
       </el-tab-pane>
@@ -729,9 +735,12 @@ import Mt5BacktestLiveCurve from '@/components/mt5-backtest/Mt5BacktestLiveCurve
 import Mt5BacktestDetailDrawer from '@/components/mt5-backtest/Mt5BacktestDetailDrawer.vue';
 import Mt5BacktestSettingsPanel from '@/components/mt5-backtest/Mt5BacktestSettingsPanel.vue';
 
+import Mt5WhatIfSimulatorPanel from '@/components/mt5-backtest/Mt5WhatIfSimulatorPanel.vue';
+import Mt5PortfolioCorrelationPanel from '@/components/mt5-backtest/Mt5PortfolioCorrelationPanel.vue';
+
 const store = useAlpharsixStore();
 
-const { activeTab } = useUrlTab(['runner', 'archives', 'compare', 'settings'] as const, 'runner', (tab) => {
+const { activeTab } = useUrlTab(['runner', 'archives', 'compare', 'what-if', 'portfolio', 'settings'] as const, 'runner', (tab) => {
   if (tab === 'settings' && !cfgForm.value) {
     syncCfgFormFromOverview();
   }
