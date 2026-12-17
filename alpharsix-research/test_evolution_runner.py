@@ -164,3 +164,19 @@ def test_peer_holdout_rejected_and_calibration_access_waits_for_admission(tmp_pa
         run_v2([source, d], log, tmp_path / 'out', WINDOW, campaign_id='mixed', budget=4,
                calibrations=[tmp_path / 'missing', tmp_path / 'also-missing'])
     assert json.loads(log.read_text())['outcome'] == 'REFUSED'
+
+
+def test_recent_provider_history_family_classification_and_bound():
+    from evolution_runner import _recent_family_attempts
+    rows = [dict(family='momentum', classification='TRAIN', outcome='EVALUATED',
+                 receipt=dict(proposal=dict(family='momentum', dsl_formula=f'delta(x, {n})',
+                                            direction_mode='BOTH', params={'threshold': 5})),
+                 trial_id='secret', lesson_tags=['FAIL_HIGH_CORR', 'HOLDOUT'])
+            for n in range(1, 6)]
+    rows += [rows[-1] | {'classification': 'HOLDOUT'}, rows[-1] | {'family': 'reversal'},
+             dict(family='momentum', classification='TRAIN', outcome='REJECTED',
+                  lesson_tags=['FAIL_CAUSAL_LEAK'])]
+    expected = [dict(formula=f'delta(x, {n})', direction_mode='BOTH', lesson_tags=['FAIL_HIGH_CORR'])
+                for n in (3, 4, 5)]
+    expected.append(dict(formula=None, direction_mode=None, lesson_tags=['FAIL_CAUSAL_LEAK']))
+    assert _recent_family_attempts(rows, 'momentum', 'TRAIN') == expected

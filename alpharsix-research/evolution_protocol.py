@@ -1,4 +1,5 @@
 """Typed, offline-first proposal boundary. The provider receives no market data."""
+import ast
 import json
 from dataclasses import dataclass
 from enum import StrEnum
@@ -118,7 +119,34 @@ class EvaluationReceipt:
                     disposition=self.disposition)
 
 
-def provider_projection(family, columns, lessons, safe_columns):
+def _canonical_provider_formula(formula, columns):
+    canonical = compile_formula(formula, columns).canonical_formula
+    # Periods are structural; other literals must be bounded dimensionless constants.
+    tree = ast.parse(canonical, mode='eval')
+    periods = {id(n.args[1]) for n in ast.walk(tree) if isinstance(n, ast.Call)
+               and n.func.id in {'delay', 'delta', 'ts_mean', 'ts_std', 'ts_zscore',
+                                 'ts_rank', 'ts_max', 'ts_min', 'ema'}}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and id(node) not in periods and abs(node.value) > 5:
+            raise ValueError('UNSAFE_PROVIDER_ATTEMPT_LITERAL')
+    return canonical
+
+
+def _provider_attempt(entry, columns):
+    if not isinstance(entry, dict) or set(entry) != {'formula', 'direction_mode', 'lesson_tags'}:
+        raise ValueError('INVALID_PROVIDER_ATTEMPT')
+    formula, direction, lessons = (entry[k] for k in ('formula', 'direction_mode', 'lesson_tags'))
+    if not isinstance(lessons, (tuple, list)) or len(lessons) > len(ReflectionLesson):
+        raise ValueError('INVALID_PROVIDER_ATTEMPT_TAGS')
+    tags = [ReflectionLesson(tag).value for tag in lessons]
+    if formula is None and direction is None and tags:
+        return dict(formula=None, direction_mode=None, lesson_tags=tags)
+    if not isinstance(direction, str) or direction not in _DIRECTIONS:
+        raise ValueError('INVALID_PROVIDER_ATTEMPT')
+    return dict(formula=_canonical_provider_formula(formula, columns), direction_mode=direction, lesson_tags=tags)
+
+
+def provider_projection(family, columns, lessons, safe_columns, *, parent_formula: str | None = None, recent_attempts=None):
     """Project only independently trusted feature names and enumerated tags."""
     if not isinstance(family, str) or family not in _FAMILIES:
         raise ValueError('UNSUPPORTED_PROVIDER_FAMILY')
@@ -127,7 +155,21 @@ def provider_projection(family, columns, lessons, safe_columns):
             not _PARAM.fullmatch(col) or _UNSAFE_TEXT.search(col) for col in columns):
         raise ValueError('UNSAFE_PROVIDER_COLUMNS')
     tags = [ReflectionLesson(tag).value for tag in lessons[-8:]]
-    return dict(family=family, allowed_columns=columns, lesson_tags=tags)
+    projected = dict(family=family, allowed_columns=columns, lesson_tags=tags)
+    if parent_formula is not None:
+        projected['parent_formula'] = _canonical_provider_formula(parent_formula, columns)
+    if recent_attempts is not None and not isinstance(recent_attempts, list):
+        raise ValueError('INVALID_PROVIDER_ATTEMPT_HISTORY')
+    attempts = []
+    for entry in (recent_attempts or ())[-4:]:
+        try:
+            attempts.append(_provider_attempt(entry, columns))
+        except (ValueError, TypeError):
+            # Corrupt/legacy history must not leak or poison the next proposal.
+            continue
+    if attempts:
+        projected['recent_attempts'] = attempts
+    return projected
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -158,14 +200,22 @@ def _provider_settings():
              or not 1 <= len(api_key) <= 4096 or not api_key.isascii()
              or any(ord(c) < 33 or ord(c) > 126 for c in api_key)):
         raise ValueError('INVALID_LLM_PROPOSER_SETTINGS')
-    return base + '/chat/completions', model, api_key
+    try:
+        timeout = float(os.getenv('ALPHARSIX_LLM_TIMEOUT_SEC', '15'))
+    except ValueError:
+        raise ValueError('INVALID_LLM_PROPOSER_SETTINGS') from None
+    if not math.isfinite(timeout) or not 1 <= timeout <= 60:
+        raise ValueError('INVALID_LLM_PROPOSER_SETTINGS')
+    return base + '/chat/completions', model, api_key, timeout
 
 
-def _provider_response(url, model, key, projection):
+def _provider_response(url, model, key, projection, timeout):
     msg = 'Return JSON with economic_hypothesis, dsl_formula, params and direction_mode. '
     msg += ('Use allowed columns and only causal delay/delta, ts_mean/std/zscore/rank/max/min, '
             'ema, clip, sign, abs, safe_div, gate and and_mask; no code or data requests. '
-            'Direction is BOTH, LONG_ONLY, or SHORT_ONLY. Use params.threshold between 0.001 and 5.')
+            'Direction is BOTH, LONG_ONLY, or SHORT_ONLY. Use params.threshold between 0.001 and 5. When parent or recent attempts are present, '
+            'use their lesson tags to make a targeted change. Non-period constants must be between -5 and 5. '
+            'Do not repeat earlier formulas exactly.')
     payload = dict(model=model, max_tokens=384, temperature=0,
                    messages=[dict(role='system', content=msg),
                              dict(role='user', content=json.dumps(projection, sort_keys=True))],
@@ -178,7 +228,7 @@ def _provider_response(url, model, key, projection):
 
     def fetch():
         try:
-            with build_opener(_NoRedirect()).open(request, timeout=2.0) as response:
+            with build_opener(_NoRedirect()).open(request, timeout=timeout) as response:
                 raw = response.read(_MAX_BYTES + 1)
             if len(raw) > _MAX_BYTES:
                 raise ValueError('LLM_PROPOSER_RESPONSE_TOO_LARGE')
@@ -196,7 +246,7 @@ def _provider_response(url, model, key, projection):
         _REQUEST_SLOT.release()
         raise RuntimeError('LLM_PROPOSER_FAILED') from None
     try:
-        success, result = outcome.get(timeout=2.0)
+        success, result = outcome.get(timeout=timeout)
     except Empty:
         raise RuntimeError('LLM_PROPOSER_TIMEOUT') from None
     if not success:
@@ -204,13 +254,15 @@ def _provider_response(url, model, key, projection):
     return result
 
 
-def propose_llm(*, campaign_id, generation, parent_trial_id, family, columns, lessons, safe_columns):
+def propose_llm(*, campaign_id, generation, parent_trial_id, family, columns, lessons, safe_columns,
+                parent_formula: str | None = None, recent_attempts=None):
     """Opt-in proposal; no retries, external samples, or provider-controlled identities."""
-    url, model, key = _provider_settings()
-    projection = provider_projection(family, columns, lessons, safe_columns)
-    obj = _provider_response(url, model, key, projection)
+    url, model, key, timeout = _provider_settings()
+    projection = provider_projection(family, columns, lessons, safe_columns,
+                                     parent_formula=parent_formula, recent_attempts=recent_attempts)
+    obj = _provider_response(url, model, key, projection, timeout)
     if not isinstance(obj, dict) or set(obj) != {'economic_hypothesis', 'dsl_formula', 'params', 'direction_mode'}:
         raise ValueError('INVALID_PROVIDER_PROPOSAL_SCHEMA')
     packet = ProposalPacket(campaign_id, generation, parent_trial_id, family, **obj)
-    compile_formula(packet.dsl_formula, projection['allowed_columns'])
+    _canonical_provider_formula(packet.dsl_formula, projection['allowed_columns'])
     return packet

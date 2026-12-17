@@ -1,0 +1,7 @@
+# Shell and Python tooling share a checkout between Windows and WSL.
+*.sh text eol=lf
+*.py text eol=lf
+
+# The contract gate verifies these fixture bytes against SHA-256 pins.
+alpharsix/contracts/examples/*.json text eol=lf
+alpharsix/contracts/examples/*.md text eol=lf

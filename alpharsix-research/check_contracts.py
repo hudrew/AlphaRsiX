@@ -5,6 +5,11 @@ import hashlib
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+# Read bytes; universal-newline decoding would hide CRLF in a Windows checkout.
+for script in sorted(Path('alpharsix-research').glob('*.sh')):
+    if b'\r' in script.read_bytes():
+        raise SystemExit(f'{script}: shell scripts require LF line endings (CR/CRLF found)')
+
 java = Path('alpharsix')
 parent = ET.parse(java/'pom.xml')
 assert parent.findtext('./{*}artifactId')=='alpharsix'

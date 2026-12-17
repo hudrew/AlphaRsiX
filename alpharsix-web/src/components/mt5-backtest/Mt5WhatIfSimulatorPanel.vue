@@ -2,7 +2,7 @@
   <section>
     <p>仅供人工复核。模拟已实现累计盈亏；日止损仅跳过之后的开仓，不模拟强平。</p>
     <form class="controls" @submit.prevent="run">
-      <label>回测任务 <select v-model="jobId" :disabled="busy"><option value="">请选择</option><option v-for="job in jobs" :key="job.jobId" :value="job.jobId">{{ job.name || job.jobId }}</option></select></label>
+      <label>回测任务 <select v-model="jobId" :disabled="busy"><option value="">请选择</option><option v-for="job in jobs" :key="job.jobId" :value="job.jobId">{{ scenarioArchiveLabel(archiveFor(job), job.name || job.jobId) }}</option></select></label>
       <label>排除时段 <select v-model="sessions" multiple :disabled="busy"><option v-for="s in ['ASIA','LONDON','NY','ROLLOVER']" :key="s">{{ s }}</option></select></label>
       <label>排除星期 (UTC) <select v-model="weekdays" multiple :disabled="busy"><option v-for="(day, i) in ['周一','周二','周三','周四','周五','周六','周日']" :key="day" :value="i+1">{{ day }}</option></select></label>
       <label>排除行情态 <input v-model="regimes" :disabled="busy" placeholder="以逗号分隔" /></label>
@@ -11,7 +11,8 @@
       <button :disabled="busy || !jobId">{{ busy ? '计算中…' : '运行模拟' }}</button>
     </form>
     <p v-if="error" role="alert">{{ error }}</p>
-    <p v-else-if="!result && !busy">选择已完成的任务后运行模拟。</p>
+    <Mt5ScenarioArchiveGuide :has-legacy="hasLegacy" :admission-error="isArchiveAdmissionError(error)" />
+    <p v-if="!error && !result && !busy">选择已完成的任务后运行模拟。</p>
     <template v-if="result">
       <p>跳过 {{ result.excludedTradeCount }} 笔 · {{ result.disposition }}</p>
       <table>
@@ -24,8 +25,10 @@
 </template>
 
 <script setup lang="ts">
-import { ref, watch } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { apiRequest } from '@/api/client';
+import Mt5ScenarioArchiveGuide from './Mt5ScenarioArchiveGuide.vue';
+import { isArchiveAdmissionError, isLegacyReport, scenarioArchiveLabel, type ScenarioArchiveOption } from './scenarioArchiveGuidance';
 import { useECharts } from '@/composables/useECharts';
 
 interface Metrics {
@@ -38,8 +41,16 @@ const metrics = [
   ['盈利因子', 'profitFactor'], ['胜率', 'winRate'], ['每笔期望 (USD)', 'expectancyUsd'],
   ['Bootstrap 回撤 P95 (USD)', 'bootstrapDrawdownP95Usd']
 ] as const;
-defineProps<{ jobs: { jobId: string; name?: string }[] }>();
+interface ScenarioJob { jobId: string; name?: string; archiveId?: string; formatDetected?: string }
+const props = defineProps<{ jobs: ScenarioJob[]; archives?: ScenarioArchiveOption[] }>();
+function archiveFor(job: ScenarioJob) {
+  return props.archives?.find(archive => archive.archiveId === job.archiveId) || job;
+}
 const jobId = ref(''), regimes = ref('');
+const hasLegacy = computed(() => {
+  const job = props.jobs.find(item => item.jobId === jobId.value);
+  return job ? isLegacyReport(archiveFor(job)) : false;
+});
 const sessions = ref<string[]>([]), weekdays = ref<number[]>([]);
 const slippage = ref<number | ''>(''), dailyStop = ref<number | ''>('');
 const busy = ref(false), error = ref('');
