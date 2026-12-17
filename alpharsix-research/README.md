@@ -150,3 +150,38 @@ python alpharsix-research/package_dev_bundle.py /verified/replay --dev-root /iso
 ```
 
 发布前人工应用独立研究库迁移至 V9.3。HTTP 角色仅授予 `ah.factor_train_request(text,text,jsonb)`、`ah.factor_train_guard(text,text,jsonb)`、`ah.dev_task_control(text,text,jsonb)` 所需的执行权限。Java 用 `ALPHARSIX_RESEARCH_DEV_INPUT_DIR` 指向只读根目录；Python 工作器使用相同版本根目录与 `ALPHA_WORKER_REGISTERED_ROOT=1`。这些示例不自动改库或挂载目录。
+
+### Route A: offline cross-instrument context and calibration
+
+`cross_symbol_context.enrich_context` computes a feature sidecar keyed by decision
+`row_id` from admitted feature rows only. The caller must validate each
+partition (classification, signed TRAIN admission when applicable, and feature
+digest) before it loads rows from that partition. Do not load label columns
+into the context builder. Multi-symbol row IDs must be unique.
+Sampling uses the latest non-stale observation at or before each timestamp,
+including exact-time peers; ties use the largest decision sequence.
+The return spread compares causal sampled mid-price moves in bps across the
+same lookback; it is not a tick return label or executable P&L. USD alignment
+uses inverse USD direction for a USD-quoted target; a non-USD cross may
+contribute to the other context measures, not the USD vote. Missing or stale
+context remains unavailable; a known peer HALT is reported even if other peers
+are missing.
+
+To create a separate, review-only calibration for a development run:
+
+```bash
+uv run --project alpharsix-research --frozen python alpharsix-research/slippage_calibrator.py \
+  deals.csv --venue YOUR_VENUE --broker-symbol XAUUSD.s --pip-size YOUR_PIP_SIZE \
+  --classification TRAIN --out calibration.json
+```
+
+Use broker-confirmed pip size, UTC timestamps, and pre-fill observed
+`volatility_percentile` (0–1). Fixed UTC sessions retain the legacy OVERLAP;
+buckets are [0, 1/3), [1/3, 2/3), [2/3, 1]. Sparse buckets fall back to their
+session, then the existing global/config fallback. Files without the new
+column remain usable with the legacy command. For a bucketed artifact, the
+miner requires matching, pinned TRAIN venue/contract/units and deal
+observations strictly before the TRAIN window. The frozen label export must
+already price every used entry/exit session at least as conservatively as its
+highest bucket; otherwise mining stops. The artifact neither signs broker
+costs nor reprices the labels, and does not claim profitability.

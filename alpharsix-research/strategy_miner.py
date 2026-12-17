@@ -27,6 +27,7 @@ from collections import defaultdict
 import datetime as dt
 from inspect import getsource
 import json
+import logging
 import math
 from pathlib import Path
 from statistics import correlation
@@ -39,7 +40,13 @@ import pyarrow.parquet as pq
 
 from research_contracts import ALLOWED_CLASSIFICATIONS, causal_perturbation_check, static_safety_check
 from trial_ledger import append_trial_log
+from wide_arrow import read_label_index
+from slippage_calibrator import require_deal_classification
+from stress_gate import require_stress_coverage
+from prototype_arrow import build_neighbor_scorer
 from io_utils import sha256_file, sha256_text, write_json_utf8
+
+_LOG = logging.getLogger(__name__)
 
 MICRO_IMMUTABLE_KEYS = frozenset({
     'row_id', 'instrument_id', 'trigger_type', 'feature_set',
@@ -91,6 +98,7 @@ def materialize_micro_tables(java_micro_dir: Path, dest_dir: Path) -> dict[str, 
         raise ValueError('Invalid micro_manifest.json schema or kind')
     classification = manifest.get('classification')
     if classification not in ALLOWED_CLASSIFICATIONS:
+        _LOG.warning('MICRO_CLASSIFICATION_DENIED')
         raise PermissionError(f'HOLDOUT_ACCESS_FORBIDDEN: classification={classification}')
 
     files = manifest.get('files') or {}
@@ -419,6 +427,9 @@ def evaluate_neighborhood_smoothness(
     perturbation: float = 0.15,
 ) -> dict[str, Any]:
     """Perturb each numeric parameter by +/-15% to reject fragile parameter islands."""
+    spec = next((s for s in PROTOTYPE_FAMILIES.values() if fn is s['fn']), None)
+    score = (build_neighbor_scorer(fn.__name__, features_ordered, fn, spec['default_params'])
+             if spec is not None else lambda params: fn(features_ordered, **params))
     neighbor_means = []
     for k, val in sorted(base_params.items()):
         if not isinstance(val, (int, float)) or isinstance(val, bool) or val == 0:
@@ -426,7 +437,7 @@ def evaluate_neighborhood_smoothness(
         for factor in (1.0 - perturbation, 1.0 + perturbation):
             p = dict(base_params)
             p[k] = round(val * factor, 6)
-            sig = fn(features_ordered, **p)
+            sig = score(p)
             tr = replay_non_overlapping(features_ordered, sig, label_index, exit_horizon)
             if tr:
                 neighbor_means.append(sum(t['stress_bps'] for t in tr) / len(tr))
@@ -467,6 +478,7 @@ def evaluate_strategy_candidate(
     meta = json.loads((parquet_dir / 'micro_meta.json').read_text(encoding='utf-8'))
     classification = meta.get('classification')
     if classification not in ALLOWED_CLASSIFICATIONS:
+        _LOG.warning('MICRO_CLASSIFICATION_DENIED')
         raise PermissionError(f'HOLDOUT_ACCESS_FORBIDDEN: classification={classification}')
 
     src = textwrap.dedent(source_code if source_code is not None else getsource(fn))
@@ -502,8 +514,11 @@ def evaluate_strategy_candidate(
             res['trial_record'] = append_trial_log(trials_log, res)
         return res
 
-    labels = pq.read_table(parquet_dir / 'micro_labels.parquet').to_pylist()
-    label_index = {(l['row_id'], l['horizon'], l['direction']): l for l in labels}
+    label_index = read_label_index(
+        parquet_dir / 'micro_labels.parquet', (eratio_horizon, exit_horizon),
+        ('status', 'mfe_atr', 'mae_atr', 'filled', 'entry_ms', 'exit_ms',
+         'exit_reason', 'zero_bps', 'normal_bps', 'stress_bps'),
+    )
 
     signals = bound_fn(features_ordered)
     eratio = compute_eratio(signals, label_index, eratio_horizon)
@@ -600,7 +615,17 @@ def mine_all_families(
     """Run all 4 orthogonal XAUUSD short-term prototype families on a frozen Parquet wide directory."""
     existing_daily = None
     if calibration_path is not None:
+        meta = json.loads((Path(parquet_dir) / 'micro_meta.json').read_text(encoding='utf-8'))
+        if meta.get('classification') not in ALLOWED_CLASSIFICATIONS:
+            _LOG.warning('MICRO_CLASSIFICATION_DENIED')
+            raise PermissionError('HOLDOUT_ACCESS_FORBIDDEN')
         cal = json.loads(Path(calibration_path).read_text(encoding='utf-8'))
+        if 'classification' in cal:
+            require_deal_classification(cal['classification'])
+            if cal['classification'] != meta['classification']:
+                raise ValueError('Calibration classification mismatch')
+        if 'volatility_percentile_buckets' in cal:
+            require_stress_coverage(meta, cal)
         existing_daily = cal.get('existing_strategy_daily_pnl')
 
     results = []
