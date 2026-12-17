@@ -221,10 +221,20 @@ it is **not** a write-once or independently signed store.
 
 `mock` and `genetic` are deterministic for a fixed seed and prior
 ledger. `llm` is an explicit opt-in provider mode (unavailable under
-`UV_OFFLINE` or `ALPHA_OFFLINE`); only trusted column names, static family
-labels and allowlisted fit failure tags are sent. Requests do not contain
-dates, prices, paths, raw data, IDs, scores or forward results. Live provider
-testing is not part of the offline verification.
+`UV_OFFLINE` or `ALPHA_OFFLINE`). Set `ALPHARSIX_LLM_TIMEOUT_SEC` to a finite
+value from 1 to 60 seconds (default 15). This sets both the socket timeout
+and the caller's response wait. This applies only to research proposals,
+not to online Copilot. No retries or redirects are permitted.
+
+The provider sees trusted column names, a static family, allowlisted fit
+failure tags, and optionally the canonical DSL of the parent and at most
+four recent same-family attempts. Formulas are checked and regenerated
+from a validated AST; only bounded, dimensionless numeric literals and
+structural window lengths may leave the process. Each past attempt has
+only a formula, direction mode and enum tags. Requests never include
+timestamps, absolute prices, performance scores, sample counts, paths,
+raw data, IDs or forward results. Live provider testing is not part of
+the offline verification.
 
 The standard settlement and control infrastructure are unchanged. The
 report includes net performance per arm, E-Ratio, parameter-neighbor

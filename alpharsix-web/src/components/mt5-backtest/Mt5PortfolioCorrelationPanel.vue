@@ -4,13 +4,14 @@
     <form class="controls" @submit.prevent="run">
       <label>存档（至少选两份）
         <select v-model="ids" multiple :disabled="busy">
-          <option v-for="archive in archives" :key="archive.archiveId" :value="archive.archiveId">{{ archive.name || archive.archiveId }}</option>
+          <option v-for="archive in archives" :key="archive.archiveId" :value="archive.archiveId">{{ scenarioArchiveLabel(archive, archive.name || archive.archiveId) }}</option>
         </select>
       </label>
       <button :disabled="busy || ids.length < 2">{{ busy ? '分析中…' : '分析组合' }}</button>
     </form>
     <p v-if="error" role="alert">{{ error }}</p>
-    <p v-else-if="!result && !busy">选择存档后可查看日收益相关性和组合回撤。</p>
+    <Mt5ScenarioArchiveGuide :has-legacy="hasLegacy" :admission-error="isArchiveAdmissionError(error)" />
+    <p v-if="!error && !result && !busy">选择存档后可查看日收益相关性和组合回撤。</p>
     <template v-if="result">
       <p>对齐 {{ result.alignedDays }} 日 · 净收益 {{ fmt(result.netProfitUsd) }} USD · 最大回撤 {{ fmt(result.maxDrawdownUsd) }} USD</p>
       <div ref="chartEl" class="chart" aria-label="相关性热力图；空白表示不可用"></div>
@@ -33,6 +34,8 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
 import { apiRequest } from '@/api/client';
+import Mt5ScenarioArchiveGuide from './Mt5ScenarioArchiveGuide.vue';
+import { isArchiveAdmissionError, isLegacyReport, scenarioArchiveLabel, type ScenarioArchiveOption } from './scenarioArchiveGuidance';
 import { useECharts } from '@/composables/useECharts';
 
 interface Result {
@@ -42,8 +45,9 @@ interface Result {
   marginalDrawdownUsd: Record<string, number>;
   curve: {timestampMs:number; equityUsd:number}[];
 }
-const props = defineProps<{archives: {archiveId: string; name?: string}[]}>();
+const props = defineProps<{archives: ScenarioArchiveOption[]}>();
 const ids = ref<string[]>([]), busy = ref(false), error = ref(''), copyStatus = ref('');
+const hasLegacy = computed(() => props.archives.some(archive => ids.value.includes(archive.archiveId) && isLegacyReport(archive)));
 const result = ref<Result>(), chartEl = ref<HTMLElement | null>(null);
 const curveEl = ref<HTMLElement | null>(null);
 function archiveName(id: string) { return props.archives.find(a => a.archiveId === id)?.name || id; }

@@ -65,12 +65,32 @@ def _family(ordinal, counts, rewards):
     return max(options, key=lambda f: rewards[f] / counts[f] + sqrt(2 * log(ordinal) / counts[f]))
 
 
-def _proposal(campaign, ordinal, family, parents, proposer, rng, lessons):
+def _recent_family_attempts(trials, family, classification):
+    out = []
+    for row in reversed(trials):
+        if (row.get('family') != family or row.get('classification') != classification
+                or row.get('outcome') not in {'EVALUATED', 'REJECTED', 'ERROR'}):
+            continue
+        receipt = row.get('receipt')
+        proposal = receipt.get('proposal') if isinstance(receipt, dict) else None
+        proposal = proposal if isinstance(proposal, dict) and proposal.get('family') == family else {}
+        tags = row.get('lesson_tags')
+        tags = [t for t in tags if isinstance(t, str) and t in _TAGS] if isinstance(tags, list) else []
+        out.append(dict(formula=proposal.get('dsl_formula'), direction_mode=proposal.get('direction_mode'),
+                        lesson_tags=tags))
+        if len(out) == 4:
+            break
+    return out[::-1]
+
+
+def _proposal(campaign, ordinal, family, parents, proposer, rng, lessons, history=()):
     parent = parents.get(family)
     identity = dict(campaign_id=campaign, generation=ordinal, parent_trial_id=parent.trial_id if parent else None,
                     family=family)
     if proposer == 'llm':
-        return propose_llm(**identity, columns=_FAMILIES[family], lessons=lessons, safe_columns=COLUMNS)
+        parent_formula = parent.packet.dsl_formula if parent is not None else None
+        return propose_llm(**identity, columns=_FAMILIES[family], lessons=lessons, safe_columns=COLUMNS,
+                           parent_formula=parent_formula, recent_attempts=history)
     cols = _FAMILIES[family]
     if proposer == 'genetic' and parent is not None and rng.random() < .65:
         threshold = max(.002, min(4.0, round(_threshold(parent.packet) * rng.choice((.85, 1.15)), 6)))
@@ -121,7 +141,9 @@ def _register_attempt(ordinal, campaign, family, provider, parents, rng, train, 
     trial_id = digest({'campaign_id': campaign, 'ordinal': ordinal})
     identity = dict(campaign_id=campaign, trial_id=trial_id, generation=ordinal, family=family)
     try:
-        packet = _proposal(campaign, ordinal, family, parents, provider, rng, tags)
+        history = (_recent_family_attempts(audit.trials, family, audit.context['classification'])
+                   if provider == 'llm' else ())
+        packet = _proposal(campaign, ordinal, family, parents, provider, rng, tags, history)
         formula = compile_formula(packet.dsl_formula, COLUMNS)
         threshold = _threshold(packet)
         if formula.dof + len(packet.params) > 4:

@@ -57,3 +57,44 @@ describe('offline MT5 diagnostics panels', () => {
     } finally { spy.mockRestore(); }
   });
 });
+
+describe('scenario archive normalization', () => {
+  it('warns for a linked legacy report and lists concrete prerequisites without changing the job', async () => {
+    const w = mount(WhatIf, {props:{
+      jobs:[{jobId:'legacy-job',archiveId:'old'},{jobId:'new-job',archiveId:'new'}],
+      archives:[{archiveId:'old',formatDetected:'MT5_HTML'},{archiveId:'new',formatDetected:'MQL5_JSON'}]
+    }});
+    expect(w.text()).toContain('旧格式，需规范化');
+    expect(w.text()).toContain('JSON，待校验');
+    expect(w.get('details').attributes('open')).toBeUndefined();
+    await w.get('select').setValue('legacy-job');
+    expect(w.get('details').attributes('open')).toBeDefined();
+    for (const field of ['currency: USD','openTimeUtcMs','closeTimeUtcMs','UTC 起止','periodRange','逐笔净收益']) {
+      expect(w.get('details').text()).toContain(field);
+    }
+    expect(apiRequest).not.toHaveBeenCalled();
+    await w.get('select').setValue('new-job');
+    expect(w.get('details').attributes('open')).toBeUndefined();
+  });
+
+  it('expands normalization requirements on authoritative rejection but not generic request errors', async () => {
+    const w = mount(Portfolio,{props:{archives:[
+      {archiveId:'a',formatDetected:'MQL5_JSON'},{archiveId:'b'}
+    ]}});
+    await w.get('select').setValue(['a','b']);
+    vi.mocked(apiRequest).mockRejectedValueOnce(new Error('HTTP 503'));
+    await w.get('form').trigger('submit');
+    await flushPromises();
+    expect(w.get('[role=alert]').text()).toContain('HTTP 503');
+    expect(w.get('details').attributes('open')).toBeUndefined();
+
+    vi.mocked(apiRequest).mockRejectedValueOnce(new Error('逐笔净收益与报告汇总不一致（Trace ID 123）'));
+    await w.get('form').trigger('submit');
+    await flushPromises();
+    expect(w.get('[role=alert]').text()).toContain('Trace ID 123');
+    expect(w.get('details').attributes('open')).toBeDefined();
+    expect(w.get('.legacy-note').text()).toContain('未通过分析校验');
+    expect(w.find('table').exists()).toBe(false);
+    expect(apiRequest).toHaveBeenCalledTimes(2);
+  });
+});

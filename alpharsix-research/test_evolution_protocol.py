@@ -50,7 +50,7 @@ def test_provider_payload_and_auth(monkeypatch):
     class Mock:
         def open(self, request, timeout):
             assert request.full_url == 'https://example.test/v1/chat/completions'
-            assert timeout <= 2.0 and request.get_header('Authorization') == 'Bearer secret'
+            assert timeout == 15.0 and request.get_header('Authorization') == 'Bearer secret'
             payload = json.loads(request.data)
             projection = json.loads(payload['messages'][1]['content'])
             assert projection == {'family': 'momentum', 'allowed_columns': ['x'], 'lesson_tags': ['FAIL_HIGH_CORR']}
@@ -77,3 +77,46 @@ def test_projection_rejects_untrusted_fields():
         protocol.provider_projection('momentum', ['holdout'], [], {'holdout'})
     with pytest.raises(ValueError):
         protocol.provider_projection('momentum', ['x'], ['2026-12-17'], {'x'})
+
+
+def _provider_env(monkeypatch):
+    for key in ('UV_OFFLINE', 'ALPHA_OFFLINE'):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv('ALPHARSIX_LLM_BASE_URL', 'https://example.test/v1')
+    monkeypatch.setenv('ALPHARSIX_LLM_MODEL', 'model')
+    monkeypatch.setenv('ALPHARSIX_LLM_API_KEY', 'secret')
+
+
+@pytest.mark.parametrize('setting', ['0', '61', 'nan', 'inf', 'invalid'])
+def test_timeout_rejects_outside_finite_limits_before_network(monkeypatch, setting):
+    _provider_env(monkeypatch)
+    monkeypatch.setenv('ALPHARSIX_LLM_TIMEOUT_SEC', setting)
+    monkeypatch.setattr(protocol, 'build_opener', lambda *_: pytest.fail('invalid timeout must not connect'))
+    with pytest.raises(ValueError, match='INVALID_LLM_PROPOSER_SETTINGS'):
+        ask()
+
+
+def test_parent_history_projection_and_custom_timeout(monkeypatch):
+    _provider_env(monkeypatch)
+    monkeypatch.setenv('ALPHARSIX_LLM_TIMEOUT_SEC', '60')
+    parent = 'delta( x , 3) # path/2026-01-01'
+    valid = dict(formula='ts_mean(x, 4)', direction_mode='BOTH', lesson_tags=['FAIL_HIGH_CORR'])
+    other = dict(formula='clip(x, 0, 2.68e3)', direction_mode='SHORT_ONLY', lesson_tags=[])
+    tagged = dict(formula=None, direction_mode=None, lesson_tags=['FAIL_CAUSAL_LEAK'])
+    malformed = valid | {'score': 4321, 'trial_id': 'private'}
+    history = [valid, valid, other, malformed, tagged]
+
+    def fake_response(url, model, key, projection, timeout):
+        assert timeout == 60.0
+        assert projection == dict(family='momentum', allowed_columns=['x'], lesson_tags=[],
+                                  parent_formula='delta(x, 3)',
+                                  recent_attempts=[valid, tagged])
+        return {k: packet()[k] for k in ('economic_hypothesis', 'dsl_formula', 'params', 'direction_mode')}
+
+    monkeypatch.setattr(protocol, '_provider_response', fake_response)
+    values = dict(campaign_id='private-campaign', generation=2, parent_trial_id='private-parent',
+                  family='momentum', columns=['x'], lessons=[], safe_columns={'x'}, recent_attempts=history)
+    assert protocol.propose_llm(**values, parent_formula=parent).parent_trial_id == 'private-parent'
+    monkeypatch.setattr(protocol, '_provider_response', lambda *_: pytest.fail('invalid parent must not connect'))
+    with pytest.raises(ValueError):
+        protocol.propose_llm(**values, parent_formula=other['formula'])

@@ -559,7 +559,7 @@
 
       <!-- ==================== TAB 4: AGENT & AUTO ARCHIVE SETTINGS ==================== -->
       <el-tab-pane label="What-If 归因" name="what-if" lazy>
-        <Mt5WhatIfSimulatorPanel :jobs="jobs.filter(job => job.status === 'COMPLETED')" />
+        <Mt5WhatIfSimulatorPanel :jobs="jobs.filter(job => job.status === 'COMPLETED')" :archives="archives" />
       </el-tab-pane>
       <el-tab-pane label="组合相关性" name="portfolio" lazy>
         <Mt5PortfolioCorrelationPanel :archives="archives" />
