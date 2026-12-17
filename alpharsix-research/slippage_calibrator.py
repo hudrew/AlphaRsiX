@@ -16,14 +16,46 @@ from collections import defaultdict
 import csv
 import datetime as dt
 import json
+import logging
 import math
 from pathlib import Path
 from typing import Any
 
 from io_utils import write_json_utf8
+from research_contracts import ALLOWED_CLASSIFICATIONS
 
 SESSIONS = ('ASIA', 'LONDON', 'OVERLAP', 'NY', 'ROLLOVER')
 DEFAULT_MIN_SLIPPAGE_SAMPLES = 30
+VOLATILITY_BUCKETS = ('LOW', 'MID', 'HIGH')
+_LOG = logging.getLogger(__name__)
+
+
+def require_deal_classification(value):
+    if not isinstance(value, str) or value not in ALLOWED_CLASSIFICATIONS:
+        _LOG.warning('SLIPPAGE_CLASSIFICATION_DENIED')
+        raise PermissionError('SLIPPAGE_CLASSIFICATION_DENIED')
+
+
+def volatility_bucket(value):
+    if value in (None, ''):
+        return None
+    if isinstance(value, bool):
+        raise ValueError('volatility_percentile must be numeric in [0, 1]')
+    p = float(value)
+    if not 0 <= p <= 1:
+        raise ValueError('volatility_percentile must be numeric in [0, 1]')
+    return VOLATILITY_BUCKETS[min(2, int(3 * p))]
+
+
+def _bucket_rate(values, parent, minimum):
+    if len(values) < minimum:
+        source = 'CONFIG_DEFAULT' if parent['source'] == 'CONFIG_DEFAULT' else 'SESSION_FALLBACK'
+        return dict(samples=len(values), normal_pips=parent['normal_pips'],
+                    stress_pips=parent['stress_pips'], source=source)
+    vals = sorted(values)
+    normal = max(parent['normal_pips'], round(_percentile(vals, 0.50), 4))
+    stress = max(parent['stress_pips'], round(max(1.5 * normal, _percentile(vals, 0.90)), 4))
+    return dict(samples=len(vals), normal_pips=normal, stress_pips=stress, source='EMPIRICAL')
 
 
 def session_for_utc_hour(hour: int) -> str:
@@ -58,7 +90,7 @@ def _parse_utc_ms(raw: Any) -> int:
     if text.isdigit():
         v = int(text)
         return v if v > 10_000_000_000 else v * 1000
-    norm = text.replace('.', '-', 2).replace(' ', 'T')
+    norm = text[:10].replace('.', '-') + text[10:]
     if norm.endswith('Z'):
         norm = norm[:-1] + '+00:00'
     parsed = dt.datetime.fromisoformat(norm)
@@ -67,11 +99,17 @@ def _parse_utc_ms(raw: Any) -> int:
     return int(parsed.astimezone(dt.timezone.utc).timestamp() * 1000)
 
 
-def load_deals(path: Path) -> list[dict[str, Any]]:
+def load_deals(path: Path, *, classification: str | None = None) -> list[dict[str, Any]]:
+    if classification is not None:
+        require_deal_classification(classification)
     path = Path(path)
     if path.suffix.lower() == '.json':
         data = json.loads(path.read_text(encoding='utf-8'))
         if isinstance(data, dict) and 'deals' in data:
+            if 'classification' in data:
+                require_deal_classification(data['classification'])
+                if classification != data['classification']:
+                    raise ValueError('Deal classification does not match the declared scope')
             return list(data['deals'])
         if isinstance(data, list):
             return data
@@ -91,6 +129,7 @@ def calibrate_from_deals(
     min_session_samples: int = DEFAULT_MIN_SLIPPAGE_SAMPLES,
     venue: str | None = None,
     broker_symbol: str | None = None,
+    *, classification: str | None = None,
 ) -> dict[str, Any]:
     """Compute per-session adverse slippage (pips) and UTC daily PnL series from MT5 deal records.
 
@@ -98,8 +137,16 @@ def calibrate_from_deals(
       - timestamp: `time_utc_ms` | `closeTimeUtcMs` | `openTimeUtcMs` | `time` | `timestamp`
       - slippage directly in pips: `slippage_pips`
       - or adverse price diff: `requested_price` & `fill_price` & `side` (`BUY`/`SELL` or `+1`/`-1`)
+      - pre-fill, causal volatility_percentile in [0, 1] (optional; never inferred from PnL)
       - realized net pnl: `net_pnl` | (`profit` + `swap` + `commission`)
     """
+    if classification is not None:
+        require_deal_classification(classification)
+    if classification == 'TRAIN' and (venue is None or broker_symbol is None):
+        raise ValueError('TRAIN calibration requires exact venue and broker symbol')
+    if not all(math.isfinite(x) for x in (default_normal_pips, default_stress_pips)) or not (
+            0 <= default_normal_pips <= default_stress_pips):
+        raise ValueError('Invalid default slippage rates')
     if not math.isfinite(pip_size) or pip_size <= 0:
         raise ValueError('pip_size must be positive')
     if type(min_session_samples) is not int or min_session_samples < 1:
@@ -108,13 +155,19 @@ def calibrate_from_deals(
         raise ValueError('Provide both venue and broker symbol for a scoped calibration')
 
     slips_by_session: dict[str, list[float]] = defaultdict(list)
+    slips_by_bucket: dict[tuple[str, str], list[float]] = defaultdict(list)
     all_slips: list[float] = []
     first_observed_ms = last_observed_ms = None
     daily_pnl: dict[str, float] = defaultdict(float)
     valid_deals = 0
+    last_deal_ms = None
 
     for raw_row in deals:
         row = {str(k).strip().lower(): v for k, v in raw_row.items()}
+        if 'classification' in row:
+            require_deal_classification(row['classification'])
+            if row['classification'] != classification:
+                raise ValueError('Deal classification does not match the declared scope')
         if broker_symbol is not None and str(row.get('symbol', '')).strip() != broker_symbol:
             continue
         ts_val = (
@@ -131,6 +184,7 @@ def calibrate_from_deals(
         session = session_for_utc_hour(utc_dt.hour)
         day_key = utc_dt.strftime('%Y-%m-%d')
         valid_deals += 1
+        last_deal_ms = ts_ms if last_deal_ms is None else max(last_deal_ms, ts_ms)
 
         slip_pips = None
         if row.get('slippage_pips') not in (None, ''):
@@ -148,6 +202,11 @@ def calibrate_from_deals(
         if slip_pips is not None and math.isfinite(slip_pips):
             slip_pips = max(0.0, slip_pips)
             slips_by_session[session].append(slip_pips)
+            bucket = volatility_bucket(row.get('volatility_percentile'))
+            if bucket is not None:
+                if classification is None:
+                    raise ValueError('Volatility buckets require an explicit classification')
+                slips_by_bucket[session, bucket].append(slip_pips)
             all_slips.append(slip_pips)
             first_observed_ms = ts_ms if first_observed_ms is None else min(first_observed_ms, ts_ms)
             last_observed_ms = ts_ms if last_observed_ms is None else max(last_observed_ms, ts_ms)
@@ -183,7 +242,7 @@ def calibrate_from_deals(
             source=source,
         )
 
-    return dict(
+    result = dict(
         schema=1,
         kind='BROKER_SLIPPAGE_CALIBRATION',
         pip_size=pip_size,
@@ -199,6 +258,17 @@ def calibrate_from_deals(
         existing_strategy_daily_pnl={k: round(daily_pnl[k], 4) for k in sorted(daily_pnl)},
     )
 
+    if classification is not None:
+        result.update(classification=classification, disposition='HUMAN_REVIEW_ONLY',
+                      last_deal_ms=last_deal_ms)
+    if slips_by_bucket:
+        result['volatility_percentile_buckets'] = {
+            session: {bucket: _bucket_rate(slips_by_bucket[session, bucket], rate, min_session_samples)
+                      for bucket in VOLATILITY_BUCKETS}
+            for session, rate in sessions_out.items()
+        }
+    return result
+
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
@@ -206,10 +276,12 @@ def main() -> None:
     parser.add_argument('--pip-size', type=float, default=0.1)
     parser.add_argument('--venue')
     parser.add_argument('--broker-symbol')
+    parser.add_argument('--classification', choices=sorted(ALLOWED_CLASSIFICATIONS))
     parser.add_argument('--out', type=Path, required=True)
     args = parser.parse_args()
-    result = calibrate_from_deals(load_deals(args.deals_file), pip_size=args.pip_size,
-                                  venue=args.venue, broker_symbol=args.broker_symbol)
+    result = calibrate_from_deals(load_deals(args.deals_file, classification=args.classification),
+                                  pip_size=args.pip_size, venue=args.venue, broker_symbol=args.broker_symbol,
+                                  classification=args.classification)
     write_json_utf8(args.out, result)
     print(json.dumps(result, ensure_ascii=False, indent=2, sort_keys=True))
 

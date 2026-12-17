@@ -1,6 +1,7 @@
 package com.quant.alpharsix.server.controller;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.quant.alpharsix.backtest.admin.Mt5ArchiveAnalytics;
 import com.quant.alpharsix.backtest.admin.Mt5BacktestReportParser;
 import com.quant.alpharsix.backtest.admin.Mt5BacktestService;
 import com.quant.alpharsix.backtest.admin.Mt5StrategyControlService;
@@ -111,6 +112,22 @@ public class Mt5BacktestController {
     @AuditLog(module = "MT5BACKTEST", action = "postArchivesImport")
     public Object postArchivesImport(@RequestBody String rawBody) throws IOException {
         return ctx.getMt5BacktestService().importManualArchive(JsonYamlUtils.readJsonMap(rawBody));
+    }
+
+    @Operation(summary = "只读回测情景模拟")
+    @PostMapping("/api/mt5/backtest/jobs/{jobId}/what-if")
+    public Mt5ArchiveAnalytics.WhatIfResult simulateWhatIf(@PathVariable String jobId,
+            @RequestBody(required = false) Mt5ArchiveAnalytics.WhatIfFilter filter) throws IOException {
+        BizAssert.notBlank(jobId, ErrorCode.BAD_REQUEST, "缺少回测任务 ID");
+        return ctx.getMt5BacktestService().simulateWhatIf(jobId, filter);
+    }
+
+    @Operation(summary = "只读归档组合分析")
+    @PostMapping("/api/mt5/backtest/portfolio-analysis")
+    public Mt5ArchiveAnalytics.PortfolioResult analyzePortfolio(
+            @RequestBody ControlPlaneDtos.CompareArchivesRequest request) throws IOException {
+        BizAssert.notNull(request, ErrorCode.BAD_REQUEST, "缺少回测存档");
+        return ctx.getMt5BacktestService().analyzePortfolio(request.archiveIds());
     }
 
     @Operation(summary = "多版本回测存档 A/B 对比")

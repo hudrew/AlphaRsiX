@@ -886,6 +886,56 @@ public final class Mt5BacktestService implements AutoCloseable {
         return detail;
     }
 
+    /** Scoped metadata for Copilot; deliberately no path, dates, account values or trades. */
+    public record CopilotArchiveFacts(int trades, Double winRate, Double profitFactor, Double drawdownPct) {}
+
+    public CopilotArchiveFacts copilotArchiveFacts(String jobId, String symbol, String timeframe) {
+        var job = jobs.get(jobId);
+        if (job == null || !"COMPLETED".equals(job.status) || job.archiveId == null) return null;
+        var archive = archiveIndex.get(job.archiveId);
+        if (archive == null || archive.metrics == null || !Objects.equals(symbol, archive.symbol)
+                || !Objects.equals(timeframe, archive.timeframe) || archive.metrics.totalTrades() <= 0) return null;
+        var m = archive.metrics;
+        return new CopilotArchiveFacts(m.totalTrades(), bounded(m.winRatePct() / 100.0, 1),
+                bounded(m.profitFactor(), 100), bounded(m.maxEquityDrawdownPct(), 100));
+    }
+
+    private static Double bounded(double value, double max) {
+        return Double.isFinite(value) && value >= 0 && value <= max ? value : null;
+    }
+
+    /** Fixed-path simulation on a completed job's saved archive; no terminal or config writes. */
+    public Mt5ArchiveAnalytics.WhatIfResult simulateWhatIf(
+            String jobId, Mt5ArchiveAnalytics.WhatIfFilter filter) throws IOException {
+        var job = requireJob(jobId);
+        if (!"COMPLETED".equals(job.status) || job.archiveId == null || job.archiveId.isBlank()) {
+            throw new IllegalArgumentException("仅支持已完成并归档的回测任务");
+        }
+        var summary = requireArchive(job.archiveId);
+        var archive = Mt5ScenarioArchive.read(archivesDir, summary);
+        var regimes = filter != null && filter.excludeRegimes() != null && !filter.excludeRegimes().isEmpty()
+                ? Mt5BacktestDiagnosticExtractor.whatIfRegimes(outputDir, summary.symbol, summary.timeframe, archive.trades())
+                : Map.<Long, String>of();
+        return Mt5BacktestDiagnosticExtractor.simulateWhatIf(summary.metrics, archive.trades(), regimes, filter);
+    }
+
+    public Mt5ArchiveAnalytics.PortfolioResult analyzePortfolio(List<String> ids) throws IOException {
+        if (ids == null || ids.size() < 2 || ids.size() > 8 || ids.stream().anyMatch(id -> id == null || id.isBlank())
+                || new LinkedHashSet<>(ids).size() != ids.size()) {
+            throw new IllegalArgumentException("请选择 2 至 8 个不同的回测存档");
+        }
+        Set<String> hashes = new LinkedHashSet<>();
+        var archives = new ArrayList<Mt5ArchiveAnalytics.ArchiveTrades>();
+        for (String id : ids) {
+            var summary = requireArchive(id);
+            if (summary.contentSha256 == null || summary.contentSha256.isBlank() || !hashes.add(summary.contentSha256)) {
+                throw new IllegalArgumentException("不得重复计算同一份回测报告");
+            }
+            archives.add(Mt5ScenarioArchive.read(archivesDir, summary));
+        }
+        return Mt5BacktestDiagnosticExtractor.analyzePortfolio(archives);
+    }
+
     public Map<String, Object> getArchiveTrades(String archiveId, int page, int pageSize, String sideFilter, String outcomeFilter) {
         requireArchive(archiveId);
         Path tradesFile = archivesDir.resolve(archiveId).resolve("trades.json");

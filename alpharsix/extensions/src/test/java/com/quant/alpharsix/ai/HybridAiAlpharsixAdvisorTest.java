@@ -188,6 +188,83 @@ class HybridAiAlpharsixAdvisorTest {
     }
 
     @Test
+    void copilotFactsAreScopedAndVaryTheCache() throws Exception {
+        var tools = new MarketFeatureTools();
+        assertThrows(IllegalArgumentException.class, () -> new MarketFeatureTools.ResearchTrialFacts(
+                MarketFeatureTools.ResearchClassification.HOLDOUT, 9, 1.0, 0.5, 0.25));
+        var common = new PublishedFeatures("PUBLISHED", "RSI=+30", "+1 ATR", "BEARISH", "None");
+        var trial = new MarketFeatureTools.ResearchTrialFacts(
+                MarketFeatureTools.ResearchClassification.TRAIN, 9, 1.0, 0.5, 0.25);
+        var ctx = common.withCopilotFacts(new MarketFeatureTools.CopilotFacts(
+                new MarketFeatureTools.Mt5BacktestFacts(42, 0.5, 1.2, 5.0), trial));
+        tools.setThreadContext(Map.of(), null, ctx);
+        try (var executor = java.util.concurrent.Executors.newSingleThreadExecutor()) {
+            assertEquals("Unavailable", executor.submit(tools::getResearchTrialSummary).get());
+            assertEquals("Unavailable", executor.submit(tools::getMt5BacktestDiagnostics).get());
+            assertTrue(tools.getResearchTrialSummary().startsWith("TRAIN; trades: 9;"));
+            assertTrue(tools.getMt5BacktestDiagnostics().startsWith("Trades: 42;"));
+        } finally {
+            tools.clearThreadContext();
+        }
+        assertEquals("Unavailable", tools.getResearchTrialSummary());
+        assertEquals("Unavailable", tools.getMt5BacktestDiagnostics());
+
+        var cfg = AiAdvisorConfig.defaults();
+        cfg.setMode("mock");
+        cfg.setCacheFilePath("");
+        try (var advisor = new HybridAiAlpharsixAdvisor(cfg)) {
+            var snap = buildSnapshot(MarketAlpharsix.HIGH_VOL_TREND, 0.55, -60);
+            var old = advisor.assessAlpharsix(snap, Timeframe.MICRO, List.of(), common);
+            var first = advisor.assessAlpharsix(snap, Timeframe.MICRO, List.of(), ctx);
+            assertNotEquals(old.inputHash(), first.inputHash());
+            assertTrue(advisor.assessAlpharsix(snap, Timeframe.MICRO, List.of(), ctx).fromCache());
+        }
+    }
+
+    @Test
+    void contextualDeadlineFallsBackAndPreservesHalt() {
+        var cfg = AiAdvisorConfig.defaults();
+        cfg.setMode("live");
+        cfg.setTimeoutMs(7000L);
+        cfg.setCacheFilePath("");
+        var started = new java.util.concurrent.CountDownLatch(1);
+        AlpharsixStructuredAiService slow = new AlpharsixStructuredAiService() {
+            @Override
+            public StructuredAlpharsixOutput reviewAlpharsix(String input) {
+                started.countDown();
+                assertTrue(input.contains("Archived MT5 diagnostics: Trades: 42;"));
+                try {
+                    Thread.sleep(6_000L);
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                }
+                return new StructuredAlpharsixOutput("HIGH_VOL_TREND", "BULLISH", 0.9, false, false, List.of(), "late");
+            }
+            @Override
+            public StructuredNewsOutput assessNewsImpact(String input) {
+                throw new AssertionError("Unexpected call");
+            }
+            @Override
+            public StructuredSessionBriefingOutput generateSessionBriefing(String input) {
+                throw new AssertionError("Unexpected call");
+            }
+        };
+        try (var advisor = new HybridAiAlpharsixAdvisor(cfg, slow)) {
+            var ctx = new PublishedFeatures("PUBLISHED", "Unavailable", "Unavailable", "Unavailable", "None",
+                    new MarketFeatureTools.CopilotFacts(
+                            new MarketFeatureTools.Mt5BacktestFacts(42, 0.5, 1.2, 5.0), null));
+            var snap = buildSnapshot(MarketAlpharsix.HALT, 1.0, 50);
+            var out = assertTimeout(java.time.Duration.ofSeconds(5),
+                    () -> advisor.assessAlpharsix(snap, Timeframe.MICRO, List.of(), ctx));
+            assertEquals(0, started.getCount());
+            assertEquals(MarketAlpharsix.HALT, out.aiAlpharsix());
+            assertFalse(out.vetoRecommended());
+            assertTrue(out.reasoningSummary().contains("降级"));
+            assertFalse(out.fromCache());
+        }
+    }
+
+    @Test
     void concurrentMultiSymbolCallsIsolateThreadLocalToolsContext(@TempDir Path tempDir) throws Exception {
         AiAdvisorConfig cfg = AiAdvisorConfig.defaults();
         cfg.setMode("mock");

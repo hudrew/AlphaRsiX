@@ -283,3 +283,47 @@ def test_orthogonality_correlation_and_slippage_calibrator():
     ]
     corr = compute_orthogonality_corr(cand_trades, cal['existing_strategy_daily_pnl'])
     assert corr is not None and corr > 0.90
+
+
+def test_vectorized_neighbor_decisions_match_each_builtin(tmp_path, monkeypatch):
+    import pyarrow.parquet as pq
+    import prototype_arrow as columnar
+    from strategy_miner import evaluate_neighborhood_smoothness
+    from wide_arrow import read_label_index
+
+    parquet = tmp_path / 'vector'
+    materialize_micro_tables(_build_fixture_micro_dir(tmp_path, classification='SYNTHETIC'), parquet)
+    rows = pq.read_table(parquet / 'micro_features.parquet').to_pylist()
+    table = pq.read_table(parquet / 'micro_labels.parquet').to_pylist()
+    full_index = {(r['row_id'], r['horizon'], r['direction']): r for r in table}
+    for spec in PROTOTYPE_FAMILIES.values():
+        fn, defaults, horizon = spec['fn'], spec['default_params'], spec['exit_horizon']
+        for param in defaults:
+            for multiple in (0.85, 1.0, 1.15):
+                candidate = defaults | {param: round(defaults[param] * multiple, 6)}
+                def no_fallback(*_a, **_kw):
+                    pytest.fail('expected Arrow path for valid fixture')
+                scorer = columnar.build_neighbor_scorer(fn.__name__, rows, no_fallback, defaults)
+                assert scorer(candidate) == fn(rows, **candidate)
+
+        projected = read_label_index(parquet / 'micro_labels.parquet', (horizon,), tuple(
+            k for k in table[0] if k not in ('row_id', 'horizon', 'direction')))
+        assert projected == {k: v for k, v in full_index.items() if k[1] == horizon}
+        with monkeypatch.context() as mp:
+            mp.setattr('strategy_miner.build_neighbor_scorer',
+                       lambda _name, ordered, f, _defaults: lambda params: f(ordered, **params))
+            original = evaluate_neighborhood_smoothness(fn, defaults, rows, full_index, horizon)
+        assert evaluate_neighborhood_smoothness(fn, defaults, rows, projected, horizon) == original
+
+
+def test_columnar_eratio_clipping_matches_reference():
+    signals = {f'r{i}': 1 for i in range(4)}
+    index = {('r0', 'S30', 1): dict(status='OK', mfe_atr=2.0, mae_atr=-1.0),
+             ('r1', 'S30', 1): dict(status='OK', mfe_atr=-3.0, mae_atr=0.0),
+             ('r2', 'S30', 1): dict(status='OK', mfe_atr=1.0, mae_atr=2.0),
+             ('r3', 'S30', 1): dict(status='EXCLUDED', mfe_atr=99.0, mae_atr=1.0)}
+    mean_mfe = (2.0 + 0.0 + 1.0) / 3
+    mean_mae = (1.0 + 1e-9 + 2.0) / 3
+    assert compute_eratio(signals, index, 'S30') == dict(
+        samples=3, mean_mfe_atr=round(mean_mfe, 4), mean_mae_atr=round(mean_mae, 4),
+        e_ratio=round(mean_mfe / mean_mae, 4))

@@ -4,6 +4,7 @@ import com.quant.alpharsix.ai.config.AiAdvisorConfig;
 import com.quant.alpharsix.ai.service.Mt5BacktestAiService;
 import com.quant.alpharsix.backtest.admin.AdminEventBus;
 import com.quant.alpharsix.backtest.admin.Mt5BacktestReportParser;
+import com.quant.alpharsix.backtest.admin.Mt5ArchiveAnalytics;
 import com.quant.alpharsix.backtest.admin.Mt5BacktestService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -199,6 +200,57 @@ class Mt5BacktestServiceTest {
             svc.deleteArchive(manualId, true);
             assertEquals(1, svc.listArchives(Map.of()).size());
         }
+    }
+
+    @Test
+    void whatIfAndPortfolioReadOnlyUseExplicitSettledUsdUtc(@TempDir Path dir) throws Exception {
+        Path output = dir.resolve("output");
+        try (var service = new Mt5BacktestService(dir.resolve("mt5.yaml"), output, null, null)) {
+            var job = service.submitJobs(Map.of("mockRun", false)).getFirst();
+            assertThrows(IllegalArgumentException.class, () -> service.simulateWhatIf(job.jobId, null));
+            service.pollNextJobForAgent("scenario-agent");
+            String report = scenarioReport("USD", 10);
+            var complete = service.completeJobFromAgent(job.jobId, Map.of("agentId", "scenario-agent",
+                    "files", List.of(original("REPORT", "scenarios.json", report.getBytes(StandardCharsets.UTF_8)))));
+            assertEquals(true, complete.get("ok"));
+            var baseline = service.simulateWhatIf(job.jobId, null);
+            assertEquals("HUMAN_REVIEW_ONLY", baseline.disposition());
+            assertEquals(baseline.baseline(), baseline.scenario());
+            assertEquals(20.0, baseline.scenario().netProfitUsd(), .001);
+            var result = service.simulateWhatIf(job.jobId,
+                    new Mt5ArchiveAnalytics.WhatIfFilter(List.of("NY"), null, null, null, null));
+            assertEquals(50.0, result.scenario().netProfitUsd(), .001);
+            assertEquals(2, result.excludedTradeCount());
+            assertEquals("COMPLETED", job.status);
+            assertThrows(IllegalArgumentException.class, () -> service.simulateWhatIf(job.jobId,
+                    new Mt5ArchiveAnalytics.WhatIfFilter(null, null, List.of("HALT"), null, null)));
+            String otherId = (String) service.importManualArchive(Map.of(
+                    "reportFilename", "other.json", "reportContent", scenarioReport("USD", 14))).get("archiveId");
+            var portfolio = service.analyzePortfolio(List.of(job.archiveId, otherId));
+            assertEquals("HUMAN_REVIEW_ONLY", portfolio.disposition());
+            assertTrue(portfolio.alignedDays() >= 4);
+            assertEquals(portfolio.correlationMatrix().get(0).get(1), portfolio.correlationMatrix().get(1).get(0));
+            String eurId = (String) service.importManualArchive(Map.of(
+                    "reportFilename", "other-eur.json", "reportContent", scenarioReport("EUR", 14))).get("archiveId");
+            assertThrows(IllegalArgumentException.class, () -> service.analyzePortfolio(List.of(job.archiveId, eurId)));
+            assertThrows(IllegalArgumentException.class, () -> service.analyzePortfolio(List.of(job.archiveId, job.archiveId)));
+            assertEquals(3, service.listArchives(Map.of()).size());
+        }
+    }
+
+    private static String scenarioReport(String currency, int thirdPnl) throws Exception {
+        var start = java.time.Instant.parse("2025-01-06T00:00:00Z").toEpochMilli();
+        var values = List.of(40, -20, thirdPnl, -10);
+        var trades = new java.util.ArrayList<Map<String, Object>>();
+        for (int i = 0; i < values.size(); i++) {
+            long entry = start + (24L * i + (i % 2 == 0 ? 9 : 14)) * 3_600_000L;
+            trades.add(Map.of("ticket", i + 10, "symbol", "XAUUSD", "volume", .1,
+                    "openTimeUtcMs", entry, "closeTimeUtcMs", entry + 120_000L, "netProfit", values.get(i)));
+        }
+        return com.quant.alpharsix.ai.util.JsonYamlMappers.json().writeValueAsString(Map.of(
+                "currency", currency, "symbol", "XAUUSD", "timeframe", "H1",
+                "periodRange", "2025-01-06 ~ 2025-01-13", "trades", trades,
+                "metrics", Map.of("netProfit", 10 + thirdPnl, "totalTrades", 4)));
     }
 
     @Test

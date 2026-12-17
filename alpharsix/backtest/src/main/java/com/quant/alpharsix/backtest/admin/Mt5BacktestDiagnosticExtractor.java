@@ -18,6 +18,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Random;
+import java.util.Set;
 import java.util.TreeMap;
 
 /**
@@ -316,6 +317,77 @@ public final class Mt5BacktestDiagnosticExtractor {
         }
     }
 
+    public static Mt5ArchiveAnalytics.WhatIfResult simulateWhatIf(
+            Mt5BacktestReportParser.BacktestMetrics metrics,
+            List<Mt5BacktestReportParser.TradeRecord> trades,
+            Map<Long, String> regimeMap, Mt5ArchiveAnalytics.WhatIfFilter filter) {
+        if (metrics == null || trades == null || metrics.totalTrades() != trades.size()) {
+            throw new IllegalArgumentException("完整的逐笔回测数据才可用于情景模拟");
+        }
+        return Mt5ArchiveAnalytics.simulateWhatIf(trades, regimeMap, filter);
+    }
+
+    public static Mt5ArchiveAnalytics.PortfolioResult analyzePortfolio(List<Mt5ArchiveAnalytics.ArchiveTrades> archives) {
+        return Mt5ArchiveAnalytics.analyzePortfolio(archives);
+    }
+
+    /**
+     * An old chart's generic 't' is not proof of when its regime became available.
+     * This newer path uses only explicit closed-bar availability, strictly before entry.
+     */
+    static Map<Long, String> whatIfRegimes(Path root, String symbol, String timeframe,
+                                           List<Mt5BacktestReportParser.TradeRecord> trades) throws java.io.IOException {
+        if (root == null || symbol == null || timeframe == null
+                || !symbol.matches("[A-Z0-9][A-Z0-9._-]{1,23}") || !timeframe.matches("(?:M|H|D)[0-9]{1,3}")) {
+            throw new IllegalArgumentException("没有足够的入场前行情态证据");
+        }
+        var chartRoot = root.resolve("dashboard_data");
+        var source = chartRoot.resolve("chart_data_" + symbol + "_" + timeframe + ".json");
+        if (!Files.isDirectory(chartRoot, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                || !Files.isRegularFile(source, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                || Files.size(source) > 16L * 1024 * 1024) {
+            throw new IllegalArgumentException("缺少已封存的入场前行情态");
+        }
+        var timeline = verifiedRegimes(JSON.readTree(source.toFile()));
+        Map<Long, String> out = new LinkedHashMap<>();
+        long maxAgeMs = switch (timeframe.charAt(0)) {
+            case 'D' -> 86_400_000L;
+            case 'H' -> 3_600_000L * Integer.parseInt(timeframe.substring(1));
+            default -> 60_000L * Integer.parseInt(timeframe.substring(1));
+        };
+        for (var trade : trades) {
+            var prior = timeline.lowerEntry(trade.openTimeUtcMs());
+            if (prior == null || trade.openTimeUtcMs() - prior.getKey() > maxAgeMs
+                    || !symbol.equals(trade.symbol())) {
+                throw new IllegalArgumentException("部分成交缺少入场前已收盘的行情态，未应用行情态过滤");
+            }
+            if (out.putIfAbsent(trade.ticket(), prior.getValue()) != null) {
+                throw new IllegalArgumentException("存档成交编号重复");
+            }
+        }
+        return Map.copyOf(out);
+    }
+
+    private static TreeMap<Long, String> verifiedRegimes(JsonNode doc) {
+        var timeline = new TreeMap<Long, String>();
+        if (doc == null || !doc.isObject() || doc.has("classification")
+                || !(doc.path("bars").isArray())) return timeline;
+        for (var bar : doc.path("bars")) {
+            var close = bar.path("closeTimeUtcMs");
+            var available = bar.path("signalAvailableMs");
+            String regime = bar.path("alpharsix").asText("");
+            if (!bar.path("closed").asBoolean(false) || !close.isIntegralNumber() || !available.isIntegralNumber()
+                    || close.asLong() <= 0 || available.asLong() < close.asLong()
+                    || !Set.of("HIGH_VOL_TREND", "NORMAL_MOMENTUM", "LOW_VOL_RANGE", "HIGH_VOL_CHOP", "HALT").contains(regime)) {
+                continue;
+            }
+            if (timeline.putIfAbsent(available.asLong(), regime) != null) {
+                throw new IllegalArgumentException("行情态的可用时间重复，无法确认入场前状态");
+            }
+        }
+        return timeline;
+    }
+
     private record AlpharsixPoint(long utcMs, String alpharsix) {}
 
     private static List<AlpharsixPoint> loadAlpharsixTimeline(Path chartJsonFile) {
@@ -365,7 +437,7 @@ public final class Mt5BacktestDiagnosticExtractor {
         return sorted[idx];
     }
 
-    private static String classifyUtcSession(int utcHour) {
+    static String classifyUtcSession(int utcHour) {
         if (utcHour >= 0 && utcHour < 7) return "ASIA";
         if (utcHour >= 7 && utcHour < 13) return "LONDON";
         if (utcHour >= 13 && utcHour < 21) return "NEW_YORK";

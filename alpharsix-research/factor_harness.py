@@ -8,6 +8,7 @@ import argparse
 from collections import defaultdict
 import datetime as dt
 import json
+import logging
 import math
 from pathlib import Path
 from statistics import correlation
@@ -21,6 +22,10 @@ from statistics_alpha import analyze, continuous, ranks, walk_forward
 # Re-export the existing names for callers of the original module.
 from research_contracts import ALLOWED_CLASSIFICATIONS, causal_perturbation_check, static_safety_check
 from trial_ledger import append_trial_log
+from wide_arrow import read_label_index
+
+_LOG = logging.getLogger(__name__)
+
 
 def _read_jsonl(path: Path):
     rows = []
@@ -61,6 +66,7 @@ def materialize_wide_tables(java_wide_dir: Path, dest_dir: Path):
         raise ValueError('Invalid wide_manifest.json schema or kind')
     classification = manifest.get('classification')
     if classification not in ALLOWED_CLASSIFICATIONS:
+        _LOG.warning('FACTOR_CLASSIFICATION_DENIED')
         raise PermissionError(f'HOLDOUT_ACCESS_FORBIDDEN: classification={classification}')
 
     files = manifest.get('files') or {}
@@ -151,6 +157,7 @@ def evaluate_factor(wide_dir: Path, factor_fn, factor_name: str, mode='EVENT', h
     meta = json.loads((wide_dir / 'wide_meta.json').read_text(encoding='utf-8'))
     classification = meta.get('classification')
     if classification not in ALLOWED_CLASSIFICATIONS:
+        _LOG.warning('FACTOR_CLASSIFICATION_DENIED')
         raise PermissionError(f'HOLDOUT_ACCESS_FORBIDDEN: classification={classification}')
 
     code_hash = _sha256_text(source_code if source_code is not None else f'builtin:{factor_name}:{mode}')
@@ -182,8 +189,11 @@ def evaluate_factor(wide_dir: Path, factor_fn, factor_name: str, mode='EVENT', h
             res['trial_record'] = append_trial_log(trials_log, res)
         return res
 
-    labels_list = pq.read_table(wide_dir / 'base_labels.parquet').to_pylist()
-    label_index = {(l['row_id'], l['horizon'], l['direction']): l for l in labels_list}
+    columns = ('status', 'mid_return', 'label_available_ms')
+    if mode == 'EVENT':
+        columns += ('reason_code', 'forward_return', 'entry_ms', 'exit_ms',
+                    'normal_bps', 'stress_bps', 'zero_bps')
+    label_index = read_label_index(wide_dir / 'base_labels.parquet', (horizon,), columns)
 
     by_symbol_features = defaultdict(list)
     for row in features:

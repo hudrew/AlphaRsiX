@@ -157,6 +157,9 @@
 </template>
 
 <script setup lang="ts">
+import { useCopilotPageContext } from '@/composables/useCopilotPageContext';
+import { approvedTrainId } from '@/stores/copilotContextStore';
+import { useAlpharsixStore } from '@/stores/alpharsixStore';
 import { computed, onUnmounted, ref } from 'vue';
 import { apiRequest, formatUtc } from '@/api/client';
 import { usePolling } from '@/composables/usePolling';
@@ -182,7 +185,16 @@ const taskList = computed(() => data.value?.tasks || []);
 const devTaskCount = computed(() => taskList.value.filter((t) => t.queue_code !== 'BLIND').length);
 const blindTaskCount = computed(() => taskList.value.filter((t) => t.queue_code === 'BLIND').length);
 const publishedCount = computed(() => taskList.value.filter((t) => t.published).length);
-const summary = computed(() => taskList.value.find((row) => row.id === selected.value)?.summary);
+const selectedTask = computed(() => taskList.value.find((row) => row.id === selected.value));
+const summary = computed(() => selectedTask.value?.summary);
+const marketStore = useAlpharsixStore();
+useCopilotPageContext('research', () => {
+  const trialId = activeTab.value === 'tasks' ? approvedTrainId(selectedTask.value) : undefined;
+  const allowedSymbols = trialId ? Object.keys(selectedTask.value?.summary?.results ?? {}) : [];
+  const symbol = allowedSymbols.includes(marketStore.selectedChartSymbol)
+    ? marketStore.selectedChartSymbol : (allowedSymbols[0] || '');
+  return {symbol,timeframe:'M5',trialId};
+});
 const formatValue = (v: number | null) => (v == null ? '—' : v.toLocaleString('zh-CN', { maximumFractionDigits: 5 }));
 
 let generation = 0;

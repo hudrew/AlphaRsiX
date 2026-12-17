@@ -150,3 +150,92 @@ python alpharsix-research/package_dev_bundle.py /verified/replay --dev-root /iso
 ```
 
 发布前人工应用独立研究库迁移至 V9.3。HTTP 角色仅授予 `ah.factor_train_request(text,text,jsonb)`、`ah.factor_train_guard(text,text,jsonb)`、`ah.dev_task_control(text,text,jsonb)` 所需的执行权限。Java 用 `ALPHARSIX_RESEARCH_DEV_INPUT_DIR` 指向只读根目录；Python 工作器使用相同版本根目录与 `ALPHA_WORKER_REGISTERED_ROOT=1`。这些示例不自动改库或挂载目录。
+
+### Route A: offline cross-instrument context and calibration
+
+`cross_symbol_context.enrich_context` computes a feature sidecar keyed by decision
+`row_id` from admitted feature rows only. The caller must validate each
+partition (classification, signed TRAIN admission when applicable, and feature
+digest) before it loads rows from that partition. Do not load label columns
+into the context builder. Multi-symbol row IDs must be unique.
+Sampling uses the latest non-stale observation at or before each timestamp,
+including exact-time peers; ties use the largest decision sequence.
+The return spread compares causal sampled mid-price moves in bps across the
+same lookback; it is not a tick return label or executable P&L. USD alignment
+uses inverse USD direction for a USD-quoted target; a non-USD cross may
+contribute to the other context measures, not the USD vote. Missing or stale
+context remains unavailable; a known peer HALT is reported even if other peers
+are missing.
+
+To create a separate, review-only calibration for a development run:
+
+```bash
+uv run --project alpharsix-research --frozen python alpharsix-research/slippage_calibrator.py \
+  deals.csv --venue YOUR_VENUE --broker-symbol XAUUSD.s --pip-size YOUR_PIP_SIZE \
+  --classification TRAIN --out calibration.json
+```
+
+Use broker-confirmed pip size, UTC timestamps, and pre-fill observed
+`volatility_percentile` (0–1). Fixed UTC sessions retain the legacy OVERLAP;
+buckets are [0, 1/3), [1/3, 2/3), [2/3, 1]. Sparse buckets fall back to their
+session, then the existing global/config fallback. Files without the new
+column remain usable with the legacy command. For a bucketed artifact, the
+miner requires matching, pinned TRAIN venue/contract/units and deal
+observations strictly before the TRAIN window. The frozen label export must
+already price every used entry/exit session at least as conservatively as its
+highest bucket; otherwise mining stops. The artifact neither signs broker
+costs nor reprices the labels, and does not claim profitability.
+
+### Route A: review-only DSL evolution
+
+The default `ema-adx-grid/v1` invocation is unchanged. The new
+`dsl-evolve/v2` consumes frozen micro feature/path bundles with both
+`S30` and `S60` Bid/Ask labels, not bar-only tables. Use the pinned,
+broker-native Java export and existing materializer for genuine TRAIN;
+supply one `--peer-dir` per additional symbol plus its independently
+reviewed input pin and bucketed calibration in the same order as the inputs.
+Today a campaign exposes one predeclared fit window and one disjoint
+forward window *inside TRAIN*. Walk-forward sequences require separate,
+disjoint validation campaigns; no HOLDOUT is used here.
+
+```bash
+UV_OFFLINE=1 uv run --project alpharsix-research --frozen python \
+  alpharsix-research/evolve.py /path/to/frozen-micro \
+  --workflow dsl-evolve/v2 --proposer mock --seed 617 --budget 24 \
+  --campaign-id research-001 --window /path/to/window.json \
+  --trials-log /path/to/trials_log.jsonl --output-dir /path/to/new-campaign
+```
+
+The window uses four UTC-midnight epoch-millisecond fields:
+`train_start_ms`, `train_end_ms`, `validation_start_ms`,
+`validation_end_ms`. Bounds are left inclusive/right exclusive, split
+by at least one full embargo day. Label availability must precede the
+end of its window, and comparison arms must share the same eligible
+opportunities. Missing/stale context and missing execution prices do not
+become trades or apparent improvements. Train-only proposal feedback
+never receives measurements from a forward window. The local ledger
+refuses overlapping TRAIN forward dates across campaigns; retain and
+reuse that ledger, not a new file for each run. A checksum chain plus
+the final recorded head makes edits detectable when independently pinned;
+it is **not** a write-once or independently signed store.
+
+`mock` and `genetic` are deterministic for a fixed seed and prior
+ledger. `llm` is an explicit opt-in provider mode (unavailable under
+`UV_OFFLINE` or `ALPHA_OFFLINE`); only trusted column names, static family
+labels and allowlisted fit failure tags are sent. Requests do not contain
+dates, prices, paths, raw data, IDs, scores or forward results. Live provider
+testing is not part of the offline verification.
+
+The standard settlement and control infrastructure are unchanged. The
+report includes net performance per arm, E-Ratio, parameter-neighbor
+stress, and trimmed daily stress. The comparisons use a five-UTC-trading-day
+block sign test and the stronger (worse) probability of the two baselines;
+this diagnostic assumes block differences are symmetric under the null.
+Bonferroni counts every attempt, including rejected/duplicate proposals.
+[Deflated Sharpe](https://davidhbailey.com/dhbpapers/deflated-sharpe.pdf)
+uses same-window per-day trial dispersion, not a claim of independence.
+Synthetic input never produces a champion. TRAIN output is internal
+forward evidence for manual review only, not eligibility for live use.
+The portfolio layer measures a research combination of admitted return
+streams, not a lot-size instruction. The external validation/HOLDOUT
+firewall, account controls and deployment are unchanged.

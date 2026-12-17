@@ -302,6 +302,10 @@
                   <el-button v-if="row.archiveId" link type="primary" size="small" @click="openArchiveReport(row.archiveId)">
                     查看存档
                   </el-button>
+                  <el-button v-if="row.status === 'COMPLETED' && row.archiveId" link size="small"
+                    @click="copilotJobId = row.jobId; store.aiDrawerOpen = true">
+                    回撤助手
+                  </el-button>
                   <el-button v-if="row.archiveId" link type="success" size="small" @click="openArchiveAi(row.archiveId)">
                     AI 分析
                   </el-button>
@@ -554,6 +558,12 @@
       </el-tab-pane>
 
       <!-- ==================== TAB 4: AGENT & AUTO ARCHIVE SETTINGS ==================== -->
+      <el-tab-pane label="What-If 归因" name="what-if" lazy>
+        <Mt5WhatIfSimulatorPanel :jobs="jobs.filter(job => job.status === 'COMPLETED')" />
+      </el-tab-pane>
+      <el-tab-pane label="组合相关性" name="portfolio" lazy>
+        <Mt5PortfolioCorrelationPanel :archives="archives" />
+      </el-tab-pane>
       <el-tab-pane label="Agent 与自动存档配置" name="settings">
         <Mt5BacktestSettingsPanel :cfg-form="cfgForm" :saving="savingCfg" @save="saveAutoCfg" />
       </el-tab-pane>
@@ -719,6 +729,7 @@ void OnTesterDeinit()
 </template>
 
 <script setup lang="ts">
+import { useCopilotPageContext } from '@/composables/useCopilotPageContext';
 import { ref, reactive, computed, watch, onMounted } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { apiRequest, downloadApiFile, downloadTextFile, formatBjt } from '@/api/client';
@@ -729,9 +740,12 @@ import Mt5BacktestLiveCurve from '@/components/mt5-backtest/Mt5BacktestLiveCurve
 import Mt5BacktestDetailDrawer from '@/components/mt5-backtest/Mt5BacktestDetailDrawer.vue';
 import Mt5BacktestSettingsPanel from '@/components/mt5-backtest/Mt5BacktestSettingsPanel.vue';
 
+import Mt5WhatIfSimulatorPanel from '@/components/mt5-backtest/Mt5WhatIfSimulatorPanel.vue';
+import Mt5PortfolioCorrelationPanel from '@/components/mt5-backtest/Mt5PortfolioCorrelationPanel.vue';
+
 const store = useAlpharsixStore();
 
-const { activeTab } = useUrlTab(['runner', 'archives', 'compare', 'settings'] as const, 'runner', (tab) => {
+const { activeTab } = useUrlTab(['runner', 'archives', 'compare', 'what-if', 'portfolio', 'settings'] as const, 'runner', (tab) => {
   if (tab === 'settings' && !cfgForm.value) {
     syncCfgFormFromOverview();
   }
@@ -757,6 +771,11 @@ interface JobOriginal {
 }
 const jobDrawerVisible = ref(false);
 const jobDrawerMode = ref<'curve' | 'files'>('curve');
+const copilotJobId = ref('');
+useCopilotPageContext('mt5-backtest', () => {
+  const job = jobs.value.find(item => item.jobId === copilotJobId.value && item.status === 'COMPLETED' && item.archiveId);
+  return {symbol:job?.symbol || '', timeframe:job?.timeframe || '',jobId:job?.jobId};
+});
 const selectedJobId = ref('');
 const selectedJob = computed(() => jobs.value.find(job => job.jobId === selectedJobId.value));
 const jobDrawerTitle = computed(() => `${jobDrawerMode.value === 'curve' ? '回测净值曲线' : '回测原始文件'} · ${selectedJob.value?.name || ''}`);

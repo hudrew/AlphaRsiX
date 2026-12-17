@@ -212,10 +212,45 @@ class ControlPlaneIntegrationTest {
                         "GET /api/ui/preferences", "PUT /api/ui/preferences", "GET /api/forecast/accuracy",
                         "GET /api/research/factor-train", "POST /api/research/factor-train",
                         "GET /api/research/factor-train/{experiment}/readiness",
-                        "POST /api/research/factor-train/tasks/{id}/retry"));
+                        "POST /api/research/factor-train/tasks/{id}/retry",
+                        "POST /api/mt5/backtest/jobs/{jobId}/what-if", "POST /api/mt5/backtest/portfolio-analysis"));
                 assertEquals(expected, actual);
             }
         }
+    }
+
+    @Test
+    void newReadOnlyBacktestAnalysisDoesNotAcceptBridgeCredentials() throws Exception {
+        for (String path : List.of("/api/mt5/backtest/jobs/missing/what-if",
+                "/api/mt5/backtest/portfolio-analysis")) {
+            var res = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
+                    .header("X-MT5-Bridge-Token", BRIDGE_TOKEN).header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString("{}")).build(), HttpResponse.BodyHandlers.ofString());
+            assertEquals(401, res.statusCode(), res.body());
+            var invalid = http.send(request(path).header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString("{}")).build(), HttpResponse.BodyHandlers.ofString());
+            assertEquals(400, invalid.statusCode(), invalid.body());
+        }
+    }
+
+    @Test
+    void copilotUnapprovedResearchCannotExposeAnythingBeyondUnavailable() throws Exception {
+        String requestJson = """
+                {"symbol":"XAUUSD","timeframe":"M5","pageContext":{
+                   "page":"research","intent":"SUGGEST_FACTORS",
+                   "trialId":"32f836df-b7fa-4d6e-96c9-c9d2f0db472f","classification":"HOLDOUT",
+                   "rawPartition":"/private/never-return-this"
+                }}
+                """;
+        var req = request("/api/ai/diagnose").header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(requestJson)).build();
+        var response = http.send(req, HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, response.statusCode(), response.body());
+        var payload = json(response).path("data");
+        assertEquals("EVIDENCE_UNAVAILABLE", payload.path("status").asText(), response.body());
+        assertEquals("HUMAN_REVIEW_ONLY", payload.path("disposition").asText());
+        assertFalse(response.body().contains("never-return-this") || response.body().contains("32f836df"));
+        assertFalse(payload.has("facts") || payload.has("assessment"));
     }
 
     @Test

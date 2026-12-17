@@ -515,6 +515,7 @@
 
     <!-- GLOBAL DRAWER: LIGHTWEIGHT AI INSIGHTS INBOX (TOP 20) -->
     <el-drawer v-model="store.aiDrawerOpen" title="AI 研判动态（最近 20 条）" size="440px">
+      <CopilotPagePanel :route-name="route.name" :active="store.aiDrawerOpen" />
       <div class="alert-pref-bar">
         <span class="drawer-scope-note" style="margin: 0">快速预览近期 AI 灰区复核与结构结论</span>
         <el-button size="small" link type="primary" style="margin-left: auto" @click="goToAiAudit">
@@ -590,6 +591,7 @@ import {
 } from '@/config/adminMenu';
 import CommandPalette from '@/components/CommandPalette.vue';
 import FavoriteMenuDialog from '@/components/FavoriteMenuDialog.vue';
+import CopilotPagePanel from '@/components/CopilotPagePanel.vue';
 
 interface VisitedTab {
   key: string;

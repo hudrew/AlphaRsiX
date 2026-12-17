@@ -27,6 +27,7 @@ from collections import defaultdict
 import datetime as dt
 from inspect import getsource
 import json
+import logging
 import math
 from pathlib import Path
 from statistics import correlation
@@ -35,11 +36,18 @@ import time
 from typing import Any, Callable
 
 import pyarrow as pa
+import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
 from research_contracts import ALLOWED_CLASSIFICATIONS, causal_perturbation_check, static_safety_check
 from trial_ledger import append_trial_log
+from wide_arrow import read_label_index
+from slippage_calibrator import require_deal_classification
+from stress_gate import require_stress_coverage
+from prototype_arrow import build_neighbor_scorer
 from io_utils import sha256_file, sha256_text, write_json_utf8
+
+_LOG = logging.getLogger(__name__)
 
 MICRO_IMMUTABLE_KEYS = frozenset({
     'row_id', 'instrument_id', 'trigger_type', 'feature_set',
@@ -91,6 +99,7 @@ def materialize_micro_tables(java_micro_dir: Path, dest_dir: Path) -> dict[str, 
         raise ValueError('Invalid micro_manifest.json schema or kind')
     classification = manifest.get('classification')
     if classification not in ALLOWED_CLASSIFICATIONS:
+        _LOG.warning('MICRO_CLASSIFICATION_DENIED')
         raise PermissionError(f'HOLDOUT_ACCESS_FORBIDDEN: classification={classification}')
 
     files = manifest.get('files') or {}
@@ -289,14 +298,20 @@ PROTOTYPE_FAMILIES: dict[str, dict[str, Any]] = {
 
 def compute_eratio(signals: dict[str, int], label_index: dict[tuple, dict], horizon: str) -> dict[str, Any]:
     """Compute Edge Ratio = Mean(MFE/ATR) / Mean(|MAE|/ATR) for entry-signal purity."""
-    mfes, maes = [], []
-    for rid, d in signals.items():
-        lbl = label_index.get((rid, horizon, d))
-        if lbl and lbl['status'] == 'OK' and lbl['mfe_atr'] is not None and lbl['mae_atr'] is not None:
-            mfes.append(max(0.0, float(lbl['mfe_atr'])))
-            maes.append(max(1e-9, abs(float(lbl['mae_atr']))))
-    if not mfes:
+    # Keyed lookup preserves last-write and original signal order. Float clipping
+    # is columnar; Python's ordered sum preserves the frozen numeric contract.
+    pairs = [(float(lbl['mfe_atr']), float(lbl['mae_atr'])) for rid, d in signals.items()
+             if (lbl := label_index.get((rid, horizon, d))) and lbl['status'] == 'OK'
+             and lbl['mfe_atr'] is not None and lbl['mae_atr'] is not None]
+    if not pairs:
         return dict(samples=0, mean_mfe_atr=None, mean_mae_atr=None, e_ratio=None)
+    raw_mfe, raw_mae = zip(*pairs)
+    if all(map(math.isfinite, raw_mfe)) and all(map(math.isfinite, raw_mae)):
+        mfes = pc.max_element_wise(pa.array(raw_mfe), 0.0).to_pylist()
+        maes = pc.max_element_wise(pc.abs(pa.array(raw_mae)), 1e-9).to_pylist()
+    else:
+        mfes = [max(0.0, v) for v in raw_mfe]
+        maes = [max(1e-9, abs(v)) for v in raw_mae]
     mean_mfe = sum(mfes) / len(mfes)
     mean_mae = sum(maes) / len(maes)
     return dict(
@@ -410,6 +425,12 @@ def compute_orthogonality_corr(
     return round(correlation(xs, ys), 4)
 
 
+def _candidate_scorer(fn, features_ordered):
+    spec = next((s for s in PROTOTYPE_FAMILIES.values() if fn is s['fn']), None)
+    return (build_neighbor_scorer(fn.__name__, features_ordered, fn, spec['default_params'])
+            if spec is not None else lambda params: fn(features_ordered, **params))
+
+
 def evaluate_neighborhood_smoothness(
     fn: Callable[..., dict[str, int]],
     base_params: dict[str, float],
@@ -419,6 +440,7 @@ def evaluate_neighborhood_smoothness(
     perturbation: float = 0.15,
 ) -> dict[str, Any]:
     """Perturb each numeric parameter by +/-15% to reject fragile parameter islands."""
+    score = _candidate_scorer(fn, features_ordered)
     neighbor_means = []
     for k, val in sorted(base_params.items()):
         if not isinstance(val, (int, float)) or isinstance(val, bool) or val == 0:
@@ -426,7 +448,7 @@ def evaluate_neighborhood_smoothness(
         for factor in (1.0 - perturbation, 1.0 + perturbation):
             p = dict(base_params)
             p[k] = round(val * factor, 6)
-            sig = fn(features_ordered, **p)
+            sig = score(p)
             tr = replay_non_overlapping(features_ordered, sig, label_index, exit_horizon)
             if tr:
                 neighbor_means.append(sum(t['stress_bps'] for t in tr) / len(tr))
@@ -467,6 +489,7 @@ def evaluate_strategy_candidate(
     meta = json.loads((parquet_dir / 'micro_meta.json').read_text(encoding='utf-8'))
     classification = meta.get('classification')
     if classification not in ALLOWED_CLASSIFICATIONS:
+        _LOG.warning('MICRO_CLASSIFICATION_DENIED')
         raise PermissionError(f'HOLDOUT_ACCESS_FORBIDDEN: classification={classification}')
 
     src = textwrap.dedent(source_code if source_code is not None else getsource(fn))
@@ -502,10 +525,13 @@ def evaluate_strategy_candidate(
             res['trial_record'] = append_trial_log(trials_log, res)
         return res
 
-    labels = pq.read_table(parquet_dir / 'micro_labels.parquet').to_pylist()
-    label_index = {(l['row_id'], l['horizon'], l['direction']): l for l in labels}
+    label_index = read_label_index(
+        parquet_dir / 'micro_labels.parquet', (eratio_horizon, exit_horizon),
+        ('status', 'mfe_atr', 'mae_atr', 'filled', 'entry_ms', 'exit_ms',
+         'exit_reason', 'zero_bps', 'normal_bps', 'stress_bps'),
+    )
 
-    signals = bound_fn(features_ordered)
+    signals = _candidate_scorer(fn, features_ordered)(params)
     eratio = compute_eratio(signals, label_index, eratio_horizon)
     trades = replay_non_overlapping(features_ordered, signals, label_index, exit_horizon)
     unfilled_count = sum(
@@ -600,7 +626,17 @@ def mine_all_families(
     """Run all 4 orthogonal XAUUSD short-term prototype families on a frozen Parquet wide directory."""
     existing_daily = None
     if calibration_path is not None:
+        meta = json.loads((Path(parquet_dir) / 'micro_meta.json').read_text(encoding='utf-8'))
+        if meta.get('classification') not in ALLOWED_CLASSIFICATIONS:
+            _LOG.warning('MICRO_CLASSIFICATION_DENIED')
+            raise PermissionError('HOLDOUT_ACCESS_FORBIDDEN')
         cal = json.loads(Path(calibration_path).read_text(encoding='utf-8'))
+        if 'classification' in cal:
+            require_deal_classification(cal['classification'])
+            if cal['classification'] != meta['classification']:
+                raise ValueError('Calibration classification mismatch')
+        if 'volatility_percentile_buckets' in cal:
+            require_stress_coverage(meta, cal)
         existing_daily = cal.get('existing_strategy_daily_pnl')
 
     results = []
