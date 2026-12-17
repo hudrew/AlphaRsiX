@@ -9,7 +9,9 @@ from random import Random
 from deflated_sharpe import deflated_sharpe, sharpe
 from evolution_audit import AuditLog, WORKFLOW, digest, ledger_lock
 from evolution_input import FrozenSource, ResearchWindow, assemble, read_calibrations
-from evolution_judge import COLUMNS, MIN_EVENTS, day_map, ensemble, max_rank_corr, score
+from evolution_judge import (
+    BONFERRONI_ALPHA, COLUMNS, MIN_EVENTS, PermutationPlan, day_map, ensemble, max_rank_corr, score,
+)
 from evolution_protocol import EvaluationReceipt, ProposalPacket, ReflectionLesson, propose_llm
 from formula_dsl import compile_formula
 from portfolio_combiner import combine_portfolio
@@ -137,7 +139,7 @@ def _competent(metrics):
     return not _lessons(metrics) and _merit(metrics) > 0
 
 
-def _register_attempt(ordinal, campaign, family, provider, parents, rng, train, audit, seen, tags, trial_sharpes):
+def _register_attempt(ordinal, campaign, family, provider, parents, rng, train, audit, seen, tags, trial_sharpes, plan):
     trial_id = digest({'campaign_id': campaign, 'ordinal': ordinal})
     identity = dict(campaign_id=campaign, trial_id=trial_id, generation=ordinal, family=family)
     try:
@@ -169,7 +171,7 @@ def _register_attempt(ordinal, campaign, family, provider, parents, rng, train, 
             audit.append(identity | dict(outcome='REJECTED', reason='CAUSAL_TEST_FAILED',
                                          factor_id=factor_id, lesson_tags=[tag]))
             return None, [tag]
-        fit, daily, values = score(train, formula, packet.direction_mode, threshold, compute_p=True)
+        fit, daily, values = score(train, formula, packet.direction_mode, threshold, plan=plan)
         lesson_tags = _lessons(fit)
         p = _worst_p(fit)
         if p is not None:
@@ -212,7 +214,7 @@ def _freeze_json(path, obj):
             tmp.unlink(missing_ok=True)
 
 
-def _search(train, campaign, provider, budget, seed, audit, history, lesson_history):
+def _search(train, campaign, provider, budget, seed, audit, history, lesson_history, plan):
     rng = Random(seed)
     parents, counts, rewards, tested = {}, defaultdict(int), defaultdict(int), []
     tags = [tag for t in lesson_history[-16:] for tag in t.get('lesson_tags', []) if tag in _TAGS]
@@ -223,7 +225,7 @@ def _search(train, campaign, provider, budget, seed, audit, history, lesson_hist
         family = _family(n, counts, rewards)
         counts[family] += 1
         t, lesson = _register_attempt(n, campaign, family, provider, parents, rng, train, audit,
-                                      seen, tags, trial_sharpes)
+                                      seen, tags, trial_sharpes, plan)
         tags.extend(lesson)
         if t is not None:
             tested.append(t)
@@ -241,7 +243,7 @@ def _select(finalists, all_sharpes, total_n, fit_reflections=None):
             continue
         fit_dsr = deflated_sharpe(ensemble(trial.daily), all_sharpes, total_attempts=total_n)
         p_fit = _worst_p(trial.fit)
-        if fit_dsr is None or fit_dsr < .95 or p_fit is None or p_fit * total_n > .05:
+        if fit_dsr is None or fit_dsr < .95 or p_fit is None or p_fit * total_n > BONFERRONI_ALPHA:
             continue
         corr = max_rank_corr(trial.values, used_scores)
         if corr is not None and corr >= .70:
@@ -253,11 +255,12 @@ def _select(finalists, all_sharpes, total_n, fit_reflections=None):
     return shortlist
 
 
-def _validate_winners(shortlist, validation, all_sharpes, total_n, classification):
+def _validate_winners(shortlist, validation, all_sharpes, total_n, classification, *, plan=None):
+    plan = plan or PermutationPlan(total_n)
     winners, reported = [], []
     for trial, fit_dsr, corr in shortlist:
         m, daily, _ = score(validation, trial.formula, trial.packet.direction_mode,
-                            _threshold(trial.packet), compute_p=True)
+                            _threshold(trial.packet), plan=plan)
         p = _worst_p(m)
         adjusted = min(1.0, p * total_n) if p is not None else None
         val_dsr = deflated_sharpe(ensemble(daily), all_sharpes, total_attempts=total_n)
@@ -265,7 +268,7 @@ def _validate_winners(shortlist, validation, all_sharpes, total_n, classificatio
         receipt.update(fit_dsr=fit_dsr, max_rank_correlation=corr, factor_id=trial.factor_id,
                        validation='TRAIN_INTERNAL_FORWARD_ONLY')
         reported.append(receipt)
-        if (classification != 'TRAIN' or not _competent(m) or adjusted is None or adjusted > .05
+        if (classification != 'TRAIN' or not _competent(m) or adjusted is None or adjusted > BONFERRONI_ALPHA
                 or val_dsr is None or val_dsr < .95 or set(m) != set(trial.fit)):
             continue
         winners.append((trial, daily, receipt))
@@ -323,8 +326,11 @@ def run_v2(inputs, trials_log, output_dir, window, *, campaign_id, budget, seed=
                              validation_start_ms=window.validation_start_ms,
                              validation_end_ms=window.validation_end_ms)
         before = audit.length
+        # Predeclare resolution from the full ledger and budget, before any trial scores.
+        plan = PermutationPlan(before + budget)
+        audit.context['permutation_plan'] = plan.to_dict()
         tested, finalists, comparable = _search(
-            train, campaign_id, proposer, budget, seed, audit, history, lesson_history)
+            train, campaign_id, proposer, budget, seed, audit, history, lesson_history, plan)
         trials = audit.trials[before:]
         fit_reflections = []
         shortlist = _select(finalists, comparable, audit.length, fit_reflections)
@@ -332,7 +338,7 @@ def run_v2(inputs, trials_log, output_dir, window, *, campaign_id, budget, seed=
             evaluation_id=evaluation_id, classification=classification, disposition='HUMAN_REVIEW_ONLY',
             candidates=[dict(factor_id=t.factor_id, proposal=t.packet.to_dict(), fit_dsr=dsr,
                              fit_max_rank_correlation=corr) for t, dsr, corr in shortlist]))
-        winners, receipts = _validate_winners(shortlist, validation, comparable, audit.length, classification)
+        winners, receipts = _validate_winners(shortlist, validation, comparable, audit.length, classification, plan=plan)
         sleeves = _export_winners(winners, train, validation, classification, output)
         if sleeves:
             report = combine_portfolio(sleeves, classification=classification,
@@ -353,7 +359,8 @@ def run_v2(inputs, trials_log, output_dir, window, *, campaign_id, budget, seed=
                        disposition='HUMAN_REVIEW_ONLY', input_id=input_id,
                        status='DEVELOPMENT_ONLY' if sleeves else 'INSUFFICIENT_EVIDENCE',
                        evaluation_id=evaluation_id, attempts=len(trials), unique_evaluated=len(tested), cumulative_trials=audit.length,
-                       ledger_head_sha256=audit.tail, receipts=receipts, champion_count=len(sleeves))
+                       ledger_head_sha256=audit.tail, permutation_plan=plan.to_dict(),
+                       receipts=receipts, champion_count=len(sleeves))
         _freeze_json(output / 'campaign.json', summary)
         return summary
 

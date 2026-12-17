@@ -1,5 +1,7 @@
 """Fixed offline evaluation for DSL direction filters over native S30/S60 labels."""
+from bisect import bisect_right
 from collections import defaultdict
+from dataclasses import dataclass
 from datetime import date, timedelta
 import math
 from random import Random
@@ -63,18 +65,73 @@ def _daily(trades, days):
     return list(sums.values())
 
 
-def _paired_p(x, y, *, seed=617, repetitions=4095):
-    # One-sided day-block sign randomization, conditional on symmetric block noise.
-    # Trim trailing incomplete block; a run with too little independent evidence fails closed.
+BONFERRONI_ALPHA = 0.05
+_EXACT_BLOCK_CAP = 28
+_MC_DRAW_CAP = 999_999
+_PERMUTATION_SEED = 617
+
+
+@dataclass(frozen=True)
+class PermutationPlan:
+    max_trials: int
+
+    @property
+    def draws(self):
+        # Ten p-value steps at the corrected cutoff, rather than merely one.
+        return min(_MC_DRAW_CAP, max(4095, 200 * self.max_trials - 1))
+
+    def to_dict(self):
+        return dict(method='paired_5day_sign_flip_v2', max_trials=self.max_trials,
+                    exact_block_cap=_EXACT_BLOCK_CAP, mc_draws=self.draws, mc_seed=_PERMUTATION_SEED)
+
+
+def _subset_sums(weights):
+    sums = [0]
+    for weight in weights:
+        sums += [s + weight for s in sums]
+    return sums
+
+
+def _exact_tail(weights, deficit):
+    # Start all positive. Flipping a subset loses twice its sum; ties count.
+    mid = len(weights) // 2
+    right = sorted(_subset_sums(weights[mid:]))
+    return sum(bisect_right(right, deficit - v) for v in _subset_sums(weights[:mid]))
+
+
+def _sampled_tail(weights, deficit, draws):
+    # Lookup tables amortize the work for repeated sign draws.
+    lookup = [_subset_sums(weights[i:i + 8]) for i in range(0, len(weights), 8)]
+    rng = Random(_PERMUTATION_SEED)
+    return sum(sum(table[b & (len(table) - 1)] for table, b in zip(lookup, rng.randbytes(len(lookup))))
+               <= deficit for _ in range(draws))
+
+
+def _paired_p(x, y, plan):
+    # One-sided test conditional on symmetric 5-trading-day block noise.
     delta = [a - b for a, b in zip(x, y, strict=True)]
     blocks = [sum(delta[i:i + 5]) for i in range(0, len(delta) - 4, 5)]
-    if len(blocks) < MIN_BLOCKS or sum(b != 0.0 for b in blocks) < MIN_BLOCKS:
-        return None
-    actual = sum(blocks)
-    rng = Random(seed)
-    count = sum(sum(b if rng.getrandbits(1) else -b for b in blocks) >= actual
-                for _ in range(repetitions))
-    return (1 + count) / (1 + repetitions)
+    blocks = [b for b in blocks if b != 0]
+    if len(blocks) < MIN_BLOCKS or not all(map(math.isfinite, blocks)):
+        return None, None
+
+    # Float block totals are dyadic. Use a common exact integer scale so summing
+    # in a different order cannot misclassify ties in the permutation tail.
+    ratios = [float(b).as_integer_ratio() for b in blocks]
+    scale = max(d for _, d in ratios)
+    signed = [n * (scale // d) for n, d in ratios]
+    weights = [abs(v) for v in signed]
+    deficit = sum(-v for v in signed if v < 0)
+    if len(weights) <= _EXACT_BLOCK_CAP:
+        size = 1 << len(weights)
+        return _exact_tail(weights, deficit) / size, 1 / size
+
+    draws = plan.draws
+    floor = 1 / (draws + 1)
+    if floor * plan.max_trials > BONFERRONI_ALPHA:
+        return None, floor
+    count = _sampled_tail(weights, deficit, draws)
+    return (1 + count) / (1 + draws), floor
 
 
 def _robust_neighbors(rows, index, values, direction_mode, threshold):
@@ -96,16 +153,18 @@ def _diff_per_opportunity(trades, baselines, n):
             for base in baselines]
 
 
-def _summary(rows, index, days, values, mode, threshold, compute_p):
+def _summary(rows, index, days, values, mode, threshold, plan):
     active = _eligible(rows, index)
     used = _signals(active, values, mode, threshold)
     trades = replay_non_overlapping(active, used, index, HORIZONS[1])
     base = [replay_non_overlapping(active, s, index, HORIZONS[1]) for s in _baselines(active)]
     daily = _daily(trades, days)
     deltas = _diff_per_opportunity(trades, base, len(active))
-    compare = [_paired_p(daily, _daily(b, days)) for b in base] if compute_p and all(
+    comparisons = [_paired_p(daily, _daily(b, days), plan) for b in base] if plan and all(
         x is not None and x > 0 for x in deltas) else []
-    p = max(compare) if compare and None not in compare else None
+    ps, floors = zip(*comparisons) if comparisons else ((), ())
+    p = max(ps) if ps and None not in ps else None
+    floor = max(floors) if floors and None not in floors else None
     return dict(
         opportunities=len(active), trades=len(trades),
         normal_mean_bps=fmean(t['normal_bps'] for t in trades) if trades else None,
@@ -114,11 +173,11 @@ def _summary(rows, index, days, values, mode, threshold, compute_p):
         e_ratio=compute_eratio(used, index, HORIZONS[0])['e_ratio'],
         neighborhood_min_stress_bps=_robust_neighbors(active, index, values, mode, threshold),
         top5_trimmed_stress_bps=evaluate_top5_day_exclusion(trades)['stress_mean_bps'],
-        raw_p=p,
+        raw_p=p, permutation_p_floor=floor,
     ), daily
 
 
-def score(view, formula, direction_mode, threshold, *, compute_p=False):
+def score(view, formula, direction_mode, threshold, *, plan=None):
     rows, index, days = view
     values = formula.evaluate(rows)
     groups = defaultdict(list)
@@ -128,7 +187,7 @@ def score(view, formula, direction_mode, threshold, *, compute_p=False):
     if direction_mode not in {'LONG_ONLY', 'SHORT_ONLY', 'BOTH'}:
         raise ValueError('Direction mode is not supported')
     for symbol, frame in sorted(groups.items()):
-        summary[symbol], series[symbol] = _summary(frame, index, days, values, direction_mode, threshold, compute_p)
+        summary[symbol], series[symbol] = _summary(frame, index, days, values, direction_mode, threshold, plan)
     return summary, series, values
 
 

@@ -180,3 +180,22 @@ def test_recent_provider_history_family_classification_and_bound():
                 for n in (3, 4, 5)]
     expected.append(dict(formula=None, direction_mode=None, lesson_tags=['FAIL_CAUSAL_LEAK']))
     assert _recent_family_attempts(rows, 'momentum', 'TRAIN') == expected
+
+
+def test_precision_budget_includes_other_campaigns_and_refusals(tmp_path):
+    source = _fixture(tmp_path / 'scope')
+    ledger = tmp_path / 'trials.jsonl'
+    with ledger_lock(ledger):
+        audit = AuditLog(ledger, lock_held=True)
+        for i in range(999):
+            outcome = ('REFUSED', 'DUPLICATE', 'REJECTED')[i % 3]
+            audit.append(dict(campaign_id='old', outcome=outcome))
+    out = tmp_path / 'out'
+    result = run_v2([source], ledger, out, WINDOW, campaign_id='new', budget=1)
+    assert result['attempts'] == 1 and result['cumulative_trials'] == 1000
+    assert result['permutation_plan']['max_trials'] == 1000
+    assert result['permutation_plan']['mc_draws'] == 199_999
+    with ledger_lock(ledger):
+        latest = AuditLog(ledger, lock_held=True).trials[-1]
+    assert latest['permutation_plan'] == result['permutation_plan']
+    assert result['champion_count'] == 0 and not (out / 'champions').exists()
