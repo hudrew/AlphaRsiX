@@ -36,6 +36,7 @@ import time
 from typing import Any, Callable
 
 import pyarrow as pa
+import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
 from research_contracts import ALLOWED_CLASSIFICATIONS, causal_perturbation_check, static_safety_check
@@ -297,14 +298,20 @@ PROTOTYPE_FAMILIES: dict[str, dict[str, Any]] = {
 
 def compute_eratio(signals: dict[str, int], label_index: dict[tuple, dict], horizon: str) -> dict[str, Any]:
     """Compute Edge Ratio = Mean(MFE/ATR) / Mean(|MAE|/ATR) for entry-signal purity."""
-    mfes, maes = [], []
-    for rid, d in signals.items():
-        lbl = label_index.get((rid, horizon, d))
-        if lbl and lbl['status'] == 'OK' and lbl['mfe_atr'] is not None and lbl['mae_atr'] is not None:
-            mfes.append(max(0.0, float(lbl['mfe_atr'])))
-            maes.append(max(1e-9, abs(float(lbl['mae_atr']))))
-    if not mfes:
+    # Keyed lookup preserves last-write and original signal order. Float clipping
+    # is columnar; Python's ordered sum preserves the frozen numeric contract.
+    pairs = [(float(lbl['mfe_atr']), float(lbl['mae_atr'])) for rid, d in signals.items()
+             if (lbl := label_index.get((rid, horizon, d))) and lbl['status'] == 'OK'
+             and lbl['mfe_atr'] is not None and lbl['mae_atr'] is not None]
+    if not pairs:
         return dict(samples=0, mean_mfe_atr=None, mean_mae_atr=None, e_ratio=None)
+    raw_mfe, raw_mae = zip(*pairs)
+    if all(map(math.isfinite, raw_mfe)) and all(map(math.isfinite, raw_mae)):
+        mfes = pc.max_element_wise(pa.array(raw_mfe), 0.0).to_pylist()
+        maes = pc.max_element_wise(pc.abs(pa.array(raw_mae)), 1e-9).to_pylist()
+    else:
+        mfes = [max(0.0, v) for v in raw_mfe]
+        maes = [max(1e-9, abs(v)) for v in raw_mae]
     mean_mfe = sum(mfes) / len(mfes)
     mean_mae = sum(maes) / len(maes)
     return dict(
@@ -418,6 +425,12 @@ def compute_orthogonality_corr(
     return round(correlation(xs, ys), 4)
 
 
+def _candidate_scorer(fn, features_ordered):
+    spec = next((s for s in PROTOTYPE_FAMILIES.values() if fn is s['fn']), None)
+    return (build_neighbor_scorer(fn.__name__, features_ordered, fn, spec['default_params'])
+            if spec is not None else lambda params: fn(features_ordered, **params))
+
+
 def evaluate_neighborhood_smoothness(
     fn: Callable[..., dict[str, int]],
     base_params: dict[str, float],
@@ -427,9 +440,7 @@ def evaluate_neighborhood_smoothness(
     perturbation: float = 0.15,
 ) -> dict[str, Any]:
     """Perturb each numeric parameter by +/-15% to reject fragile parameter islands."""
-    spec = next((s for s in PROTOTYPE_FAMILIES.values() if fn is s['fn']), None)
-    score = (build_neighbor_scorer(fn.__name__, features_ordered, fn, spec['default_params'])
-             if spec is not None else lambda params: fn(features_ordered, **params))
+    score = _candidate_scorer(fn, features_ordered)
     neighbor_means = []
     for k, val in sorted(base_params.items()):
         if not isinstance(val, (int, float)) or isinstance(val, bool) or val == 0:
@@ -520,7 +531,7 @@ def evaluate_strategy_candidate(
          'exit_reason', 'zero_bps', 'normal_bps', 'stress_bps'),
     )
 
-    signals = bound_fn(features_ordered)
+    signals = _candidate_scorer(fn, features_ordered)(params)
     eratio = compute_eratio(signals, label_index, eratio_horizon)
     trades = replay_non_overlapping(features_ordered, signals, label_index, exit_horizon)
     unfilled_count = sum(

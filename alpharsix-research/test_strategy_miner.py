@@ -314,3 +314,16 @@ def test_vectorized_neighbor_decisions_match_each_builtin(tmp_path, monkeypatch)
                        lambda _name, ordered, f, _defaults: lambda params: f(ordered, **params))
             original = evaluate_neighborhood_smoothness(fn, defaults, rows, full_index, horizon)
         assert evaluate_neighborhood_smoothness(fn, defaults, rows, projected, horizon) == original
+
+
+def test_columnar_eratio_clipping_matches_reference():
+    signals = {f'r{i}': 1 for i in range(4)}
+    index = {('r0', 'S30', 1): dict(status='OK', mfe_atr=2.0, mae_atr=-1.0),
+             ('r1', 'S30', 1): dict(status='OK', mfe_atr=-3.0, mae_atr=0.0),
+             ('r2', 'S30', 1): dict(status='OK', mfe_atr=1.0, mae_atr=2.0),
+             ('r3', 'S30', 1): dict(status='EXCLUDED', mfe_atr=99.0, mae_atr=1.0)}
+    mean_mfe = (2.0 + 0.0 + 1.0) / 3
+    mean_mae = (1.0 + 1e-9 + 2.0) / 3
+    assert compute_eratio(signals, index, 'S30') == dict(
+        samples=3, mean_mfe_atr=round(mean_mfe, 4), mean_mae_atr=round(mean_mae, 4),
+        e_ratio=round(mean_mfe / mean_mae, 4))
