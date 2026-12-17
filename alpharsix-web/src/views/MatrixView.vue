@@ -181,6 +181,7 @@
 </template>
 
 <script setup lang="ts">
+import { useCopilotPageContext } from '@/composables/useCopilotPageContext';
 import { ref, computed, watch, onUnmounted } from 'vue';
 import { useRouter } from 'vue-router';
 import { useAlpharsixStore } from '@/stores/alpharsixStore';
@@ -202,6 +203,11 @@ let timer: number | null = null;
 const frames = computed<any[]>(() => store.matrixData?.frames || []);
 const latestBySymbol = computed<Record<string, any>>(() => store.matrixData?.latestBySymbol || {});
 const symbols = computed<any[]>(() => store.manifest?.symbols || []);
+useCopilotPageContext('matrix', () => {
+  if (viewMode.value !== 'LIVE' || activeTab.value !== 'matrix') return;
+  const primary = symbols.value.find(item => item.symbol === store.selectedChartSymbol) || symbols.value[0];
+  return primary ? {symbol: primary.symbol,timeframe:store.selectedChartTf} : undefined;
+});
 const currentFrame = computed(() => frames.value[frameIdx.value] || null);
 
 const hasMatrixData = computed(() => {

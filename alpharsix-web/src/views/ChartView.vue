@@ -378,6 +378,8 @@
 </template>
 
 <script setup lang="ts">
+import { assessmentMarkerAnchor } from '@/utils/assessmentMarker';
+import { useCopilotPageContext } from '@/composables/useCopilotPageContext';
 import { ref, reactive, computed, watch, onMounted, onUnmounted, nextTick } from 'vue';
 import { createLatestRequestGuard } from '@/composables/latestRequest';
 import * as echarts from '@/utils/echarts';
@@ -399,6 +401,9 @@ import { OVERLAY_ITEMS, SUB_TABS, CANDLE_WINDOW_OPTIONS } from '@/config/chartIn
 import type { OverlayKey, SubMode, CandleWindow, ChartIndicatorPrefs } from '@/config/chartIndicators';
 
 const store = useAlpharsixStore();
+useCopilotPageContext('chart', () => ({
+  symbol: store.selectedChartSymbol, timeframe: store.selectedChartTf
+}));
 const themeStore = useThemeStore();
 const chartRef = ref<HTMLElement | null>(null);
 const pal = computed(() => getChartPalette(themeStore.chartCanvasDark));
@@ -939,25 +944,27 @@ function renderUnifiedChart() {
       }
     }
     const aiNotes: any[] = payload.value.aiAssessments || [];
-    aiNotes.forEach((a) => {
-      let bestI = -1;
-      let bestDist = Infinity;
-      for (let i = 0; i < list.length; i++) {
-        const d = Math.abs(list[i].ct - a.utcTimestampMs);
-        if (d < bestDist) { bestDist = d; bestI = i; }
-      }
-      if (bestI >= 0) {
-        markPoints.push({
-          name: 'AI',
-          coord: [bestI, list[bestI].h],
-          value: a.vetoRecommended ? 'AI!' : 'AI',
-          symbol: 'diamond',
-          symbolSize: 13,
-          itemStyle: { color: a.vetoRecommended ? p.accentOrange : p.accentPurple },
-          label: { fontSize: 8, color: '#fff' }
-        });
-      }
-    });
+    const perBar = new Map<number, any>();
+    for (const assessment of aiNotes) {
+      const index = assessmentMarkerAnchor(list, assessment.utcTimestampMs);
+      if (index < 0) continue;
+      const previous = perBar.get(index);
+      // One pin per candle. A veto remains visible even if a later note is informational.
+      if (!previous || (assessment.vetoRecommended && !previous.vetoRecommended)
+        || (Boolean(assessment.vetoRecommended) === Boolean(previous.vetoRecommended)
+          && assessment.utcTimestampMs > previous.utcTimestampMs)) perBar.set(index, assessment);
+    }
+    for (const [index, assessment] of perBar) {
+      markPoints.push({
+        name: assessment.vetoRecommended ? 'AI 灰区否决建议' : 'AI 研判',
+        coord: [index, list[index].h],
+        value: assessment.vetoRecommended ? 'AI!' : 'AI',
+        symbol: 'diamond',
+        symbolSize: assessment.vetoRecommended ? 19 : 15,
+        itemStyle: { color: assessment.vetoRecommended ? p.accentOrange : p.accentPurple },
+        label: { fontSize: 8, color: '#fff' }
+      });
+    }
   }
 
   // F7: User review notes pinned directly onto K-line bars

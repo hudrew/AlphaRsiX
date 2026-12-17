@@ -302,6 +302,10 @@
                   <el-button v-if="row.archiveId" link type="primary" size="small" @click="openArchiveReport(row.archiveId)">
                     查看存档
                   </el-button>
+                  <el-button v-if="row.status === 'COMPLETED' && row.archiveId" link size="small"
+                    @click="copilotJobId = row.jobId; store.aiDrawerOpen = true">
+                    回撤助手
+                  </el-button>
                   <el-button v-if="row.archiveId" link type="success" size="small" @click="openArchiveAi(row.archiveId)">
                     AI 分析
                   </el-button>
@@ -725,6 +729,7 @@ void OnTesterDeinit()
 </template>
 
 <script setup lang="ts">
+import { useCopilotPageContext } from '@/composables/useCopilotPageContext';
 import { ref, reactive, computed, watch, onMounted } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { apiRequest, downloadApiFile, downloadTextFile, formatBjt } from '@/api/client';
@@ -766,6 +771,11 @@ interface JobOriginal {
 }
 const jobDrawerVisible = ref(false);
 const jobDrawerMode = ref<'curve' | 'files'>('curve');
+const copilotJobId = ref('');
+useCopilotPageContext('mt5-backtest', () => {
+  const job = jobs.value.find(item => item.jobId === copilotJobId.value && item.status === 'COMPLETED' && item.archiveId);
+  return {symbol:job?.symbol || '', timeframe:job?.timeframe || '',jobId:job?.jobId};
+});
 const selectedJobId = ref('');
 const selectedJob = computed(() => jobs.value.find(job => job.jobId === selectedJobId.value));
 const jobDrawerTitle = computed(() => `${jobDrawerMode.value === 'curve' ? '回测净值曲线' : '回测原始文件'} · ${selectedJob.value?.name || ''}`);

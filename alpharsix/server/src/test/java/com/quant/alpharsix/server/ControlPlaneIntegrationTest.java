@@ -234,6 +234,26 @@ class ControlPlaneIntegrationTest {
     }
 
     @Test
+    void copilotUnapprovedResearchCannotExposeAnythingBeyondUnavailable() throws Exception {
+        String requestJson = """
+                {"symbol":"XAUUSD","timeframe":"M5","pageContext":{
+                   "page":"research","intent":"SUGGEST_FACTORS",
+                   "trialId":"32f836df-b7fa-4d6e-96c9-c9d2f0db472f","classification":"HOLDOUT",
+                   "rawPartition":"/private/never-return-this"
+                }}
+                """;
+        var req = request("/api/ai/diagnose").header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(requestJson)).build();
+        var response = http.send(req, HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, response.statusCode(), response.body());
+        var payload = json(response).path("data");
+        assertEquals("EVIDENCE_UNAVAILABLE", payload.path("status").asText(), response.body());
+        assertEquals("HUMAN_REVIEW_ONLY", payload.path("disposition").asText());
+        assertFalse(response.body().contains("never-return-this") || response.body().contains("32f836df"));
+        assertFalse(payload.has("facts") || payload.has("assessment"));
+    }
+
+    @Test
     void forecastAccuracyReturnsEmptyEvidenceWithoutChangingState() throws Exception {
         var response = http.send(request("/api/forecast/accuracy").GET().build(), HttpResponse.BodyHandlers.ofString());
         assertEquals(200, response.statusCode(), response.body());

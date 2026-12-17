@@ -886,6 +886,24 @@ public final class Mt5BacktestService implements AutoCloseable {
         return detail;
     }
 
+    /** Scoped metadata for Copilot; deliberately no path, dates, account values or trades. */
+    public record CopilotArchiveFacts(int trades, Double winRate, Double profitFactor, Double drawdownPct) {}
+
+    public CopilotArchiveFacts copilotArchiveFacts(String jobId, String symbol, String timeframe) {
+        var job = jobs.get(jobId);
+        if (job == null || !"COMPLETED".equals(job.status) || job.archiveId == null) return null;
+        var archive = archiveIndex.get(job.archiveId);
+        if (archive == null || archive.metrics == null || !Objects.equals(symbol, archive.symbol)
+                || !Objects.equals(timeframe, archive.timeframe) || archive.metrics.totalTrades() <= 0) return null;
+        var m = archive.metrics;
+        return new CopilotArchiveFacts(m.totalTrades(), bounded(m.winRatePct() / 100.0, 1),
+                bounded(m.profitFactor(), 100), bounded(m.maxEquityDrawdownPct(), 100));
+    }
+
+    private static Double bounded(double value, double max) {
+        return Double.isFinite(value) && value >= 0 && value <= max ? value : null;
+    }
+
     /** Fixed-path simulation on a completed job's saved archive; no terminal or config writes. */
     public Mt5ArchiveAnalytics.WhatIfResult simulateWhatIf(
             String jobId, Mt5ArchiveAnalytics.WhatIfFilter filter) throws IOException {

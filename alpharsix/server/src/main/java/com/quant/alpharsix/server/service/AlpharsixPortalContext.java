@@ -464,8 +464,16 @@ public class AlpharsixPortalContext {
     public record DiagnoseRequest(
             @NotBlank(message = "symbol 不能为空") String symbol,
             @NotBlank(message = "timeframe 不能为空") String timeframe,
-            Long utcTimestampMs
-    ) {}
+            Long utcTimestampMs,
+            CopilotPageContext pageContext
+    ) {
+        public DiagnoseRequest(String symbol, String timeframe, Long utcTimestampMs) {
+            this(symbol, timeframe, utcTimestampMs, null);
+        }
+    }
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record CopilotPageContext(String page, String intent, String jobId, String trialId) {}
 
     public record NewsImpactRequest(
             @NotBlank(message = "symbol 不能为空") String symbol,

@@ -49,6 +49,7 @@ import java.util.concurrent.TimeUnit;
 public final class HybridAiAlpharsixAdvisor implements AiAlpharsixAdvisor, AutoCloseable {
     private static final Logger log = LoggerFactory.getLogger(HybridAiAlpharsixAdvisor.class);
 
+    private static final long COPILOT_MAX_INFERENCE_MS = 2_000L;
     private static final String MOCK_MODEL = "mock-deterministic-v1.8";
 
     private final AiAdvisorConfig config;
@@ -195,7 +196,12 @@ public final class HybridAiAlpharsixAdvisor implements AiAlpharsixAdvisor, AutoC
 
         long primaryTimeoutMs = primaryOpt.map(p -> p.effectiveTimeoutMs(config.getTimeoutMs()))
                 .orElse(Math.max(100L, config.getTimeoutMs()));
-        AlpharsixAnalysisGraphWorkflow primaryWorkflow = resolveWorkflow(primaryOpt.orElse(null), primaryTimeoutMs);
+        boolean contextual = features != null && features.copilotFacts() != null;
+        long primaryBudgetMs = contextual ? Math.clamp(primaryTimeoutMs, 100L, COPILOT_MAX_INFERENCE_MS)
+                : Math.max(100L, primaryTimeoutMs);
+        // Resolve the contextual model within the same deadline. The old path preserves its prior behavior.
+        AlpharsixAnalysisGraphWorkflow primaryWorkflow = contextual ? null
+                : resolveWorkflow(primaryOpt.orElse(null), primaryTimeoutMs);
 
         // 2. Execute Spring AI Alibaba 2.0 StateGraph workflow under strict timeout
         long startNs = System.nanoTime();
@@ -205,18 +211,29 @@ public final class HybridAiAlpharsixAdvisor implements AiAlpharsixAdvisor, AutoC
         AlpharsixStructuredAiService.StructuredAlpharsixOutput out = null;
         Exception primaryFailure = null;
 
-        Future<AlpharsixStructuredAiService.StructuredAlpharsixOutput> future =
-                inferenceExecutor.submit(() -> primaryWorkflow.execute(
-                        snapshot, targetTimeframe, recentBars, ragSummary, ragTopLabel, ragContWin, maskedInput, features));
+        Future<ReviewResult> future = inferenceExecutor.submit(() -> {
+            AlpharsixAnalysisGraphWorkflow workflow = contextual
+                    ? resolveWorkflow(primaryOpt.orElse(null), primaryBudgetMs) : primaryWorkflow;
+            boolean mock = "live".equalsIgnoreCase(config.getMode()) && workflow == mockWorkflow;
+            return new ReviewResult(workflow.execute(
+                    snapshot, targetTimeframe, recentBars, ragSummary, ragTopLabel, ragContWin, maskedInput, features),
+                    mock);
+        });
         try {
-            out = future.get(Math.max(100L, primaryTimeoutMs), TimeUnit.MILLISECONDS);
+            ReviewResult result = future.get(primaryBudgetMs, TimeUnit.MILLISECONDS);
+            out = result.output();
+            if (result.mockFallback()) {
+                mockFallback = true;
+                usedProvider = "mock_fallback";
+                usedModel = MOCK_MODEL;
+            }
         } catch (Exception ex) {
             future.cancel(true);
             primaryFailure = ex;
         }
 
         // 3. Optional fallback model failover when live primary fails and budget allows
-        if (out == null && "live".equalsIgnoreCase(config.getMode()) && customServiceForTest == null) {
+        if (!contextual && out == null && "live".equalsIgnoreCase(config.getMode()) && customServiceForTest == null) {
             long elapsedMs = (System.nanoTime() - startNs) / 1_000_000L;
             Optional<AiAdvisorConfig.ModelProfile> fallbackOpt =
                     config.resolveFallbackModel(primaryOpt.map(AiAdvisorConfig.ModelProfile::getId).orElse(""));
@@ -277,6 +294,9 @@ public final class HybridAiAlpharsixAdvisor implements AiAlpharsixAdvisor, AutoC
         }
         return guarded;
     }
+
+    private record ReviewResult(AlpharsixStructuredAiService.StructuredAlpharsixOutput output,
+                                boolean mockFallback) {}
 
     private String reviewCacheKey(String provider, String model, String maskedInput) {
         // Earlier live entries can contain unmarked mock/failover output; never reuse those keys.
