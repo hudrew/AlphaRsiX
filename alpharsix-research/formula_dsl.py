@@ -40,7 +40,8 @@ def _parse(node, columns, depth=1):
     if literal is not None:
         if _number(literal) is None:
             raise ValueError('INVALID_FORMULA_NUMBER')
-        return ('number', literal), 1
+        canonical = int(literal) if float(literal).is_integer() and abs(literal) <= 2**53 else literal
+        return ('number', canonical), 1
     if isinstance(node, ast.Name) and node.id in columns:
         return ('column', node.id), 0
     if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Name) or node.keywords:
@@ -75,20 +76,19 @@ def _series(name, values, w):
     if name == 'delta':
         return [None if i < w or v is None or values[i-w] is None else _number(v - values[i-w])
                 for i, v in enumerate(values)]
-    out, previous = [], None
+    out = []
     alpha = 2 / (w + 1)
-    for i, value in enumerate(values):
-        window = values[max(0, i-w+1):i+1] if name != 'ema' or previous is None else None
+    weights = ((1 - alpha) ** (w - 1),) + tuple(alpha * (1 - alpha) ** j for j in range(w - 2, -1, -1))
+    for i in range(len(values)):
+        window = values[max(0, i-w+1):i+1]
         result = None
-        if name == 'ema' and previous is not None and value is not None:
-            result = alpha * value + (1 - alpha) * previous
-        elif window is not None and len(window) == w and None not in window:
+        if len(window) == w and None not in window:
             try:
-                result = fmean(window) if name == 'ema' else _aggregate(name, window)
+                result = (math.fsum(v * weight for v, weight in zip(window, weights, strict=True))
+                          if name == 'ema' else _aggregate(name, window))
             except (ArithmeticError, ValueError):
                 pass
-        previous = _number(result)
-        out.append(previous)
+        out.append(_number(result))
     return out
 
 
@@ -123,6 +123,7 @@ def _evaluate(tree, rows):
 class CompiledFormula:
     factor_ast_hash: str
     _tree: tuple
+    dof: int
 
     def evaluate(self, rows):
         """Evaluate each instrument separately in chronological decision order."""
@@ -155,4 +156,4 @@ def compile_formula(formula, allowed_columns):
     canonical, dof = _parse(tree, frozenset(allowed_columns))
     if dof > 4:
         raise ValueError('FORMULA_DOF_EXCEEDED')
-    return CompiledFormula(sha256_text(repr(canonical)), canonical)
+    return CompiledFormula(sha256_text(repr(canonical)), canonical, dof)

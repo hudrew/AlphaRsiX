@@ -18,7 +18,7 @@ def rows(values, instrument='A'):
     ('ts_rank(x, 2)', [None, 1, 1]),
     ('ts_max(x, 2)', [None, 2, 4]),
     ('ts_min(x, 2)', [None, 1, 2]),
-    ('ema(x, 2)', [None, 1.5, 19/6]),
+    ('ema(x, 2)', [None, 5/3, 10/3]),
     ('clip(x, -1, 2)', [1, 2, 2]),
     ('sign(x)', [1, 1, 1]),
     ('abs(x)', [1, 2, 4]),
@@ -54,6 +54,14 @@ def test_hash_partition_and_causality():
 
 def test_missing_data_does_not_turn_into_direction_or_ema_memory():
     data = rows([1., 2., None, 4., 6.])
-    assert list(compile_formula('ema(x, 2)', {'x'}).evaluate(data).values()) == [None, 1.5, None, None, 5.]
+    assert list(compile_formula('ema(x, 2)', {'x'}).evaluate(data).values()) == pytest.approx([None, 5/3, None, None, 16/3])
     assert compile_formula('safe_div(y, 0)', {'y'}).evaluate(data)['A:0'] is None
     assert compile_formula('gate(-1, x)', {'x'}).evaluate(data)['A:0'] is None
+
+
+def test_ema_does_not_use_older_than_declared_window():
+    formula = compile_formula('ema(x, 2)', {'x'})
+    assert formula.evaluate(rows([1., 2., 3.]))['A:2'] == formula.evaluate(rows([999., 2., 3.]))['A:2']
+    assert formula.dof == 1
+    assert compile_formula('clip(x, -1., 1.0)', {'x'}).factor_ast_hash == compile_formula(
+        'clip(x, -1, 1)', {'x'}).factor_ast_hash

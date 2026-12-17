@@ -91,10 +91,31 @@ def main():
     parser.add_argument('parquet_dir', type=Path)
     parser.add_argument('--budget', type=int, required=True)
     parser.add_argument('--trials-log', type=Path, required=True)
+    parser.add_argument('--workflow', choices=(REGISTRY_ID, 'dsl-evolve/v2'), default=REGISTRY_ID)
+    parser.add_argument('--proposer', choices=('mock', 'genetic', 'llm'), default='mock')
+    parser.add_argument('--campaign-id')
+    parser.add_argument('--seed', type=int, default=0)
+    parser.add_argument('--peer-dir', type=Path, action='append', default=[])
+    parser.add_argument('--window', type=Path)
+    parser.add_argument('--output-dir', type=Path)
+    parser.add_argument('--input-pin', action='append')
+    parser.add_argument('--calibration', type=Path, action='append')
     args = parser.parse_args()
     try:
-        result = run(args.parquet_dir, args.trials_log, args.budget)
-    except (OSError, ValueError) as exc:
+        if args.workflow == REGISTRY_ID:
+            result = run(args.parquet_dir, args.trials_log, args.budget)
+        else:
+            from evolution_input import ResearchWindow
+            from evolution_runner import run_v2
+            if args.window is None or args.output_dir is None or args.campaign_id is None:
+                parser.error('dsl-evolve/v2 requires --window, --output-dir and --campaign-id')
+            result = run_v2(
+                [args.parquet_dir, *args.peer_dir], args.trials_log, args.output_dir,
+                ResearchWindow(**read_json_utf8(args.window)), campaign_id=args.campaign_id,
+                budget=args.budget, proposer=args.proposer, seed=args.seed, pins=args.input_pin,
+                calibrations=args.calibration,
+            )
+    except (OSError, ValueError, TypeError) as exc:
         parser.exit(1, f'{exc}\n')
     print(json.dumps(result, ensure_ascii=False, allow_nan=False, indent=2, sort_keys=True))
 
