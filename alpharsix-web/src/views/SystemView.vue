@@ -47,7 +47,7 @@
     </div>
 
     <SystemMonitoringPanel :status="store.sysStatus" :current="statusCurrent" :manifest="store.manifest"
-      :dataset-refresh-failed="store.liveDatasetRefreshFailed" />
+      :dataset-refresh-failed="store.liveDatasetRefreshFailed" :research-leases="researchLeases" />
 
     <!-- MAIN OPS TABS -->
     <el-card shadow="never">
@@ -251,6 +251,7 @@ import { apiRequest, formatBjt, formatBytes } from '@/api/client';
 import { useUrlTab } from '@/composables/useUrlTab';
 import { usePolling } from '@/composables/usePolling';
 import SystemMonitoringPanel from '@/components/SystemMonitoringPanel.vue';
+import { researchLeaseStatus } from '@/utils/researchLeaseStatus';
 
 const store = useAlpharsixStore();
 const { activeTab } = useUrlTab(['env', 'history', 'logs'] as const, 'env', (tab) => onTabChange(tab));
@@ -277,6 +278,9 @@ const logsCheckedAt = ref<number | null>(null);
 let logRequest = 0;
 let sysLogAbort: AbortController | undefined;
 const now = ref(Date.now());
+const researchLeases = ref<ReturnType<typeof researchLeaseStatus>>(null);
+let researchInFlight = false;
+let monitorMounted = false;
 const statusCurrent = computed(() => store.systemStatusState === 'REACHABLE' &&
   store.systemStatusCheckedAt != null && now.value - store.systemStatusCheckedAt <= 45000);
 const timeText = (stamp: number | null) => stamp == null ? '未取得' : formatBjt(stamp);
@@ -389,20 +393,42 @@ function onTabChange(name: any) {
   if (name === 'logs') loadLogs();
 }
 
+async function refreshResearchLeases() {
+  if (!monitorMounted || researchInFlight) return;
+  if (!statusCurrent.value || typeof store.sysStatus?.utcNowMs !== 'number') {
+    researchLeases.value = null;
+    return;
+  }
+  researchInFlight = true;
+  try {
+    const res = await apiRequest('/research', 'GET', undefined, undefined, AbortSignal.timeout(3500));
+    if (monitorMounted && statusCurrent.value) {
+      const elapsed = Math.max(0, Date.now() - (store.systemStatusCheckedAt ?? Date.now()));
+      researchLeases.value = researchLeaseStatus(res, store.sysStatus.utcNowMs + elapsed);
+    }
+  } catch {
+    if (monitorMounted) researchLeases.value = null;
+  } finally {
+    researchInFlight = false;
+  }
+}
 async function refreshVisibleMonitoring() {
   if (document.visibilityState === 'hidden') return;
   now.value = Date.now();
   await Promise.all([store.refreshSystemStatus(), activeTab.value === 'logs' && !loadingLogs.value ? loadLogs() : undefined]);
   now.value = Date.now();
+  await refreshResearchLeases();
 }
 const onVisibility = () => { void refreshVisibleMonitoring(); };
 onMounted(() => {
+  monitorMounted = true;
   document.addEventListener('visibilitychange', onVisibility);
-  void refreshEnv();
+  void refreshEnv().then(refreshResearchLeases);
   onTabChange(activeTab.value);
 });
 usePolling(refreshVisibleMonitoring, 15000, { immediate: false });
 onUnmounted(() => {
+  monitorMounted = false;
   document.removeEventListener('visibilitychange', onVisibility);
   logRequest++;
   sysLogAbort?.abort();

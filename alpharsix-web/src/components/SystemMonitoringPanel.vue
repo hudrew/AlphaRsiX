@@ -56,6 +56,16 @@
         {{ time(status.taskQueue.oldestRunningUtcMs) }}
       </div>
     </div>
+    <div v-if="current && researchLeases" class="monitor-facts operational-facts">
+      <div>
+        <span class="hint-text">研究队列租约 · 最近 {{ researchLeases.visible }} 条可见任务（最多 50 条）</span><br>
+        <el-tag size="small" effect="plain" :type="researchLeases.expired ? 'warning' : 'info'">
+          已过期 {{ researchLeases.expired }}
+        </el-tag>
+        <small v-if="researchLeases.unknown"> · 截止时间未知 {{ researchLeases.unknown }}</small>
+      </div>
+      <div v-if="researchLeases.pending != null"><span class="hint-text">研究队列待投递事件</span><br>{{ researchLeases.pending }}</div>
+    </div>
   </el-card>
 </template>
 
@@ -68,6 +78,7 @@ const props = defineProps<{
   current: boolean;
   manifest: { generation?: string; runId?: string } | null;
   datasetRefreshFailed: boolean;
+  researchLeases?: { visible: number; expired: number; unknown: number; pending: number | null } | null;
 }>();
 const pipeline = computed(() => {
   const value = props.status?.marketPipeline;
