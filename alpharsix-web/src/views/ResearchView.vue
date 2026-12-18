@@ -6,8 +6,8 @@
       :icon="activeTab === 'plan' ? 'Reading' : 'Checked'"
     >
       <template #tags>
-        <el-tag size="small" :type="data?.disabled ? 'info' : 'success'" effect="plain">
-          {{ data?.disabled ? '受管研究库未启用' : '隔离研究库在线' }}
+        <el-tag size="small" :type="!data || data.disabled || readError ? 'info' : 'success'" effect="plain">
+          {{ readError ? '任务列表未刷新' : !data ? '尚未取得研究状态' : data.disabled ? '受管研究库未启用' : '隔离研究库在线' }}
         </el-tag>
       </template>
       <template #actions>
@@ -53,9 +53,11 @@
           </div>
         </template>
 
-        <el-alert v-if="error" :title="error" type="error" :closable="false" style="margin-bottom: 12px" />
+        <p v-if="actionResult" role="status">{{ actionResult }}</p>
+        <el-alert v-if="actionError" :title="actionError" type="error" :closable="false" />
+        <el-alert v-if="readError" :title="readError" :type="data ? 'warning' : 'error'" :closable="false" />
         <el-alert
-          v-else-if="data?.disabled"
+          v-if="data?.disabled"
           type="info"
           title="研究库未启用。离线开发报告可通过研究 CLI 生成，并在「研究计划与离线报告」页签查看。"
           :closable="false"
@@ -67,7 +69,7 @@
             <el-select v-model="experiment" size="small" placeholder="选择已审批的冻结实验" style="width: 340px">
               <el-option v-for="id in data.experiments || []" :key="id" :label="id" :value="id" />
             </el-select>
-            <el-button size="small" type="primary" :disabled="!experiment || busy" @click="submit">提交实验</el-button>
+            <el-button size="small" type="primary" :disabled="!experiment || actionBlocked" @click="submit">提交实验</el-button>
             <el-tag size="small" type="info" effect="plain">待投递事件 {{ data.pending }}</el-tag>
           </div>
 
@@ -107,12 +109,12 @@
                   @confirm="change(row.id, 'publish')"
                 >
                   <template #reference>
-                    <el-button :disabled="busy" link type="primary" size="small">确认发布</el-button>
+                    <el-button :disabled="actionBlocked" link type="primary" size="small">确认发布</el-button>
                   </template>
                 </el-popconfirm>
                 <el-button
                   v-if="data.manage && ['QUEUED', 'RUNNING'].includes(row.state)"
-                  :disabled="busy"
+                  :disabled="actionBlocked"
                   link
                   type="danger"
                   size="small"
@@ -177,7 +179,10 @@ const columns = { A: '全部 A', B: '同向 B', C: '逆向 C', D: '中性 D', co
 const { activeTab } = useUrlTab(['tasks', 'plan', 'factors'] as const, 'tasks');
 const data = ref<Status>();
 const busy = ref(false);
-const error = ref('');
+const readError = ref('');
+const actionError = ref('');
+const actionResult = ref('');
+const actionBlocked = computed(() => busy.value || !!readError.value || !data.value?.manage);
 const selected = ref('');
 const experiment = ref('');
 
@@ -189,7 +194,7 @@ const selectedTask = computed(() => taskList.value.find((row) => row.id === sele
 const summary = computed(() => selectedTask.value?.summary);
 const marketStore = useAlpharsixStore();
 useCopilotPageContext('research', () => {
-  const trialId = activeTab.value === 'tasks' ? approvedTrainId(selectedTask.value) : undefined;
+  const trialId = activeTab.value === 'tasks' && !readError.value ? approvedTrainId(selectedTask.value) : undefined;
   const allowedSymbols = trialId ? Object.keys(selectedTask.value?.summary?.results ?? {}) : [];
   const symbol = allowedSymbols.includes(marketStore.selectedChartSymbol)
     ? marketStore.selectedChartSymbol : (allowedSymbols[0] || '');
@@ -197,41 +202,72 @@ useCopilotPageContext('research', () => {
 });
 const formatValue = (v: number | null) => (v == null ? '—' : v.toLocaleString('zh-CN', { maximumFractionDigits: 5 }));
 
-let generation = 0;
-async function refresh(action?: unknown) {
-  if (busy.value) return;
-  const current = ++generation;
-  busy.value = true;
-  error.value = '';
+let active = true;
+const errorText = (e: unknown) => e instanceof Error ? e.message : '请求失败';
+
+async function readStatus() {
   try {
-    if (typeof action === 'function') await action();
     const next = await apiRequest<Status>('/research');
-    if (current === generation) {
-      data.value = next;
-      if (!next.experiments?.includes(experiment.value)) experiment.value = '';
-    }
+    if (!next?.disabled && !Array.isArray(next?.tasks)) throw new Error('研究状态响应无效');
+    if (!active) return;
+    data.value = next;
+    readError.value = '';
+    if (!next.experiments?.includes(experiment.value)) experiment.value = '';
+    if (!next.tasks?.some(row => row.id === selected.value)) selected.value = '';
   } catch (e) {
-    data.value = undefined;
-    experiment.value = selected.value = '';
-    error.value = e instanceof Error ? e.message : '读取失败';
+    if (!active) return;
+    const status = (e as { status?: number } | null)?.status;
+    if (status === 401 || status === 403) {
+      data.value = undefined;
+      experiment.value = selected.value = '';
+      actionResult.value = '';
+    }
+    readError.value = (data.value ? '列表未刷新，显示上次成功读取的结果：' : '无法读取任务列表：') + errorText(e);
+  }
+}
+
+async function refresh() {
+  if (busy.value) return;
+  busy.value = true;
+  try {
+    await readStatus();
   } finally {
     busy.value = false;
   }
 }
 
+async function mutate(action: () => Promise<unknown>, confirmed: string) {
+  if (actionBlocked.value) return;
+  busy.value = true;
+  actionError.value = actionResult.value = '';
+  try {
+    await action();
+    if (active) actionResult.value = confirmed;
+  } catch (e) {
+    if (active) actionError.value = '未能确认操作结果，请核对任务列表：' + errorText(e);
+  } finally {
+    try {
+      if (active) await readStatus();
+    } finally {
+      busy.value = false;
+    }
+  }
+}
+
 function submit() {
   const id = experiment.value;
-  return refresh(() =>
-    apiRequest('/research/tasks', 'POST', { experiment: id }, { 'Idempotency-Key': id })
-  );
+  if (!id) return;
+  return mutate(() => apiRequest('/research/tasks', 'POST', { experiment: id }, { 'Idempotency-Key': id }),
+    '实验已提交。');
 }
 
 function change(id: string, action: 'publish' | 'cancel') {
-  return refresh(() => apiRequest(`/research/tasks/${id}/${action}`, 'POST'));
+  return mutate(() => apiRequest(`/research/tasks/${encodeURIComponent(id)}/${action}`, 'POST'),
+    action === 'publish' ? '发布操作已确认。' : '取消操作已确认。');
 }
 
 usePolling(() => refresh(), 15000);
-onUnmounted(() => { generation++; });
+onUnmounted(() => { active = false; });
 </script>
 
 <style scoped>

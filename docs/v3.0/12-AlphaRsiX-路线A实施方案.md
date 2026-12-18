@@ -124,6 +124,7 @@ flowchart TB
    * **MAB（UCB1）家族预算调度器**：参考 RD-Agent(Q)，根据各因子家族近期产出的有效改善率动态分配试错预算，同时保留 20% 探索比例防止早熟收敛。
    * **严格账本与防火墙**：
      * 每次尝试（含语法错、泄露拦截、异常）无条件追加 `trials_log.jsonl`，实时按总试验数 $N$ 计算 Bonferroni / Holm 与 DSR 惩罚；
+     * `dsl-evolve/v2` 对两条基线分别做单侧五交易日块符号置换，跨基线、跨品种取最不利 p 值。零差块不贡献信息，少于 5 个非零完整块不报 p 值；最多 28 个非零块使用精确计数（含平局），更多块使用固定次数、保留加一修正的蒙特卡洛检验。抽样次数在首个提案之前按已有总试验数 + 本轮预算确定；fit/forward 一致，报告记录 `permutation_plan` 及每品种 `permutation_p_floor`。若分辨率仍不够，不允许晋级；Bonferroni 的累计计数和 0.05 门槛不变。参考 [Phipson & Smyth (2010)](https://pubmed.ncbi.nlm.nih.gov/21044043/)。
      * 保持 `HOLDOUT` 访问 100% 拒绝并记审计，输出 `disposition = HUMAN_REVIEW_ONLY`。
 
 4. **多因子正交合成器（`alpharsix-research/portfolio_combiner.py`，新增）**

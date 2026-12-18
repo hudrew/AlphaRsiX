@@ -12,7 +12,6 @@
           size="small"
           class="sym-select"
           style="width: 118px"
-          @change="onSymbolOrTfChange"
         >
           <el-option v-for="s in store.activeSymbols" :key="s" :label="s" :value="s" />
         </el-select>
@@ -76,13 +75,14 @@
           复盘标注{{ chartNotes.length ? ` (${chartNotes.length})` : '' }}
         </el-button>
         <el-button v-if="store.apiOnline" size="small" :type="pickingAlertPrice ? 'primary' : 'default'"
-          :disabled="!latestBar" @click="pickingAlertPrice = !pickingAlertPrice">
+          :disabled="!latestBar || !chartBatchCurrent" @click="pickingAlertPrice = !pickingAlertPrice">
           {{ pickingAlertPrice ? '点击主图选择价格' : '设置价位预警' }}
         </el-button>
         <el-button
           size="small"
           class="apple-ai-btn"
           :loading="diagnosing"
+          :disabled="!chartBatchCurrent"
           @click="runOnDemandDiagnose"
         >
           ✦ AI 诊断{{ pinnedBar ? ` (${formatBjtShort(pinnedBar.t)})` : '' }}
@@ -118,7 +118,7 @@
       </div>
 
       <div v-if="store.selectedChartTf === 'MICRO' && microSlices.length > 1" class="sep-grp">
-        <el-select v-model="selectedSlice" size="small" style="width: 118px" @change="onSymbolOrTfChange">
+        <el-select v-model="selectedSlice" size="small" style="width: 118px" @change="loadChartData">
           <el-option v-for="sl in microSlices" :key="sl" :label="sl" :value="sl" />
         </el-select>
       </div>
@@ -415,20 +415,29 @@ const customAlertDialog = ref<InstanceType<typeof CustomAlertDialog> | null>(nul
 const multiTfModalRef = ref<InstanceType<typeof MultiTfSplitModal> | null>(null);
 const notesDrawerOpen = ref(false);
 const chartNotes = ref<any[]>([]);
+const noteRequests = createLatestRequestGuard();
+const noteScope = computed(() => JSON.stringify([store.selectedChartSymbol, store.selectedChartTf]));
+function beginNoteRequest() {
+  const key = noteScope.value;
+  const current = noteRequests.begin();
+  return () => current() && key === noteScope.value;
+}
 const newNoteTag = ref('复盘笔记');
 const newNoteContent = ref('');
 const savingNote = ref(false);
 
 async function loadChartNotes() {
-  if (!store.apiOnline || !store.selectedChartSymbol) return;
+  if (!store.apiOnline || !store.selectedChartSymbol || savingNote.value) return;
+  const current = beginNoteRequest();
   try {
     const res = await apiRequest(
       `/chart/notes?symbol=${encodeURIComponent(store.selectedChartSymbol)}&timeframe=${encodeURIComponent(store.selectedChartTf)}`
     );
+    if (!current()) return;
     chartNotes.value = Array.isArray(res?.notes) ? res.notes : [];
     renderUnifiedChart();
   } catch {
-    chartNotes.value = [];
+    if (current()) chartNotes.value = [];
   }
 }
 
@@ -461,36 +470,44 @@ function openNotesDrawer() {
 }
 
 async function submitChartNote() {
-  if (!newNoteContent.value.trim()) return;
+  const anchor = pinnedBar.value || latestBar.value;
+  if (!newNoteContent.value.trim() || !anchor || !chartBatchCurrent.value || savingNote.value) return;
+  const current = beginNoteRequest();
   savingNote.value = true;
   try {
-    const anchor = pinnedBar.value || latestBar.value;
     const res = await apiRequest('/chart/notes', 'POST', {
       symbol: store.selectedChartSymbol,
       timeframe: store.selectedChartTf,
-      barUtcMs: anchor?.t || Date.now(),
-      price: anchor?.c || 0,
+      barUtcMs: anchor.t,
+      price: anchor.c,
       tag: newNoteTag.value,
       content: newNoteContent.value.trim()
     });
+    if (!current()) return;
     chartNotes.value = Array.isArray(res?.notes) ? res.notes : chartNotes.value;
     newNoteContent.value = '';
     renderUnifiedChart();
     ElMessage.success('复盘标注已保存并钉在主图 K 线上');
   } catch (e: any) {
-    ElMessage.error(e.message || '保存失败');
+    if (current()) ElMessage.error(e.message || '保存失败');
   } finally {
-    savingNote.value = false;
+    if (current()) savingNote.value = false;
   }
 }
 
 async function deleteChartNote(id: string) {
+  if (savingNote.value) return;
+  const current = beginNoteRequest();
+  savingNote.value = true;
   try {
     await apiRequest(`/chart/notes/${encodeURIComponent(id)}`, 'DELETE');
+    if (!current()) return;
     chartNotes.value = chartNotes.value.filter((n) => n.id !== id);
     renderUnifiedChart();
   } catch (e: any) {
-    ElMessage.error(e.message || '删除失败');
+    if (current()) ElMessage.error(e.message || '删除失败');
+  } finally {
+    if (current()) savingNote.value = false;
   }
 }
 
@@ -515,7 +532,18 @@ let chart: echarts.ECharts | null = null;
 let pinnedToRight = true;
 let activeChartKey = '';
 let lastLoadedKey = '';
-const chartRequests = createLatestRequestGuard();
+let pendingChart: { key: string; controller: AbortController } | undefined;
+
+function cancelChartRequest() {
+  pendingChart?.controller.abort();
+  pendingChart = undefined;
+}
+const diagnosisRequests = createLatestRequestGuard();
+const chartSlice = computed(() => store.selectedChartTf === 'MICRO' ? selectedSlice.value : 'all');
+const publication = computed(() => store.manifest?.runId);
+const chartBatchCurrent = computed(() => !!publication.value && payload.value?.runId === publication.value
+  && payload.value.symbol === store.selectedChartSymbol && payload.value.timeframe === store.selectedChartTf
+  && payload.value.slice === chartSlice.value);
 const chartRefreshWarning = ref('');
 
 const bars = computed<any[]>(() => payload.value?.bars || []);
@@ -571,7 +599,8 @@ const sessionLow = computed(() => {
   return lo;
 });
 
-const liveSnap = computed(() => store.matrixData?.latestBySymbol?.[store.selectedChartSymbol] || null);
+const liveSnap = computed(() => chartBatchCurrent.value && store.matrixData?.runId === publication.value
+  ? store.matrixData?.latestBySymbol?.[store.selectedChartSymbol] || null : null);
 
 const microSlices = computed<string[]>(() => {
   const m = (store.manifest?.symbols || []).find((s: any) => s.symbol === store.selectedChartSymbol);
@@ -589,6 +618,9 @@ const displayBar = computed(() => (displayIdx.value >= 0 ? bars.value[displayIdx
 const pinnedBar = computed(() =>
   selectedBarIdx.value >= 0 && selectedBarIdx.value < bars.value.length ? bars.value[selectedBarIdx.value] : null
 );
+
+const diagnosisScope = computed(() => chartBatchCurrent.value
+  ? JSON.stringify([publication.value, noteScope.value, chartSlice.value, (pinnedBar.value || latestBar.value)?.t]) : '');
 
 const chartHeight = computed(() => (isFullscreen.value ? 'calc(100vh - 188px)' : 'calc(100vh - 245px)'));
 
@@ -641,15 +673,6 @@ function alignColor(v: number | undefined) {
 function selectTf(tf: string) {
   if (store.selectedChartTf === tf) return;
   store.selectedChartTf = tf;
-  onSymbolOrTfChange();
-}
-
-function onSymbolOrTfChange() {
-  pickingAlertPrice.value = false;
-  hoverIdx.value = -1;
-  diagResult.value = null;
-  loadChartData();
-  loadChartNotes();
 }
 
 function toggleOverlay(which: OverlayKey) {
@@ -725,7 +748,7 @@ function updateViewportForData(sameView: boolean, n: number, previousSize: numbe
 
 async function loadChartData() {
   if (!store.selectedChartSymbol || (store.selectedChartTf === 'MICRO' && !microSlices.value.length)) {
-    chartRequests.invalidate();
+    cancelChartRequest();
     lastLoadedKey = '';
     activeChartKey = '';
     payload.value = null;
@@ -746,8 +769,13 @@ async function fetchAndRender() {
   const sym = store.selectedChartSymbol;
   const tf = store.selectedChartTf;
   if (!sym) return;
-  const key = `${sym}_${tf}_${tf === 'MICRO' ? selectedSlice.value : 'all'}`;
-  const isCurrent = chartRequests.begin();
+  const slice = chartSlice.value;
+  const runId = publication.value;
+  const key = JSON.stringify([sym, tf, slice]);
+  const version = store.datasetVersion;
+  const requestKey = JSON.stringify([runId, version, key]);
+  if (pendingChart?.key === requestKey) return;
+  cancelChartRequest();
   if (key !== activeChartKey) {
     activeChartKey = key;
     hasManualZoomOverride = false;
@@ -761,12 +789,30 @@ async function fetchAndRender() {
     chartRefreshWarning.value = '';
   }
 
-  const file = tf === 'MICRO'
-    ? `${sym}/MICRO_bars_${selectedSlice.value}.json`
-    : `${sym}/${tf}_bars_all.json`;
+  if (!runId) return;
+  if (payload.value && !chartBatchCurrent.value) chartRefreshWarning.value = '正在同步行情批次，当前仍显示上一批 K 线。';
+  const file = `${sym}/${tf}_bars_${slice}.json`;
+  const request = { key: requestKey, controller: new AbortController() };
+  pendingChart = request;
+  const isCurrent = () => pendingChart === request && runId === publication.value && version === store.datasetVersion
+    && sym === store.selectedChartSymbol && tf === store.selectedChartTf && slice === chartSlice.value;
+  const signal = request.controller.signal;
+  const matches = (next: any) => next?.runId === runId && next.symbol === sym
+    && next.timeframe === tf && next.slice === slice && Array.isArray(next.bars);
   try {
-    const next = await fetchDataJson(file);
+    let next = await fetchDataJson(file, signal);
     if (!isCurrent()) return;
+    if (!matches(next)) {
+      chartRefreshWarning.value = 'K 线与行情批次不一致，正在重试。';
+      await new Promise(resolve => window.setTimeout(resolve, 500));
+      if (!isCurrent()) return;
+      next = await fetchDataJson(file, signal);
+      if (!isCurrent()) return;
+      if (!matches(next)) {
+        chartRefreshWarning.value = payload.value ? 'K 线批次未同步，仍显示上一批 K 线。' : '当前 K 线批次未同步，请稍后重试。';
+        return;
+      }
+    }
     const sameView = key === lastLoadedKey;
     const prevLen = bars.value.length;
     lastLoadedKey = key;
@@ -780,6 +826,8 @@ async function fetchAndRender() {
     chartRefreshWarning.value = payload.value
       ? 'K 线刷新失败，仍显示上次成功加载的数据。'
       : '当前品种和周期的 K 线加载失败，请稍后重试。';
+  } finally {
+    if (pendingChart === request) pendingChart = undefined;
   }
 }
 
@@ -803,13 +851,16 @@ function computeRibbonBlocks(htf: string) {
 
 async function runOnDemandDiagnose() {
   const list = bars.value;
-  if (!list.length) return;
+  if (!list.length || !chartBatchCurrent.value) return;
+  const scope = diagnosisScope.value;
+  const current = diagnosisRequests.begin();
+  const isCurrent = () => current() && scope === diagnosisScope.value;
   const idx = selectedBarIdx.value >= 0 && selectedBarIdx.value < list.length
     ? selectedBarIdx.value : list.length - 1;
   const b = list[idx];
   diagnosing.value = true;
   try {
-    diagResult.value = await apiRequest('/ai/diagnose', 'POST', {
+    const result = await apiRequest('/ai/diagnose', 'POST', {
       symbol: store.selectedChartSymbol,
       timeframe: store.selectedChartTf,
       utcTimestampMs: b.ct || b.t,
@@ -830,11 +881,13 @@ async function runOnDemandDiagnose() {
       macroAlignmentScore: liveSnap.value?.macroAlignmentScore ?? 0,
       overallAlignmentScore: liveSnap.value?.overallAlignmentScore ?? 0
     });
+    if (!isCurrent()) return;
+    diagResult.value = result;
     ElMessage.success(`已完成 ${store.selectedChartSymbol} ${tfLabel(store.selectedChartTf)} (${formatBjt(b.t)} BJT) AI 诊断`);
   } catch (e: any) {
-    ElMessage.error(`按需诊断失败: ${e.message}`);
+    if (isCurrent()) ElMessage.error(`按需诊断失败: ${e.message}`);
   } finally {
-    diagnosing.value = false;
+    if (isCurrent()) diagnosing.value = false;
   }
 }
 
@@ -874,7 +927,7 @@ function renderUnifiedChart() {
     });
 
     chart.getZr().on('click', (event) => {
-      if (!pickingAlertPrice.value || !chart) return;
+      if (!pickingAlertPrice.value || !chartBatchCurrent.value || !chart) return;
       if (!chart.containPixel({ gridIndex: 0 }, [event.offsetX, event.offsetY])) return;
       const price = Number(chart.convertFromPixel({ yAxisIndex: 0 }, event.offsetY));
       if (!Number.isFinite(price) || price <= 0) return;
@@ -1422,9 +1475,25 @@ const onKeyDown = (e: KeyboardEvent) => {
   }
 };
 
-watch(() => [store.datasetVersion, store.selectedChartSymbol, store.selectedChartTf], () => {
-  loadChartData();
+watch(() => [store.datasetVersion, noteScope.value], () => { void loadChartData(); });
+
+watch(noteScope, () => {
+  noteRequests.invalidate();
+  chartNotes.value = [];
+  savingNote.value = false;
+  newNoteContent.value = '';
+  void loadChartNotes();
 });
+watch(() => [noteScope.value, chartSlice.value], () => {
+  pickingAlertPrice.value = false;
+  hoverIdx.value = -1;
+});
+watch(chartBatchCurrent, current => { if (!current) pickingAlertPrice.value = false; });
+watch(diagnosisScope, () => {
+  diagnosisRequests.invalidate();
+  diagResult.value = null;
+  diagnosing.value = false;
+}, { flush: 'sync' });
 
 watch(() => themeStore.chartCanvasDark, () => {
   renderUnifiedChart();
@@ -1445,11 +1514,14 @@ onMounted(() => {
   window.addEventListener('keydown', onKeyDown);
   void loadChartData();
   void loadInitialChartDefaults();
+  void loadChartNotes();
 });
 
 onUnmounted(() => {
   mounted = false;
-  chartRequests.invalidate();
+  cancelChartRequest();
+  noteRequests.invalidate();
+  diagnosisRequests.invalidate();
   window.removeEventListener('resize', onResize);
   window.removeEventListener('keydown', onKeyDown);
   chart?.dispose();
