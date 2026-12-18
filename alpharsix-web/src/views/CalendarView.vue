@@ -584,6 +584,8 @@
 
 <script setup lang="ts">
 import { ref, reactive, computed, watch, onMounted, onUnmounted } from 'vue';
+import { usePolling } from '@/composables/usePolling';
+import { createLatestRequestGuard } from '@/composables/latestRequest';
 import { useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { useAlpharsixStore } from '@/stores/alpharsixStore';
@@ -907,16 +909,20 @@ function goldModeTagType(m: string): any {
   return 'info';
 }
 
-async function loadOutlook() {
+const outlookRequests = createLatestRequestGuard();
+async function loadOutlook(silent = false) {
+  const current = outlookRequests.begin();
   try {
     const q = new URLSearchParams({ symbol: selectedSymbol.value });
     if (selectedEventId.value) q.set('eventId', selectedEventId.value);
-    outlook.value = await apiRequest(`/calendar/outlook?${q.toString()}`);
+    const next = await apiRequest(`/calendar/outlook?${q.toString()}`);
+    if (!current()) return;
+    outlook.value = next;
     if (!selectedEventId.value && outlook.value?.targetEvent?.eventId) {
       selectedEventId.value = outlook.value.targetEvent.eventId;
     }
   } catch (e: any) {
-    ElMessage.error(`加载指标联动预判失败: ${e.message}`);
+    if (current() && !silent) ElMessage.error(`加载指标联动预判失败: ${e.message}`);
   }
 }
 
@@ -1148,6 +1154,12 @@ watch(
   }
 );
 
+usePolling(async () => {
+  if (!store.apiOnline || document.visibilityState === 'hidden') return;
+  await store.refreshCalendarEvents();
+  await loadOutlook(true);
+}, 60_000, { immediate: false });
+
 onMounted(async () => {
   tickTimer = window.setInterval(() => {
     nowMs.value = Date.now();
@@ -1157,6 +1169,7 @@ onMounted(async () => {
 });
 
 onUnmounted(() => {
+  outlookRequests.invalidate();
   if (tickTimer !== null) clearInterval(tickTimer);
 });
 </script>

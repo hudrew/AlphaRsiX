@@ -1,5 +1,6 @@
 package com.quant.alpharsix.backtest.admin;
 
+import com.quant.alpharsix.backtest.report.DashboardGeneration;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -131,7 +132,7 @@ public final class SessionBriefingService {
             }
 
             // 1. Gather multi-symbol matrix & indicator/key-levels context
-            Path dashDir = outputDir.resolve("dashboard_data");
+            Path dashDir = DashboardGeneration.active(outputDir);
             JsonNode matrixRoot = readJsonQuietly(dashDir.resolve("matrix_snapshots.json"));
             JsonNode radarRoot = readJsonQuietly(dashDir.resolve("indicators_radar.json"));
             Map<String, Object> macroCtx = macroFactorService != null

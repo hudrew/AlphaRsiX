@@ -51,9 +51,14 @@ public final class AtomicFileUtils {
         }
     }
 
+    /** Publication pointer: do not fall back to a move with weaker guarantees. */
+    public static void moveStrictAtomic(Path src, Path dst) throws IOException {
+        Files.move(src, dst, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+    }
+
     public static void moveAtomic(Path src, Path dst) throws IOException {
         try {
-            Files.move(src, dst, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            moveStrictAtomic(src, dst);
         } catch (IOException atomicFallback) {
             Files.move(src, dst, StandardCopyOption.REPLACE_EXISTING);
         }

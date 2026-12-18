@@ -31,8 +31,8 @@ vi.mock('@/utils/echarts', () => ({
 }));
 const state = reactive({
   selectedChartSymbol: 'XAUUSD', selectedChartTf: 'M5', datasetVersion: 1,
-  activeSymbols: ['XAUUSD', 'EURUSD'], calendarEvents: [], apiOnline: false,
-  manifest: { runId: 'run-a' },
+  activeSymbols: ['XAUUSD', 'EURUSD'], calendarEvents: [] as Array<Record<string, unknown>>, apiOnline: false,
+  manifest: { runId: 'run-a' } as { runId: string; generation?: string },
   matrixData: { runId: 'run-a', latestBySymbol: { XAUUSD: { overallAlignmentScore: 37 } } },
 });
 const candles = (n: number, runId = state.manifest.runId) => ({
@@ -75,7 +75,7 @@ describe('chart preferences integration', () => {
     vi.resetAllMocks();
     mocks.eventHandlers.clear();
     Object.assign(state, { selectedChartSymbol: 'XAUUSD', selectedChartTf: 'M5', datasetVersion: 1,
-      apiOnline: false, manifest: { runId: 'run-a' },
+      apiOnline: false, calendarEvents: [], manifest: { runId: 'run-a' },
       matrixData: { runId: 'run-a', latestBySymbol: { XAUUSD: { overallAlignmentScore: 37 } } } });
     mocks.data.mockImplementation(async () => candles(300));
     pinia = createPinia();
@@ -155,6 +155,30 @@ describe('chart preferences integration', () => {
     expect(mocks.dispatchAction.mock.lastCall?.[0].startValue).toBe(60);
   });
 
+  it('recovers a failed immutable candle GET without a new manifest', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      view = open();
+      await flushPromises();
+      expect(range()[1]).toBe(299);
+      const generation = 'b'.repeat(32);
+      mocks.data.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(candles(321, 'run-b'));
+      state.manifest = { runId: 'run-b', generation };
+      state.matrixData.runId = 'run-b';
+      state.datasetVersion++;
+      await flushPromises();
+      expect(range()[1]).toBe(299);
+      expect(view.text()).toContain('K 线刷新失败');
+      await vi.advanceTimersByTimeAsync(5000);
+      await flushPromises();
+      expect(range()[1]).toBe(320);
+      expect(view.text()).not.toContain('K 线刷新失败');
+      expect(mocks.data.mock.lastCall?.[0]).toBe(`generations/${generation}/XAUUSD/M5_bars_all.json`);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('keeps the confirmed candles across a mismatched batch, then replaces them on retry', async () => {
     view = open();
     await flushPromises();
@@ -223,6 +247,22 @@ describe('chart preferences integration', () => {
     view.unmount();
     view = undefined;
     expect(current.aborted).toBe(true);
+  });
+
+
+  it('redraws updated calendar marks without downloading candles again', async () => {
+    view = open();
+    await flushPromises();
+    const cal = view.findAll('button').find(b => b.text().includes('财经事件'));
+    expect(cal).toBeDefined();
+    if (cal?.attributes('aria-pressed') !== 'true') await cal!.trigger('click');
+    const requests = mocks.data.mock.calls.length;
+    const draws = mocks.setOption.mock.calls.length;
+    state.calendarEvents = [{ eventId: 'nfp', eventUtcMs: 1_700_000_300_000, importance: 'HIGH',
+      category: 'NFP', affectedSymbols: ['XAUUSD'], actual: '123K' }];
+    await flushPromises();
+    expect(mocks.setOption.mock.calls.length).toBeGreaterThan(draws);
+    expect(mocks.data).toHaveBeenCalledTimes(requests);
   });
 
 });

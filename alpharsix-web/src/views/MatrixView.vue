@@ -26,7 +26,7 @@
             <el-tag v-if="store.liveDatasetRefreshFailed" type="warning" effect="dark" size="small" role="status">
               {{ store.manifest ? '看板刷新失败 · 显示上次成功快照' : '看板刷新失败 · 尚无可用快照' }}
             </el-tag>
-            <el-tag v-else-if="store.manifest" type="info" effect="dark" size="small">LIVE 已加载（含未收盘预览）</el-tag>
+            <el-tag v-else-if="store.manifest" type="info" effect="dark" size="small">行情批次已加载（含未收盘预览）</el-tag>
             <el-tag v-else type="info" effect="dark" size="small">等待 LIVE 快照</el-tag>
             <el-tag v-if="(store.dataSourcesState?.activeSource?.status ?? store.sysStatus?.activeKlineSource?.status) === 'STALE'" type="warning" size="small">
               行情源报告数据已过时
@@ -34,6 +34,9 @@
             <span class="mono live-ts">
               快照发布时间: {{ store.lastLiveSyncUtcMs ? formatBjt(store.lastLiveSyncUtcMs) + ' (UTC+8)' : '--' }}
             </span>
+            <el-tag v-if="unavailable.length" type="warning" size="small">
+              本轮未更新：{{ unavailable.join('、') }}
+            </el-tag>
             <el-button size="small" type="success" plain :loading="store.syncingLive" @click="store.syncFreeApiNow()">
               立即拉取最新行情
             </el-button>
@@ -101,6 +104,9 @@
                   {{ snapOf(symMeta.symbol)?.utcMs ? formatBjt(snapOf(symMeta.symbol).utcMs).slice(6, 14) : '--' }} BJT ·
                   {{ snapOf(symMeta.symbol)?.spreadPips ?? '--' }}p
                 </div>
+                <MarketFeedBadge v-if="viewMode === 'LIVE'" :now-ms="feedClock"
+                  :quote="store.manifest?.marketDataBySymbol?.[symMeta.symbol]"
+                  :threshold="store.manifest?.marketDataMaxStaleSec" />
               </td>
 
               <td v-for="tf in TFS" :key="tf" class="cell-td">
@@ -181,6 +187,9 @@
 </template>
 
 <script setup lang="ts">
+import MarketFeedBadge from '@/components/MarketFeedBadge.vue';
+import { usePolling } from '@/composables/usePolling';
+import type { MarketFeedQuote } from '@/utils/marketFeed';
 import { useCopilotPageContext } from '@/composables/useCopilotPageContext';
 import { ref, computed, watch, onUnmounted } from 'vue';
 import { useRouter } from 'vue-router';
@@ -192,6 +201,11 @@ import CrossSymbolRadarPanel from '@/components/CrossSymbolRadarPanel.vue';
 
 const router = useRouter();
 const store = useAlpharsixStore();
+const feedClock = ref(Date.now());
+usePolling(() => { feedClock.value = Date.now(); }, 5_000, { immediate: false });
+const unavailable = computed(() => Object.entries<MarketFeedQuote>(store.manifest?.marketDataBySymbol || {})
+  .filter(([, item]) => ['STALE', 'INVALID_TIMESTAMP', 'UNAVAILABLE'].includes(item.status))
+  .map(([symbol]) => symbol));
 const { activeTab } = useUrlTab(['matrix', 'radar'] as const, 'matrix');
 
 const viewMode = ref<'LIVE' | 'REPLAY'>('LIVE');

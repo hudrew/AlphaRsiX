@@ -33,7 +33,6 @@ import io.micrometer.core.instrument.Timer;
 import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;
-import java.time.Instant;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -110,14 +109,16 @@ final class LiveMarketRefreshService {
                 syncReport = klineMgr.syncSymbols(requestedSymbols, ctx.liveTickDir(), ctx.liveWarmupDir(),
                         totalMinutes, warmupCacheSec, overrideSourceId);
                 boolean local = "LOCAL_CSV".equals(syncReport.get("sourceType"));
-                Map<String, Long> quoteTimes = onlineBarTimes(syncReport);
+                MarketDataPublication marketData = MarketDataPublication.fromSync(syncReport);
+                Map<String, Long> quoteTimes = marketData.onlineTimes(false);
                 if (!local && quoteTimes.isEmpty()) {
                     throw new BizException(ErrorCode.TICK_DATA_MISSING, "本轮没有成功同步的在线行情");
                 }
-                List<String> liveSymbols = local ? requestedSymbols : List.copyOf(quoteTimes.keySet());
+                List<String> liveSymbols = local ? marketData.offlineSymbols() : List.copyOf(quoteTimes.keySet());
+                if (liveSymbols.isEmpty()) throw new BizException(ErrorCode.TICK_DATA_MISSING, "没有可发布的行情");
                 refreshReport = refreshLiveData(liveSymbols, aiMode, threads, forceRefresh || !local,
                         local ? ctx.getTickDir() : ctx.liveTickDir(), local ? ctx.getWarmupDir() : ctx.liveWarmupDir(),
-                        requestedSymbols, quoteTimes);
+                        requestedSymbols, marketData);
             } catch (IOException | RuntimeException ex) {
                 var mt5 = ctx.getMt5ControlService();
                 if (mt5 != null) mt5.updateSyncedSnapshots(requestedSymbols, Map.of(), Map.of());
@@ -140,24 +141,6 @@ final class LiveMarketRefreshService {
         }
     }
 
-    private static Map<String, Long> onlineBarTimes(Map<String, Object> report) {
-        Map<String, Long> times = new LinkedHashMap<>();
-        if (!"LOCAL_CSV".equals(report.get("sourceType")) && report.get("symbols") instanceof Map<?, ?> details) {
-            details.forEach((key, value) -> {
-                if (key instanceof String symbol && value instanceof Map<?, ?> info
-                        && Boolean.TRUE.equals(info.get("ok")) && !Boolean.TRUE.equals(info.get("localReuse"))
-                        && info.get("lastUtcIso") instanceof String iso) {
-                    try {
-                        times.put(symbol, Instant.parse(iso).toEpochMilli());
-                    } catch (java.time.format.DateTimeParseException ignored) {
-                        // Unverifiable timestamps cannot authorize AUTO.
-                    }
-                }
-            });
-        }
-        return times;
-    }
-
     Map<String, Object> executeLiveRefresh(
             List<String> requestedSymbols,
             String aiMode,
@@ -167,10 +150,9 @@ final class LiveMarketRefreshService {
         liveSyncLock.lock();
         long started = System.nanoTime();
         try {
-            boolean generated = Files.isDirectory(ctx.liveTickDir());
-            return refreshLiveData(requestedSymbols, aiMode, threads, force,
-                    generated ? ctx.liveTickDir() : ctx.getTickDir(), generated ? ctx.liveWarmupDir() : ctx.getWarmupDir(),
-                    null, Map.of());
+            // CSV resimulation is explicitly offline. Generated online caches belong to the validated sync path.
+            return refreshLiveData(requestedSymbols, aiMode, threads, force, ctx.getTickDir(), ctx.getWarmupDir(),
+                    null, MarketDataPublication.empty());
         } finally {
             liveSyncLock.unlock();
             liveRefreshTimer.record(System.nanoTime() - started, TimeUnit.NANOSECONDS);
@@ -179,7 +161,7 @@ final class LiveMarketRefreshService {
 
     private Map<String, Object> refreshLiveData(List<String> requestedSymbols, String aiMode, int threads, boolean force,
                                                 Path inputTicks, Path inputWarmup, List<String> syncScope,
-                                                Map<String, Long> quoteTimes)
+                                                MarketDataPublication marketData)
             throws IOException {
         long t0 = System.currentTimeMillis();
         AlpharsixEngineConfig engineConfig = ctx.loadEngineConfigSafe();
@@ -192,7 +174,9 @@ final class LiveMarketRefreshService {
         EngineRunMeta runMeta = EngineConfigLoader.createRunMeta(engineConfig, "LIVE_POLL")
                 .withTickProvenance(inputTicks.equals(ctx.liveTickDir())
                         ? TickProvenance.SYNTHETIC_FROM_M1 : TickProvenance.UNKNOWN);
-        String fingerprint = computeLiveInputFingerprint(runMeta.configHash(), symbols, aiMode, inputTicks, inputWarmup);
+        boolean online = inputTicks.equals(ctx.liveTickDir());
+        String fingerprint = computeLiveInputFingerprint(runMeta.configHash(), symbols, aiMode, inputTicks, inputWarmup,
+                marketData, online);
         if (!force && !fingerprint.isEmpty() && fingerprint.equals(lastLiveRefreshFingerprint) && !lastLiveLatestSnapshots.isEmpty()) {
             return buildSkippedResponse(runMeta, symbols, aiMode, t0);
         }
@@ -200,18 +184,15 @@ final class LiveMarketRefreshService {
         BrokerTimeConverter timeConverter = ctx.createTimeConverter(engineConfig);
         List<CalendarEvent> allNews = ctx.loadNewsCalendar(engineConfig);
         List<BatchExperimentRunner.SymbolTask> symbolTasks = buildCsvTasks(symbols, registry, engineConfig, timeConverter, allNews,
-                inputTicks, inputWarmup);
-
-        Path liveArchiveDir = ctx.getOutputDir().resolve("runs").resolve("live_latest");
-        Files.createDirectories(liveArchiveDir);
+                inputTicks, inputWarmup, marketData, online);
 
         try (HybridAiAlpharsixAdvisor aiAdvisor = "off".equalsIgnoreCase(aiMode)
                 ? null : new HybridAiAlpharsixAdvisor(aiConfig)) {
             IndicatorConfig indCfg = ctx.loadIndicatorConfigSafe();
             List<SymbolBacktestPipeline.SymbolRunResult> results =
                     BatchExperimentRunner.runMultiSymbol(runMeta, engineConfig, indCfg, List.of(), symbolTasks, aiAdvisor, threads, 60);
-            ctx.writeOutputs(liveArchiveDir, runMeta, results, timeConverter, aiMode, false);
-            ctx.promoteRunToActive(liveArchiveDir);
+            marketData.verifyFreshAt(System.currentTimeMillis());
+            publishSnapshot(runMeta, results, timeConverter, aiMode, symbols, marketData);
 
             Map<String, MultiTimeframeSnapshot> latestBySym = extractLatestSnapshots(results);
             this.lastLiveLatestSnapshots = Map.copyOf(latestBySym);
@@ -221,7 +202,7 @@ final class LiveMarketRefreshService {
             Mt5StrategyControlService mt5 = ctx.getMt5ControlService();
             if (mt5 != null) {
                 if (syncScope == null) mt5.updateSnapshots(latestBySym);
-                else mt5.updateSyncedSnapshots(syncScope, latestBySym, quoteTimes);
+                else mt5.updateSyncedSnapshots(syncScope, latestBySym, marketData.onlineTimes(true));
             }
             List<AlertSignal> customTriggered = ctx.getCustomAlertService() != null
                     ? ctx.getCustomAlertService().evaluateAgainstSnapshots(latestBySym)
@@ -245,6 +226,26 @@ final class LiveMarketRefreshService {
                 "updatedAtUtcMs", updatedAt
         ));
         return resp;
+    }
+
+    private void publishSnapshot(EngineRunMeta run, List<SymbolBacktestPipeline.SymbolRunResult> results,
+                                 BrokerTimeConverter converter, String aiMode, List<String> symbols,
+                                 MarketDataPublication marketData) throws IOException {
+        Files.createDirectories(ctx.getOutputDir());
+        Path stage = Files.createTempDirectory(ctx.getOutputDir(), ".live-stage-");
+        try {
+            ctx.writeOutputs(stage, run, results, converter, aiMode, false);
+            var publication = marketData.quotes().isEmpty() ? MarketDataPublication.offlineFiles(symbols) : marketData;
+            publication.attachTo(stage.resolve("dashboard_data/manifest.json"));
+            marketData.verifyFreshAt(System.currentTimeMillis());
+            ctx.promoteRunToActive(stage);
+        } finally {
+            try {
+                com.quant.alpharsix.server.framework.util.SafePathUtils.deleteDirectoryRecursive(stage);
+            } catch (IOException ex) {
+                log.warn("Could not clean live staging directory: {}", ex.getMessage());
+            }
+        }
     }
 
     private List<String> resolveRefreshSymbols(List<String> requestedSymbols, InstrumentRegistry registry,
@@ -276,14 +277,23 @@ final class LiveMarketRefreshService {
             BrokerTimeConverter timeConverter,
             List<CalendarEvent> allNews,
             Path tickDir,
-            Path warmupDir
+            Path warmupDir, MarketDataPublication marketData, boolean online
     ) throws IOException {
         List<BatchExperimentRunner.SymbolTask> symbolTasks = new ArrayList<>();
         for (String sym : symbols) {
             InstrumentSpec spec = registry.require(sym);
             Path csv = AlpharsixPortalContext.findCsvForSymbol(tickDir, sym);
             if (csv == null) continue;
-            List<Bar> warmupBars = ctx.loadWarmupBarsForSymbol(sym, timeConverter, warmupDir);
+            List<Bar> warmupBars;
+            var warmup = marketData.warmups().get(sym);
+            if (online) {
+                // No verified source selection means no seeds, never the legacy flat online cache.
+                warmupBars = warmup == null || warmup.frames().isEmpty() ? List.of()
+                        : warmup.eligible(ctx.loadWarmupBarsForSymbol(sym, timeConverter,
+                                warmup.directory(warmupDir), warmup.frames()));
+            } else {
+                warmupBars = ctx.loadWarmupBarsForSymbol(sym, timeConverter, warmupDir);
+            }
             List<CalendarEvent> symNews = NewsCalendarCsvReader.filterForInstrument(allNews, spec);
             symbolTasks.add(new BatchExperimentRunner.SymbolTask(
                     spec,
@@ -411,7 +421,7 @@ final class LiveMarketRefreshService {
     }
 
     private String computeLiveInputFingerprint(String engineConfigHash, List<String> symbols, String aiMode,
-                                               Path tickDir, Path warmupDir) throws IOException {
+                                               Path tickDir, Path warmupDir, MarketDataPublication marketData, boolean online) throws IOException {
         StringBuilder sb = new StringBuilder();
         sb.append(engineConfigHash).append('|').append(aiMode).append('|')
                 .append(tickDir).append('|').append(warmupDir).append('|');
@@ -421,8 +431,12 @@ final class LiveMarketRefreshService {
         for (String sym : symbols) {
             sb.append(sym).append(':');
             appendFileSig(sb, AlpharsixPortalContext.findCsvForSymbol(tickDir, sym));
+            var warmup = marketData.warmups().get(sym);
+            if (online && warmup == null) continue;
+            Path scoped = online ? warmup.directory(warmupDir) : warmupDir;
+            if (online) sb.append(warmup.sourceKey()).append('|');
             for (Timeframe tf : List.of(Timeframe.H1, Timeframe.H4, Timeframe.D1)) {
-                appendFileSig(sb, warmupDir.resolve(sym + "_" + tf.name() + ".csv"));
+                if (!online || warmup.frames().contains(tf.name())) appendFileSig(sb, scoped.resolve(sym + "_" + tf.name() + ".csv"));
             }
         }
         return sb.toString();

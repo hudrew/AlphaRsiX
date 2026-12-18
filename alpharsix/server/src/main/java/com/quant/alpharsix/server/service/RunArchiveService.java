@@ -1,5 +1,6 @@
 package com.quant.alpharsix.server.service;
 
+import com.quant.alpharsix.backtest.report.DashboardGeneration;
 import com.quant.alpharsix.backtest.SymbolBacktestPipeline;
 import com.quant.alpharsix.backtest.loader.BrokerTimeConverter;
 import com.quant.alpharsix.backtest.loader.HistoricalBarCsvReader;
@@ -67,58 +68,36 @@ public class RunArchiveService {
         Path outputDir = properties.resolveOutputDir();
         activeOutputLock.lock();
         try {
-            Path srcDash = srcRunDir.resolve("dashboard_data");
-            Path activeDash = outputDir.resolve("dashboard_data");
-            Files.createDirectories(activeDash);
-
-            Set<String> expectedTopEntries = new HashSet<>();
-            try (Stream<Path> s = Files.list(srcDash)) {
-                for (Path p : s.toList()) {
-                    String name = p.getFileName().toString();
-                    expectedTopEntries.add(name);
-                    if ("manifest.json".equals(name)) continue;
-                    Path dst = activeDash.resolve(name);
-                    if (Files.isDirectory(p)) {
-                        syncDirectoryInPlace(p, dst);
-                    } else {
-                        SafePathUtils.copyFileAtomic(p, dst);
-                    }
-                }
-            }
-            Path srcManifest = srcDash.resolve("manifest.json");
-            if (Files.exists(srcManifest)) {
-                SafePathUtils.copyFileAtomic(srcManifest, activeDash.resolve("manifest.json"));
-            }
-            try (Stream<Path> s = Files.list(activeDash)) {
-                for (Path existing : s.toList()) {
-                    String name = existing.getFileName().toString();
-                    if (!expectedTopEntries.contains(name) && !name.startsWith(".")) {
-                        SafePathUtils.deleteDirectoryRecursive(existing);
-                    }
-                }
-            }
-
-            Path srcSummary = srcRunDir.resolve("multi_symbol_summary.md");
-            if (Files.exists(srcSummary)) {
-                SafePathUtils.copyFileAtomic(srcSummary, outputDir.resolve("multi_symbol_summary.md"));
-            }
-            try (Stream<Path> s = Files.list(srcRunDir)) {
-                for (Path p : s.toList()) {
-                    String name = p.getFileName().toString();
-                    if (Files.isDirectory(p) && !"dashboard_data".equals(name)) {
-                        syncDirectoryInPlace(p, outputDir.resolve(name));
-                    }
-                }
+            DashboardPublisher.publish(srcRunDir, outputDir);
+            try {
+                writeLegacyLiveReports(srcRunDir, outputDir);
+            } catch (IOException reportFailure) {
+                // The committed dashboard is independent of legacy Markdown and CSV report mirrors.
+                log.warn("Could not update legacy live reports: {}", reportFailure.getMessage());
             }
         } finally {
             activeOutputLock.unlock();
         }
     }
 
+    private void writeLegacyLiveReports(Path srcRunDir, Path outputDir) throws IOException {
+        Path srcSummary = srcRunDir.resolve("multi_symbol_summary.md");
+        if (Files.exists(srcSummary)) {
+            SafePathUtils.copyFileAtomic(srcSummary, outputDir.resolve("multi_symbol_summary.md"));
+        }
+        try (Stream<Path> entries = Files.list(srcRunDir)) {
+            for (Path path : entries.filter(Files::isDirectory).toList()) {
+                syncDirectoryInPlace(path, outputDir.resolve(path.getFileName()));
+            }
+        }
+    }
+
     public void bootstrapExistingRunArchiveIfNeeded() {
         Path outputDir = properties.resolveOutputDir();
         try {
-            Path activeManifestPath = outputDir.resolve("dashboard_data/manifest.json");
+            Path legacyDashboard = outputDir.resolve("dashboard_data");
+            if (Files.exists(legacyDashboard.resolve(DashboardGeneration.POINTER))) return;
+            Path activeManifestPath = legacyDashboard.resolve("manifest.json");
             if (!Files.exists(activeManifestPath)) return;
             Map<String, Object> m = readManifestSafe(activeManifestPath);
             if (m == null || m.get("runId") == null) return;
@@ -126,7 +105,14 @@ public class RunArchiveService {
             Path archiveDir = outputDir.resolve("runs").resolve(runId);
             if (!Files.exists(archiveDir)) {
                 Files.createDirectories(archiveDir);
-                SafePathUtils.copyDirectoryRecursive(outputDir.resolve("dashboard_data"), archiveDir.resolve("dashboard_data"));
+                Path archivedDashboard = Files.createDirectories(archiveDir.resolve("dashboard_data"));
+                try (Stream<Path> entries = Files.list(legacyDashboard)) {
+                    for (Path path : entries.filter(p -> !p.getFileName().toString().equals(DashboardGeneration.GENERATIONS)).toList()) {
+                        Path dest = archivedDashboard.resolve(path.getFileName());
+                        if (Files.isDirectory(path)) SafePathUtils.copyDirectoryRecursive(path, dest);
+                        else Files.copy(path, dest);
+                    }
+                }
                 if (Files.exists(outputDir.resolve("multi_symbol_summary.md"))) {
                     Files.copy(outputDir.resolve("multi_symbol_summary.md"), archiveDir.resolve("multi_symbol_summary.md"));
                 }
@@ -152,9 +138,15 @@ public class RunArchiveService {
     }
 
     List<Bar> loadWarmupBarsForSymbol(String symbol, BrokerTimeConverter conv, Path warmupDir) throws IOException {
+        return loadWarmupBarsForSymbol(symbol, conv, warmupDir, Set.of("H1", "H4", "D1"));
+    }
+
+    List<Bar> loadWarmupBarsForSymbol(String symbol, BrokerTimeConverter conv, Path warmupDir,
+                                     Set<String> frames) throws IOException {
         if (warmupDir == null || !Files.isDirectory(warmupDir)) return List.of();
         List<Bar> all = new ArrayList<>();
         for (Timeframe tf : List.of(Timeframe.H1, Timeframe.H4, Timeframe.D1)) {
+            if (!frames.contains(tf.name())) continue;
             Path candidate = warmupDir.resolve(symbol + "_" + tf.name() + ".csv");
             if (Files.exists(candidate)) {
                 all.addAll(HistoricalBarCsvReader.readBars(candidate, symbol, tf, conv));

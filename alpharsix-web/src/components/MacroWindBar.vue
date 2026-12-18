@@ -5,8 +5,8 @@
         <span class="mw-dot" />
         宏观风向 · {{ ctx?.alpharsixLabel || '加载中...' }}
       </span>
-      <el-tag v-if="ctx?.stale" type="warning" size="small" style="height: 20px; font-size: 10.5px">
-        缓存降级
+      <el-tag v-if="ctx?.stale || store.macroRefreshFailed" type="warning" size="small" style="height: 20px; font-size: 10.5px">
+        {{ store.macroRefreshFailed ? (ctx ? '刷新失败 · 保留上次数据' : '宏观数据未取得') : '缓存降级' }}
       </el-tag>
     </div>
 
@@ -21,6 +21,7 @@
     </div>
 
     <div class="mw-right">
+      <span v-if="ctx?.updatedAtUtcMs" class="mw-hint">快照 {{ formatUtc(ctx.updatedAtUtcMs) }} UTC</span>
       <el-tooltip v-if="ctx?.summary" :content="ctx.summary" placement="bottom-end">
         <span class="mw-hint">联动解读 ⓘ</span>
       </el-tooltip>
@@ -32,7 +33,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted } from 'vue';
+import { computed } from 'vue';
+import { formatUtc } from '@/api/client';
+import { usePolling } from '@/composables/usePolling';
 import { useAlpharsixStore } from '@/stores/alpharsixStore';
 
 const store = useAlpharsixStore();
@@ -62,7 +65,9 @@ async function load(force = false) {
   await store.refreshMacroContext(force);
 }
 
-onMounted(() => void load(false));
+usePolling(() => {
+  if (document.visibilityState !== 'hidden') return load(false);
+}, 60_000);
 </script>
 
 <style scoped>

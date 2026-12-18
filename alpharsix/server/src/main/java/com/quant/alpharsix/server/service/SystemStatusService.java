@@ -1,5 +1,6 @@
 package com.quant.alpharsix.server.service;
 
+import com.quant.alpharsix.backtest.report.DashboardGeneration;
 import com.quant.alpharsix.ai.config.AiAdvisorConfig;
 import com.quant.alpharsix.ai.config.AiTaskType;
 import com.quant.alpharsix.backtest.admin.InMemoryLogBufferAppender;
@@ -50,7 +51,7 @@ final class SystemStatusService {
         AlpharsixEngineConfig engCfg = ctx.loadEngineConfigSafe();
         EngineRunMeta meta = EngineConfigLoader.createRunMeta(engCfg, "ADMIN");
         AiAdvisorConfig aiCfg = ctx.loadAiConfigSafe();
-        Map<String, Object> activeManifest = ctx.readManifestSafe(ctx.getOutputDir().resolve("dashboard_data/manifest.json"));
+        Map<String, Object> activeManifest = readActiveManifest();
 
         long cacheLines = AlpharsixPortalContext.countFileLines(ctx.getOutputDir().resolve("ai_cache.jsonl"));
         var taskSnapshot = ctx.listTasksNewestFirst();
@@ -119,4 +120,12 @@ final class SystemStatusService {
         paths.put("outputDir", ctx.getOutputDir().toString());
         return paths;
     }
+    private Map<String, Object> readActiveManifest() {
+        try {
+            return ctx.readManifestSafe(DashboardGeneration.active(ctx.getOutputDir()).resolve("manifest.json"));
+        } catch (java.io.IOException unavailable) {
+            return null;
+        }
+    }
+
 }

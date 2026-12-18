@@ -857,6 +857,9 @@ global defaults（全局默认阈值）
 
 ### 8.2 标准化输出文件清单与管理 REST API 概览
 1. **`dashboard_data/`**：
+   * Web 实时发布：Java 在未挂载给 Nginx 的临时目录完整导出和校验，把批次移入 `dashboard_data/generations/<id>/`，再严格原子替换 `active_manifest.json`。文件系统不支持原子提交时保留旧批次，不降级为覆盖发布。
+   * Nginx 在原有访问控制下将 `/data/manifest.json` 解析为已提交批次；首次发布前兼容 CLI 的平铺清单。前端静态资源和后端预报在一次读取中固定同一批次。上一个批次保留，其他退役批次至少保留 10 分钟供已发起的请求读取；未改历史归档、原始 Tick 或全局配置。
+
    * `manifest.json`（品种清单、周期清单、可用日期切片、AI 模式、`alertCount`、`updatedAtUtcMs` 与红线汇总状态）
    * `matrix_snapshots.json`（含 `latestBySymbol` 盘中实时快照及按 5 分钟对齐前向填充的 `frames` 时间轴，上限 360 帧）
    * `indicators_radar.json`（全品种 × 8 周期最新 EMA/MACD/RSI/KDJ/BOLL/VWAP/VPVR/量比扫描雷达快照）

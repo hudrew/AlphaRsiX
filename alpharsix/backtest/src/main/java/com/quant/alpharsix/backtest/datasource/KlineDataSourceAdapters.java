@@ -280,6 +280,11 @@ public final class KlineDataSourceAdapters {
     // =========================================================================
     // 0A. Local MT5 Read-Only Quote Store Adapter (zero proxy, broker-aligned)
     // =========================================================================
+    static String mt5Symbol(KlineDataSourceConfig.SourceEntry source, String symbol) {
+        String sym = symbol.trim().toUpperCase(Locale.ROOT);
+        return source.getSymbolOverrides().getOrDefault(sym, sym);
+    }
+
     private final class Mt5LocalAdapter implements KlineDataSourceAdapter {
         @Override
         public String type() { return "MT5_LOCAL"; }
@@ -289,8 +294,7 @@ public final class KlineDataSourceAdapters {
             if (mt5LocalQuoteStore == null) {
                 throw new IllegalStateException("MT5 本地行情缓存未初始化");
             }
-            String sym = symbol.trim().toUpperCase(Locale.ROOT);
-            String mapped = source.getSymbolOverrides().getOrDefault(sym, sym);
+            String mapped = mt5Symbol(source, symbol);
             List<KlineBar> bars = mt5LocalQuoteStore.getBars(mapped, interval, limit);
             if (bars.isEmpty()) {
                 throw new IllegalStateException("本机 MT5 尚未推送 " + mapped + " (" + interval + ") 行情（请在 MT5 挂载 AlpharsixBridgeEA 并开启 InpPushMarketBars）");

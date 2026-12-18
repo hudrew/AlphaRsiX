@@ -1,5 +1,6 @@
 package com.quant.alpharsix.server.controller;
 
+import com.quant.alpharsix.backtest.report.DashboardGeneration;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.quant.alpharsix.ai.config.AiAdvisorConfig;
@@ -156,7 +157,7 @@ public class AiController {
     @Operation(summary = "获取 AI 灰区否决归因审计报告")
     @GetMapping("/api/ai/attribution")
     public Map<String, Object> getAiAttribution() throws IOException {
-        Path file = ctx.getOutputDir().resolve("dashboard_data/ai_attribution.json");
+        Path file = DashboardGeneration.active(ctx.getOutputDir()).resolve("ai_attribution.json");
         if (Files.exists(file)) {
             return jsonMapper.readValue(file.toFile(), new TypeReference<>() {});
         }
@@ -165,11 +166,11 @@ public class AiController {
 
     @Operation(summary = "查询 IS 实证 RAG 相似历史形态原型库")
     @GetMapping("/api/ai/rag")
-    public Map<String, Object> getRagArchetypes() {
+    public Map<String, Object> getRagArchetypes() throws IOException {
         HistoricalPatternMemoryStore store = new HistoricalPatternMemoryStore();
         int empiricalCount = store.loadEmpiricalFromJson(ctx.getOutputDir().resolve("rag_archetypes_is.json"));
         if (empiricalCount == 0) {
-            empiricalCount = store.loadEmpiricalFromJson(ctx.getOutputDir().resolve("dashboard_data/rag_archetypes_is.json"));
+            empiricalCount = store.loadEmpiricalFromJson(DashboardGeneration.active(ctx.getOutputDir()).resolve("rag_archetypes_is.json"));
         }
         return Map.of(
                 "totalCount", store.listArchetypes().size(),
@@ -222,9 +223,6 @@ public class AiController {
                 BatchExperimentRunner.runMultiSymbol(meta, engCfg, disabledInd, List.of(), tasks, null, 2, 600);
         Path ragFile = ctx.getOutputDir().resolve("rag_archetypes_is.json");
         List<HistoricalPatternMemoryStore.PatternArchetype> built = EmpiricalRagBuilder.buildAndPersist(results, ragFile);
-        if (!built.isEmpty()) {
-            HistoricalPatternMemoryStore.saveEmpiricalToJson(ctx.getOutputDir().resolve("dashboard_data/rag_archetypes_is.json"), built);
-        }
         HistoricalPatternMemoryStore store = new HistoricalPatternMemoryStore();
         int empiricalCount = store.loadEmpiricalFromJson(ragFile);
         return Map.of(

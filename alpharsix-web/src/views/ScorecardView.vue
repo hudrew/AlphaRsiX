@@ -234,16 +234,20 @@ const slippageRows = computed(() => {
 });
 
 async function loadMetrics() {
-  if (!store.selectedScoreSymbol) return;
+  const { selectedScoreSymbol: symbol, selectedScoreTf: tf, datasetVersion: version } = store;
+  if (!symbol) return;
+  const isCurrent = () => store.selectedScoreSymbol === symbol && store.selectedScoreTf === tf
+    && store.datasetVersion === version;
   try {
-    const summary = await store.getSymbolMetrics(store.selectedScoreSymbol);
-    m.value = summary?.oos?.[store.selectedScoreTf] || null;
+    const summary = await store.getSymbolMetrics(symbol);
+    if (!isCurrent()) return;
+    m.value = summary?.oos?.[tf] || null;
     productionEvidenceReason.value = summary?.productionEvidence?.reason
       || '旧报告没有真实 Tick 来源证明，仅用于研究。';
     await nextTick();
-    renderCharts();
+    if (isCurrent()) renderCharts();
   } catch {
-    m.value = null;
+    if (isCurrent()) m.value = null;
   }
 }
 

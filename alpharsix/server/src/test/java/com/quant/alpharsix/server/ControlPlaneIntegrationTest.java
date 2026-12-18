@@ -295,7 +295,20 @@ class ControlPlaneIntegrationTest {
 
         Path live = ROOT.resolve("output/live_inputs");
         assertTrue(Files.readString(live.resolve("ticks/XAUUSD.csv")).contains("3730."));
-        assertTrue(Files.isRegularFile(live.resolve("warmup/XAUUSD_H1.csv")));
+        var syncGold = json(synced).at("/data/sync/symbols/XAUUSD");
+        String sourceKey = syncGold.path("warmupSourceKey").asText();
+        assertTrue(sourceKey.matches("[a-f0-9]{64}"), synced.body());
+        assertTrue(Files.isRegularFile(live.resolve("warmup").resolve(sourceKey).resolve("XAUUSD_H1.csv")));
+        assertFalse(Files.isRegularFile(live.resolve("warmup/XAUUSD_H1.csv")));
+        var manifest = com.quant.alpharsix.server.framework.util.JsonYamlUtils.jsonMapper()
+                .readTree(ROOT.resolve("output/dashboard_data/active_manifest.json").toFile());
+        Path generation = com.quant.alpharsix.backtest.report.DashboardGeneration.active(ROOT.resolve("output"));
+        var charts = com.quant.alpharsix.server.framework.util.JsonYamlUtils.jsonMapper()
+                .readTree(generation.resolve("XAUUSD/M5_bars_all.json").toFile());
+        assertEquals(manifest.path("runId").asText(), charts.path("runId").asText());
+        assertEquals(generation.getFileName().toString(), manifest.path("generation").asText());
+        assertEquals("MT5_QUOTE", manifest.at("/marketDataBySymbol/XAUUSD/spreadSource").asText());
+        assertEquals(.25, manifest.at("/marketDataBySymbol/XAUUSD/spreadPrice").asDouble(), 1e-9);
         assertEquals(tick, Files.readString(brokerTick));
         assertEquals(warmup, Files.readString(brokerWarmup));
 
