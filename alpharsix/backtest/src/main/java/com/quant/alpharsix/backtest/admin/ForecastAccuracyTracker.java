@@ -23,10 +23,13 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.TreeMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
 
 /** Immutable prediction snapshots and separately persisted outcomes. Never feeds execution or live weights. */
 public final class ForecastAccuracyTracker {
+    private static final System.Logger LOG = System.getLogger(ForecastAccuracyTracker.class.getName());
+    private static final String LEDGER = "forecast_ledger.jsonl";
     private static final ObjectMapper JSON = JsonYamlMappers.prettyJson();
     private static final long MINUTE_MS = 60_000;
     private static final long MAX_HORIZON_MS = 7 * 24 * 60 * MINUTE_MS;
@@ -40,6 +43,7 @@ public final class ForecastAccuracyTracker {
     }
 
     private final Path directory;
+    private final AtomicBoolean capacityWarned = new AtomicBoolean();
 
     public ForecastAccuracyTracker(Path outputDir) {
         directory = Objects.requireNonNull(outputDir).toAbsolutePath().normalize();
@@ -106,18 +110,40 @@ public final class ForecastAccuracyTracker {
 
     /** One immutable original per publisher-provided logical issuance scope. */
     public boolean record(Forecast forecast, String scopeKey) throws IOException {
-        Objects.requireNonNull(forecast);
-        if (scopeKey != null && !scopeKey.matches("[A-Za-z0-9][A-Za-z0-9_.:@+/-]{0,191}")) {
-            throw new IllegalArgumentException("Invalid forecast scope key");
+        return recordBatch(List.of(new Issuance(forecast, scopeKey))) == 1;
+    }
+
+    public record Issuance(Forecast forecast, String scopeKey) {
+        public Issuance {
+            Objects.requireNonNull(forecast);
+            if (scopeKey != null && !scopeKey.matches("[A-Za-z0-9][A-Za-z0-9_.:@+/-]{0,191}")) {
+                throw new IllegalArgumentException("Invalid forecast scope key");
+            }
         }
+    }
+
+    /** One atomic publish for a complete refresh; duplicates never replace the first snapshot. */
+    public int recordBatch(List<Issuance> entries) throws IOException {
+        var batch = List.copyOf(entries);
+        if (batch.isEmpty()) return 0;
         return withLock(() -> {
             Map<String, Snapshot> rows = snapshots();
-            String id = id(forecast, scopeKey);
-            if (rows.containsKey(id)) return false; // Preserve the originally issued bytes.
-            if (rows.size() >= MAX_RECORDS) throw new IOException("Forecast ledger capacity reached");
-            rows.put(id, new Snapshot(id, forecast));
-            write("forecast_ledger.jsonl", rows.values());
-            return true;
+            int before = rows.size();
+            for (Issuance entry : batch) {
+                String key = id(entry.forecast(), entry.scopeKey());
+                if (rows.containsKey(key)) continue;
+                if (rows.size() >= MAX_RECORDS) throw new IOException("Forecast ledger capacity reached");
+                rows.put(key, new Snapshot(key, entry.forecast()));
+            }
+            if (rows.size() != before) write(LEDGER, rows.values());
+            long bytes = Files.size(directory.resolve(LEDGER));
+            if ((rows.size() >= MAX_RECORDS * 9 / 10 || bytes >= MAX_FILE_BYTES * 9 / 10)
+                    && capacityWarned.compareAndSet(false, true)) {
+                LOG.log(System.Logger.Level.WARNING,
+                        "Forecast ledger approaching capacity: {0}/{1} records, {2}/{3} bytes",
+                        rows.size(), MAX_RECORDS, bytes, MAX_FILE_BYTES);
+            }
+            return rows.size() - before;
         });
     }
 
@@ -271,7 +297,7 @@ public final class ForecastAccuracyTracker {
     }
 
     private Map<String, Snapshot> snapshots() throws IOException {
-        return read("forecast_ledger.jsonl", Snapshot.class, Snapshot::forecastId);
+        return read(LEDGER, Snapshot.class, Snapshot::forecastId);
     }
 
     private Map<String, Outcome> outcomes() throws IOException {
@@ -302,10 +328,13 @@ public final class ForecastAccuracyTracker {
             var writer = JSON.writer().without(com.fasterxml.jackson.databind.SerializationFeature.INDENT_OUTPUT);
             try (BufferedWriter out = Files.newBufferedWriter(stage, StandardCharsets.UTF_8)) {
                 for (Object row : rows) {
-                    out.write(writer.writeValueAsString(row));
+                    String line = writer.writeValueAsString(row);
+                    if (line.length() > 4096) throw new IOException("Forecast ledger row too large");
+                    out.write(line);
                     out.newLine();
                 }
             }
+            if (Files.size(stage) > MAX_FILE_BYTES) throw new IOException("Forecast ledger file too large");
             // Fail closed on filesystems that cannot publish this replacement atomically.
             Files.move(stage, directory.resolve(name), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
         } finally {

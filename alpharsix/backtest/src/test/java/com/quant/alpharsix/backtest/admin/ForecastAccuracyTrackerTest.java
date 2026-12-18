@@ -1,14 +1,17 @@
 package com.quant.alpharsix.backtest.admin;
 
 import com.quant.alpharsix.backtest.admin.ForecastAccuracyTracker.Forecast;
+import com.quant.alpharsix.backtest.admin.ForecastAccuracyTracker.Issuance;
 import com.quant.alpharsix.backtest.admin.ForecastAccuracyTracker.ObservedBar;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -16,6 +19,39 @@ class ForecastAccuracyTrackerTest {
     private static final long AS_OF = 1_800_000;
     private static final long HORIZON = 180_000;
     @TempDir Path output;
+
+    @Test
+    void overCapacityBatchLeavesExistingLedgerUntouched() throws Exception {
+        var ledger = new ForecastAccuracyTracker(output);
+        var prediction = forecast(AS_OF, .7, 1.0);
+        var initial = IntStream.range(0, 19_999).mapToObj(n -> new Issuance(prediction, "existing-" + n)).toList();
+        assertEquals(19_999, ledger.recordBatch(initial));
+        Path path = output.resolve("forecast_ledger.jsonl");
+        var bytes = Files.readAllBytes(path);
+        assertThrows(IOException.class, () -> ledger.recordBatch(List.of(
+                new Issuance(prediction, "would-fit"), new Issuance(prediction, "over-capacity"))));
+        assertArrayEquals(bytes, Files.readAllBytes(path));
+        assertEquals(1, ledger.recordBatch(List.of(new Issuance(prediction, "would-fit"))));
+    }
+
+    @Test
+    void batchPreservesFirstIssuanceAndProducesTheSameLedgerAsIndividualWrites(@TempDir Path serial) throws Exception {
+        var batch = List.of(new Issuance(forecast(AS_OF, .7, 1.0), "event-a"),
+                new Issuance(forecast(AS_OF, .8, 1.0), "event-a"),
+                new Issuance(forecast(AS_OF, .8, 1.0), "event-b"));
+        var ledger = new ForecastAccuracyTracker(output);
+        assertEquals(0, ledger.recordBatch(List.of()));
+        assertFalse(Files.exists(output.resolve("forecast_ledger.jsonl")));
+        assertEquals(2, ledger.recordBatch(batch));
+        var oneAtATime = new ForecastAccuracyTracker(serial);
+        for (var issuance : batch) oneAtATime.record(issuance.forecast(), issuance.scopeKey());
+        var original = Files.readAllBytes(output.resolve("forecast_ledger.jsonl"));
+        assertArrayEquals(Files.readAllBytes(serial.resolve("forecast_ledger.jsonl")), original);
+        assertEquals(0, ledger.recordBatch(batch));
+        assertArrayEquals(original, Files.readAllBytes(output.resolve("forecast_ledger.jsonl")));
+        assertEquals(2, ledger.settle(AS_OF + HORIZON, ignored -> bars()));
+        assertEquals(0, ledger.settle(AS_OF + HORIZON, ignored -> fail("Settled twice")));
+    }
 
     @Test
     void preservesFirstIssuedSnapshotAndSettlesExactlyOnceAfterMaturity() throws Exception {

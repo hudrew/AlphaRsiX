@@ -27,6 +27,9 @@ class ForecastRuntimeServiceTest {
         tracker.record(new ForecastAccuracyTracker.Forecast("XAUUSD", issued, horizon,
                 100.0, 1.0, 0.2, 0.1, "BULL", 0.8, 0.1, 0.1, null, null,
                 "SESSION_BRIEFING", "ASIA", "SESSION", "QUANT_V1"));
+        tracker.record(new ForecastAccuracyTracker.Forecast("XAUUSD", issued, 10 * 60_000L,
+                100.0, 1.0, 0.2, 0.1, "BULL", 0.8, 0.1, 0.1, null, null,
+                "CALENDAR_OUTLOOK", "ASIA", "EVENT", "QUANT_V1"));
         Path dash = output.resolve("runs/live_latest/dashboard_data");
         Path symbolDir = dash.resolve("XAUUSD");
         Files.createDirectories(symbolDir);
@@ -40,7 +43,7 @@ class ForecastRuntimeServiceTest {
         mapper.writeValue(dash.resolve("manifest.json").toFile(), Map.of("runId", "synthetic-test",
                 "tickProvenance", "SYNTHETIC_FROM_M1"));
         runtime.onLiveRefresh("synthetic-test", List.of(), null, null, List.of(), issued + horizon);
-        assertEquals(1, runtime.summary().overall().pending());
+        assertEquals(2, runtime.summary().overall().pending());
 
         // Trusted provenance alone is not enough: an artifact from another run must be ignored.
         mapper.writeValue(dash.resolve("manifest.json").toFile(), Map.of("runId", "real-fixture",
@@ -49,12 +52,12 @@ class ForecastRuntimeServiceTest {
                 "runId", "real-fixture", "tickProvenance", "REAL_MT5_TICKS",
                 "latestBySymbol", Map.of("XAUUSD", Map.of("tickProvenance", "REAL_MT5_TICKS"))));
         runtime.onLiveRefresh("real-fixture", List.of(), null, null, List.of(), issued + horizon);
-        assertEquals(1, runtime.summary().overall().pending());
+        assertEquals(2, runtime.summary().overall().pending());
 
         mapper.writeValue(day.toFile(), Map.of("runId", "real-fixture", "symbol", "XAUUSD", "bars", bars));
         runtime.onLiveRefresh("real-fixture", List.of(), null, null, List.of(), issued + horizon);
         assertEquals(0, runtime.summary().overall().pending());
-        assertEquals(1, runtime.summary().overall().costVerified());
+        assertEquals(2, runtime.summary().overall().costVerified());
         assertEquals(1.0, runtime.summary().overall().directionHitRate());
     }
 

@@ -205,4 +205,24 @@ describe('chart preferences integration', () => {
     expect(view.find('.diag-banner').exists()).toBe(false);
   });
 
+
+  it('aborts an obsolete candle download on timeframe change and aborts on unmount', async () => {
+    mocks.data.mockImplementation(() => new Promise(() => {}));
+    view = open();
+    await flushPromises();
+    expect(mocks.data).toHaveBeenCalledTimes(1);
+    const original = mocks.data.mock.calls[0][1] as AbortSignal;
+    state.selectedChartTf = 'H1';
+    await flushPromises();
+    expect(original.aborted).toBe(true);
+    expect(mocks.data.mock.calls.map(([path]) => path)).toEqual([
+      'XAUUSD/M5_bars_all.json', 'XAUUSD/H1_bars_all.json',
+    ]);
+    const current = mocks.data.mock.calls[1][1] as AbortSignal;
+    expect(current.aborted).toBe(false);
+    view.unmount();
+    view = undefined;
+    expect(current.aborted).toBe(true);
+  });
+
 });

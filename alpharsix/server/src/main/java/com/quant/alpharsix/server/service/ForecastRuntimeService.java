@@ -23,6 +23,7 @@ import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -31,6 +32,7 @@ final class ForecastRuntimeService {
     private static final long MAX_SNAPSHOT_AGE_MS = 2 * MINUTE_MS;
     private static final long CALENDAR_CAPTURE_WINDOW_MS = 30 * MINUTE_MS;
     private static final int MAX_EVENTS_PER_SYMBOL = 4;
+    private static final int MAX_CACHED_DAYS = 8;
     private static final ZoneId BEIJING = ZoneId.of("Asia/Shanghai");
     private static final String REAL = "REAL_MT5_TICKS";
     private final Path liveDashboard;
@@ -53,21 +55,34 @@ final class ForecastRuntimeService {
         }
         String session = String.valueOf(result.get("sessionCode"));
         long end = briefingEnd(issuedMs, session);
-        record(forecast, registry.find(forecast.symbol()), issuedMs, end,
-                "SESSION_BRIEFING", session, "SESSION", "briefing:" + scopeHash(id), liveManifest());
+        JsonNode manifest = liveManifest();
+        var draft = issuance(forecast, registry.find(forecast.symbol()), issuedMs, end,
+                "SESSION_BRIEFING", session, "SESSION", "briefing:" + scopeHash(id), manifest, matrix());
+        if (draft != null) tracker.recordBatch(List.of(draft));
     }
 
     void onLiveRefresh(String runId, List<String> symbols, InstrumentRegistry registry,
                        MacroFactorService macro, List<CalendarItem> calendar, long nowMs) throws IOException {
         JsonNode manifest = liveManifest();
         if (!validRun(manifest, runId)) return;
-        tracker.settle(nowMs, forecast -> observedBars(manifest, forecast, nowMs));
+        JsonNode matrix = matrix();
+        Map<Path, JsonNode> days = new LinkedHashMap<>(16, .75f, true);
+        tracker.settle(nowMs, forecast -> observedBars(runId, matrix, days, forecast, nowMs));
+        if (!validRun(liveManifest(), runId)) return;
+        recordCalendar(symbols, registry, macro, calendar, nowMs, manifest, matrix);
+    }
+
+    private void recordCalendar(List<String> symbols, InstrumentRegistry registry, MacroFactorService macro,
+                                List<CalendarItem> calendar, long nowMs, JsonNode manifest, JsonNode matrix)
+            throws IOException {
         List<CalendarItem> upcoming = calendar.stream()
                 .filter(e -> "HIGH".equalsIgnoreCase(e.importance()) && !"TEMPLATE".equalsIgnoreCase(e.source()))
                 .filter(e -> e.eventUtcMs() > nowMs && e.eventUtcMs() - nowMs <= CALENDAR_CAPTURE_WINDOW_MS)
                 .sorted(Comparator.comparingLong(CalendarItem::eventUtcMs)).toList();
         if (upcoming.isEmpty()) return;
         var macroContext = macro.peekCachedContext();
+        var batch = new ArrayList<ForecastAccuracyTracker.Issuance>();
+        String session = SessionBriefingService.inferCurrentSessionCode(Instant.ofEpochMilli(nowMs));
         for (String symbol : symbols) {
             var events = upcoming.stream().filter(e -> e.affectedSymbols().contains(symbol))
                     .limit(MAX_EVENTS_PER_SYMBOL).toList();
@@ -77,48 +92,45 @@ final class ForecastRuntimeService {
             for (CalendarItem event : events) {
                 for (int horizon : new int[]{15, 60, 240}) {
                     String scope = "calendar:" + scopeHash(event.eventId()) + ":" + event.eventUtcMs() + ":" + horizon;
-                    record(forecast, registry.find(symbol), nowMs, event.eventUtcMs() + horizon * MINUTE_MS,
-                            "CALENDAR_OUTLOOK", SessionBriefingService.inferCurrentSessionCode(Instant.ofEpochMilli(nowMs)),
-                            event.category(), scope, manifest);
+                    var draft = issuance(forecast, registry.find(symbol), nowMs, event.eventUtcMs() + horizon * MINUTE_MS,
+                            "CALENDAR_OUTLOOK", session, event.category(), scope, manifest, matrix);
+                    if (draft != null) batch.add(draft);
                 }
             }
         }
+        if (!batch.isEmpty() && validRun(liveManifest(), manifest.path("runId").asText())) tracker.recordBatch(batch);
     }
 
-    private void record(DirectionalForecastSynthesizer.Forecast source, InstrumentSpec spec, long nowMs,
-                        long endMs, String sourceType, String session, String eventType, String scope,
-                        JsonNode manifest) throws IOException {
+    private static ForecastAccuracyTracker.Issuance issuance(DirectionalForecastSynthesizer.Forecast source,
+                        InstrumentSpec spec, long nowMs, long endMs, String sourceType, String session,
+                        String eventType, String scope, JsonNode manifest, JsonNode matrix) {
         if (source == null || spec == null || source.sourceMidprice() == null
                 || !spec.symbol().equals(source.symbol()) || !"READY".equals(source.status())
                 || !REAL.equals(source.tickProvenance()) || !validRun(manifest, source.runId())
                 || source.asOfUtcMs() > nowMs || nowMs - source.asOfUtcMs() > MAX_SNAPSHOT_AGE_MS
                 || endMs - nowMs < MINUTE_MS || endMs - nowMs > 24 * 60 * MINUTE_MS) {
-            return;
+            return null;
         }
         // Capture the observed spread from the same symbol, timestamp and publication as the forecast.
-        JsonNode matrix = read(liveDashboard.resolve("matrix_snapshots.json"));
-        if (!validRun(matrix, source.runId())) return;
+        if (!validRun(matrix, source.runId())) return null;
         JsonNode snapshot = matrix.path("latestBySymbol").path(spec.symbol());
         if (!REAL.equals(snapshot.path("tickProvenance").asText())
                 || snapshot.path("utcMs").asLong(-1) != source.asOfUtcMs()
                 || !snapshot.path("spreadPips").isNumber()) {
-            return;
+            return null;
         }
-        tracker.record(new ForecastAccuracyTracker.Forecast(spec.symbol(), nowMs, endMs - nowMs,
+        return new ForecastAccuracyTracker.Issuance(new ForecastAccuracyTracker.Forecast(spec.symbol(), nowMs, endMs - nowMs,
                 source.sourceMidprice(), snapshot.path("spreadPips").doubleValue(), spec.defaultSlippageNormalPips(),
                 spec.pipSize(), source.bias(), source.probBull(), source.probBear(), source.probChop(),
                 source.keyResistance(), source.keySupport(), sourceType, session, eventType, "QUANT_V1"), scope);
     }
 
-    private List<ForecastAccuracyTracker.ObservedBar> observedBars(JsonNode manifest,
-            ForecastAccuracyTracker.Forecast forecast, long nowMs) {
+    private List<ForecastAccuracyTracker.ObservedBar> observedBars(String run, JsonNode matrix,
+            Map<Path, JsonNode> days, ForecastAccuracyTracker.Forecast forecast, long nowMs) {
         try {
-            if (!REAL.equals(manifest.path("tickProvenance").asText())) return List.of();
             long start = forecast.createdAtUtcMs();
             long end = Math.min(nowMs, Math.addExact(start, forecast.evalHorizonMs()));
-            String run = manifest.path("runId").asText();
             if (end <= start || !validRun(liveManifest(), run)) return List.of();
-            JsonNode matrix = read(liveDashboard.resolve("matrix_snapshots.json"));
             if (!validRun(matrix, run) || !REAL.equals(matrix.path("latestBySymbol")
                     .path(forecast.symbol()).path("tickProvenance").asText())) return List.of();
             Path symbol = SafePathUtils.resolveInside(liveDashboard, forecast.symbol());
@@ -129,7 +141,13 @@ final class ForecastRuntimeService {
             for (Instant day = Instant.ofEpochMilli(completeOpen).truncatedTo(ChronoUnit.DAYS);
                     day.toEpochMilli() < completeClose; day = day.plus(1, ChronoUnit.DAYS)) {
                 Path file = symbol.resolve("MICRO_bars_" + UtcFormatters.UTC_DAY.format(day) + ".json");
-                if (!appendBars(out, read(file), run, forecast.symbol(), start, end)) return List.of();
+                JsonNode payload = days.get(file);
+                if (payload == null) {
+                    payload = read(file);
+                    if (days.size() >= MAX_CACHED_DAYS) days.keySet().remove(days.keySet().iterator().next());
+                    days.put(file, payload);
+                }
+                if (!appendBars(out, payload, run, forecast.symbol(), start, end)) return List.of();
             }
             return validRun(liveManifest(), run) ? List.copyOf(out) : List.of();
         } catch (IOException | RuntimeException unavailable) {
@@ -149,6 +167,10 @@ final class ForecastRuntimeService {
                     row.path("l").doubleValue(), row.path("c").doubleValue(), true));
         }
         return true;
+    }
+
+    private JsonNode matrix() throws IOException {
+        return read(liveDashboard.resolve("matrix_snapshots.json"));
     }
 
     private JsonNode liveManifest() throws IOException {

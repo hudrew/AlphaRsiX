@@ -532,7 +532,12 @@ let chart: echarts.ECharts | null = null;
 let pinnedToRight = true;
 let activeChartKey = '';
 let lastLoadedKey = '';
-const chartRequests = createLatestRequestGuard();
+let pendingChart: { key: string; controller: AbortController } | undefined;
+
+function cancelChartRequest() {
+  pendingChart?.controller.abort();
+  pendingChart = undefined;
+}
 const diagnosisRequests = createLatestRequestGuard();
 const chartSlice = computed(() => store.selectedChartTf === 'MICRO' ? selectedSlice.value : 'all');
 const publication = computed(() => store.manifest?.runId);
@@ -743,7 +748,7 @@ function updateViewportForData(sameView: boolean, n: number, previousSize: numbe
 
 async function loadChartData() {
   if (!store.selectedChartSymbol || (store.selectedChartTf === 'MICRO' && !microSlices.value.length)) {
-    chartRequests.invalidate();
+    cancelChartRequest();
     lastLoadedKey = '';
     activeChartKey = '';
     payload.value = null;
@@ -767,9 +772,10 @@ async function fetchAndRender() {
   const slice = chartSlice.value;
   const runId = publication.value;
   const key = JSON.stringify([sym, tf, slice]);
-  const current = chartRequests.begin();
-  const isCurrent = () => current() && runId === publication.value && sym === store.selectedChartSymbol
-    && tf === store.selectedChartTf && slice === chartSlice.value;
+  const version = store.datasetVersion;
+  const requestKey = JSON.stringify([runId, version, key]);
+  if (pendingChart?.key === requestKey) return;
+  cancelChartRequest();
   if (key !== activeChartKey) {
     activeChartKey = key;
     hasManualZoomOverride = false;
@@ -786,16 +792,21 @@ async function fetchAndRender() {
   if (!runId) return;
   if (payload.value && !chartBatchCurrent.value) chartRefreshWarning.value = '正在同步行情批次，当前仍显示上一批 K 线。';
   const file = `${sym}/${tf}_bars_${slice}.json`;
+  const request = { key: requestKey, controller: new AbortController() };
+  pendingChart = request;
+  const isCurrent = () => pendingChart === request && runId === publication.value && version === store.datasetVersion
+    && sym === store.selectedChartSymbol && tf === store.selectedChartTf && slice === chartSlice.value;
+  const signal = request.controller.signal;
   const matches = (next: any) => next?.runId === runId && next.symbol === sym
     && next.timeframe === tf && next.slice === slice && Array.isArray(next.bars);
   try {
-    let next = await fetchDataJson(file);
+    let next = await fetchDataJson(file, signal);
     if (!isCurrent()) return;
     if (!matches(next)) {
       chartRefreshWarning.value = 'K 线与行情批次不一致，正在重试。';
       await new Promise(resolve => window.setTimeout(resolve, 500));
       if (!isCurrent()) return;
-      next = await fetchDataJson(file);
+      next = await fetchDataJson(file, signal);
       if (!isCurrent()) return;
       if (!matches(next)) {
         chartRefreshWarning.value = payload.value ? 'K 线批次未同步，仍显示上一批 K 线。' : '当前 K 线批次未同步，请稍后重试。';
@@ -815,6 +826,8 @@ async function fetchAndRender() {
     chartRefreshWarning.value = payload.value
       ? 'K 线刷新失败，仍显示上次成功加载的数据。'
       : '当前品种和周期的 K 线加载失败，请稍后重试。';
+  } finally {
+    if (pendingChart === request) pendingChart = undefined;
   }
 }
 
@@ -1506,7 +1519,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   mounted = false;
-  chartRequests.invalidate();
+  cancelChartRequest();
   noteRequests.invalidate();
   diagnosisRequests.invalidate();
   window.removeEventListener('resize', onResize);

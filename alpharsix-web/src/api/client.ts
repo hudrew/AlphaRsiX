@@ -66,9 +66,9 @@ export async function downloadApiFile(path: string, filename: string): Promise<v
   window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
 }
 
-export async function fetchDataJson<T = any>(relativePath: string): Promise<T> {
+export async function fetchDataJson<T = any>(relativePath: string, signal?: AbortSignal): Promise<T> {
   const sep = relativePath.includes('?') ? '&' : '?';
-  const resp = await fetch(`/data/${relativePath}${sep}_t=${Date.now()}`);
+  const resp = await fetch(`/data/${relativePath}${sep}_t=${Date.now()}`, { signal });
   if (!resp.ok) {
     throw new Error(`HTTP ${resp.status} loading /data/${relativePath}`);
   }
