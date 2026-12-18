@@ -89,11 +89,18 @@ final class DialogueReviewFiles implements AutoCloseable {
         return bytes;
     }
 
+    void preflight(String name, int limit) throws IOException {
+        if (!sha(metadata.path("files").path(name).asText())) {
+            throw new IOException("Artifact was not included in the signed inventory");
+        }
+        boundedSize(directory, name, limit);
+    }
+
     private static boolean sha(String digest) {
         return digest != null && digest.matches("[0-9a-f]{64}");
     }
 
-    private static byte[] bounded(SecureDirectoryStream<Path> root, String name, int limit) throws IOException {
+    private static long boundedSize(SecureDirectoryStream<Path> root, String name, int limit) throws IOException {
         if (!name.matches("[A-Za-z0-9][A-Za-z0-9_.-]{0,99}") || name.contains("..")) {
             throw new IOException("Invalid signed artifact name");
         }
@@ -103,10 +110,15 @@ final class DialogueReviewFiles implements AutoCloseable {
         if (!attributes.isRegularFile() || attributes.size() <= 0 || attributes.size() > limit) {
             throw new IOException("Invalid artifact type or size");
         }
-        try (var input = root.newByteChannel(file, READ_NOFOLLOW)) {
-            ByteBuffer buffer = ByteBuffer.allocate((int) attributes.size() + 1);
+        return attributes.size();
+    }
+
+    private static byte[] bounded(SecureDirectoryStream<Path> root, String name, int limit) throws IOException {
+        long size = boundedSize(root, name, limit);
+        try (var input = root.newByteChannel(Path.of(name), READ_NOFOLLOW)) {
+            ByteBuffer buffer = ByteBuffer.allocate((int) size + 1);
             while (buffer.hasRemaining() && input.read(buffer) >= 0) { /* read exact opened bytes */ }
-            if (buffer.position() != attributes.size()) throw new IOException("Artifact size changed");
+            if (buffer.position() != size) throw new IOException("Artifact size changed");
             return java.util.Arrays.copyOf(buffer.array(), buffer.position());
         }
     }
