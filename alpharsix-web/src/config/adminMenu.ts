@@ -357,6 +357,14 @@ export const ADMIN_MENU_TREE: MenuDomain[] = [
             keywords: ['factor', '因子', 'MTF', 'REV', '训练']
           },
           {
+            key: '/research?tab=dialogue',
+            path: '/research',
+            tab: 'dialogue',
+            label: '对话研究',
+            icon: 'DataAnalysis',
+            keywords: ['dialogue', '因子', '秒级', '合成演示']
+          },
+          {
             key: '/research?tab=plan',
             path: '/research',
             tab: 'plan',

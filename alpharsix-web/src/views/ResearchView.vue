@@ -1,22 +1,24 @@
 <template>
   <div class="page-section">
     <AdminPageHeader
-      :title="activeTab === 'factors' ? '内置因子训练计算' : activeTab === 'plan' ? '研究计划与离线报告' : 'Alpha 隔离研究与审批发布'"
-      :subtitle="activeTab === 'factors' ? '使用已登记 TRAIN 数据运行冻结实验' : activeTab === 'plan' ? '维护单品种先行研究试点计划并审阅离线统计验收报告' : '隔离态研究任务队列、DEV/BLIND 边界治理与人工复核发布'"
+      :title="activeTab === 'dialogue' ? '对话式因子研究' : activeTab === 'factors' ? '内置因子训练计算' : activeTab === 'plan' ? '研究计划与离线报告' : 'Alpha 隔离研究与审批发布'"
+      :subtitle="activeTab === 'dialogue' ? 'XAUUSD.s 秒级动量 · 隔离合成演示' : activeTab === 'factors' ? '使用已登记 TRAIN 数据运行冻结实验' : activeTab === 'plan' ? '维护单品种先行研究试点计划并审阅离线统计验收报告' : '隔离态研究任务队列、DEV/BLIND 边界治理与人工复核发布'"
       :icon="activeTab === 'plan' ? 'Reading' : 'Checked'"
     >
       <template #tags>
-        <el-tag size="small" :type="!data || data.disabled || readError ? 'info' : 'success'" effect="plain">
+        <el-tag v-if="activeTab === 'dialogue'" size="small" type="warning" effect="plain">合成演示</el-tag>
+        <el-tag v-else size="small" :type="!data || data.disabled || readError ? 'info' : 'success'" effect="plain">
           {{ readError ? '任务列表未刷新' : !data ? '尚未取得研究状态' : data.disabled ? '受管研究库未启用' : '隔离研究库在线' }}
         </el-tag>
       </template>
       <template #actions>
         <el-radio-group v-model="activeTab" size="small">
           <el-radio-button value="tasks">研究任务与审批发布</el-radio-button>
+          <el-radio-button value="dialogue">对话研究</el-radio-button>
           <el-radio-button value="factors">内置因子训练计算</el-radio-button>
           <el-radio-button value="plan">研究计划与离线报告</el-radio-button>
         </el-radio-group>
-        <el-button size="small" :loading="busy" @click="refresh">刷新</el-button>
+        <el-button v-if="activeTab !== 'dialogue'" size="small" :loading="busy" @click="refresh">刷新</el-button>
       </template>
     </AdminPageHeader>
 
@@ -148,6 +150,7 @@
       </el-card>
     </template>
 
+    <ResearchDialoguePanel v-else-if="activeTab === 'dialogue'" />
     <template v-else-if="activeTab === 'factors'">
       <ResearchFactorTrainPanel />
     </template>
@@ -162,7 +165,7 @@
 import { useCopilotPageContext } from '@/composables/useCopilotPageContext';
 import { approvedTrainId } from '@/stores/copilotContextStore';
 import { useAlpharsixStore } from '@/stores/alpharsixStore';
-import { computed, onUnmounted, ref } from 'vue';
+import { computed, defineAsyncComponent, onUnmounted, ref } from 'vue';
 import { apiRequest, formatUtc } from '@/api/client';
 import { usePolling } from '@/composables/usePolling';
 import { useUrlTab } from '@/composables/useUrlTab';
@@ -176,7 +179,8 @@ type TaskRow = { id: string; queue_code?: string; state?: string; published?: bo
 type Status = { disabled?: boolean; manage?: boolean; pending?: number; experiments?: string[]; tasks: TaskRow[] };
 
 const columns = { A: '全部 A', B: '同向 B', C: '逆向 C', D: '中性 D', coverage: '覆盖率', delta: 'B−C (bp)', rankIC: 'RankIC', holm: '校正 p' };
-const { activeTab } = useUrlTab(['tasks', 'plan', 'factors'] as const, 'tasks');
+const ResearchDialoguePanel = defineAsyncComponent(() => import('@/components/ResearchDialoguePanel.vue'));
+const { activeTab } = useUrlTab(['tasks', 'plan', 'factors', 'dialogue'] as const, 'tasks');
 const data = ref<Status>();
 const busy = ref(false);
 const readError = ref('');
@@ -266,7 +270,7 @@ function change(id: string, action: 'publish' | 'cancel') {
     action === 'publish' ? '发布操作已确认。' : '取消操作已确认。');
 }
 
-usePolling(() => refresh(), 15000);
+usePolling(() => { if (activeTab.value !== 'dialogue') return refresh(); }, 15000);
 onUnmounted(() => { active = false; });
 </script>
 
