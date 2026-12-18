@@ -24,6 +24,10 @@ engine 与 indicator 各自只依赖 common。[因子检查](../../alpharsix-res
 
 [schema.sql](../../alpharsix/server/src/main/resources/db/schema.sql) 是 V1 基线，Compose 和 server 打包均使用该文件。根 `config/` 供运行实例使用，Java 工程下的 [固定配置](../../alpharsix/test-fixtures/config) 供隔离构建与合成回放使用。
 
+## Python 研究入口与打包
+
+`alpharsix-research/replay_inputs.py` 统一校验 DEV 清单、品种、费用模式、汇率绑定和只读制品摘要，仅依赖 Python 标准库；它不是原始报价来源证明。`research_preflight.py` 只调用该契约，`research.py` 继续负责既有回放对账与 Parquet 产物，`worker.py` 保留原 DEV 入口和相对路径。后续要整理子目录时，先验证隔离打包与旧命令兼容，不合并 TRAIN/HOLDOUT 权限或改变签名域。操作见[研究运行指南](../../alpharsix-research/README.md#核对隔离打包)。
+
 ## 3. 改动从哪里开始
 
 | 任务 | 首选入口 | 不允许连带改变 |
