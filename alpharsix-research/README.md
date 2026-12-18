@@ -4,6 +4,8 @@
 
 ## 正式入口与迁移
 
+Windows、WSL 或云机的旧命令和计划任务，见[本机命令迁移手册](docs/local-command-migration.md)。
+
 从仓库根目录运行：`bash alpharsix-research/tools/verify.sh l1`（或显式指定 `l2`、`l3`）。
 Python 命令使用 `uv run --project alpharsix-research --frozen python alpharsix-research/tools/research_cli.py --help`。
 试跑用 `bash alpharsix-research/tools/run_xauusd_pilot.sh`。旧根目录脚本仅供迁移期间的计划任务；仓内工具和最小暂存不再借用它们。
