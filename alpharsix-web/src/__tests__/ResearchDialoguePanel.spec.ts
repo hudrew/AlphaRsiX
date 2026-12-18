@@ -1,5 +1,6 @@
 import { flushPromises, mount } from '@vue/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ElAlert, ElButton, ElCard, ElTag } from 'element-plus';
 import Panel from '@/components/ResearchDialoguePanel.vue';
 import { dialogueResearch } from '@/api/dialogueResearch';
 import type { DialogueCard, DialogueRun } from '@/api/dialogueResearch';
@@ -38,10 +39,22 @@ describe('对话研究合成演示', () => {
   });
   afterEach(() => panel?.unmount());
 
+  it('uses the same cards, warning and primary actions as the research console', async () => {
+    panel = mount(Panel, { global: { components: { ElAlert, ElButton, ElCard, ElTag } } });
+    await flushPromises();
+    expect(panel.findAll('.el-card')).toHaveLength(2);
+    expect(panel.get('.el-alert--warning').text()).toContain('合成演示 · 证据不足');
+    expect(button('生成研究卡').classes()).toContain('el-button--primary');
+    expect(button('研究卡').attributes('aria-pressed')).toBe('true');
+    await button('数据检查').trigger('click');
+    expect(button('研究卡').attributes('aria-pressed')).toBe('false');
+    expect(button('数据检查').attributes('aria-pressed')).toBe('true');
+  });
+
   it('requires confirmation, submits frozen rules once and shows only insufficient evidence', async () => {
     api.draft.mockResolvedValue({ card: { ...card }, needsReview: ['确认观察窗'], source: 'LOCAL_TEMPLATE' });
     api.submit.mockResolvedValue(completed);
-    panel = mount(Panel);
+    panel = mount(Panel, { global: { components: { ElAlert, ElButton, ElCard, ElTag } } });
     await flushPromises();
     expect(button('确认并运行').attributes('disabled')).toBeDefined();
     await panel.get('textarea').setValue('5 秒上涨黄金，未来 30 秒是否顺势？');
@@ -62,12 +75,12 @@ describe('对话研究合成演示', () => {
 
   it('keeps the session on refresh and does not resubmit a queued task', async () => {
     api.list.mockResolvedValueOnce([{ ...completed, state: 'QUEUED', result: undefined }]);
-    panel = mount(Panel);
+    panel = mount(Panel, { global: { components: { ElAlert, ElButton, ElCard, ElTag } } });
     await flushPromises();
     const original = api.list.mock.calls[0][0];
     panel.unmount();
     api.list.mockResolvedValueOnce([completed]);
-    panel = mount(Panel);
+    panel = mount(Panel, { global: { components: { ElAlert, ElButton, ElCard, ElTag } } });
     await flushPromises();
     await button('结果').trigger('click');
     expect(api.list.mock.calls[1][0]).toBe(original);
@@ -81,7 +94,7 @@ describe('对话研究合成演示', () => {
 
   it('blocks run when the server advertises a non-demo data source', async () => {
     api.capabilities.mockResolvedValue({ dataVersion: 'train', classification: 'TRAIN', formalAvailable: true } as never);
-    panel = mount(Panel);
+    panel = mount(Panel, { global: { components: { ElAlert, ElButton, ElCard, ElTag } } });
     await flushPromises();
     await panel.get('input[type=checkbox]').setValue(true);
     expect(button('确认并运行').attributes('disabled')).toBeDefined();
@@ -99,7 +112,7 @@ describe('对话研究合成演示', () => {
       .mockResolvedValueOnce({ card: { ...card }, needsReview: [], source: 'LOCAL_TEMPLATE' })
       .mockResolvedValueOnce({ card: { ...card }, needsReview: ['检查候选阈值'], source: 'LOCAL_MODEL' })
       .mockResolvedValueOnce({ card: { ...card }, needsReview: ['本地模型暂不可用，已回退模板'], source: 'LOCAL_TEMPLATE' });
-    panel = mount(Panel);
+    panel = mount(Panel, { global: { components: { ElAlert, ElButton, ElCard, ElTag } } });
     await flushPromises();
     const modelCheckbox = () => panel.get<HTMLInputElement>('#dialogue-use-local-model');
     const first = '黄金过去 5 秒涨跌，未来 30 秒是否顺势？';
@@ -132,7 +145,7 @@ describe('对话研究合成演示', () => {
 
   it('does not show model opt-in when capability is absent', async () => {
     api.draft.mockResolvedValue({ card: { ...card }, needsReview: [], source: 'LOCAL_TEMPLATE' });
-    panel = mount(Panel);
+    panel = mount(Panel, { global: { components: { ElAlert, ElButton, ElCard, ElTag } } });
     await flushPromises();
     expect(panel.find('#dialogue-use-local-model').exists()).toBe(false);
     const question = '黄金过去 5 秒涨跌';
@@ -150,7 +163,7 @@ describe('对话研究合成演示', () => {
       result: { ...completed.result, cells: [{ ...completed.result.cells[0], debug: 'private-result-field' }] },
     };
     api.list.mockResolvedValue([noisy]);
-    panel = mount(Panel);
+    panel = mount(Panel, { global: { components: { ElAlert, ElButton, ElCard, ElTag } } });
     await flushPromises();
     await button('结果').trigger('click');
     await button('下载合成演示 JSON').trigger('click');
@@ -177,7 +190,7 @@ describe('对话研究合成演示', () => {
       if (id === left.id) return oldResponse;
       return id === right.id ? right : latest;
     });
-    panel = mount(Panel);
+    panel = mount(Panel, { global: { components: { ElAlert, ElButton, ElCard, ElTag } } });
     await flushPromises();
     await button('版本').trigger('click');
     const selections = panel.findAll('select');
