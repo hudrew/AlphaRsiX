@@ -1,6 +1,6 @@
 # AlphaRsiX 研究中心
 
-当前开发版本 0.1.0。面向项目维护者，默认关闭受管研究。先看 [验收范围](../docs/alpha-p0-acceptance.md)。在工作区根目录、WSL Ubuntu 24.04 x86_64 运行以下命令。
+面向研究与维护人员。受管研究默认关闭。先根据手里的证据选择入口：仅验证想法用 [对话研究的合成演示](../docs/v3.0/13-AlphaRsiX-对话式因子研究.md)；准备真实报价走 [TRAIN 准入](../docs/training-tick-admission.md)；核对已实现和尚未验收的范围，看 [验收跟踪](../docs/v3.0/08-AlphaRsiX-P0差距与验收跟踪.md)。下列命令在工作区根目录、WSL Ubuntu 24.04 x86_64 执行。
 
 ## 可重复的合成演示
 
@@ -23,9 +23,9 @@ uv run --project alpharsix-research --frozen python alpharsix-research/research.
 
 ## 输入与计算
 
-Java 入口为 com.quant.alpharsix.backtest.research.AlphaReplay，参数是配置目录、新输出目录、可选的只读训练分区目录。省略第三个参数即使用确定性的合成源。默认实验参数见 [alpha-001.yaml](../alpharsix/test-fixtures/config/alpha-001.yaml)。本版只接受四个固定基准品种，数量按一手，费用按配置中的每手往返佣金，ZERO 仅表示零额外滑点。JPY 以 USDJPY 两端各自最近可用的中间价换算，超龄或缺失不使用静态兜底。金额按 USD 分以 HALF_EVEN 舍入。未建模隔夜融资或税费，演示值为零。
+Java 入口为 com.quant.alpharsix.backtest.research.AlphaReplay，参数是配置目录、新输出目录、可选的只读训练分区目录。省略第三个参数即使用确定性的合成源。默认实验参数见 [alpha-001.yaml](../alpharsix/test-fixtures/config/alpha-001.yaml)。这里的 `alpha-001.yaml` 固定四个基准品种；试点可按各自实验配置声明单品种或多品种。旧演示的每手佣金与 ZERO（零额外滑点）、USD 分位 HALF_EVEN 舍入口径不等于正式报价成本。真实融资、税费、汇率和市场日历按实验规则及证据计算；缺失时不以演示零值补齐。
 
-训练输入仅支持事前物理隔离的训练区。一个品种对应 SYMBOL.csv 和 SYMBOL.json，不扫描或拆分混有保留区的全量文件。JSON 需要 symbol、venue、source、license、sha256、spec_sha256、start_ms、end_ms、holdout_start_ms、kind=ORIGINAL_BID_ASK、split=TRAIN、clock=US_DST_EET、calendar=NY_17_V2。两个摘要分别对应原件和 instruments.yaml。UTC 区间左闭右开，各品种相同。清单只校验声明和摘要，不能独立证实来源许可。禁止用自填声明把来源不明的文件升级为真实证据。含补价、逆序、无效报价或超边界输入的目录不生成完成清单。
+训练输入仅支持事前物理隔离的训练区。一个品种对应 SYMBOL.csv 和 SYMBOL.json，不扫描或拆分混有保留区的全量文件。按[真实训练 Tick 准入](../docs/training-tick-admission.md)准备原件、清单、合约与时钟证明、独立签名及适用的预热资料。时钟按具体来源配置和核验，不把示例券商时钟当成通用默认值；UTC 区间左闭右开。清单只校验声明和摘要，不能独立证实来源许可。禁止用自填声明把来源不明的文件升级为真实证据。含补价、逆序、无效报价或超边界输入的目录不生成完成清单。
 
 内部报价缓存以每行 24 字节存 UTC 毫秒 int64、Bid 和 Ask 各 float64，均为大端，行号从 1 起。时间戳视作可用时刻。特征保持 double 精度，报价缓存继承原 Java Tick 精度。标签在特征冻结后生成，金额边界使用 BigDecimal、Decimal 和 Parquet DECIMAL(38,18)。首个可执行 Tick 必须晚于决策序号且达到延迟。固定视界按理论 M5 收盘加 15 分钟，另记对称 ATR 屏障。REV-01 以 M5 VWAP 减收盘再除 ATR20，使用报价次数代理。统计中 B 和 C 对比以基点计，三分位点仅从前序日期拟合，验证标签终点必须严格早于下一折。区块不足时不输出显著性结论。曲线是事件基点的累加，未模拟保证金或复利。
 
