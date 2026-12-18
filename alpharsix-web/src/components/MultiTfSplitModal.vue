@@ -38,13 +38,14 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, nextTick, onMounted, onUnmounted } from 'vue';
+import { ref, computed, nextTick, onMounted, onUnmounted, watch } from 'vue';
 import * as echarts from '@/utils/echarts';
 import { fetchDataJson, tfLabel, ALPHARSIX_CN, DIR_ICON, formatBjt } from '@/api/client';
+import { dashboardAsset } from '@/utils/dashboardPublication';
 import { useThemeStore } from '@/stores/themeStore';
 import { getChartPalette } from '@/styles/chartTheme';
 
-const props = defineProps<{ symbol: string }>();
+const props = defineProps<{ symbol: string; manifest?: { runId?: string; generation?: unknown } | null }>();
 const emit = defineEmits<{ focus: [tf: string] }>();
 
 const themeStore = useThemeStore();
@@ -56,6 +57,7 @@ const latestBarByTf = ref<Record<string, any>>({});
 const activeTfs = computed(() => layoutMode.value === '2' ? ['H1', 'M15'] : ['H4', 'H1', 'M15', 'M5']);
 const elMap = new Map<string, HTMLElement>();
 const chartMap = new Map<string, echarts.ECharts>();
+let requestId = 0;
 
 function setChartEl(tf: string, el: HTMLElement | null) {
   if (el) elMap.set(tf, el);
@@ -83,7 +85,12 @@ function handleResize() {
 onMounted(() => window.addEventListener('resize', handleResize));
 onUnmounted(() => {
   window.removeEventListener('resize', handleResize);
+  requestId++;
   disposeAll();
+});
+
+watch(() => [props.symbol, props.manifest], () => {
+  if (visible.value) void loadAllPanes();
 });
 
 function focusTf(tf: string) {
@@ -93,7 +100,11 @@ function focusTf(tf: string) {
 
 async function loadAllPanes() {
   if (!visible.value || !props.symbol) return;
+  const request = ++requestId;
+  const symbol = props.symbol;
+  const manifest = props.manifest;
   loading.value = true;
+  latestBarByTf.value = {};
   disposeAll();
   await nextTick();
   const pal = getChartPalette(themeStore.chartCanvasDark);
@@ -101,15 +112,17 @@ async function loadAllPanes() {
   try {
     const tfs = activeTfs.value;
     const payloads = await Promise.all(
-      tfs.map((tf) => fetchDataJson<any>(`${props.symbol}/${tf}_bars_all.json`).catch(() => null))
+      tfs.map((tf) => fetchDataJson<any>(dashboardAsset(manifest, `${symbol}/${tf}_bars_all.json`)).catch(() => null))
     );
 
+    if (!visible.value || request !== requestId) return;
     const nextLatest: Record<string, any> = {};
     tfs.forEach((tf, idx) => {
       const data = payloads[idx];
       const host = elMap.get(tf);
       if (!host) return;
-      const bars: any[] = Array.isArray(data?.bars) ? data.bars.slice(-120) : [];
+      const bars: any[] = (data?.runId === manifest?.runId && data?.symbol === symbol && data?.timeframe === tf && Array.isArray(data.bars))
+        ? data.bars.slice(-120) : [];
       if (bars.length > 0) nextLatest[tf] = bars[bars.length - 1];
 
       const chart = echarts.init(host);
@@ -153,7 +166,7 @@ async function loadAllPanes() {
     latestBarByTf.value = nextLatest;
     echarts.connect('mtf-sync');
   } finally {
-    loading.value = false;
+    if (request === requestId) loading.value = false;
   }
 }
 

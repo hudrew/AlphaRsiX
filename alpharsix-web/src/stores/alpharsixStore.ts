@@ -2,6 +2,7 @@ import { defineStore } from 'pinia';
 import { ref, computed, watch } from 'vue';
 import { ElMessage, ElNotification } from 'element-plus';
 import { apiRequest, fetchDataJson } from '@/api/client';
+import { dashboardAsset } from '@/utils/dashboardPublication';
 import { useChartIndicatorPrefStore } from '@/stores/chartIndicatorPrefStore';
 import { useFavoriteMenuStore } from '@/stores/favoriteMenuStore';
 
@@ -352,10 +353,11 @@ export const useAlpharsixStore = defineStore('alpharsix', () => {
           || !Number.isFinite(publishedMs) || publishedMs <= 0 || publishedMs < lastLiveSyncUtcMs.value) {
         throw new Error('Invalid or older LIVE manifest');
       }
-      const stamp = `${m.runId}_${publishedMs}`;
+      const stamp = `${m.runId}_${publishedMs}_${m.generation ?? ""}`;
       if (onlyIfChanged && stamp === lastManifestStamp && !liveDatasetRefreshFailed.value) return false;
 
-      const matrix = await fetchDataJson<any>('matrix_snapshots.json');
+      const asset = <T = any>(file: string) => fetchDataJson<T>(dashboardAsset(m, file));
+      const matrix = await asset('matrix_snapshots.json');
       if (request !== liveDatasetRequest) return false;
       if (matrix?.runId !== m.runId || !Array.isArray(matrix.frames)
           || !matrix.latestBySymbol || typeof matrix.latestBySymbol !== 'object' || Array.isArray(matrix.latestBySymbol)) {
@@ -369,6 +371,10 @@ export const useAlpharsixStore = defineStore('alpharsix', () => {
       lastLiveSyncUtcMs.value = publishedMs;
       liveDatasetRefreshFailed.value = false;
       metricsCache.value = {};
+      indicatorRadar.value = null;
+      alertQuality.value = null;
+      crossAnalytics.value = null;
+      allAiAssessments.value = {};
 
       const syms = activeSymbols.value;
       if (syms.length > 0) {
@@ -377,19 +383,21 @@ export const useAlpharsixStore = defineStore('alpharsix', () => {
       }
       datasetVersion.value++;
 
-      // Secondary panel failures must not invalidate a confirmed manifest/matrix pair.
+      // Use API enrichments only when they match the committed batch. The fallback stays pinned.
+      const panel = (file: string, api?: string) => {
+        const pinned = () => asset(file).catch(() => null);
+        if (!api || !apiOnline.value) return pinned();
+        return apiRequest(api).then(doc => doc?.runId === m.runId ? doc : pinned(), pinned);
+      };
       const [radarRes, alertRes, qualityRes, crossRes, aiEntries] = await Promise.all([
-        fetchDataJson<any>('indicators_radar.json').catch(() => null),
-        (apiOnline.value
-          ? apiRequest('/alerts').catch(() => fetchDataJson<any>('alerts_live.json').catch(() => null))
-          : fetchDataJson<any>('alerts_live.json').catch(() => null)),
-        fetchDataJson<any>('alert_quality.json').catch(() => null),
-        (apiOnline.value
-          ? apiRequest('/analytics/cross-symbol').catch(() => fetchDataJson<any>('cross_symbol_analytics.json').catch(() => null))
-          : fetchDataJson<any>('cross_symbol_analytics.json').catch(() => null)),
-        Promise.all(syms.map(async (sym) => [
-          sym, await fetchDataJson<any[]>(`${sym}/ai_assessments.json`).catch(() => [])
-        ] as const))
+        panel('indicators_radar.json'),
+        panel('alerts_live.json', '/alerts'),
+        panel('alert_quality.json'),
+        panel('cross_symbol_analytics.json', '/analytics/cross-symbol'),
+        Promise.all(syms.map(async (sym) => {
+          const rows = await asset<unknown>(`${sym}/ai_assessments.json`).catch(() => null);
+          return [sym, Array.isArray(rows) ? rows : []] as const;
+        }))
       ]);
       // An unchanged manifest poll is not a newer commit. Let these panels finish until a
       // successful newer publication supersedes this core snapshot.
@@ -609,7 +617,10 @@ export const useAlpharsixStore = defineStore('alpharsix', () => {
 
   async function getSymbolMetrics(symbol: string) {
     if (!metricsCache.value[symbol]) {
-      metricsCache.value[symbol] = await fetchDataJson(`${symbol}/metrics_summary.json`);
+      const version = datasetVersion.value;
+      const metrics = await fetchDataJson(dashboardAsset(manifest.value, `${symbol}/metrics_summary.json`));
+      if (version !== datasetVersion.value) return null;
+      metricsCache.value[symbol] = metrics;
     }
     return metricsCache.value[symbol];
   }

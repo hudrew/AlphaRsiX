@@ -1,5 +1,6 @@
 package com.quant.alpharsix.server.controller;
 
+import com.quant.alpharsix.backtest.report.DashboardGeneration;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.MissingNode;
@@ -55,7 +56,12 @@ final class PublishedDiagnosisContext {
     Result load(String symbol, Timeframe tf, long asOfMs) {
         if (!tf.isPublicAlpharsix()) throw new IllegalArgumentException("Diagnosis requires a public timeframe");
         Path output = portal.getOutputDir();
-        Path dashboard = output.resolve("dashboard_data");
+        Path dashboard;
+        try {
+            dashboard = DashboardGeneration.active(output);
+        } catch (IOException unavailable) {
+            throw new IllegalArgumentException("Published diagnosis data unavailable", unavailable);
+        }
         Path symbolDir = SafePathUtils.resolveInside(dashboard, SafePathUtils.sanitizeSegment(symbol));
         JsonNode matrix = read(dashboard.resolve("matrix_snapshots.json"));
         String runId = matrix.path("runId").asText("");

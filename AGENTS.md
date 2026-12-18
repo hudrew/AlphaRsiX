@@ -149,6 +149,7 @@ docker compose --profile db up -d postgres              # 可选启动 PostgreSQ
 
 * **离线零 CDN**：Vue 3 + TS + Vite 8（Rolldown 分包 + 路由懒加载）+ Pinia 4 + Element Plus + ECharts 5（深空石墨/霜白双主题），`node:24-alpine` → `nginx:alpine` 反代 `/api/` 与无缓冲 SSE `/api/stream/events` 至 `127.0.0.1:8089`。
 * **6 大业务域三级后台导航（保留 17 原有业务页 + `/research` 共 18 主路由）**：通过 `config/adminMenu.ts` 统一驱动可折叠三级 `el-menu`、三级动态面包屑、多页签栏（TagsView）与 `Ctrl+K` 全局搜索；主路由保持不变并通过 `query.tab` 精准映射三级子视图（`/datasources` 重定向至 `/external-sources`）。6 大业务域为：指挥总览（`/dashboard`）、实时监控与行情（`/matrix`、`/intel`、`/chart`、`/indicators`、`/calendar`）、MT5 实盘与策略回测（`/mt5-trading`、`/mt5-backtest`）、提醒与预警中心（`/alerts`）、量化评估与数据实验室（`/scorecard`、`/tasks`、`/research`、`/data`）、系统配置与运维（`/instruments`、`/engine-config`、`/indicators?tab=config`、`/intel?tab=schedule`、`/external-sources`、`/ai-center`、`/system` + 精简顶栏实时胶囊与提醒/AI 双抽屉）。
+* **行情发布一致性**：实时看板从已提交 manifest 固定同一代路径；新批次仅在导出成功并完整校验后严格原子切换，旧批次保留短期以兼容进行中的读取。禁止逐文件覆盖活跃批次或绕开 Nginx 读权限。历史回放与 CLI 平铺导出保持独立。
 * **单一真源与监控/配置解耦**：禁止跨页重复挂载完整业务面板（三盘前瞻归 `/intel`、AI 模型配置归 `/ai-center`、Webhook 通道归 `/external-sources`、宏观风向走 Pinia 缓存）；巨型页面拆分子组件至 `src/components/<domain>/`，`M1/MICRO` 按日期切片懒加载；严格复用 `api/client.ts`、`utils/echarts.ts`、`components/` 与 `composables/`。
 
 ---

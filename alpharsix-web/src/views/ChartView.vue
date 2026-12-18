@@ -335,7 +335,7 @@
     </div>
     </div>
     <CustomAlertDialog ref="customAlertDialog" />
-    <MultiTfSplitModal ref="multiTfModalRef" :symbol="store.selectedChartSymbol" @focus="selectTf" />
+    <MultiTfSplitModal ref="multiTfModalRef" :symbol="store.selectedChartSymbol" :manifest="store.manifest" @focus="selectTf" />
 
     <!-- F7: CHART REVIEW NOTES DRAWER -->
     <el-drawer v-model="notesDrawerOpen" :title="`📝 复盘标注 · ${store.selectedChartSymbol} ${tfLabel(store.selectedChartTf)}`" size="420px">
@@ -396,6 +396,7 @@ import { getChartPalette } from '@/styles/chartTheme';
 import { apiRequest, fetchDataJson, TFS, tfLabel, ALPHARSIX_CN, DIR_ICON, DIR_CN, formatBjt } from '@/api/client';
 import MacroWindBar from '@/components/MacroWindBar.vue';
 import CustomAlertDialog from '@/components/CustomAlertDialog.vue';
+import { dashboardAsset } from '@/utils/dashboardPublication';
 import MultiTfSplitModal from '@/components/MultiTfSplitModal.vue';
 import { appendKeyLevelsOverlay } from '@/components/chart/keyLevelsOverlay';
 import { buildCapitalBombSeries, buildOrderFlowSubSeries } from '@/components/chart/orderFlowLayer';
@@ -529,7 +530,10 @@ const payload = ref<any>(null);
 const displayMarketFeed = ref<MarketFeedQuote>();
 const displayMarketThreshold = ref<number>();
 const feedClock = ref(Date.now());
-usePolling(() => { feedClock.value = Date.now(); }, 5_000, { immediate: false });
+usePolling(() => {
+  feedClock.value = Date.now();
+  if (chartRefreshWarning.value && !pendingChart) void loadChartData();
+}, 5_000, { immediate: false });
 usePolling(() => {
   if (store.apiOnline && document.visibilityState !== 'hidden') return store.refreshCalendarEvents();
 }, 60_000, { immediate: false });
@@ -807,7 +811,7 @@ async function fetchAndRender() {
 
   if (!runId) return;
   if (payload.value && !chartBatchCurrent.value) chartRefreshWarning.value = '正在同步行情批次，当前仍显示上一批 K 线。';
-  const file = `${sym}/${tf}_bars_${slice}.json`;
+  const file = dashboardAsset(store.manifest, `${sym}/${tf}_bars_${slice}.json`);
   const request = { key: requestKey, controller: new AbortController() };
   pendingChart = request;
   const isCurrent = () => pendingChart === request && runId === publication.value && version === store.datasetVersion

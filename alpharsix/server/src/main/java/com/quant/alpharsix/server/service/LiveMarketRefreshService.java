@@ -186,19 +186,13 @@ final class LiveMarketRefreshService {
         List<BatchExperimentRunner.SymbolTask> symbolTasks = buildCsvTasks(symbols, registry, engineConfig, timeConverter, allNews,
                 inputTicks, inputWarmup, marketData, online);
 
-        Path liveArchiveDir = ctx.getOutputDir().resolve("runs").resolve("live_latest");
-        Files.createDirectories(liveArchiveDir);
-
         try (HybridAiAlpharsixAdvisor aiAdvisor = "off".equalsIgnoreCase(aiMode)
                 ? null : new HybridAiAlpharsixAdvisor(aiConfig)) {
             IndicatorConfig indCfg = ctx.loadIndicatorConfigSafe();
             List<SymbolBacktestPipeline.SymbolRunResult> results =
                     BatchExperimentRunner.runMultiSymbol(runMeta, engineConfig, indCfg, List.of(), symbolTasks, aiAdvisor, threads, 60);
             marketData.verifyFreshAt(System.currentTimeMillis());
-            ctx.writeOutputs(liveArchiveDir, runMeta, results, timeConverter, aiMode, false);
-            var publication = marketData.quotes().isEmpty() ? MarketDataPublication.offlineFiles(symbols) : marketData;
-            publication.attachTo(liveArchiveDir.resolve("dashboard_data/manifest.json"));
-            ctx.promoteRunToActive(liveArchiveDir);
+            publishSnapshot(runMeta, results, timeConverter, aiMode, symbols, marketData);
 
             Map<String, MultiTimeframeSnapshot> latestBySym = extractLatestSnapshots(results);
             this.lastLiveLatestSnapshots = Map.copyOf(latestBySym);
@@ -232,6 +226,26 @@ final class LiveMarketRefreshService {
                 "updatedAtUtcMs", updatedAt
         ));
         return resp;
+    }
+
+    private void publishSnapshot(EngineRunMeta run, List<SymbolBacktestPipeline.SymbolRunResult> results,
+                                 BrokerTimeConverter converter, String aiMode, List<String> symbols,
+                                 MarketDataPublication marketData) throws IOException {
+        Files.createDirectories(ctx.getOutputDir());
+        Path stage = Files.createTempDirectory(ctx.getOutputDir(), ".live-stage-");
+        try {
+            ctx.writeOutputs(stage, run, results, converter, aiMode, false);
+            var publication = marketData.quotes().isEmpty() ? MarketDataPublication.offlineFiles(symbols) : marketData;
+            publication.attachTo(stage.resolve("dashboard_data/manifest.json"));
+            marketData.verifyFreshAt(System.currentTimeMillis());
+            ctx.promoteRunToActive(stage);
+        } finally {
+            try {
+                com.quant.alpharsix.server.framework.util.SafePathUtils.deleteDirectoryRecursive(stage);
+            } catch (IOException ex) {
+                log.warn("Could not clean live staging directory: {}", ex.getMessage());
+            }
+        }
     }
 
     private List<String> resolveRefreshSymbols(List<String> requestedSymbols, InstrumentRegistry registry,

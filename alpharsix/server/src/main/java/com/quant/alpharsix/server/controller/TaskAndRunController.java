@@ -1,5 +1,6 @@
 package com.quant.alpharsix.server.controller;
 
+import com.quant.alpharsix.backtest.report.DashboardGeneration;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.quant.alpharsix.backtest.admin.RunComparisonService;
@@ -57,7 +58,7 @@ public class TaskAndRunController {
     @Operation(summary = "获取跨品种相关性与货币强弱分析")
     @GetMapping("/api/analytics/cross-symbol")
     public Map<String, Object> getCrossSymbolAnalytics() throws IOException {
-        Path crossFile = ctx.getOutputDir().resolve("dashboard_data/cross_symbol_analytics.json");
+        Path crossFile = DashboardGeneration.active(ctx.getOutputDir()).resolve("cross_symbol_analytics.json");
         if (Files.exists(crossFile)) {
             Map<String, Object> payload = jsonMapper.readValue(crossFile.toFile(), new TypeReference<>() {});
             return attachOpportunityForecasts(crossFile.getParent(), payload);
@@ -237,7 +238,7 @@ public class TaskAndRunController {
     public Map<String, Object> listRuns() throws IOException {
         Path runsDir = ctx.getOutputDir().resolve("runs");
         Files.createDirectories(runsDir);
-        Map<String, Object> activeManifest = ctx.readManifestSafe(ctx.getOutputDir().resolve("dashboard_data/manifest.json"));
+        Map<String, Object> activeManifest = ctx.readManifestSafe(DashboardGeneration.active(ctx.getOutputDir()).resolve("manifest.json"));
         String activeRunId = activeManifest != null ? String.valueOf(activeManifest.get("runId")) : null;
 
         List<Map<String, Object>> runs = new ArrayList<>();

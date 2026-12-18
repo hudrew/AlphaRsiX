@@ -1,5 +1,6 @@
 package com.quant.alpharsix.server.controller;
 
+import com.quant.alpharsix.backtest.report.DashboardGeneration;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.quant.alpharsix.backtest.admin.SessionBriefingService;
 import com.quant.alpharsix.backtest.loader.EconomicCalendarService;
@@ -171,7 +172,7 @@ public class CalendarMacroController {
         return svc.buildIndicatorLinkageOutlook(
                 symbol,
                 eventId,
-                ctx.getOutputDir().resolve("dashboard_data"),
+                DashboardGeneration.active(ctx.getOutputDir()),
                 ctx.loadRegistrySafe(),
                 System.currentTimeMillis(), ctx.getMacroFactorService()
         );

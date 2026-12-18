@@ -1,5 +1,6 @@
 package com.quant.alpharsix.server.controller;
 
+import com.quant.alpharsix.backtest.report.DashboardGeneration;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.quant.alpharsix.backtest.admin.CustomAlertService;
@@ -80,7 +81,7 @@ public class AlertController {
     @Operation(summary = "查询最新指标提醒与自定义触发提醒列表")
     @GetMapping("/api/alerts")
     public Map<String, Object> getAlerts() throws IOException {
-        Path alertsFile = ctx.getOutputDir().resolve("dashboard_data/alerts_live.json");
+        Path alertsFile = DashboardGeneration.active(ctx.getOutputDir()).resolve("alerts_live.json");
         Map<String, Object> data = new LinkedHashMap<>();
         List<Map<String, Object>> merged = new ArrayList<>();
         if (Files.exists(alertsFile)) {
@@ -129,7 +130,7 @@ public class AlertController {
     @Operation(summary = "查询各类提醒规则历史胜率统计")
     @GetMapping("/api/alerts/quality")
     public Map<String, Object> getAlertQuality() throws IOException {
-        Path qualityFile = ctx.getOutputDir().resolve("dashboard_data/alert_quality.json");
+        Path qualityFile = DashboardGeneration.active(ctx.getOutputDir()).resolve("alert_quality.json");
         if (Files.exists(qualityFile)) {
             return jsonMapper.readValue(qualityFile.toFile(), new TypeReference<>() {});
         }

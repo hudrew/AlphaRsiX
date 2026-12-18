@@ -175,6 +175,43 @@ describe('stores/alpharsixStore', () => {
     expect(store.datasetVersion).toBe(1);
   });
 
+  it('pins static panels and rejects a late AI array when a newer generation commits', async () => {
+    const store = useAlpharsixStore();
+    store.apiOnline = true;
+    const a = 'a'.repeat(32);
+    const b = 'b'.repeat(32);
+    let current = a;
+    let done!: (rows: unknown[]) => void;
+    let aiStarted!: () => void;
+    const started = new Promise<void>(resolve => { aiStarted = resolve; });
+    const pending = new Promise(resolve => { done = resolve; });
+    mockApiRequest.mockResolvedValue({ runId: 'wrong-api-run', analytics: { stale: true } });
+    mockFetchDataJson.mockImplementation(async (path: string) => {
+      if (path === 'manifest.json') return { generation: current, runId: current, symbols: [{ symbol: 'XAUUSD' }],
+        updatedAtUtcMs: current === a ? 1000 : 2000 };
+      const [, id, ...rest] = path.split('/');
+      const file = rest.join('/');
+      if (file === 'matrix_snapshots.json') return { runId: id, frames: [], latestBySymbol: {} };
+      if (file === 'cross_symbol_analytics.json') return { runId: id, analytics: { pinned: id } };
+      if (file === 'XAUUSD/ai_assessments.json') {
+        if (id === a) { aiStarted(); return pending; }
+        return [{ id: b }];
+      }
+      return null;
+    });
+    const older = store.refreshActiveDataset();
+    await started;
+    current = b;
+    expect(await store.refreshActiveDataset()).toBe(true);
+    done([{ id: a }]);
+    await older;
+    expect(store.manifest.generation).toBe(b);
+    expect(store.crossAnalytics).toEqual({ pinned: b });
+    expect(store.allAiAssessments.XAUUSD).toEqual([{ id: b }]);
+    expect(mockFetchDataJson.mock.calls.slice(1).map(([path]) => path)
+      .filter(path => path !== 'manifest.json').every(path => /^generations\/[ab]{32}\//.test(path))).toBe(true);
+  });
+
   it('computes task, MT5 account and imminent gold calendar summaries accurately', () => {
     const store = useAlpharsixStore();
     const now = Date.now();
