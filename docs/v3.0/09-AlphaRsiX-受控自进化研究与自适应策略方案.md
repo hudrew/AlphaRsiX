@@ -55,11 +55,11 @@ flowchart LR
 
 | 阶段 | 核心机制 | 复用与扩展位置 |
 |---|---|---|
-| **1. 提案与变异** | 读取历史试错账本与失败归因知识库，由 `alpharsix-ai`（Spring AI Alibaba `StateGraph` + LangChain4j）或受限遗传规划，在**语义受限算子空间**内生成候选因子公式、事件过滤组合或条件门控（输出为标准 Python 因子插件）。 | `alpharsix/extensions` + `research-python` |
-| **2. 因果与语法安检** | 沙箱静态检查（禁止未来窗口/I/O/网络/全局统计）+ **自动未来扰动自检（Causal Perturbation Check）**：随机选取 3 个时点 `T`，将 `t > T` 的全部特征列替换为极端异常值并重跑因子函数，断言 `t <= T` 的输出逐位一致，失败立即淘汰。 | `research-python` |
-| **3. 极速适应度评测** | 基于冻结的基础特征宽表与预物化真实 Tick 出入价标签，按 [06 盈利因子研究方案](06-AlphaRsiX-盈利因子研究方案.md) 统一计算：常态与压力三档滑点净期望、双基线（简单动量 + 静态时段）对比、B 专属单持仓可执行曲线、四品种时间块 Bootstrap + Holm 校正、与现有已注册因子的最大相关性。 | `research-python` |
-| **4. 归因反思与记忆沉淀** | 无论成功或失败，均追加写入不可改写的 `trials_log`；失败候选由 AI 提取结构化失败原因（如“仅单品种有效”“压力滑点下转负”“与现有因子相关 > 0.85”“有效日期块不足”）回写 RAG 记忆库，指导下一代定向变异。 | `research-python` + `alpharsix-ai` |
-| **5. 冠军晋级与双语复核** | 极少数通过多重检验惩罚、具备清晰市场微观结构解释的候选因子，经人工评审后下沉至 Java 采样器，执行完整 Java → Python → Java 逐笔对账与预登记，再申请消耗一次独立保留区盲测。 | `alpharsix/backtest/research` + `research-python` |
+| **1. 提案与变异** | 读取历史试错账本与失败归因知识库，由 `alpharsix-ai`（Spring AI Alibaba `StateGraph` + LangChain4j）或受限遗传规划，在**语义受限算子空间**内生成候选因子公式、事件过滤组合或条件门控（输出为标准 Python 因子插件）。 | `alpharsix/extensions` + `alpharsix-research` |
+| **2. 因果与语法安检** | 沙箱静态检查（禁止未来窗口/I/O/网络/全局统计）+ **自动未来扰动自检（Causal Perturbation Check）**：随机选取 3 个时点 `T`，将 `t > T` 的全部特征列替换为极端异常值并重跑因子函数，断言 `t <= T` 的输出逐位一致，失败立即淘汰。 | `alpharsix-research` |
+| **3. 极速适应度评测** | 基于冻结的基础特征宽表与预物化真实 Tick 出入价标签，按 [06 盈利因子研究方案](06-AlphaRsiX-盈利因子研究方案.md) 统一计算：常态与压力三档滑点净期望、双基线（简单动量 + 静态时段）对比、B 专属单持仓可执行曲线、四品种时间块 Bootstrap + Holm 校正、与现有已注册因子的最大相关性。 | `alpharsix-research` |
+| **4. 归因反思与记忆沉淀** | 无论成功或失败，均追加写入不可改写的 `trials_log`；失败候选由 AI 提取结构化失败原因（如“仅单品种有效”“压力滑点下转负”“与现有因子相关 > 0.85”“有效日期块不足”）回写 RAG 记忆库，指导下一代定向变异。 | `alpharsix-research` + `alpharsix-ai` |
+| **5. 冠军晋级与双语复核** | 极少数通过多重检验惩罚、具备清晰市场微观结构解释的候选因子，经人工评审后下沉至 Java 采样器，执行完整 Java → Python → Java 逐笔对账与预登记，再申请消耗一次独立保留区盲测。 | `alpharsix/backtest/research` + `alpharsix-research` |
 
 ### 2.2 闭环 B：在线行情自适应策略路由（Alpharsix-Adaptive Routing）
 
@@ -84,7 +84,7 @@ flowchart LR
 |---|---|---|---|
 | **L1 极速研究环** | 探索新因子、运行自进化迭代、调整统计与基线 | 强制 `TZ=UTC`，本地 `uv run pytest` + 基于冻结 Parquet 运行插件式因子脚手架与未来扰动自检 | **1～10 秒** |
 | **L2 核心变更环** | 修改 Java `engine`/`indicator`/`AlphaSettlement` 或冠军因子下沉 | 复用本地 Maven 缓存，定向运行 `PrefixInvarianceTest`、`StreamingIndicatorEngineTest`、`AlphaSettlementTest` 及 `check_sdk.sh` | **15～45 秒** |
-| **L3 隔离全量门禁** | 冻结实验版本、申请盲测、代码合入与发布前 | 运行完整 `bash research-python/verify.sh`（Docker 镜像、双次复现、PG 状态机、逻辑恢复、全量回归） | **5～10 分钟** |
+| **L3 隔离全量门禁** | 冻结实验版本、申请盲测、代码合入与发布前 | 运行完整 `bash alpharsix-research/verify.sh`（Docker 镜像、双次复现、PG 状态机、逻辑恢复、全量回归） | **5～10 分钟** |
 
 ---
 

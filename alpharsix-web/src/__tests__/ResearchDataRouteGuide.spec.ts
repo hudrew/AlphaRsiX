@@ -24,7 +24,7 @@ describe('offline TRAIN route guide', () => {
       expect(wrapper.text()).toContain('--route mt5_throttled_python');
       expect(wrapper.text()).toContain('--clock "$BROKER_CLOCK"');
       expect(wrapper.text()).toContain('-Clock $BrokerClock');
-      expect(wrapper.text()).toContain('uv run --project research-python --frozen python');
+      expect(wrapper.text()).toContain('uv run --project alpharsix-research --frozen python');
       await wrapper.get('select').setValue('mt5_mql5_readonly');
       expect(wrapper.text()).toContain('export_mt5_train.py bounds');
       expect(wrapper.text()).toContain('--clock "$BROKER_CLOCK"');

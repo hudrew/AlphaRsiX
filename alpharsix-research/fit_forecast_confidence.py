@@ -1,5 +1,4 @@
-"""Compatibility entry point; prefer research-python/fit_forecast_confidence.py."""
-from _compat_entry import main
+"""Compatibility entry point; implementation is in alpharsix_research.evaluation.fit_forecast_confidence."""
+from alpharsix_research._compat import run_legacy as _run_legacy
 
-if __name__ == "__main__":
-    main("fit_forecast_confidence.py")
+_run_legacy(__name__, "alpharsix_research.evaluation.fit_forecast_confidence")

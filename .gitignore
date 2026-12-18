@@ -11,9 +11,9 @@ target/
 output/
 data/
 # Track Python source in this package, not runtime data.
-!/research-python/alpharsix_research/data/
-/research-python/alpharsix_research/data/*
-!/research-python/alpharsix_research/data/*.py
+!/alpharsix-research/alpharsix_research/data/
+/alpharsix-research/alpharsix_research/data/*
+!/alpharsix-research/alpharsix_research/data/*.py
 alpharsix-web/node_modules/
 alpharsix-web/dist/
 alpharsix-web/coverage/

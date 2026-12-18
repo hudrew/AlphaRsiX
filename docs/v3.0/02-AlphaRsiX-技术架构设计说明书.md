@@ -79,7 +79,7 @@ flowchart TD
 | application、server | 任务、审计、权限、配置、REST/SSE 和定时触发 | application 经接口调用内核和适配器，Spring 在外层装配。Quartz 作业只提交任务 |
 | extensions | AI、通知、MT5 桥接、测试器与归档 | 经 SPI 和受控服务调用，外部 IO 使用独立执行器。原 v2.2 类位置变更经兼容评审 |
 | alpharsix-web | Vue 3、TypeScript、Pinia、ECharts、Vitest | 只用发布的 API、事件和报告 Schema，离线静态资源，按路由与日期切片 |
-| research-python | Python、uv 锁文件、Polars、DuckDB、NumPy、SciPy、Statsmodels、Pytest | 以发布的契约和样例读数据。Notebook 只探索，正式实验通过固定入口运行 |
+| alpharsix-research | Python、uv 锁文件、Polars、DuckDB、NumPy、SciPy、Statsmodels、Pytest | 以发布的契约和样例读数据。Notebook 只探索，正式实验通过固定入口运行 |
 
 [主工程契约目录](../../alpharsix/contracts) 已收录 OpenAPI 快照、合成清单和跨语言样例，JSON Schema、Parquet 字段表及正式发布仍待完成。语义版本小版本只加可选字段，大版本通过双读和能力协商升级。发布清单记录三仓提交、镜像摘要、契约版本及数据库迁移版本。GitHub 组织和制品坐标须在实际取得命名空间后启用。
 

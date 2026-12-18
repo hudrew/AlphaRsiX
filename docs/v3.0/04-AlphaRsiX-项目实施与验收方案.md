@@ -68,7 +68,7 @@
 | D01 数据工程 | B02、B03 | InstrumentSpec、BrokerTimeConverter、MultiTimeframeBarAggregator 与 TimeframeIndicatorTracker 共享版本化会话表；ResearchPartition 改为声明式时钟/日历/资产类型查表。评审夏令时差异后再调整旧默认行为 | AT03、AT04、AT06。旧规则以版本保留，旧批次不重算覆盖 |
 | D02 数据工程 | D01 | 在 Mt5CsvTickFeed、KlineDataSourceManager 与 ProductionEvidenceGate 间传递来源证明；建立质量检查、分区、哈希及不可变清单；按 [10 方案](10-AlphaRsiX-XAUUSD单品种先行与多市场扩展实施方案.md) 优先完成 XAUUSD 单品种真实训练与保留区封存，再扩展其余基准品种 | AT05。错误版本隔离，恢复旧清单指针 |
 | D03 引擎与结算 | D02 | 在 SymbolBacktestPipeline 外围扩展全精度样本与宽表导出；AlphaReplay/AlphaSettlement 泛化为 1..N 品种、按需 `fxPairs` 与可插拔 `FeeModel`；标准探针与研究结算分流。覆盖报价、金额、历史汇率、屏障、滑点与可用时间 | AT06～AT08。关闭新导出选项，保留旧评分与 4 品种 `alpha-001.yaml` 兼容 |
-| D04 量化研究 | D03 | research-python 建立锁定环境、命令行入口、1..N 品种动态读取、L1/L2/L3 分级验证、时间切分、双基线、五分层、功效统计、报告和 Pytest。先跑 XAUUSD 单品种试点与开发区 MTF-01/REV-01，再扩 4 品种族 | AT10、AT11。结果不一致时冻结报告发布，保留失败样本 |
+| D04 量化研究 | D03 | alpharsix-research 建立锁定环境、命令行入口、1..N 品种动态读取、L1/L2/L3 分级验证、时间切分、双基线、五分层、功效统计、报告和 Pytest。先跑 XAUUSD 单品种试点与开发区 MTF-01/REV-01，再扩 4 品种族 | AT10、AT11。结果不一致时冻结报告发布，保留失败样本 |
 
 ### 2.2 受管任务与界面
 
@@ -243,7 +243,7 @@ printf '%s\n' "$result_dir"
 
 ### 6.3 开源发布清单
 
-- [ ] 产品统一显示 AlphaRsiX。Java 主仓建议 `alpharsix`，Vue 建议 `alpharsix-web`，Python 建议 `research-python`，三者为相邻工程。保留现有路径到新入口映射和目录迁移说明。不要上传整个 FX-Trading 父目录。
+- [ ] 产品统一显示 AlphaRsiX。Java 主仓建议 `alpharsix`，Vue 建议 `alpharsix-web`，Python 建议 `alpharsix-research`，三者为相邻工程。保留现有路径到新入口映射和目录迁移说明。不要上传整个 FX-Trading 父目录。
 - [ ] 维护 README、快速开始、架构、数据字典、升级与回退、安全报告渠道、贡献流程、第三方依赖清单、许可证与示例数据使用范围。许可证由项目所有者确认。
 - [ ] 检查 Git 历史、构建上下文、镜像层、压缩包、测试日志、截图、配置历史、AI 缓存、原始报告与个人路径。只发布可再分发的合成样例和无凭据配置模板。
 - [ ] CI 顺序为静态检查、依赖边界、Java 和前端测试、Python 锁定环境与 Pytest、PostgreSQL 升级、契约和安全负例、隔离演示、制品摘要。无网络运行阶段禁用真实提供商。
