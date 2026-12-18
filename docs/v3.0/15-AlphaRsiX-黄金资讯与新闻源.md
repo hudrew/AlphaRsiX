@@ -11,7 +11,7 @@
 
 1. NEWS 使用现有控制面 PostgreSQL（开启 `ALPHARSIX_DB_ENABLED=true`，保留原持久卷）。启动后由普通业务库的 Flyway 应用新闻表迁移，不使用研究数据库，也不回写研究目录。数据库不可用时只标明不可用，不以默认配置覆盖原值。
 2. 在管理页先建停用来源，公开订阅只使用配置批准的域名。测试连接与手动同步只在获准范围运行；对付费接口，测试也可能计入用量。保存成功后再决定是否开启独立的自动同步（`ALPHARSIX_NEWS_SYNC_ENABLED`，默认关闭）。
-3. X、Telegram 额外受部署开关 `ALPHARSIX_NEWS_SOCIAL_ENABLED` 控制，默认关闭。先在服务端配置名为 `ALPHARSIX_NEWS_CREDENTIAL_[A-Z0-9_]+` 的环境变量，再在页面填写变量名 `credentialRef` 与批准记录引用 `authorizationRef`；不要在页面里粘贴 Token。Telegram 使用数字 Chat ID，每个获准会话使用独占的专用 Bot 凭据，不和其他轮询程序或 webhook 共用。只读性和数据可见范围须上线前实测。
+3. X、Telegram 额外受部署开关 `ALPHARSIX_NEWS_SOCIAL_ENABLED` 控制，默认关闭。先在服务端配置名为 `ALPHARSIX_NEWS_CREDENTIAL_[A-Z0-9_]+` 的环境变量，再在页面填写变量名 `credentialRef` 与批准记录引用 `authorizationRef`；不要在页面里粘贴 Token。Telegram 使用数字 Chat ID，每个获准会话使用独占的专用 Bot 凭据，不和其他轮询程序或 webhook 共用。只读性和数据可见范围须上线前实测。连接测试调用 Bot 的身份接口（getMe）；只能说明凭据连接成功，指定群/频道权限仍须核对实际收到且通过授权匹配的更新。
 4. 每个 X 源设日、月请求上限；自动、手动、连接测试与失败请求都应计入，不把系统计数当供应商账单。保留期限独立于配置：公共资讯默认 30 天；X、Telegram 默认且最多 1 天。上游许可更严时以更严的限制为准；不确定则保持关闭。
 
 ## 来源与资格
@@ -23,7 +23,7 @@
 | 人民银行、上海黄金交易所 | [人民银行公告](https://www.pbc.gov.cn/goutongjiaoliu/113456/113469/index.html) · [上金所公告](https://www.sge.com.cn/jjsnotice) | 首版仅提供免费官方原站入口，不抓网页，也不显示已自动同步。 |
 | 自定义公共 RSS | 填已获准的 HTTPS 订阅，部署侧用 `ALPHARSIX_NEWS_RSS_HOSTS` 逐个允许该主机后才可同步 | 公开可浏览不是全文聚合或永久保存许可；访问失败时核对域名、出网和返回格式，不放开内网地址 |
 | X 博主 | 先核对[官方账号发文接口](https://developer.x.com/apitools/api?endpoint=%2F2%2Fusers%2F%7Bid%7D%2Ftweets&method=get)、凭据、数字账号 ID、配额与[展示政策](https://docs.x.com/developer-terms/policy) | 仅获准公开账户。帖文只在单次抓取期间用于关键词判断，不持久化；成功获取后替换有限的可见窗口，最多保留 1 天的获准元数据。计费与停止边界按 [X API 用量说明](https://docs.x.com/x-api/getting-started/pricing)核实 |
-| Telegram | 先核对[Bot API](https://core.telegram.org/bots/api)、管理员批准和[内容条款](https://telegram.org/tos/content-licensing)；仅使用专用 Bot 及获准来源 | 不接个人账号、私聊或任意频道历史。只收获准、匹配来源的新消息，社交资讯由管理员查看；机器人可能不能看到群内全部消息，不作为完整归档 |
+| Telegram | 先核对[Bot API](https://core.telegram.org/bots/api)、管理员批准和[内容条款](https://telegram.org/tos/content-licensing)；仅使用专用 Bot 及获准来源 | 不接个人账号、私聊或任意频道历史。只收获准、匹配来源的新消息，社交资讯仅管理员可见；不保留授权前、受保护或转发内容。私有群/频道消息没有公共原文链接时保留空值，不猜测私链；机器人可能不能看到群内全部消息，不作为完整归档 |
 | 金十数据 | 无供应商授权时使用[金十快讯原站](https://flash.jin10.com/) | [官方公告](https://www.jin10.com/example/jin10.com.html)说明旧免费引用页及关联接口停止；不将原站入口标成自动快讯 |
 | 授权付费源 | [LSEG News Service](https://developers.lseg.com/en/product/news) 等可对照采购与授权；未确认前只留官网入口 | 普通网页/App 会员不等于接口、转载、内部存储或分发授权。不尝试未公开或未授权的私有接口 |
 
@@ -41,7 +41,7 @@
 
 **三个链接型预设**：[CME FedWatch](https://www.cmegroup.com/markets/interest-rates/cme-fedwatch-tool.html) 展示利率预期，不是黄金涨跌合约；如后续拟订阅，可单独评估其[官方 FedWatch API](https://www.cmegroup.com/market-data/market-data-api/fedwatch-api.html) 的付费授权。[Metaculus](https://www.metaculus.com/) 是社区预测，不保证有实时黄金题目。[Manifold](https://manifold.markets/) 在此只作为虚拟币预测参考，即使存在[官方 API](https://docs.manifold.markets/api)，本系统也不自动导入。
 
-阅读报价前先核对问题原文、结果名称、行权阈值或参考值、截止时间（带时区）、结算数据来源与规则。页面显示上游报价时间（如果提供）及系统收到时间；截止不等于已经结算。不同标的、时间窗、阈值、报价类型不互换，不把两家合成一个「黄金上涨概率」。买卖价缺失、价格异常、状态未知或同步失败时展示不可用/过期，不补零、不填 50%，不送往行情指标、研究因子或 MT5。
+阅读报价前先核对问题原文、结果名称、行权阈值或参考值、截止时间（带时区）、结算数据来源与规则。页面显示上游报价时间（如果提供）及系统收到时间；截止不等于已经结算。合约的 OPEN/CLOSED/UNKNOWN 和报价的 FRESH/STALE/UNAVAILABLE 是两个状态。仅已成功同步且符合时效条件的数字可见；预测源同步失败即隐藏旧报价，单做一次连接测试不恢复数字。每源只保留最新快照，不形成盘口历史。不同标的、时间窗、阈值、报价类型不互换，不把两家合成一个「黄金上涨概率」。买卖价缺失、价格异常、状态未知或同步失败时展示不可用/过期，不补零、不填 50%，不送往行情指标、研究因子或 MT5。
 
 定向验收使用离线夹具覆盖合法黄金市场、股票或无关 ticker/slug 拒绝、买卖价缺失、截止或已关闭、网络失败及链接权限。实际启用前还要用平台原页核对同市场规则和时间；离线用例不代表真实连接、部署或正式报价验收。
 
@@ -53,7 +53,7 @@
 
 ## 接口与回退
 
-- `GET /api/news/items` 返回 `items`（资讯）、`predictions`（行情快照）、`links`（原站入口）与经过角色过滤的 `statuses`。预测条目带 `market`：结果标签、两侧原报价或中间价、截止时间、上游时间、状态；未知值为 null。浏览器查询此接口不会触发外部拉取。
+- `GET /api/news/items` 返回 `items`（资讯）、`predictions`（行情快照）、`links`（原站入口）与经过角色过滤的 `statuses`。预测条目带 `market`：结果标签、两侧原报价或中间价、截止时间、上游时间、状态；未知值为 null。金额仅在报价可用时返回，浏览器查询此接口不会触发外部拉取。关键字、来源、类型、语言、日期及权限条件在数据库分页前统一过滤。使用返回的 nextCursor 继续读取相同筛选结果；筛选或权限变更则从首页开始，游标不代表登录或授权。X 搜索只覆盖获准落库的元数据，不搜索未落库帖文。
 - `GET /api/news/sources`、`PUT /api/news/sources/{id}`、`DELETE /api/news/sources/{id}?version=...`、`POST /api/news/sources/{id}/test` 和 `POST /api/news/sources/{id}/sync` 都由管理员操作。创建版本为 0，修改和删除提交上次读取的版本；冲突后重新读取，而不是覆盖新设置。
 - 需要停用时，先禁用来源或关闭自动同步。可回退应用版本但保留 PostgreSQL 持久卷与既有迁移历史，不通过删除表或重置 Flyway 恢复。操作时不触碰行情与 MT5 环境。
 

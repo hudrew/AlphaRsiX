@@ -219,76 +219,130 @@ class Sample:
     t: int
     base: tuple
     factors: dict
-    truth: int
+    truth: int | None
     session: str
     real: bool
     long_bp: float | None
     short_bp: float | None
 
 
-def samples(data, p, segment, h, blocked):
+_EXCLUSIONS = ("right_edge_purged", "high_event_abstained", "warmup_purged", "overlap_purged",
+               "missing_gold_or_boundary", "missing_factor_or_boundary")
+
+
+def grid_slots(start, end, step):
+    """Exact scheduled UTC decision-grid slots inside a half-open interval."""
+    return max(0, (end + step - 1) // step - (start + step - 1) // step)
+
+
+def samples(data, p, segment, h, blocked, required=None):
     start, end = p[segment]
     delay, step, age = h * MINUTE, p["stepMinutes"] * MINUTE, p["maxAgeMs"]
+    groups = tuple(p["groups"] if required is None else required)
     gold = data["XAUUSD"]
-    accepted, counts = [], Counter()
+    ready, counts = [], dict.fromkeys((*_EXCLUSIONS, "planned_grid", "candidate", "warmup_elapsed",
+        "gold_inputs_available", "all_required_inputs_available", "eligible_before_settlement",
+        "unsettled_label_gap_or_boundary", "sample"), 0)
     next_eligible = start
-    for t in range((start + step - 1) // step * step, end - delay, step):
+    for t in range((start + step - 1) // step * step, end, step):
+        counts["planned_grid"] += 1
+        if t + delay >= end:
+            counts["right_edge_purged"] += 1
+            continue
         counts["candidate"] += 1
+        warm = t - 15 * MINUTE - age >= start
+        feats = {}
+        if warm:
+            counts["warmup_elapsed"] += 1
+            q = gold.at(t, age)
+            a, b = gold.at(t - 5 * MINUTE, age), gold.at(t - 15 * MINUTE, age)
+            gold_ok = bool(pair(a, q) and gold.unbroken(b, q))
+            if gold_ok:
+                counts["gold_inputs_available"] += 1
+                used = [q, a, b]
+                for group in groups:
+                    asset = GROUPS[group]
+                    peer = data[asset]
+                    pa, pb, pc = peer.at(t - 5 * MINUTE, age), peer.at(t - 15 * MINUTE, age), peer.at(t, age)
+                    if pair(pa, pc) and peer.unbroken(pb, pc):
+                        feats[group] = (delta(asset, pa, pc), delta(asset, pb, pc))
+                        used += [pa, pb, pc]
+                if len(feats) == len(groups):
+                    counts["all_required_inputs_available"] += 1
+        # Exclusive attribution order, separate from all-grid data-availability counts.
         if t in blocked:
             counts["high_event_abstained"] += 1
             continue
-        # Non-overlap also reserves the target window of the preceding scored observation.
+        if not warm:
+            counts["warmup_purged"] += 1
+            continue
         if t < next_eligible:
             counts["overlap_purged"] += 1
             continue
-        if t - 15 * MINUTE - age < start:
-            counts["warmup_purged"] += 1
-            continue
-        q = gold.at(t, age)
-        a, b = gold.at(t - 5 * MINUTE, age), gold.at(t - 15 * MINUTE, age)
-        if not (pair(a, q) and gold.unbroken(b, q)):
+        if not gold_ok:
             counts["missing_gold_or_boundary"] += 1
             continue
-        feats = {}
-        used = [q, a, b]
-        for group in p["groups"]:
-            asset = GROUPS[group]
-            peer = data[asset]
-            pa, pb, pc = peer.at(t - 5 * MINUTE, age), peer.at(t - 15 * MINUTE, age), peer.at(t, age)
-            if pair(pa, pc) and peer.unbroken(pb, pc):
-                feats[group] = (delta(asset, pa, pc), delta(asset, pb, pc))
-                used += [pa, pb, pc]
-        if len(feats) != len(p["groups"]):
+        if len(feats) != len(groups):
             counts["missing_factor_or_boundary"] += 1
             continue
-        counts["issued_before_settlement"] += 1
+
+        counts["eligible_before_settlement"] += 1
         next_eligible = t + delay
-        later = gold.at(t + delay, age)
-        if not gold.unbroken(q, later):
-            counts["unsettled_label_gap_or_boundary"] += 1
-            continue
-        used.append(later)
-        movement, cut = delta("XAUUSD", q, later), p["thresholdBp"][str(h)]
-        y = 2 if movement > cut else 0 if movement < -cut else 1
         spread = 10_000 * (q.ask - q.bid) / q.value if q.bid is not None else None
-        if spread is None:
-            base = (delta("XAUUSD", a, q), delta("XAUUSD", b, q), 0.0, 1.0)
-        else:
-            base = (delta("XAUUSD", a, q), delta("XAUUSD", b, q), spread, 0.0)
+        base = (delta("XAUUSD", a, q), delta("XAUUSD", b, q), 0.0 if spread is None else spread,
+                float(spread is None))
         session = session_of(t)
         base += (float(session == "LONDON"), float(session == "NEW_YORK"))
         all_real = all(u.provenance in {"BROKER_NATIVE", "LICENSED_NATIVE"} for u in used)
+        later = gold.at(t + delay, age)
+        if not gold.unbroken(q, later):
+            counts["unsettled_label_gap_or_boundary"] += 1
+            ready.append(Sample(t, base, feats, None, session, all_real, None, None))
+            continue
+        movement, cut = delta("XAUUSD", q, later), p["thresholdBp"][str(h)]
+        y = 2 if movement > cut else 0 if movement < -cut else 1
+        all_real = all_real and later.provenance in {"BROKER_NATIVE", "LICENSED_NATIVE"}
         fees = p["verifiedExecutionCostBp"]
         long_bp = short_bp = None
-        # Midpoint direction and executable economics remain separate. Execution costs are a
-        # declared diagnostic; this archive does not prove arbitrary size or fills.
+        # Midpoint labels and quote-side economics do not imply actual executable fills.
         if (all_real and q.provenance == later.provenance == "BROKER_NATIVE" and fees is not None
                 and q.bid is not None and later.bid is not None and q.q == t and later.q == t + delay):
             long_bp = (later.bid - q.ask) / q.value * 10_000 - fees
             short_bp = (q.bid - later.ask) / q.value * 10_000 - fees
-        accepted.append(Sample(t, base, feats, y, session, all_real, long_bp, short_bp))
+        ready.append(Sample(t, base, feats, y, session, all_real, long_bp, short_bp))
         counts["sample"] += 1
-    return accepted, dict(counts)
+    assert sum(counts[k] for k in _EXCLUSIONS) + len(ready) == counts["planned_grid"]
+    assert counts["unsettled_label_gap_or_boundary"] + counts["sample"] == len(ready)
+    return ready, counts
+
+
+def settled(rows):
+    return [r for r in rows if r.truth is not None]
+
+
+def decision_accounting(rows, counts, scores=None, threshold=None):
+    """A deployable shadow policy scored only on time-eligible rows, including unsettled outcomes."""
+    evaluated = scores is not None
+    issued = []
+    if evaluated:
+        assert len(scores) == len(rows)
+        issued = [i for i, pr in enumerate(scores) if certainty(pr) >= threshold]
+    issued_settled = sum(rows[i].truth is not None for i in issued)
+    denominator = counts["planned_grid"]
+    return {
+        "status": "FROZEN_POLICY_REPLAY" if evaluated else "NOT_RUN",
+        "planned_grid": denominator,
+        "eligible_before_settlement": len(rows),
+        "not_eligible_on_grid": denominator - len(rows),
+        "model_evaluated": len(rows) if evaluated else 0,
+        "not_run_on_eligible": 0 if evaluated else len(rows),
+        "confidence_abstentions": len(rows) - len(issued) if evaluated else 0,
+        "issued": len(issued),
+        "issued_settled": issued_settled,
+        "issued_unsettled": len(issued) - issued_settled,
+        "issued_coverage_full_grid": len(issued) / denominator if denominator else None,
+        "issued_coverage_eligible_only": len(issued) / len(rows) if rows else None,
+    }
 
 
 def features(sample, groups):
@@ -412,34 +466,60 @@ def ci(rows, left, right, comparisons):
 
 def run(p, data, existing, blocked):
     reports = []
+    step = p["stepMinutes"] * MINUTE
+    embargo = {"train_to_valid": grid_slots(p["train"][1], p["valid"][0], step),
+               "valid_to_oos": grid_slots(p["valid"][1], p["oos"][0], step)}
     for h in HORIZONS:
-        train, tc = samples(data, p, "train", h, blocked)
-        valid, vc = samples(data, p, "valid", h, blocked)
-        oos, oc = samples(data, p, "oos", h, blocked)
+        train_ready, tc = samples(data, p, "train", h, blocked)
+        valid_ready, vc = samples(data, p, "valid", h, blocked)
+        oos_ready, oc = samples(data, p, "oos", h, blocked)
+        train, oos = settled(train_ready), settled(oos_ready)
+        assert tc["planned_grid"] + vc["planned_grid"] + oc["planned_grid"] + sum(embargo.values()) == grid_slots(
+            p["train"][0], p["oos"][1], step)
         report = {"horizonMinutes": h, "counts": {"train": tc, "valid": vc, "oos": oc},
-                  "status": "INSUFFICIENT_DATA", "promotionAllowed": False}
+                  "embargo_grid_slots": embargo, "full_grid_including_embargo": grid_slots(p["train"][0], p["oos"][1], step),
+                  "status": "INSUFFICIENT_DATA", "promotionAllowed": False,
+                  "models": {}}
         reports.append(report)
-        if len(train) < MIN_TRAIN or len(valid) < MIN_OOS or len(oos) < MIN_OOS or len({r.truth for r in train}) < 3:
-            continue
         groups = p["groups"]
         options = {"XAU_ONLY": (), "CROSS_ASSET": tuple(groups)}
         if len(groups) > 1:
             options.update({"WITHOUT_" + g.upper(): tuple(v for v in groups if v != g) for g in groups})
         predictions = {}
         limit = max(1, int(p["coverage"] * len(oos)))
+        ready_to_fit = len(train) >= MIN_TRAIN and len({r.truth for r in train}) == 3
         for name, grouping in options.items():
+            variant_valid, vvc = ((valid_ready, vc) if grouping == tuple(groups)
+                                  else samples(data, p, "valid", h, blocked, grouping))
+            variant_oos, voc = ((oos_ready, oc) if grouping == tuple(groups)
+                                else samples(data, p, "oos", h, blocked, grouping))
+            variant = {"groups": grouping, "status": "NOT_RUN",
+                       "not_run_reason": None, "readiness": {"valid": vvc, "oos": voc},
+                       "oos_decision_accounting": decision_accounting(variant_oos, voc)}
+            report["models"][name] = variant
+            if not ready_to_fit or len(variant_valid) < MIN_OOS:
+                variant["not_run_reason"] = ("INSUFFICIENT_COMMON_TRAIN" if not ready_to_fit
+                                             else "INSUFFICIENT_ELIGIBLE_VALID")
+                continue
             predict, frozen = fit(train, grouping)
-            val_scores = [predict(r) for r in valid]
-            # Coverage threshold freezes on VALID; every OOS row is predicted with it unchanged.
-            rank = min(len(valid) - 1, math.ceil(p["coverage"] * len(valid)) - 1)
+            # Margin comes from point-in-time VALID features, not from which labels happened to settle.
+            val_scores = [predict(r) for r in variant_valid]
+            rank = min(len(variant_valid) - 1, math.ceil(p["coverage"] * len(variant_valid)) - 1)
             cutoff = sorted(map(certainty, val_scores), reverse=True)[rank]
+            own_scores = [predict(r) for r in variant_oos]
+            eligible_labeled = [i for i, row in enumerate(variant_oos) if row.truth is not None]
+            own_settled = [variant_oos[i] for i in eligible_labeled]
+            own_settled_scores = [own_scores[i] for i in eligible_labeled]
+            selected = {i for i, pr in enumerate(own_settled_scores) if certainty(pr) >= cutoff}
             scores = [predict(r) for r in oos]
             predictions[name] = scores
             matched = equal_mask(scores, oos, limit)
-            deployed = {i for i, pr in enumerate(scores) if certainty(pr) >= cutoff}
-            report.setdefault("models", {})[name] = {"groups": grouping, "frozen_train": frozen,
-                "valid_margin_cutoff": cutoff, "oos_fixed_threshold": metrics(oos, scores, deployed),
-                "oos_equal_count_retrospective": metrics(oos, scores, matched)}
+            variant.update({"status": "FROZEN_POLICY_REPLAY", "frozen_train": frozen, "valid_margin_cutoff": cutoff,
+                "oos_decision_accounting": decision_accounting(variant_oos, voc, own_scores, cutoff),
+                "oos_fixed_threshold": metrics(own_settled, own_settled_scores, selected),
+                "oos_equal_count_retrospective": metrics(oos, scores, matched)})
+        if len(oos) < MIN_OOS or not {"CROSS_ASSET", "XAU_ONLY"} <= predictions.keys():
+            continue
         core, control = predictions["CROSS_ASSET"], predictions["XAU_ONLY"]
         report["paired_all_row_brier_reduction"] = ci(oos, core, control, len(HORIZONS) * (len(options) + 1))
         report["session_diagnostics"] = {}
@@ -447,7 +527,7 @@ def run(p, data, existing, blocked):
             inds = [i for i, r in enumerate(oos) if r.session == session]
             report["session_diagnostics"][session] = {"n": len(inds),
                 "paired_brier_reduction": statistics.fmean(brier(oos[i].truth, control[i]) - brier(oos[i].truth, core[i]) for i in inds)}
-        report["source_claims"] = {"all_native_claimed": all(r.real for r in train + valid + oos),
+        report["source_claims"] = {"all_native_claimed": all(r.real for r in train + valid_ready + oos_ready),
             "oos_non_native_rows": sum(not r.real for r in oos), "verified_from_custodian": False}
         shared = [i for i, row in enumerate(oos) if (row.t, h) in existing]
         report["existing_baseline"] = {"status": "MISSING_POINT_IN_TIME_OUTPUT", "shared_rows": len(shared)}
@@ -476,9 +556,9 @@ def evaluate(plan_path, input_path):
     p = plan(raw)
     with input_path.open("rb") as stream:
         data, existing, blocked, digest = load(stream, p)
-    return {"schema": "cross-asset-shadow-report-v1", "active": False, "promotionAllowed": False,
+    return {"schema": "cross-asset-shadow-report-v2", "active": False, "promotionAllowed": False,
             "independentReviewRequired": True, "planSha256": hashlib.sha256(raw).hexdigest(), "inputSha256": digest,
-            "comparability": "COMMON_COMPLETE_CASES; retrospective equal-count ranks are not a live policy",
+            "comparability": "Equal-count diagnostics use common settled rows; full-grid policy coverage includes unsettled issues",
             "economics": "QUOTE_SIDE_DIAGNOSTIC_ONLY; missing cost evidence yields null",
             "horizons": run(p, data, existing, blocked)}
 

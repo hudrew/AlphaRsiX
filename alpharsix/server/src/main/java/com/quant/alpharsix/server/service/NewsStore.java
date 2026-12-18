@@ -24,7 +24,8 @@ final class NewsStore {
                   Instant lastSuccess, Instant lastAttempt, Instant nextAttempt, Instant blockedUntil,
                   String leaseId, Instant leaseUntil) {}
     record Item(String id, String sourceId, String sourceName, String kind, String title, String url,
-                Instant publishedAt, Instant receivedAt, String category, String language, NewsProvider.MarketQuote market) {}
+                Instant publishedAt, Instant receivedAt, String category, String language, NewsProvider.MarketQuote market,
+                String sourceStatus, Instant sourceLastSuccess, int sourceIntervalSeconds) {}
     record Article(String key, String urlKey, String title, String url, Instant published, String category, String language, NewsProvider.MarketQuote market) {}
 
     private static final RowMapper<Source> SOURCE = (r, i) -> new Source(
@@ -163,8 +164,13 @@ final class NewsStore {
             jdbc.sql("DELETE FROM t_news_item WHERE source_id=:id").param("id", id).update();
         }
         if (success != null) {
-            if (List.of("X", "POLYMARKET", "KALSHI").contains(source.config().kind())) {
-                // Link-only rolling snapshot: remove entries no longer returned; never revive them from cache.
+            boolean prediction = List.of("POLYMARKET", "KALSHI").contains(source.config().kind());
+            if (prediction) {
+                // Atomically replace the one latest market snapshot. It is not a historical price stream,
+                // so renewed successful reads refresh its receipt time/TTL without extending social retention.
+                jdbc.sql("DELETE FROM t_news_item WHERE source_id=:id").param("id", id).update();
+            } else if ("X".equals(source.config().kind())) {
+                // Link-only rolling snapshot: remove entries no longer returned, preserving original retention.
                 if (articles.isEmpty()) {
                     jdbc.sql("DELETE FROM t_news_item WHERE source_id=:id").param("id", id).update();
                 } else {
@@ -188,12 +194,12 @@ final class NewsStore {
                         .param("category", a.category()).param("language", a.language()), market).update();
                 // Provider revisions update the presented fields but do not prolong retention.
                 marketParams(jdbc.sql("""
-                        UPDATE t_news_item SET title=:title,category=:category,language=:language,
+                        UPDATE t_news_item SET title=:title,original_url=:url,category=:category,language=:language,
                             market_up=:up,market_down=:down,market_deadline=:deadline,market_updated_at=:updated,market_state=:state,
                             market_label_a=:labelA,market_label_b=:labelB,market_quote_type=:quoteType
                         WHERE source_id=:source AND external_key=:key AND url_key=:urlKey
                         """).param("source", id).param("key", a.key()).param("urlKey", a.urlKey())
-                        .param("title", a.title()).param("category", a.category()).param("language", a.language()),
+                        .param("title", a.title()).param("url", a.url()).param("category", a.category()).param("language", a.language()),
                         market).update();
             }
         }
@@ -208,29 +214,51 @@ final class NewsStore {
 
     List<Item> items(boolean admin, boolean social, String q, String kind, String source, String category,
                      String language, Instant after, Instant before, int limit, boolean predictions) {
+        return items(admin, social, q, kind, source, category, language, after, before, limit, predictions,
+                java.util.Set.of(), null);
+    }
+
+    List<Item> items(boolean admin, boolean social, String q, String kind, String source, String category,
+                     String language, Instant after, Instant before, int limit, boolean predictions,
+                     java.util.Set<String> hiddenSources, NewsPageCursor position) {
         return jdbc.sql("""
-                SELECT i.*,s.name,s.kind FROM t_news_item i JOIN t_news_source s ON s.id=i.source_id
+                SELECT i.*,s.name,s.kind,s.status AS source_status,s.last_success_at AS source_last_success,
+                    s.interval_seconds AS source_interval_seconds
+                FROM t_news_item i JOIN t_news_source s ON s.id=i.source_id
                 WHERE s.enabled AND i.expires_at > now()
                   AND (:predictions = (s.kind IN ('POLYMARKET','KALSHI')))
                   AND (:admin OR s.kind <> 'TELEGRAM')
                   AND (:social OR s.kind NOT IN ('X','TELEGRAM'))
-                  AND (:q = '' OR position(lower(:q) in lower(i.title)) > 0)
+                   AND i.source_id NOT IN (:hidden)
+                   AND (s.kind NOT IN ('X','TELEGRAM') OR s.status <> 'AUTH_REQUIRED')
+                  AND (:q = '' OR NOT EXISTS (
+                          SELECT 1 FROM regexp_split_to_table(lower(:q), '[[:space:]]+') AS terms(term)
+                          WHERE term <> '' AND position(term in lower(i.title || ' ' || s.name || ' ' || i.category)) = 0
+                       ))
                   AND (:kind = '' OR s.kind = :kind)
                   AND (:source = '' OR i.source_id = :source)
                   AND (:category = '' OR upper(i.category) = :category)
                   AND (:language = '' OR lower(i.language) = :language)
                   AND COALESCE(i.published_at,i.received_at) >= :after
                   AND COALESCE(i.published_at,i.received_at) < :before
+                   AND (:firstPage OR COALESCE(i.published_at,i.received_at) < :cursorTime
+                        OR (COALESCE(i.published_at,i.received_at) = :cursorTime
+                            AND (i.source_id, i.external_key) > (:cursorSource, :cursorKey)))
                 ORDER BY COALESCE(i.published_at,i.received_at) DESC, i.source_id, i.external_key
                 LIMIT :limit
                 """).param("admin", admin).param("predictions", predictions).param("social", social).param("q", q).param("kind", kind)
                 .param("source", source).param("category", category).param("language", language)
                 .param("after", offset(after)).param("before", offset(before)).param("limit", limit)
+                .param("hidden", hiddenSources.isEmpty() ? java.util.List.of("") : hiddenSources.stream().sorted().toList())
+                .param("firstPage", position == null).param("cursorTime", offset(position == null ? after : position.time()))
+                .param("cursorSource", position == null ? "" : position.sourceId())
+                .param("cursorKey", position == null ? "" : position.externalKey())
                 .query((r, i) -> new Item(r.getString("source_id") + ":" + r.getString("external_key"),
                         r.getString("source_id"), r.getString("name"), r.getString("kind"),
                         r.getString("title"), r.getString("original_url"), instant(r, "published_at"),
                         instant(r, "received_at"), r.getString("category"), r.getString("language"),
-                        market(r))).list();
+                        market(r),r.getString("source_status"),instant(r, "source_last_success"),
+                        r.getInt("source_interval_seconds"))).list();
     }
 
     private static JdbcClient.StatementSpec marketParams(JdbcClient.StatementSpec s, NewsProvider.MarketQuote m) {

@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import cross_asset_shadow as s
 
@@ -104,6 +105,79 @@ class ShadowTest(unittest.TestCase):
             self.assertGreater(h["counts"]["oos"]["sample"], 30)
             self.assertGreater(h["counts"]["oos"]["warmup_purged"], 0)
             self.assertEqual(h["existing_baseline"]["status"], "MISSING_POINT_IN_TIME_OUTPUT")
+
+    def test_full_grid_breakdown_and_unsettled_issue_reserves_window(self):
+        p = s.plan(json.dumps(public_plan()))
+        p["train"] = [T, T + 50 * M]
+        p["stepMinutes"] = 1
+        rows = []
+        for i in range(50):
+            # Break gold after issue 18, before its maturity 23.
+            if i != 20:
+                rows.append(quote("XAUUSD", i, 2400 + i))
+            # A distinct peer outage later removes eligibility once gold rewarms.
+            if i != 40:
+                rows.append(quote("DXY", i, 103))
+        data, *_ = s.load(stream(rows), p)
+        rs, cs = s.samples(data, p, "train", 5, {T + 17 * M})
+        self.assertEqual(cs["planned_grid"], 50)
+        self.assertEqual(cs["right_edge_purged"], 5)
+        self.assertEqual(cs["high_event_abstained"], 1)
+        self.assertGreater(cs["overlap_purged"], 0)
+        self.assertGreater(cs["missing_gold_or_boundary"], 0)
+        self.assertGreater(cs["missing_factor_or_boundary"], 0)
+        self.assertEqual(cs["unsettled_label_gap_or_boundary"], 1)
+        self.assertEqual(cs["planned_grid"], sum(cs[k] for k in s._EXCLUSIONS) + len(rs))
+        self.assertEqual(rs[0].t, T + 18 * M)
+        self.assertIsNone(rs[0].truth)
+        self.assertFalse(any(T + 18 * M < r.t < T + 23 * M for r in rs))
+        stats = s.decision_accounting(rs, cs, [(0.05, 0.05, 0.9)] * len(rs), .4)
+        self.assertEqual(stats["issued_unsettled"], 1)
+        self.assertEqual(stats["issued"], len(rs))
+        self.assertEqual(stats["issued_coverage_full_grid"], len(rs) / 50)
+        self.assertEqual(stats["confidence_abstentions"], 0)
+        stats = s.decision_accounting(rs, cs, [(0.33, 0.34, 0.33)] * len(rs), .4)
+        self.assertEqual(stats["confidence_abstentions"], len(rs))
+        self.assertEqual(stats["issued"], 0)
+        self.assertEqual(s.decision_accounting(rs, cs)["not_run_on_eligible"], len(rs))
+
+    def test_no_run_includes_denominator_and_embargo_grid(self):
+        p = s.plan(json.dumps(public_plan()))
+        data, *_ = s.load(stream([]), p)
+        result = s.run(p, data, {}, set())
+        for h in result:
+            tc, vc, oc = (h["counts"][k] for k in ("train", "valid", "oos"))
+            self.assertEqual(h["status"], "INSUFFICIENT_DATA")
+            self.assertEqual(h["full_grid_including_embargo"], tc["planned_grid"] + vc["planned_grid"]
+                             + oc["planned_grid"] + sum(h["embargo_grid_slots"].values()))
+            self.assertEqual(h["models"]["XAU_ONLY"]["status"], "NOT_RUN")
+            self.assertEqual(h["models"]["CROSS_ASSET"]["oos_decision_accounting"]["planned_grid"], oc["planned_grid"])
+            self.assertEqual(h["models"]["CROSS_ASSET"]["oos_decision_accounting"]["issued"], 0)
+
+    def test_oos_shortfall_and_future_settlement_do_not_change_frozen_policy(self):
+        p = s.plan(json.dumps(public_plan()))
+
+        def replay(censor_valid):
+            def fake_samples(data, plan, segment, horizon, blocked, required=None):
+                start, end = p[segment]
+                rows = []
+                for i in range(35):
+                    known = segment == "train" or (segment == "valid" and not censor_valid) or i < 10
+                    groups = p["groups"] if required is None else required
+                    rows.append(s.Sample(start + i * M, (i % 3,), {g: (i % 4,) for g in groups},
+                                         i % 3 if known else None, "ASIA_OTHER", False, None, None))
+                return rows, {"planned_grid": s.grid_slots(start, end, p["stepMinutes"] * M)}
+            with patch.object(s, "samples", side_effect=fake_samples):
+                return s.run(p, {}, {}, set())[0]
+
+        before, after = replay(False), replay(True)
+        self.assertEqual(after["status"], "INSUFFICIENT_DATA")
+        for model in ("XAU_ONLY", "CROSS_ASSET"):
+            a, b = before["models"][model], after["models"][model]
+            self.assertEqual(a["valid_margin_cutoff"], b["valid_margin_cutoff"])
+            self.assertEqual(a["oos_decision_accounting"], b["oos_decision_accounting"])
+            self.assertEqual(b["status"], "FROZEN_POLICY_REPLAY")
+            self.assertGreater(b["oos_decision_accounting"]["issued_unsettled"], 0)
 
     def test_no_existing_baseline_issued_late(self):
         p = s.plan(json.dumps(public_plan()))

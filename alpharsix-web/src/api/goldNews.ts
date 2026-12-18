@@ -74,6 +74,7 @@ export type GoldPrediction = {
     deadline?: string | number | null;
     updatedAt?: string | number | null;
     state: string;
+    quoteState?: 'FRESH' | 'STALE' | 'UNAVAILABLE' | null;
     labelA?: string | null;
     labelB?: string | null;
     quoteType?: string | null;
@@ -83,21 +84,57 @@ export function marketPrice(value: number | null | undefined): string {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1
     ? (100 * value).toFixed(1) + '¢' : '未知';
 }
-export function marketOutcomeLabels(prediction: GoldPrediction): [string, string] {
+export function marketOutcomeLabels(prediction: GoldPrediction): [string, string] | null {
   const { labelA, labelB, quoteType } = prediction.market;
   const a = labelA?.toUpperCase();
   const b = labelB?.toUpperCase();
-  if (prediction.kind === 'KALSHI' || quoteType === 'BID_ASK_MIDPOINT') {
-    return a === 'NO' && b === 'YES' ? ['否', '是'] : ['是', '否'];
+  if (prediction.kind === 'KALSHI' && quoteType === 'BID_ASK_MIDPOINT') {
+    if (a === 'YES' && b === 'NO') return ['是', '否'];
+    if (a === 'NO' && b === 'YES') return ['否', '是'];
+  } else if (prediction.kind === 'POLYMARKET' && quoteType === 'OUTCOME_PRICE') {
+    if (a === 'UP' && b === 'DOWN') return ['涨', '跌'];
+    if (a === 'DOWN' && b === 'UP') return ['跌', '涨'];
   }
-  if (a === 'YES' && b === 'NO') return ['是', '否'];
-  if (a === 'NO' && b === 'YES') return ['否', '是'];
-  if (a === 'DOWN' && b === 'UP') return ['跌', '涨'];
-  return ['涨', '跌'];
+  return null;
 }
+export const visibleMarketLabels = (prediction: GoldPrediction) =>
+  prediction.market.state === 'OPEN' && prediction.market.quoteState === 'FRESH'
+    ? marketOutcomeLabels(prediction) : null;
+
 export type NewsAction = { status: string; detail?: string | null };
-export const getNewsItems = (signal?: AbortSignal) =>
-  apiRequest<{ items: NewsItem[]; links?: NewsOriginalLink[]; predictions?: GoldPrediction[]; statuses?: NewsFeedStatus[] }>('/news/items', 'GET', undefined, undefined, signal);
+export type NewsQuery = {
+  q?: string;
+  sourceId?: string;
+  category?: 'OFFICIAL' | 'SOCIAL' | 'NEWS';
+  language?: string;
+  after?: string;
+  before?: string;
+  limit?: number;
+  cursor?: string;
+};
+export type NewsFilters = { group: '' | NewsGroup; source: string; language: string; range: number; keywords: string };
+export function queryForNews(filters: NewsFilters, now = Date.now()): NewsQuery {
+  const category = { official: 'OFFICIAL', social: 'SOCIAL', media: 'NEWS' } as const;
+  return {
+    q: filters.keywords.trim(),
+    sourceId: filters.source,
+    category: filters.group ? category[filters.group] : undefined,
+    language: filters.language,
+    after: filters.range ? new Date(now - filters.range * 86_400_000).toISOString() : undefined,
+    before: filters.range ? new Date(now).toISOString() : undefined,
+    limit: 50,
+  };
+}
+export const getNewsItems = (signal?: AbortSignal, query: NewsQuery = {}) => {
+  const params = new URLSearchParams({ limit: String(query.limit ?? 50) });
+  for (const key of ['q', 'sourceId', 'category', 'language', 'after', 'before', 'cursor'] as const) {
+    const value = query[key];
+    if (value) params.set(key, value);
+  }
+  return apiRequest<{ items: NewsItem[]; links?: NewsOriginalLink[]; predictions?: GoldPrediction[]; statuses?: NewsFeedStatus[]; nextCursor?: string | null }>(
+    '/news/items?' + params.toString(), 'GET', undefined, undefined, signal,
+  );
+};
 export const getNewsSources = (signal?: AbortSignal) =>
   apiRequest<{ sources: NewsSource[] }>('/news/sources', 'GET', undefined, undefined, signal);
 export const saveNewsSource = (id: string, input: NewsSourceInput) =>
@@ -107,9 +144,9 @@ export const deleteNewsSource = (id: string, version: number) =>
 export const checkNewsSource = (id: string, action: 'test' | 'sync') =>
   apiRequest<NewsAction>('/news/sources/' + encodeURIComponent(id) + '/' + action, 'POST');
 
-export function newsGroup(item: Pick<NewsItem, 'kind'>): NewsGroup {
-  if (item.kind === 'X' || item.kind === 'TELEGRAM') return 'social';
-  if (item.kind === 'FED_RSS' || item.kind === 'BLS_RSS' || item.kind === 'CN_NBS_RSS') return 'official';
+export function newsGroup(item: Pick<NewsItem, 'kind' | 'category'>): NewsGroup {
+  if (item.kind === 'X' || item.kind === 'TELEGRAM' || item.category === 'SOCIAL') return 'social';
+  if (item.category === 'OFFICIAL' || item.kind === 'FED_RSS' || item.kind === 'BLS_RSS' || item.kind === 'CN_NBS_RSS') return 'official';
   return 'media';
 }
 
@@ -119,24 +156,4 @@ export function safeNewsUrl(raw?: string | null): string | undefined {
     const url = new URL(raw);
     if (url.protocol === 'https:' && !url.username && !url.password) return url.href;
   } catch { /* An invalid upstream link is not actionable. */ }
-}
-
-export function searchNews(items: NewsItem[], filters: {
-  group: '' | NewsGroup;
-  source: string;
-  language: string;
-  range: number;
-  keywords: string;
-}, now = Date.now()): NewsItem[] {
-  const tokens = filters.keywords.trim().toLowerCase().split(/\s+/u).filter(Boolean);
-  const time = (value?: string | number | null) =>
-    (typeof value === 'number' ? value : Date.parse(value ?? '')) || 0;
-  return items.filter(item => {
-    const haystack = [item.title, item.sourceName, item.category].join(' ').toLowerCase();
-    return (!filters.group || newsGroup(item) === filters.group)
-      && (!filters.source || item.sourceId === filters.source)
-      && (!filters.language || item.language === filters.language)
-      && (!filters.range || time(item.publishedAt ?? item.receivedAt) >= now - filters.range * 86_400_000)
-      && tokens.every(token => haystack.includes(token));
-  }).sort((a, b) => time(b.publishedAt ?? b.receivedAt) - time(a.publishedAt ?? a.receivedAt));
 }

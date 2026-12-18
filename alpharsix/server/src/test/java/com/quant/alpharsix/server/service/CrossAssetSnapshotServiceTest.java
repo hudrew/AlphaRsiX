@@ -116,10 +116,77 @@ class CrossAssetSnapshotServiceTest {
         assertNull(read(doc, true).generation());
         doc.put("asOfUtcMs", NOW);
         doc.withArray("quotes").add(quote("DXY", "DX_FUTURES", "DXH7", 100, NOW - 500));
-        assertNull(read(doc, true).generation());
+        var duplicates = read(doc, true);
+        assertEquals("REJECTED", status(duplicates, "DXY").state());
+        assertEquals("DUPLICATE_ASSET", status(duplicates, "DXY").reason());
+        assertEquals("fixture-001", duplicates.generation());
         doc.withArray("quotes").remove(1);
         ((ObjectNode) doc.path("quotes").get(0)).put("receivedAtUtcMs", NOW - 1_000);
         assertEquals("UNKNOWN", find(read(doc, true), "DXY").state());
+    }
+
+    private static CrossAssetSnapshotService.IngressQuote status(CrossAssetSnapshotService.Snapshot s, String id) {
+        return s.ingress().quotes().stream().filter(q -> id.equals(q.id())).findFirst().orElseThrow();
+    }
+
+    @Test void distinguishesUnconfiguredAbsentMalformedAndStalePublication() throws Exception {
+        assertEquals("UNCONFIGURED", new CrossAssetSnapshotService("", true, Map::of, CLOCK).read().ingress().state());
+        assertEquals("INVALID_PUBLICATION", new CrossAssetSnapshotService("relative.json", true, Map::of, CLOCK)
+                .read().ingress().state());
+        Path file = temp.resolve("does-not-exist.json");
+        var reader = new CrossAssetSnapshotService(file.toString(), true, Map::of, CLOCK);
+        assertEquals("NO_PUBLICATION", reader.read().ingress().state());
+        Files.writeString(file, "{raw: token}");
+        assertEquals("INVALID_PUBLICATION", reader.read().ingress().state());
+        var doc = schema(NOW - 180_000);
+        doc.withArray("quotes").add(quote("DXY", "CASH_INDEX", "DXY", 100, NOW - 181_000));
+        var old = read(doc, true);
+        assertEquals("STALE", old.ingress().state());
+        assertEquals(180_000, old.ingress().publicationAgeMs());
+        assertEquals("PUBLICATION_STALE", status(old, "DXY").reason());
+    }
+
+    @Test void healthyRowsSurviveMalformedOrQuarantinedRowsAndDiagnosticsAreSanitized() throws Exception {
+        var doc = schema(NOW);
+        doc.withArray("quotes")
+                .add(quote("DXY", "CASH_INDEX", "DXY", 100, NOW - 500))
+                .add(quote("US10Y", "NOMINAL_YIELD", "UST10Y", 4.2, NOW - 300))
+                .add(quote("NASDAQ", "CASH_INDEX", "wrong-kind", 2000, NOW - 600))
+                .addObject().put("id", "/tmp/raw-token-must-not-escape");
+        var sourceInfo = doc.putObject("diagnostics");
+        sourceInfo.put("rejectedRows", 3);
+        sourceInfo.putArray("quotes")
+                .addObject().put("id", "US10Y").put("reason", "OUT_OF_ORDER");
+        sourceInfo.withArray("quotes").addObject().put("id", "DXY").put("reason", "provider raw tokens");
+        var snapshot = read(doc, true);
+        assertEquals("AVAILABLE", snapshot.ingress().state());
+        assertEquals(5, snapshot.ingress().rejectedRows());
+        assertEquals("LIVE", find(snapshot, "DXY").state());
+        assertEquals("OK", status(snapshot, "DXY").reason());
+        assertEquals("UNKNOWN", find(snapshot, "US10Y").state());
+        assertEquals("REJECTED", status(snapshot, "US10Y").state());
+        assertEquals("OUT_OF_ORDER", status(snapshot, "US10Y").reason());
+        assertEquals(300, status(snapshot, "US10Y").quoteAgeMs());
+        assertNull(find(snapshot, "US10Y").change());
+        assertEquals("IDENTITY_MISMATCH", status(snapshot, "NASDAQ").reason());
+        String response = JsonYamlMappers.json().writeValueAsString(snapshot);
+        assertFalse(response.contains("raw-token"));
+        assertFalse(response.contains("provider raw tokens"));
+    }
+
+    @Test void explainsUnconfirmedSessionPermissionsAndNoTick() throws Exception {
+        var doc = schema(NOW);
+        doc.withArray("quotes")
+                .add(quote("DXY", "CASH_INDEX", "DXY", 100, NOW - 500))
+                .add(quote("XAGUSD", "SPOT", "XAGUSD", 29, NOW - 500).put("session", "UNKNOWN"))
+                .add(quote("WTI", "CL_FUTURES", "CL", 65, NOW - 500).put("latency", "DELAYED"));
+        doc.putObject("diagnostics").putArray("quotes").addObject().put("id", "NASDAQ").put("reason", "NO_TICK");
+        var snapshot = read(doc, false);
+        assertEquals("REALTIME_DISABLED", status(snapshot, "DXY").reason());
+        assertEquals("SESSION_UNVERIFIED", status(snapshot, "XAGUSD").reason());
+        assertEquals("PROVIDER_DELAYED", status(snapshot, "WTI").reason());
+        assertEquals("NO_TICK", status(snapshot, "NASDAQ").reason());
+        assertEquals("UNAVAILABLE", status(snapshot, "NASDAQ").state());
     }
 
     @Test void duplicateJsonKeyDoesNotSelectOneOfConflictingPublications() throws IOException {

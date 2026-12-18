@@ -36,11 +36,51 @@ export interface CrossShadow {
   reason: string;
   drivers: string[];
 }
+export const INGRESS_STATES = {
+  AVAILABLE: '已收到采集发布',
+  UNCONFIGURED: '未配置外部采集',
+  NO_PUBLICATION: '尚未收到发布',
+  INVALID_PUBLICATION: '发布未通过校验',
+  STALE: '发布已过期',
+  UNKNOWN: '状态未知',
+} as const;
+export const INGRESS_REASONS = {
+  UNKNOWN: '原因未知',
+  UNCONFIGURED: '未配置外部采集',
+  NO_PUBLICATION: '尚未收到发布',
+  INVALID_PUBLICATION: '发布未通过校验',
+  NO_TICK: '尚无此品种报价',
+  INVALID_ROW: '报价未通过校验',
+  OUT_OF_ORDER: '报价时间顺序异常',
+  IDENTITY_MISMATCH: '报价来源或合约不一致',
+  DUPLICATE_ASSET: '同一品种重复上报',
+  SESSION_UNVERIFIED: '交易时段未核实',
+  LATENCY_UNVERIFIED: '报价延迟未核实',
+  REALTIME_DISABLED: '未启用实时权限',
+  PROVIDER_DELAYED: '上游提供延迟报价',
+  QUOTE_STALE: '报价已过期',
+  PUBLICATION_STALE: '发布已过期',
+  MARKET_CLOSED: '市场休市',
+  OK: '该品种已通过采集校验',
+} as const;
+export interface IngressQuote {
+  id: AssetId;
+  state: QuoteState | 'REJECTED' | 'UNAVAILABLE';
+  reason: keyof typeof INGRESS_REASONS;
+  quoteAgeMs: number | null;
+}
+export interface IngressStatus {
+  state: keyof typeof INGRESS_STATES;
+  publicationAgeMs: number | null;
+  rejectedRows: number | null;
+  quotes: IngressQuote[];
+}
 export interface CrossSnapshot {
   asOfUtcMs: number | null;
   generation: string;
   quotes: CrossQuote[];
   predictions: CrossShadow[];
+  ingress: IngressStatus | null;
 }
 
 const knownStates = new Set<QuoteState>(['LIVE', 'DELAYED', 'STALE', 'CLOSED', 'UNKNOWN', 'OFFLINE']);
@@ -54,6 +94,33 @@ const timestamp = (v: unknown) => {
   return n !== null && Number.isSafeInteger(n) && n > 0 && n < 253402300799999 ? n : null;
 };
 const quoteState = (v: unknown): QuoteState => knownStates.has(v as QuoteState) ? v as QuoteState : 'UNKNOWN';
+
+function boundedWhole(v: unknown, max: number): number | null {
+  return typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 && v <= max ? v : null;
+}
+function knownKey<T extends object>(labels: T, candidate: unknown, fallback: keyof T): keyof T {
+  return typeof candidate === 'string' && Object.prototype.hasOwnProperty.call(labels, candidate) ? candidate as keyof T : fallback;
+}
+function parseIngress(raw: unknown): IngressStatus | null {
+  if (raw == null || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const r = rec(raw);
+  const rows = new Map<AssetId, IngressQuote>();
+  if (Array.isArray(r.quotes)) for (const v of r.quotes.slice(0, 15)) {
+    const q = rec(v);
+    const id = txt(q.id) as AssetId;
+    if (!knownAssets.has(id) || rows.has(id)) continue;
+    rows.set(id, {
+      id, state: q.state === 'REJECTED' || q.state === 'UNAVAILABLE' ? q.state : quoteState(q.state), reason: knownKey(INGRESS_REASONS, q.reason, 'UNKNOWN'),
+      quoteAgeMs: boundedWhole(q.quoteAgeMs, 30 * 24 * 3600000),
+    });
+  }
+  return {
+    state: knownKey(INGRESS_STATES, r.state, 'UNKNOWN'),
+    publicationAgeMs: boundedWhole(r.publicationAgeMs, 30 * 24 * 3600000),
+    rejectedRows: boundedWhole(r.rejectedRows, 10000),
+    quotes: [...rows.values()],
+  };
+}
 
 export function isGoldChartSymbol(symbol: unknown): boolean {
   return typeof symbol === 'string' && (
@@ -128,7 +195,7 @@ export function parseCrossSnapshot(raw: unknown): CrossSnapshot {
       reason: txt(p.reason, 240), drivers: shadowReady ? drivers : [],
     });
   }
-  return { asOfUtcMs, generation, quotes: [...quotes.values()], predictions };
+  return { asOfUtcMs, generation, quotes: [...quotes.values()], predictions, ingress: parseIngress(record.ingress) };
 }
 
 export async function getCrossSnapshot(signal: AbortSignal): Promise<CrossSnapshot> {

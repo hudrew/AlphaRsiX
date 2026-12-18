@@ -257,12 +257,14 @@ public final class OfficialNewsProvider implements NewsProvider {
             Instant published = Instant.ofEpochSecond(time);
             if (predates(source, published) || msg.path("has_protected_content").asBoolean(false)
                 || chat.path("has_protected_content").asBoolean(false)
-                || msg.has("forward_origin") || msg.has("via_bot")) continue;
+                || msg.has("forward_origin") || msg.has("forward_from") || msg.has("forward_from_chat")
+                || msg.has("forward_sender_name") || msg.has("forward_date")
+                || msg.path("is_automatic_forward").asBoolean(false) || msg.has("via_bot")) continue;
             String mid = msg.path("message_id").asText("");
             String title = cleanTitle(first(msg.path("text").asText(""), msg.path("caption").asText("")));
-            if (!digits(mid) || title.isBlank()) continue;
+            if (!mid.matches("[1-9][0-9]{0,19}") || title.isBlank()) continue;
             String username = chat.path("username").asText("");
-            String url = username.matches("[A-Za-z0-9_]{4,64}") ? "https://t.me/" + username + "/" + mid : "";
+            String url = username.matches("[A-Za-z0-9_]{4,64}") ? "https://t.me/" + username + "/" + mid : null;
             entries.add(new Article(mid, title, url, published, "SOCIAL", ""));
         }
         return new Batch(List.copyOf(entries), offset == 0 ? null : Long.toString(offset));
