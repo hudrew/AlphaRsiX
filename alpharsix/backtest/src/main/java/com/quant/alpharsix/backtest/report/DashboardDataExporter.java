@@ -401,7 +401,9 @@ public final class DashboardDataExporter {
         payload.put("referenceLevels", referenceLevels);
         payload.put("chartCalendar", "UTC_00_V2".equals(referenceLevels.tradingSession())
                 ? "UTC_24H" : referenceLevels.tradingSession());
-        payload.put("atr14Meta", Map.of("period", 14, "method", "WILDER", "unit", "QUOTE_PRICE", "seedScope", "LOADED_SERIES"));
+        payload.put("atr14Meta", ChartReferenceLevels.atr14Metadata());
+        // No authenticated, source-scoped closure schedule is supplied by this exporter.
+        // Never infer closedDateKeys from price gaps or the freshness heuristic.
         return payload;
     }
 

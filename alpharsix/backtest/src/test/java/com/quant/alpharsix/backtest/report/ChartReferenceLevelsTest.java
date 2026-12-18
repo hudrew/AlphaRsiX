@@ -29,6 +29,16 @@ class ChartReferenceLevelsTest {
         assertEquals(ChartReferenceLevels.wilderAtr14(bars.subList(0, 15)).get(840_000L), result.get(840_000L));
     }
 
+    @Test void rejectsNonpositiveQuotesAndRequiresFreshPriorCloseAfterReset() {
+        List<BarWithFeatures> bars = new ArrayList<>();
+        for (int i = 0; i < 14; i++) bars.add(bar("src", Timeframe.M1, i * 60_000L, (i + 1) * 60_000L, 105, 95, 100, true));
+        bars.add(bar("src", Timeframe.M1, 840_000, 900_000, 100, 0, 95, true));
+        for (int i = 15; i < 30; i++) bars.add(bar("src", Timeframe.M1, i * 60_000L, (i + 1) * 60_000L, 106, 94, 100, true));
+        var atr = ChartReferenceLevels.wilderAtr14(bars);
+        assertEquals(1, atr.size());
+        assertEquals(12, atr.get(29 * 60_000L), 1e-10);
+    }
+
     @Test void referenceLevelsUseOnlyObservedClosedBarsBeforeDisplayCutoffAndSameSource() {
         var days = List.of(
                 bar("src", Timeframe.D1, "2025-02-28T00:00:00Z", "2025-03-01T00:00:00Z", 160, 60, 100, true),
@@ -78,6 +88,9 @@ class ChartReferenceLevelsTest {
         var node = JsonYamlMappers.json().valueToTree(payload);
         assertEquals("UTC_24H", node.path("chartCalendar").asText());
         assertEquals("WILDER", node.path("atr14Meta").path("method").asText());
+        assertEquals("PREVIOUS_CLOSE_REQUIRED", node.path("atr14Meta").path("seed").asText());
+        assertEquals("OBSERVED_BARS_ONLY", node.path("atr14Meta").path("gapPolicy").asText());
+        assertFalse(node.has("closedDateKeys"), "calendar labels do not certify trading closures");
         assertEquals("D1", node.path("referenceLevels").path("levels").get(0).path("source").asText());
         assertEquals(110, node.path("referenceLevels").path("levels").get(0).path("price").asDouble());
         var candle = node.path("bars").get(0);

@@ -22,6 +22,12 @@ final class ChartReferenceLevels {
 
     private ChartReferenceLevels() {}
 
+    static Map<String, Object> atr14Metadata() {
+        return Map.of("period", ATR_PERIOD, "method", "WILDER", "unit", "QUOTE_PRICE",
+                "seedScope", "LOADED_SERIES", "seed", "PREVIOUS_CLOSE_REQUIRED",
+                "gapPolicy", "OBSERVED_BARS_ONLY");
+    }
+
     static Map<Long, Double> wilderAtr14(List<BarWithFeatures> bars) {
         var values = new HashMap<Long, Double>();
         Bar previous = null;
@@ -30,13 +36,14 @@ final class ChartReferenceLevels {
         double atr = 0;
         for (var sample : bars) {
             Bar bar = sample.bar();
-            if (!usable(bar) || previous != null && (bar.openTimeUtcMs() < previous.closeTimeUtcMs()
+            boolean valid = usable(bar) && bar.low() > 0;
+            if (!valid || previous != null && (bar.openTimeUtcMs() < previous.closeTimeUtcMs()
                     || !sameSeries(bar, previous))) {
                 previous = null;
                 count = 0;
                 sum = 0;
             }
-            if (!usable(bar)) continue;
+            if (!valid) continue;
             // As in standard Wilder initialization, the first observed bar has no prior close.
             if (previous != null) {
                 double tr = bar.trueRange(previous.close());

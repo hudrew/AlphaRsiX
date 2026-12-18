@@ -606,6 +606,13 @@ function beginNoteRequest() {
   const current = noteRequests.begin();
   return () => current() && key === noteScope.value;
 }
+// ECharts custom tooltip formatters return HTML. Keep review-note text out
+// of the HTML markup, including the marker name used by default tooltips.
+function escapeChartNoteText(value: unknown): string {
+  const text = typeof value === 'string' ? value : '';
+  return text.replaceAll('&', '&amp;').replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;');
+}
 const newNoteTag = ref('复盘笔记');
 const newNoteContent = ref('');
 const savingNote = ref(false);
@@ -1324,8 +1331,11 @@ function renderUnifiedChart() {
       }
       if (bestI >= 0) {
         const pinPrice = note.price > 0 ? note.price : list[bestI].h;
+        const safeTag = escapeChartNoteText(note.tag) || '复盘标注';
+        const safeContent = escapeChartNoteText(note.content);
+        const safeDetail = escapeChartNoteText(`${formatBjt(note.barUtcMs)} BJT · ${pinPrice}`);
         markPoints.push({
-          name: `📝 ${note.tag || '标注'}`,
+          name: '📝 复盘标注',
           coord: [bestI, pinPrice],
           value: '📝',
           symbol: 'pin',
@@ -1333,7 +1343,7 @@ function renderUnifiedChart() {
           itemStyle: { color: p.accentBlue },
           label: { fontSize: 10, color: '#fff' },
           tooltip: {
-            formatter: () => `<b>📝 ${note.tag || '复盘标注'}</b><br/>${note.content || ''}<br/><span style="opacity:.75">${formatBjt(note.barUtcMs)} BJT · ${pinPrice}</span>`
+            formatter: () => `<b>📝 ${safeTag}</b><br/>${safeContent}<br/><span style="opacity:.75">${safeDetail}</span>`
           }
         });
       }

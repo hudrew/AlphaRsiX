@@ -114,6 +114,13 @@
 - [ ] 如改动 Python 研究工具，再按需要运行 `UV_OFFLINE=1 bash alpharsix-research/tools/verify.sh l1`；Java 定向测试按工作区工具链运行。无 Docker 或真实行情时单独写明未验证，不能用模拟验证替代真实报价验收。
 - [ ] 回退优先关闭新增图层或撤回新预设；不得清空已有偏好，不关闭现有保护。提交说明列已通过测试、未验证场景和是否部署。**本方案不授权合并、部署、修改计划任务或启用实盘。**
 
+## 稳定性补充：刷新、闭市日历和 ATR
+
+- 分时与多周期在同一品种、来源周期和日期切片更新时保留上次已核验画面，明确展示画面原批次；新批次通过校验才替换。切品种、日期或数据周期时清掉旧画面。刷新失败可以只重试读取，缩放按时间锚点保留。
+- 周／月线允许由**同一已发布快照**携带的 `verifiedClosureCalendar` 标注整日休市。要求 `alpharsix.chart-closures.v1`、`APPROVED_FULL_SESSION_CLOSURES`、明确的 symbol/runId/generation/sourceId/convention、日历版本、可用时点及合法的交易日日期。短暂停市、财经新闻、没有某日 K 线，都不等于已核实休市。本版本没有用户机器上经核验的日历发布源，供应链缺失时不豁免缺日。
+- 统一 Wilder ATR14：没有独立可信前收时，首根只建立前收，后续 14 个真实波幅的均值才是首个 ATR；之后按 Wilder 递推。前端检测到数据间断时，跨段指标从新段重新预热。未核实的缺口与休市不混同，也不改冻结研究制品。
+- 图表标注提示按文本呈现保存的标签和正文，保持原有时间、价格与复盘流程。
+
 ## 参考
 
 - [AlphaRsiX 指标入口（固定版本）](https://github.com/hudrew/AlphaRsiX/blob/d44fec6/alpharsix-web/src/config/chartIndicators.ts)
