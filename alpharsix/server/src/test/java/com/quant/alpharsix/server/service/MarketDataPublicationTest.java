@@ -1,5 +1,7 @@
 package com.quant.alpharsix.server.service;
 
+import com.quant.alpharsix.common.enums.Timeframe;
+import com.quant.alpharsix.common.model.Bar;
 import com.quant.alpharsix.server.framework.util.JsonYamlUtils;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -14,6 +16,26 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.*;
 
 class MarketDataPublicationTest {
+    @Test
+    void readsOnlySelectedSourceFramesAndRejectsSeedsPastFirstTick(@TempDir Path dir) {
+        long first = 7_200_000;
+        var sync = MarketDataPublication.fromSync(Map.of("symbols", Map.of(
+                "XAUUSD", Map.of("status", "LIVE", "warmupSourceKey", "a".repeat(64),
+                        "warmupFrames", List.of("H1"), "firstTickUtcMs", first,
+                        "spreadSource", "MT5_QUOTE", "spreadPrice", .25),
+                "EURUSD", Map.of("status", "LIVE", "warmupSourceKey", "../legacy",
+                        "warmupFrames", List.of("H1"), "firstTickUtcMs", first))));
+        var warmup = sync.warmups().get("XAUUSD");
+        assertEquals(dir.resolve("a".repeat(64)), warmup.directory(dir));
+        Bar usable = new Bar("seed", "XAUUSD", Timeframe.H1, first - 3_600_000, first, 2, 3, 1, 2, 1, true);
+        Bar future = new Bar("seed", "XAUUSD", Timeframe.H1, first, first + 3_600_000, 2, 3, 1, 2, 1, true);
+        Bar omitted = new Bar("seed", "XAUUSD", Timeframe.H4, 0, first, 2, 3, 1, 2, 1, true);
+        assertEquals(List.of(usable), warmup.eligible(List.of(usable, future, omitted)));
+        assertEquals("PARTIAL", sync.quotes().get("XAUUSD").warmupStatus());
+        assertEquals("MT5_QUOTE", sync.quotes().get("XAUUSD").spreadSource());
+        assertFalse(sync.warmups().containsKey("EURUSD"));
+    }
+
     @Test
     void carriesFallbackProvenanceButNeverTreatsFileMtimeOrClosedQuotesAsLive(@TempDir Path dir) throws Exception {
         String time = "2026-12-18T02:30:00Z";

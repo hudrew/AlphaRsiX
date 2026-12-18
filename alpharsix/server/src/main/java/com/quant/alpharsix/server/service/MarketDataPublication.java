@@ -1,5 +1,6 @@
 package com.quant.alpharsix.server.service;
 
+import com.quant.alpharsix.common.model.Bar;
 import com.quant.alpharsix.server.framework.util.JsonYamlUtils;
 import com.quant.alpharsix.server.framework.util.SafePathUtils;
 
@@ -10,23 +11,45 @@ import java.time.format.DateTimeParseException;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 /** Publication-pinned source labels; file modification time is never a quote timestamp. */
-record MarketDataPublication(Map<String, Quote> quotes, int maxStaleSec) {
-    record Quote(String sourceId, String sourceName, String status, Long lastBarUtcMs, boolean fallback) {}
+record MarketDataPublication(Map<String, Quote> quotes, int maxStaleSec, Map<String, Warmup> warmups) {
+    record Quote(String sourceId, String sourceName, String status, Long lastBarUtcMs, boolean fallback,
+                 String spreadSource, Double spreadPrice, String warmupStatus) {}
+
+    record Warmup(String sourceKey, Set<String> frames, long firstTickUtcMs) {
+        Path directory(Path root) { return root.resolve(sourceKey); }
+
+        List<Bar> eligible(List<Bar> bars) {
+            return bars.stream().filter(bar -> frames.contains(bar.timeframe().name())
+                    && bar.closeTimeUtcMs() <= firstTickUtcMs).toList();
+        }
+
+        static Warmup fromReport(Map<?, ?> row) {
+            if (!(row.get("warmupSourceKey") instanceof String key) || !key.matches("[a-f0-9]{64}")
+                    || !(row.get("warmupFrames") instanceof List<?> raw)
+                    || !(row.get("firstTickUtcMs") instanceof Number time) || time.longValue() <= 0) return null;
+            Set<String> frames = raw.stream().filter(String.class::isInstance).map(String.class::cast)
+                    .filter(Set.of("H1", "H4", "D1")::contains).collect(Collectors.toUnmodifiableSet());
+            return new Warmup(key, frames, time.longValue());
+        }
+    }
 
     static MarketDataPublication empty() {
-        return new MarketDataPublication(Map.of(), 0);
+        return new MarketDataPublication(Map.of(), 0, Map.of());
     }
 
     static MarketDataPublication offlineFiles(List<String> symbols) {
         Map<String, Quote> quotes = new LinkedHashMap<>();
-        symbols.forEach(symbol -> quotes.put(symbol, new Quote("local-csv", "本地 CSV", "OFFLINE", null, false)));
-        return new MarketDataPublication(quotes, 0);
+        symbols.forEach(symbol -> quotes.put(symbol, new Quote("local-csv", "本地 CSV", "OFFLINE", null, false, null, null, null)));
+        return new MarketDataPublication(quotes, 0, Map.of());
     }
 
     static MarketDataPublication fromSync(Map<String, Object> report) {
         Map<String, Quote> quotes = new LinkedHashMap<>();
+        Map<String, Warmup> warmups = new LinkedHashMap<>();
         if (report.get("symbols") instanceof Map<?, ?> details) {
             details.forEach((key, value) -> {
                 if (!(key instanceof String symbol) || !(value instanceof Map<?, ?> info)) return;
@@ -35,11 +58,18 @@ record MarketDataPublication(Map<String, Quote> quotes, int maxStaleSec) {
                 String sourceName = info.get("sourceName") instanceof String s ? s : "";
                 Long time = Boolean.TRUE.equals(info.get("localReuse")) ? null : parseTime(info.get("lastUtcIso"));
                 boolean fallback = info.containsKey("fallbackSourceId") || Boolean.TRUE.equals(report.get("failoverOccurred"));
-                quotes.put(symbol, new Quote(sourceId, sourceName, status, time, fallback));
+                Warmup warmup = Warmup.fromReport(info);
+                if (warmup != null) warmups.put(symbol, warmup);
+                String warmupStatus = "LIVE".equals(status) || "MARKET_CLOSED".equals(status)
+                        ? (warmup == null || warmup.frames().isEmpty() ? "MISSING"
+                           : warmup.frames().size() < 3 ? "PARTIAL" : "AVAILABLE") : null;
+                String spreadSource = info.get("spreadSource") instanceof String s ? s : null;
+                Double spreadPrice = info.get("spreadPrice") instanceof Number n ? n.doubleValue() : null;
+                quotes.put(symbol, new Quote(sourceId, sourceName, status, time, fallback, spreadSource, spreadPrice, warmupStatus));
             });
         }
         int threshold = report.get("maxStaleSec") instanceof Number n ? n.intValue() : 0;
-        return new MarketDataPublication(quotes, threshold);
+        return new MarketDataPublication(quotes, threshold, warmups);
     }
 
     List<String> offlineSymbols() {

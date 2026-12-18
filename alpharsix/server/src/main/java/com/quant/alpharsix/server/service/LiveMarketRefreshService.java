@@ -174,7 +174,9 @@ final class LiveMarketRefreshService {
         EngineRunMeta runMeta = EngineConfigLoader.createRunMeta(engineConfig, "LIVE_POLL")
                 .withTickProvenance(inputTicks.equals(ctx.liveTickDir())
                         ? TickProvenance.SYNTHETIC_FROM_M1 : TickProvenance.UNKNOWN);
-        String fingerprint = computeLiveInputFingerprint(runMeta.configHash(), symbols, aiMode, inputTicks, inputWarmup);
+        boolean online = inputTicks.equals(ctx.liveTickDir());
+        String fingerprint = computeLiveInputFingerprint(runMeta.configHash(), symbols, aiMode, inputTicks, inputWarmup,
+                marketData, online);
         if (!force && !fingerprint.isEmpty() && fingerprint.equals(lastLiveRefreshFingerprint) && !lastLiveLatestSnapshots.isEmpty()) {
             return buildSkippedResponse(runMeta, symbols, aiMode, t0);
         }
@@ -182,7 +184,7 @@ final class LiveMarketRefreshService {
         BrokerTimeConverter timeConverter = ctx.createTimeConverter(engineConfig);
         List<CalendarEvent> allNews = ctx.loadNewsCalendar(engineConfig);
         List<BatchExperimentRunner.SymbolTask> symbolTasks = buildCsvTasks(symbols, registry, engineConfig, timeConverter, allNews,
-                inputTicks, inputWarmup);
+                inputTicks, inputWarmup, marketData, online);
 
         Path liveArchiveDir = ctx.getOutputDir().resolve("runs").resolve("live_latest");
         Files.createDirectories(liveArchiveDir);
@@ -261,14 +263,23 @@ final class LiveMarketRefreshService {
             BrokerTimeConverter timeConverter,
             List<CalendarEvent> allNews,
             Path tickDir,
-            Path warmupDir
+            Path warmupDir, MarketDataPublication marketData, boolean online
     ) throws IOException {
         List<BatchExperimentRunner.SymbolTask> symbolTasks = new ArrayList<>();
         for (String sym : symbols) {
             InstrumentSpec spec = registry.require(sym);
             Path csv = AlpharsixPortalContext.findCsvForSymbol(tickDir, sym);
             if (csv == null) continue;
-            List<Bar> warmupBars = ctx.loadWarmupBarsForSymbol(sym, timeConverter, warmupDir);
+            List<Bar> warmupBars;
+            var warmup = marketData.warmups().get(sym);
+            if (online) {
+                // No verified source selection means no seeds, never the legacy flat online cache.
+                warmupBars = warmup == null || warmup.frames().isEmpty() ? List.of()
+                        : warmup.eligible(ctx.loadWarmupBarsForSymbol(sym, timeConverter,
+                                warmup.directory(warmupDir), warmup.frames()));
+            } else {
+                warmupBars = ctx.loadWarmupBarsForSymbol(sym, timeConverter, warmupDir);
+            }
             List<CalendarEvent> symNews = NewsCalendarCsvReader.filterForInstrument(allNews, spec);
             symbolTasks.add(new BatchExperimentRunner.SymbolTask(
                     spec,
@@ -396,7 +407,7 @@ final class LiveMarketRefreshService {
     }
 
     private String computeLiveInputFingerprint(String engineConfigHash, List<String> symbols, String aiMode,
-                                               Path tickDir, Path warmupDir) throws IOException {
+                                               Path tickDir, Path warmupDir, MarketDataPublication marketData, boolean online) throws IOException {
         StringBuilder sb = new StringBuilder();
         sb.append(engineConfigHash).append('|').append(aiMode).append('|')
                 .append(tickDir).append('|').append(warmupDir).append('|');
@@ -406,8 +417,12 @@ final class LiveMarketRefreshService {
         for (String sym : symbols) {
             sb.append(sym).append(':');
             appendFileSig(sb, AlpharsixPortalContext.findCsvForSymbol(tickDir, sym));
+            var warmup = marketData.warmups().get(sym);
+            if (online && warmup == null) continue;
+            Path scoped = online ? warmup.directory(warmupDir) : warmupDir;
+            if (online) sb.append(warmup.sourceKey()).append('|');
             for (Timeframe tf : List.of(Timeframe.H1, Timeframe.H4, Timeframe.D1)) {
-                appendFileSig(sb, warmupDir.resolve(sym + "_" + tf.name() + ".csv"));
+                if (!online || warmup.frames().contains(tf.name())) appendFileSig(sb, scoped.resolve(sym + "_" + tf.name() + ".csv"));
             }
         }
         return sb.toString();

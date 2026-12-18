@@ -1,5 +1,7 @@
 package com.quant.alpharsix.backtest.datasource;
 
+import com.quant.alpharsix.common.util.CryptoHashUtils;
+
 import com.quant.alpharsix.common.model.TickProvenance;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -887,31 +889,16 @@ public final class KlineDataSourceManager {
                             }
                             long firstTickUtc = window.get(0).openSec() + 2L;
 
-                            double effectiveSpread = fmt.spreadPrice();
-                            if ("MT5_LOCAL".equals(source.getType()) && adapters.mt5LocalQuoteStore() != null) {
-                                Mt5LocalQuoteStore.QuoteSnapshot q = adapters.mt5LocalQuoteStore().getQuote(sym);
-                                if (q != null && Double.isFinite(q.spreadPrice()) && q.spreadPrice() > 0.0) {
-                                    effectiveSpread = q.spreadPrice();
-                                }
-                            }
-                            int ticks = writeMt5Ticks(targetTickDir.resolve(sym + ".csv"), window, effectiveSpread, fmt.decimals());
-
-                            boolean refreshedWarmup = false;
-                            if (targetWarmupDir != null && !warmupFresh(targetWarmupDir, sym, warmupCacheSec)) {
-                                try {
-                                    List<KlineBar> h1All = adapter.fetchOhlc(source, sym, "1h", 300);
-                                    List<KlineBar> h1Seed = tail(h1All.stream().filter(b -> b.openSec() + 3600L <= firstTickUtc).toList(), 60);
-                                    List<KlineBar> h4Seed = tail(aggregateH4(h1All).stream().filter(b -> b.openSec() + 14400L <= firstTickUtc).toList(), 40);
-                                    List<KlineBar> d1All = adapter.fetchOhlc(source, sym, "1d", 90);
-                                    List<KlineBar> d1Seed = tail(d1All.stream().filter(b -> b.openSec() + 86400L <= firstTickUtc).toList(), 40);
-
-                                    if (!h1Seed.isEmpty()) writeBarCsv(targetWarmupDir.resolve(sym + "_H1.csv"), h1Seed, fmt.decimals());
-                                    if (!h4Seed.isEmpty()) writeBarCsv(targetWarmupDir.resolve(sym + "_H4.csv"), h4Seed, fmt.decimals());
-                                    if (!d1Seed.isEmpty()) writeBarCsv(targetWarmupDir.resolve(sym + "_D1.csv"), d1Seed, fmt.decimals());
-                                    refreshedWarmup = !h1Seed.isEmpty() || !h4Seed.isEmpty() || !d1Seed.isEmpty();
-                                } catch (Exception warmupEx) {
-                                    info.put("warmupWarning", warmupEx.getMessage());
-                                }
+                            SpreadSelection spread = liveSpread(source, sym, fmt.spreadPrice(), maxStaleSec);
+                            int ticks = writeMt5Ticks(targetTickDir.resolve(sym + ".csv"), window, spread.price(), fmt.decimals());
+                            if (targetWarmupDir != null) {
+                                String key = warmupSourceKey(source, sym);
+                                Path scoped = targetWarmupDir.resolve(key);
+                                List<String> frames = syncWarmup(adapter, source, sym, scoped, warmupCacheSec,
+                                        firstTickUtc, fmt.decimals(), info);
+                                info.put("warmupSourceKey", key);
+                                info.put("warmupFrames", frames);
+                                info.put("firstTickUtcMs", firstTickUtc * 1000L);
                             }
 
                             info.put("ok", true);
@@ -919,7 +906,8 @@ public final class KlineDataSourceManager {
                             info.put("m1Bars", window.size());
                             info.put("ticks", ticks);
                             info.put("lastClose", window.get(window.size() - 1).close());
-                            info.put("warmupRefreshed", refreshedWarmup);
+                            info.put("spreadSource", spread.source());
+                            info.put("spreadPrice", spread.price());
                         } catch (Exception ex) {
                             info.put("ok", false);
                             info.put("error", ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage());
@@ -1276,6 +1264,62 @@ public final class KlineDataSourceManager {
         } catch (IOException ex) {
             Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING);
         }
+    }
+
+    private record SpreadSelection(double price, String source) {}
+
+    private SpreadSelection liveSpread(KlineDataSourceConfig.SourceEntry source, String symbol,
+                                       double configured, int maxStaleSec) {
+        if ("MT5_LOCAL".equals(source.getType()) && adapters.mt5LocalQuoteStore() != null) {
+            String mapped = KlineDataSourceAdapters.mt5Symbol(source, symbol);
+            var quote = adapters.mt5LocalQuoteStore().getQuote(mapped);
+            long now = System.currentTimeMillis();
+            int ageLimit = maxStaleSec > 0 ? maxStaleSec : 300;
+            if (quote != null && quote.updatedAtUtcMs() > 0 && quote.updatedAtUtcMs() <= now
+                    && now - quote.updatedAtUtcMs() <= ageLimit * 1000L
+                    && Double.isFinite(quote.spreadPrice()) && quote.spreadPrice() > 0) {
+                return new SpreadSelection(quote.spreadPrice(), "MT5_QUOTE");
+            }
+        }
+        return new SpreadSelection(configured, "CONFIG_DEFAULT");
+    }
+
+    private static String warmupSourceKey(KlineDataSourceConfig.SourceEntry source, String symbol) {
+        return CryptoHashUtils.sha256Hex(String.join("\n", source.getId(), source.getType(), source.getBaseUrl(),
+                symbol, source.getSymbolOverrides().getOrDefault(symbol, "")));
+    }
+
+    private static List<String> syncWarmup(KlineDataSourceAdapter adapter, KlineDataSourceConfig.SourceEntry source,
+            String symbol, Path dir, int maxAge, long firstTickUtc, int decimals, Map<String, Object> info) {
+        List<String> frames = new ArrayList<>();
+        if (warmupFresh(dir, symbol, maxAge)) {
+            info.put("warmupRefreshed", false);
+            return List.of("H1", "H4", "D1");
+        }
+        try {
+            List<KlineBar> h1 = adapter.fetchOhlc(source, symbol, "1h", 300);
+            addWarmup(dir, symbol, "H1", h1, 3600L, firstTickUtc, 60, decimals, frames);
+            addWarmup(dir, symbol, "H4", aggregateH4(h1), 14400L, firstTickUtc, 40, decimals, frames);
+        } catch (Exception ex) {
+            info.put("warmupWarning", "H1/H4 预热当前不可用");
+        }
+        try {
+            List<KlineBar> d1 = adapter.fetchOhlc(source, symbol, "1d", 90);
+            addWarmup(dir, symbol, "D1", d1, 86400L, firstTickUtc, 40, decimals, frames);
+        } catch (Exception ex) {
+            info.put("warmupWarning", frames.isEmpty() ? "高周期预热当前不可用" : "部分高周期预热当前不可用");
+        }
+        info.put("warmupRefreshed", !frames.isEmpty());
+        return List.copyOf(frames);
+    }
+
+    private static void addWarmup(Path dir, String symbol, String tf, List<KlineBar> bars, long seconds,
+            long firstTickUtc, int limit, int decimals, List<String> frames) throws IOException {
+        List<KlineBar> seeds = tail(bars.stream().filter(b -> b.openSec() + seconds <= firstTickUtc).toList(), limit);
+        if (seeds.isEmpty()) return;
+        Files.createDirectories(dir);
+        writeBarCsv(dir.resolve(symbol + "_" + tf + ".csv"), seeds, decimals);
+        frames.add(tf);
     }
 
     private static boolean warmupFresh(Path warmupDir, String sym, int maxAgeSec) {

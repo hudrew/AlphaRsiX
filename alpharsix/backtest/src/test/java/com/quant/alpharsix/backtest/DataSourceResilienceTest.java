@@ -68,7 +68,7 @@ class DataSourceResilienceTest {
                 try (OutputStream os = ex.getResponseBody()) { os.write(err); }
                 return;
             }
-            long ageOffsetSec = primaryStale.get() || (primaryStaleEur.get() && query.contains("EURUSD")) ? 1800L : 60L; // 30min old when stale, 1min old when fresh
+            long ageOffsetSec = !query.contains("interval=1m") ? 300_000L : primaryStale.get() || (primaryStaleEur.get() && query.contains("EURUSD")) ? 1800L : 60L; // 30min old when stale, 1min old when fresh
             byte[] ok = buildMockBarsJson(2650.0, 20, ageOffsetSec).getBytes(StandardCharsets.UTF_8);
             ex.getResponseHeaders().set("Content-Type", "application/json");
             ex.sendResponseHeaders(200, ok.length);
@@ -76,6 +76,11 @@ class DataSourceResilienceTest {
         });
 
         mockHttp.createContext("/backup", ex -> {
+            if (!ex.getRequestURI().getRawQuery().contains("interval=1m")) {
+                ex.sendResponseHeaders(503, -1);
+                ex.close();
+                return;
+            }
             byte[] ok = buildMockBarsJson(1.0820, 20, backupStale.get() ? 1800L : 60L).getBytes(StandardCharsets.UTF_8);
             ex.getResponseHeaders().set("Content-Type", "application/json");
             ex.sendResponseHeaders(200, ok.length);
@@ -127,13 +132,24 @@ class DataSourceResilienceTest {
             assertEquals(true, hcStale.get("autoSwitched"));
             assertEquals("live-backup", mgr.getActiveSourceId(), "Stale primary must trigger failover to fresh backup");
 
-            // 3. Per-Symbol Fallback: switch to live-primary (fresh), make it fail only EURUSD -> backup fills EURUSD
+            // Cache EURUSD higher-timeframe candles from the primary before we break it.
             primaryStale.set(false);
+            var seeded = mgr.syncSymbols(List.of("EURUSD"), tickDir, warmupDir, 60, 600, "live-primary");
+            var primarySeed = (Map<?, ?>) ((Map<?, ?>) seeded.get("symbols")).get("EURUSD");
+            String primaryKey = (String) primarySeed.get("warmupSourceKey");
+            assertTrue(Files.isRegularFile(warmupDir.resolve(primaryKey).resolve("EURUSD_H1.csv")));
+            // 3. Per-symbol fallback takes the fresh M1 from backup, but its higher-timeframe fetch fails.
             primaryRejectEur.set(true);
             mgr.switchActiveSource("live-primary", "MANUAL", "test per-symbol fallback");
             Map<String, Object> syncRes = mgr.syncSymbols(List.of("XAUUSD", "EURUSD"), tickDir, warmupDir, 60, 0, null);
             assertEquals(2, ((Number) syncRes.get("okCount")).intValue());
             assertEquals(true, syncRes.get("partialFallbackUsed"));
+            var backupSeed = (Map<?, ?>) ((Map<?, ?>) syncRes.get("symbols")).get("EURUSD");
+            String backupKey = (String) backupSeed.get("warmupSourceKey");
+            assertNotEquals(primaryKey, backupKey);
+            assertEquals(List.of(), backupSeed.get("warmupFrames"));
+            assertFalse(Files.exists(warmupDir.resolve(backupKey).resolve("EURUSD_H1.csv")));
+            assertTrue(Files.isRegularFile(warmupDir.resolve(primaryKey).resolve("EURUSD_H1.csv")));
             assertTrue(Files.exists(tickDir.resolve("XAUUSD.csv")));
             assertTrue(Files.exists(tickDir.resolve("EURUSD.csv")));
 
@@ -252,6 +268,35 @@ class DataSourceResilienceTest {
         } finally {
             mockHttp.stop(0);
         }
+    }
+
+    @Test
+    void mt5UsesMappedAliasForCandlesAndSpreadAndMarksConfiguredFallback(@TempDir Path dir) throws Exception {
+        Path ticks = Files.createDirectory(dir.resolve("ticks"));
+        var store = new Mt5LocalQuoteStore(Files.createDirectory(dir.resolve("quote-store")));
+        long minute = Instant.now().getEpochSecond() / 60 * 60 - 60;
+        var bars = List.of(List.of(minute, 2000.0, 2001.0, 1999.0, 2000.0, 8));
+        store.ingest(Map.of("symbols", List.of(
+                Map.of("symbol", "XAUUSD", "bid", 2000.0, "ask", 2001.0, "m1", bars),
+                Map.of("symbol", "METALX", "bid", 2000.0, "ask", 2000.25, "m1", bars),
+                Map.of("symbol", "METALY", "m1", bars))));
+        Path cfgFile = dir.resolve("sources.yaml");
+        var cfg = new KlineDataSourceConfig();
+        cfg.setActiveSourceId("mt5-local");
+        cfg.setSources(List.of(KlineDataSourceConfig.SourceEntry.of("mt5-local", "MT5", "MT5_LOCAL",
+                true, 1, "", "", "", 5, "DIRECT", "", Map.of("XAUUSD", "METALX", "EURUSD", "METALY"))));
+        KlineDataSourceConfig.saveYamlAtomic(cfgFile, cfg);
+        var manager = new KlineDataSourceManager(cfgFile, ticks, new KlineDataSourceAdapters(new OutboundHttpClientFactory(), store));
+        manager.setForceMarketOpenForTest(true);
+        var sync = manager.syncSymbols(List.of("XAUUSD", "EURUSD"), ticks, null, 60, 0, null);
+        var results = (Map<?, ?>) sync.get("symbols");
+        var gold = (Map<?, ?>) results.get("XAUUSD");
+        var euro = (Map<?, ?>) results.get("EURUSD");
+        assertEquals(2, sync.get("okCount"));
+        assertEquals("MT5_QUOTE", gold.get("spreadSource"));
+        assertEquals(.25, (Double) gold.get("spreadPrice"), 1e-9);
+        assertEquals("CONFIG_DEFAULT", euro.get("spreadSource"));
+        assertTrue((Double) euro.get("spreadPrice") > 0);
     }
 
     @Test

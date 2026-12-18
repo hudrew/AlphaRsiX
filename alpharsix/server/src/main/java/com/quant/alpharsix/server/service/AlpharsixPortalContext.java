@@ -403,6 +403,11 @@ public class AlpharsixPortalContext {
         return runArchiveService.loadWarmupBarsForSymbol(symbol, conv, source);
     }
 
+    List<Bar> loadWarmupBarsForSymbol(String symbol, BrokerTimeConverter conv, Path source,
+                                     java.util.Set<String> frames) throws IOException {
+        return runArchiveService.loadWarmupBarsForSymbol(symbol, conv, source, frames);
+    }
+
     public void promoteRunToActive(Path srcRunDir) throws IOException {
         runArchiveService.promoteRunToActive(srcRunDir);
     }

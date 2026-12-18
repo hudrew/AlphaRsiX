@@ -152,9 +152,15 @@ public class RunArchiveService {
     }
 
     List<Bar> loadWarmupBarsForSymbol(String symbol, BrokerTimeConverter conv, Path warmupDir) throws IOException {
+        return loadWarmupBarsForSymbol(symbol, conv, warmupDir, Set.of("H1", "H4", "D1"));
+    }
+
+    List<Bar> loadWarmupBarsForSymbol(String symbol, BrokerTimeConverter conv, Path warmupDir,
+                                     Set<String> frames) throws IOException {
         if (warmupDir == null || !Files.isDirectory(warmupDir)) return List.of();
         List<Bar> all = new ArrayList<>();
         for (Timeframe tf : List.of(Timeframe.H1, Timeframe.H4, Timeframe.D1)) {
+            if (!frames.contains(tf.name())) continue;
             Path candidate = warmupDir.resolve(symbol + "_" + tf.name() + ".csv");
             if (Files.exists(candidate)) {
                 all.addAll(HistoricalBarCsvReader.readBars(candidate, symbol, tf, conv));
