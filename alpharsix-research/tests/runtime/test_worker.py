@@ -8,7 +8,7 @@ from unittest.mock import Mock
 
 import pytest
 
-import worker
+import alpharsix_research.runtime.worker as worker
 
 
 @pytest.mark.parametrize(('queue', 'classification'), [('BLIND', 'SYNTHETIC'), ('DEV', 'HOLDOUT')])

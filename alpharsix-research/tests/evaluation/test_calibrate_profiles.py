@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from calibrate_profiles import DAY, PROFILES, _folds, _score, _select_rows, main
+from alpharsix_research.evaluation.calibrate_profiles import DAY, PROFILES, _folds, _score, _select_rows, main
 from tests.data.test_train_registrar import files, main as registrar_main
 
 

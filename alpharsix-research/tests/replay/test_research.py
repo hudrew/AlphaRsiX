@@ -3,16 +3,16 @@ import hashlib
 import json
 import pytest
 from decimal import Decimal as D
-from statistics_alpha import (
+from alpharsix_research.evaluation.statistics_alpha import (
     analyze, continuous, evaluate_verdict, ranks, training, holm, walk_forward,
     momentum_baseline, session_baseline, momentum_filter_baseline, static_session_filter_baseline,
 )
-from research import (
+from alpharsix_research.replay.research import (
     costs, cost_version_for_plan, count_rollover_days, unique, require, Quotes,
     resolve_fx_spec, run as run_research,
 )
-from power_alpha import estimate_power
-from factor_harness import (
+from alpharsix_research.evaluation.power_alpha import estimate_power
+from alpharsix_research.factors.factor_harness import (
     append_trial_log, causal_perturbation_check, evaluate_factor,
     materialize_wide_tables, plugin_ema_trend_gate, plugin_mtf_01,
     plugin_rev_01, static_safety_check,

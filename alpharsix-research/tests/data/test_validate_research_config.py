@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from validate_research_config import main, parse_config
+from alpharsix_research.data.validate_research_config import main, parse_config
 
 
 @pytest.fixture
@@ -89,9 +89,9 @@ def test_indentless_sequence_does_not_relax_yaml_rejections(invalid):
 
 
 def test_shared_research_symbol_grammar():
-    from pilot_tools import SYMBOL as pilot_symbol
-    from train_registrar import SYMBOL as registrar_symbol
-    from validate_research_config import SYMBOL
+    from alpharsix_research.runtime.pilot_tools import SYMBOL as pilot_symbol
+    from alpharsix_research.data.train_registrar import SYMBOL as registrar_symbol
+    from alpharsix_research.data.validate_research_config import SYMBOL
 
     assert SYMBOL is registrar_symbol is pilot_symbol
     for valid in ("XAUUSD", "XAUUSD.S", "A0_1-2", "1A"):

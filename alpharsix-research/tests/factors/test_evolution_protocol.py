@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-import evolution_protocol as protocol
+import alpharsix_research.factors.evolution_protocol as protocol
 
 
 def packet():

@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from ingest_ticks import audit_raw_csv, main
+from alpharsix_research.data.ingest_ticks import audit_raw_csv, main
 
 HEADER = '<DATE>\t<TIME>\t<BID>\t<ASK>\t<LAST>\t<VOLUME>\t<FLAGS>\n'
 

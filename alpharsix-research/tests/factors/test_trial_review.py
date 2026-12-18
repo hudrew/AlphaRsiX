@@ -2,10 +2,10 @@ import json
 
 import pytest
 
-from evolve import run
-from factor_harness import materialize_wide_tables
+from alpharsix_research.factors.evolve import run
+from alpharsix_research.factors.factor_harness import materialize_wide_tables
 from tests.replay.test_research import _write_synthetic_wide_bundle
-from trial_review import review
+from alpharsix_research.factors.trial_review import review
 
 
 def _write(log, records):

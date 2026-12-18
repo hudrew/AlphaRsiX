@@ -6,7 +6,7 @@ GBPJPY, and EURGBP use their own evidence; EURGBP covers MEAN_REVERTING_CROSS).
 Do not give it the HOLDOUT directory.
 
 ```bash
-uv run --project alpharsix-research --frozen python alpharsix-research/calibrate_profiles.py \
+uv run --project alpharsix-research --frozen python alpharsix-research/tools/research_cli.py calibrate-profiles \
   --symbol XAUUSD --train-dir /private/train --instruments /private/instruments.yaml \
   --public-key /private/registrar.pub.der --evidence-dir /private/dev-review
 ```

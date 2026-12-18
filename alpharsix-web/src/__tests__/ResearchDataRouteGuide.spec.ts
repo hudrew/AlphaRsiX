@@ -26,7 +26,7 @@ describe('offline TRAIN route guide', () => {
       expect(wrapper.text()).toContain('-Clock $BrokerClock');
       expect(wrapper.text()).toContain('uv run --project alpharsix-research --frozen python');
       await wrapper.get('select').setValue('mt5_mql5_readonly');
-      expect(wrapper.text()).toContain('export_mt5_train.py bounds');
+      expect(wrapper.text()).toContain('research_cli.py export-mt5-train bounds');
       expect(wrapper.text()).toContain('--clock "$BROKER_CLOCK"');
       await wrapper.get('input[value="A"]').setValue(true);
       expect(wrapper.get('select').element.value).toBe('exness');
@@ -64,7 +64,7 @@ describe('offline TRAIN route guide', () => {
       await button(wrapper, '复制归档命令').trigger('click');
       await flushPromises();
       expect(wrapper.get('[role="status"]').text()).toContain('手动复制');
-      expect(wrapper.get('pre').text()).toContain('fetch_ticks.py --route dukascopy');
+      expect(wrapper.get('pre').text()).toContain('research_cli.py fetch-ticks --route dukascopy');
     } finally { wrapper.unmount(); }
   });
 });

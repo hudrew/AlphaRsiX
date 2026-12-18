@@ -3,9 +3,9 @@ import json
 from pathlib import Path
 import pytest
 
-from io_utils import sha256_file, write_json_utf8
-from slippage_calibrator import calibrate_from_deals
-from strategy_miner import (
+from alpharsix_research.io_utils import sha256_file, write_json_utf8
+from alpharsix_research.evaluation.slippage_calibrator import calibrate_from_deals
+from alpharsix_research.factors.strategy_miner import (
     PROTOTYPE_FAMILIES,
     compute_eratio,
     compute_orthogonality_corr,
@@ -287,9 +287,9 @@ def test_orthogonality_correlation_and_slippage_calibrator():
 
 def test_vectorized_neighbor_decisions_match_each_builtin(tmp_path, monkeypatch):
     import pyarrow.parquet as pq
-    import prototype_arrow as columnar
-    from strategy_miner import evaluate_neighborhood_smoothness
-    from wide_arrow import read_label_index
+    import alpharsix_research.replay.prototype_arrow as columnar
+    from alpharsix_research.factors.strategy_miner import evaluate_neighborhood_smoothness
+    from alpharsix_research.replay.wide_arrow import read_label_index
 
     parquet = tmp_path / 'vector'
     materialize_micro_tables(_build_fixture_micro_dir(tmp_path, classification='SYNTHETIC'), parquet)
@@ -310,7 +310,7 @@ def test_vectorized_neighbor_decisions_match_each_builtin(tmp_path, monkeypatch)
             k for k in table[0] if k not in ('row_id', 'horizon', 'direction')))
         assert projected == {k: v for k, v in full_index.items() if k[1] == horizon}
         with monkeypatch.context() as mp:
-            mp.setattr('strategy_miner.build_neighbor_scorer',
+            mp.setattr('alpharsix_research.factors.strategy_miner.build_neighbor_scorer',
                        lambda _name, ordered, f, _defaults: lambda params: f(ordered, **params))
             original = evaluate_neighborhood_smoothness(fn, defaults, rows, full_index, horizon)
         assert evaluate_neighborhood_smoothness(fn, defaults, rows, projected, horizon) == original

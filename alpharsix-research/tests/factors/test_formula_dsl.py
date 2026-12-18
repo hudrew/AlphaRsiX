@@ -1,7 +1,7 @@
 import pytest
 
-from formula_dsl import compile_formula
-from research_contracts import causal_perturbation_check
+from alpharsix_research.factors.formula_dsl import compile_formula
+from alpharsix_research.research_contracts import causal_perturbation_check
 
 
 def rows(values, instrument='A'):

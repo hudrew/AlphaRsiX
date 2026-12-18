@@ -9,8 +9,8 @@ import zipfile
 
 import pytest
 
-import fetch_ticks as f
-from io_utils import read_json_utf8
+import alpharsix_research.data.fetch_ticks as f
+from alpharsix_research.io_utils import read_json_utf8
 
 
 def test_duka_limits_intrahour_and_resumes_completed_hours(tmp_path):

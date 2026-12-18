@@ -42,7 +42,7 @@ python3 scripts/cross-assets/publish_cross_assets.py \
 完整计划字段、JSONL 行类型与报告限制见 [离线研究输入输出手册](../../alpharsix-research/docs/cross_asset_shadow.md)。
 
 ~~~bash
-python3 alpharsix-research/cross_asset_shadow.py \
+python3 alpharsix-research/tools/research_cli.py cross-asset-shadow \
   /srv/private/dev/plan.json /srv/private/dev/quotes.jsonl \
   /srv/private/dev/shadow-report-new.json
 ~~~

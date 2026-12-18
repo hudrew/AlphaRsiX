@@ -4,8 +4,8 @@ import zipfile
 
 import pytest
 
-from export_dialogue_mql5 import DOMAIN, digest, package
-from train_registrar import openssl
+from alpharsix_research.evaluation.export_dialogue_mql5 import DOMAIN, digest, package
+from alpharsix_research.data.train_registrar import openssl
 
 
 def raw(obj):

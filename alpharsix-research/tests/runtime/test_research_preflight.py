@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-import replay_inputs
-from research_preflight import main
+import alpharsix_research.replay.replay_inputs as replay_inputs
+from alpharsix_research.runtime.research_preflight import main
 
 
 def fixture(root, *, split='SYNTHETIC'):
@@ -100,7 +100,7 @@ def test_fee_and_fx_validation_identical_after_extraction(tmp_path, capsys, inst
 
 
 def test_legacy_consumer_helpers_still_use_shared_contract():
-    import research
+    import alpharsix_research.replay.research as research
     assert research.prepare_input is replay_inputs.prepare_input
     assert research.resolve_fx_spec is replay_inputs.resolve_fx_spec
     assert research.InputContractError is replay_inputs.InputContractError
@@ -113,19 +113,20 @@ def test_staged_preflight_runs_with_stdlib_only(tmp_path):
     local = Path(__file__).resolve().parents[2]
     stage = tmp_path/'stage output'
     stage.mkdir()
-    package = subprocess.run([bash, str(local/'stage_research_sources.sh'), str(stage)],
+    package = subprocess.run([bash, str(local/'tools/_internal/stage_research_sources.sh'), str(stage)],
                              capture_output=True, text=True, check=False)
     assert package.returncode == 0, package.stderr
     staged = stage/'alpharsix-research'
-    assert (staged/'research.py').is_file()
-    assert (staged/'worker.py').is_file()
+    assert (staged/'tools/research_cli.py').is_file()
+    assert (staged/'alpharsix_research/runtime/worker.py').is_file()
+    assert not (staged/'research.py').exists() and not (staged/'legacy-cli').exists()
     assert (stage/'alpharsix/test-fixtures/config/xauusd-pilot.yaml').is_file()
     assert not (stage/'config').exists() and not (stage/'output').exists()
     bundle = tmp_path/'input bundle'
     bundle.mkdir()
     digest = fixture(bundle)
 
-    command = [sys.executable, '-B', '-E', '-S', str(staged/'research_preflight.py'),
+    command = [sys.executable, '-B', '-E', '-S', str(staged/'tools/research_cli.py'), 'research-preflight',
                str(bundle), '--expected-manifest-sha256', digest]
     result = subprocess.run(command, cwd=tmp_path, capture_output=True, text=True, check=False)
     assert result.returncode == 0, result.stderr
@@ -136,6 +137,6 @@ def test_staged_preflight_runs_with_stdlib_only(tmp_path):
     assert result.returncode == 2, result.stderr
     assert json.loads(result.stdout) == {'status': 'NOT_READY', 'reason': 'ARTIFACT_SHA_MISMATCH', 'file': 'labels.json'}
 
-    again = subprocess.run([bash, str(local/'stage_research_sources.sh'), str(stage)],
+    again = subprocess.run([bash, str(local/'tools/_internal/stage_research_sources.sh'), str(stage)],
                            capture_output=True, text=True, check=False)
     assert again.returncode == 2

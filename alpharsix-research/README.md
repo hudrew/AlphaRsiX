@@ -2,6 +2,12 @@
 
 面向研究与维护人员。受管研究默认关闭。先根据手里的证据选择入口：仅验证想法用 [对话研究的合成演示](../docs/v3.0/13-AlphaRsiX-对话式因子研究.md)；准备真实报价走 [TRAIN 准入](../docs/training-tick-admission.md)；核对已实现和尚未验收的范围，看 [验收跟踪](../docs/v3.0/08-AlphaRsiX-P0差距与验收跟踪.md)。下列命令在工作区根目录、WSL Ubuntu 24.04 x86_64 执行。
 
+## 正式入口与迁移
+
+从仓库根目录运行：`bash alpharsix-research/tools/verify.sh l1`（或显式指定 `l2`、`l3`）。
+Python 命令使用 `uv run --project alpharsix-research --frozen python alpharsix-research/tools/research_cli.py --help`。
+试跑用 `bash alpharsix-research/tools/run_xauusd_pilot.sh`。旧根目录脚本仅供迁移期间的计划任务；仓内工具和最小暂存不再借用它们。
+
 ## 工程布局
 
 - `alpharsix_research/`：研究实现，按 data、replay、evaluation、factors、runtime 分层。
@@ -17,10 +23,10 @@
 需要 Docker Engine、Compose、OpenSSL、Python 3.12、uv 0.8.22 和可用构建缓存。依赖见 [uv.lock](uv.lock)、alpharsix/pom.xml、alpharsix-web/package-lock.json。首次准备需要下载 Maven、npm、Python 依赖和镜像。脚本使用 node:24-alpine、nginx:alpine、Temurin 25、postgres:16-alpine 和 smoke.sh 内指定摘要的 python:3.12-slim。脚本不修改正在运行的 Compose 项目。检查构建配置只含开发参数后执行。
 
 ```bash
-bash alpharsix-research/check_sdk.sh
-bash alpharsix-research/verify.sh
+bash alpharsix-research/tools/verify.sh l2
+bash alpharsix-research/tools/verify.sh l3
 # 已经预取镜像及依赖且具备 npm 层缓存时
-UV_OFFLINE=1 ALPHA_OFFLINE=1 bash alpharsix-research/verify.sh
+UV_OFFLINE=1 ALPHA_OFFLINE=1 bash alpharsix-research/tools/verify.sh l3
 ```
 
 脚本为每次执行分配独立的临时目录和镜像标签。构建上下文只复制模块源文件、构建描述、SQL 和计算配置。Mock 与研究回放不联网。临时 HTTP、Nginx、执行器和数据库仅共享无外网的容器回环地址，无宿主端口。控制面仅为临时空库使用初始化账户。只授予 EXECUTE 的测试角色用于验证状态机。勿将演示角色、口令或数据带入长期部署。停止临时容器时丢弃内存卷，日志、合成报告、逻辑备份及构建镜像在本地保留。
@@ -28,7 +34,7 @@ UV_OFFLINE=1 ALPHA_OFFLINE=1 bash alpharsix-research/verify.sh
 输出目录以第一行 Evidence directory 为准。检查 build.log、images.txt、runs/base、runs/A/manifest.json、runs/reportA/report.md、summary.json、folds.json 和 checksums.json。任何差异都应停止发布。运行独立 Python 复核时目标目录须为新路径。
 
 ```bash
-uv run --project alpharsix-research --frozen python alpharsix-research/research.py INPUT NEW_REPORT
+uv run --project alpharsix-research --frozen python alpharsix-research/tools/research_cli.py research INPUT NEW_REPORT
 ```
 
 ## 核对隔离打包
@@ -39,11 +45,11 @@ uv run --project alpharsix-research --frozen python alpharsix-research/research.
 
 ```bash
 stage=$(mktemp -d)
-bash alpharsix-research/stage_research_sources.sh "$stage"
-python3.12 -E -S "$stage/alpharsix-research/research_preflight.py" --help
+bash alpharsix-research/tools/_internal/stage_research_sources.sh "$stage"
+python3.12 -E -S "$stage/alpharsix-research/tools/research_cli.py research-preflight" --help
 ```
 
-旧入口 `research_preflight.py`、`research.py` 和 `worker.py` 仍按原命令、参数和路径调用。验证脚本仍从根目录运行；改动包内实现时检查隔离暂存、旧入口和相关功能回归。分层不改变数据准入、签名、受管 DEV 或盲测边界。
+旧入口 `research_preflight.py`、`research.py` 和 `worker.py` 仍按原命令、参数和路径调用。正式入口在 `tools/`，仓库可以保留旧命令供外部计划任务过渡；隔离暂存不复制这些旧入口。改动包内实现时检查暂存、新入口和兼容运行。分层不改变数据准入、签名、受管 DEV 或盲测边界。
 
 ## 输入与计算
 
@@ -75,7 +81,7 @@ V5 在完成时封存核验后的校验清单摘要，并在发布时复验原�
 对已用 `factor_harness.py materialize` 生成、由研究员冻结并确认来源的 TRAIN/SYNTHETIC 宽表执行：
 
 ```bash
-uv run --frozen python evolve.py /offline/train-wide --budget 3 \
+uv run --frozen python tools/research_cli.py evolve /offline/train-wide --budget 3 \
   --trials-log /offline/experiments/trials_log.jsonl
 ```
 
@@ -86,7 +92,7 @@ uv run --frozen python evolve.py /offline/train-wide --budget 3 \
 复盘既有试验时只读账本，不重跑因子，也不打开宽表：
 
 ```bash
-uv run --frozen python trial_review.py /offline/experiments/trials_log.jsonl
+uv run --frozen python tools/research_cli.py trial-review /offline/experiments/trials_log.jsonl
 # 如需只看一个冻结输入，追加 --input-id <evolve 输出的 input_id>
 ```
 
@@ -97,7 +103,7 @@ uv run --frozen python trial_review.py /offline/experiments/trials_log.jsonl
 `replay_tick_window.py` 是 XAUUSD 双小数位的离线验证入口，不是 TRAIN、HOLDOUT 或看板发布入口。先选定一个本地诊断 Parquet 分区并核对独立取得的文件 SHA-256，输入窗口为 UTC 左闭右开；最多 1 小时、50 万 Tick、128 MiB 分区文件。程序流式核对分区摘要，只解码与窗口相交的数据块，按源顺序保留同毫秒报价，再在**全新**输出目录生成 UTC CSV 和校验清单。
 
 ```bash
-uv run --frozen python replay_tick_window.py \
+uv run --frozen python tools/research_cli.py replay-tick-window \
   --parquet /private/research-preview/XAUUSD-window.parquet \
   --sha256 EXPECTED_PARQUET_SHA256 \
   --start 2026-12-16T02:32:00Z --end 2026-12-16T02:33:00Z \
@@ -121,10 +127,10 @@ uv run --frozen python replay_tick_window.py \
 ## 运行前检查 DEV 回放制品
 
 ```bash
-uv run --frozen python research_preflight.py /offline/dev/bundle --expected-manifest-sha256 REGISTERED_SHA256
+uv run --frozen python tools/research_cli.py research-preflight /offline/dev/bundle --expected-manifest-sha256 REGISTERED_SHA256
 ```
 
-这条预检只依赖 Python 标准库。在没有安装 PyArrow 的隔离机器上，可以把上例的 `uv run --frozen python research_preflight.py` 换成 `python3.12 research_preflight.py`；正式回放对账和 Parquet 报告仍使用锁定的研究环境。
+这条预检只依赖 Python 标准库。在没有安装 PyArrow 的隔离机器上，可以把上例的 `uv run --frozen python tools/research_cli.py research-preflight` 换成 `python3.12 tools/research_cli.py research-preflight`；正式回放对账和 Parquet 报告仍使用锁定的研究环境。
 
 摘要使用可信登记中已确认的值，不从待检查目录自行取值。命令只读，不计算收益、不创建任务或报告。成功返回 `ARTIFACTS_READY`（退出码 0），表示清单摘要、DEV 类型、品种范围、费用模型/必要汇率引用及本地文件摘要通过检查；不代表已配置执行器、已验证原始行情来源或已通过正式验收。失败返回 `NOT_READY`（退出码 2）和机器可读的原因与文件名（如 `MISSING_ARTIFACT`、`ARTIFACT_SHA_MISMATCH`）。非 DEV 清单在读取任何行情或标签文件前停止；不把 HOLDOUT 目录挂给 DEV。
 
@@ -151,7 +157,7 @@ uv run --frozen python research_preflight.py /offline/dev/bundle --expected-mani
 ### XAUUSD 离线 EA 基线与固定滑点
 
 - `MicroTableExporter --require-pinned-costs --slippage-calibration FILE CONFIG NEW_OUTPUT TRAIN_DIRECTORY` 要求预先独立固定 `ALPHARSIX_BROKER_COST_SHA256`。严格文件使用 `schema: 1`、`kind: BROKER_SLIPPAGE`、`symbol: XAUUSD`、`instrument_type: CFD`、`time_basis: UTC`，并携带券商别名、场所、报价源、规格/计划/执行证据 SHA-256，以及 `sample_start_ms`、`sample_end_ms`、`coverage_start_ms`、`coverage_end_ms`。样本区间右端不包含边界，最迟可到 TRAIN 起点。用到的 UTC 时段需要至少 5 条 `EMPIRICAL` 样本和 `normal_pips` / `stress_pips`，不允许默认值代替。旧 `slippage_calibrator.py` 产物仍可用于未核验开发研究，不会自动升级为严格凭证。固定摘要只验证文件内容与使用范围，不证明券商来源、佣金、隔夜费或真实成交质量。
-- 用 `python freeze_ea_baseline.py describe PARQUET FOLDS` 获取数据、成本摘要和开发验证窗口；`python mt5_tester_baseline.py --help` 查看如何导入成对的 USD MT5 Tester HTML，不接受实盘账户对账单。再用 `freeze_ea_baseline.py freeze` 固定规范化结果，通过 `sweep_validation.py --ea-baseline FILE --ea-sha256 SHA` 加入对比。没有分类标签的旧 EA 产物不可用于 TRAIN，请重新冻结。
+- 用 `python tools/research_cli.py freeze-ea-baseline describe PARQUET FOLDS` 获取数据、成本摘要和开发验证窗口；`python tools/research_cli.py mt5-tester-baseline --help` 查看如何导入成对的 USD MT5 Tester HTML，不接受实盘账户对账单。再用 `freeze_ea_baseline.py freeze` 固定规范化结果，通过 `sweep_validation.py --ea-baseline FILE --ea-sha256 SHA` 加入对比。没有分类标签的旧 EA 产物不可用于 TRAIN，请重新冻结。
 - 这条流程只接受 TRAIN 或 SYNTHETIC，基线由操作者声明，未经独立证实。不会运行 HOLDOUT、改交易路由或给策略上线背书。
 
 ## 双路线开发资料工具链
@@ -172,7 +178,7 @@ uv run --frozen python research_preflight.py /offline/dev/bundle --expected-mani
 最小 DEV 示例（只读源制品，目标根目录须事先新建和隔离）：
 
 ```bash
-python alpharsix-research/package_dev_bundle.py /verified/replay --dev-root /isolated/dev-bundles
+python alpharsix-research/tools/research_cli.py package-dev-bundle /verified/replay --dev-root /isolated/dev-bundles
 ```
 
 发布前人工应用独立研究库迁移至 V9.3。HTTP 角色仅授予 `ah.factor_train_request(text,text,jsonb)`、`ah.factor_train_guard(text,text,jsonb)`、`ah.dev_task_control(text,text,jsonb)` 所需的执行权限。Java 用 `ALPHARSIX_RESEARCH_DEV_INPUT_DIR` 指向只读根目录；Python 工作器使用相同版本根目录与 `ALPHA_WORKER_REGISTERED_ROOT=1`。这些示例不自动改库或挂载目录。
@@ -196,7 +202,7 @@ are missing.
 To create a separate, review-only calibration for a development run:
 
 ```bash
-uv run --project alpharsix-research --frozen python alpharsix-research/slippage_calibrator.py \
+uv run --project alpharsix-research --frozen python alpharsix-research/tools/research_cli.py slippage-calibrator \
   deals.csv --venue YOUR_VENUE --broker-symbol XAUUSD.s --pip-size YOUR_PIP_SIZE \
   --classification TRAIN --out calibration.json
 ```

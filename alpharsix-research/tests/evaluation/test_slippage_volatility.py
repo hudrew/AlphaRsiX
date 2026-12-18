@@ -1,7 +1,7 @@
 import pytest
 
-from slippage_calibrator import calibrate_from_deals, load_deals, volatility_bucket
-from stress_gate import require_stress_coverage
+from alpharsix_research.evaluation.slippage_calibrator import calibrate_from_deals, load_deals, volatility_bucket
+from alpharsix_research.evaluation.stress_gate import require_stress_coverage
 
 
 def test_session_volatility_and_legacy_utc_parity():

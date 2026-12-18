@@ -4,7 +4,7 @@ import shutil
 
 import pytest
 
-from train_registrar import main
+from alpharsix_research.data.train_registrar import main
 
 pytestmark = pytest.mark.skipif(shutil.which("openssl") is None, reason="OpenSSL unavailable")
 

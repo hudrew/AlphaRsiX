@@ -1,7 +1,7 @@
 import pytest
 
-from cross_symbol_context import enrich_context
-from research_contracts import causal_perturbation_check
+from alpharsix_research.factors.cross_symbol_context import enrich_context
+from alpharsix_research.research_contracts import causal_perturbation_check
 
 
 def _row(symbol, stamp, mid, vol=0.5, halt=False, seq=1):

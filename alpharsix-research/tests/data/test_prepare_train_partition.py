@@ -5,10 +5,10 @@ import sys
 
 import pytest
 
-import export_mt5_train as mql
-import fetch_ticks as f
-from io_utils import read_json_utf8, sha256_file, write_json_utf8
-import prepare_train_partition as p
+import alpharsix_research.data.export_mt5_train as mql
+import alpharsix_research.data.fetch_ticks as f
+from alpharsix_research.io_utils import read_json_utf8, sha256_file, write_json_utf8
+import alpharsix_research.data.prepare_train_partition as p
 
 START = '2025-01-06T00:00:00Z'
 BOUNDARY = '2025-01-06T01:00:00Z'
@@ -125,8 +125,8 @@ def test_mql_requires_completed_matching_export(tmp_path):
 
 @pytest.mark.parametrize('build', [_generic, _mt5])
 def test_route_output_passes_independent_registrar_and_pilot_preflight(tmp_path, tmp_path_factory, build):
-    from pilot_tools import preflight
-    from train_registrar import main as registrar
+    from alpharsix_research.runtime.pilot_tools import preflight
+    from alpharsix_research.data.train_registrar import main as registrar
 
     args = build(tmp_path)
     instruments = tmp_path / 'spec.yaml'
@@ -182,7 +182,7 @@ MONTHS = [f'2025-{month:02d}-01T00:00:00Z' for month in range(1, 8)]
 
 
 def _multi(tmp, mt5):
-    from ingest_ticks import utc_ms_to_broker_parts
+    from alpharsix_research.data.ingest_ticks import utc_ms_to_broker_parts
 
     archives = []
     for index, (start, end) in enumerate(zip(MONTHS, MONTHS[1:])):

@@ -4,10 +4,10 @@ from random import Random
 
 import pytest
 
-from evolution_judge import HORIZONS, PermutationPlan, _paired_p, score
-from evolution_protocol import ProposalPacket
-from evolution_runner import Trial, _select, _validate_winners
-from formula_dsl import compile_formula
+from alpharsix_research.factors.evolution_judge import HORIZONS, PermutationPlan, _paired_p, score
+from alpharsix_research.factors.evolution_protocol import ProposalPacket
+from alpharsix_research.factors.evolution_runner import Trial, _select, _validate_winners
+from alpharsix_research.factors.formula_dsl import compile_formula
 
 DAY_MS = 86_400_000
 

@@ -4,11 +4,11 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from freeze_ea_baseline import describe, freeze
-from io_utils import read_json_utf8, sha256_file, write_json_utf8
-from mt5_tester_baseline import adapt
-from strategy_miner import materialize_micro_tables
-from sweep_validation import run
+from alpharsix_research.evaluation.freeze_ea_baseline import describe, freeze
+from alpharsix_research.io_utils import read_json_utf8, sha256_file, write_json_utf8
+from alpharsix_research.evaluation.mt5_tester_baseline import adapt
+from alpharsix_research.factors.strategy_miner import materialize_micro_tables
+from alpharsix_research.evaluation.sweep_validation import run
 from tests.evaluation.test_sweep_validation import _case
 
 
@@ -102,7 +102,7 @@ def test_ambiguous_or_out_of_scope_reports_are_rejected_before_output(tmp_path, 
 
 
 def test_legacy_english_format_with_grouped_amounts_and_reconciled_footer():
-    from mt5_tester_baseline import _trades
+    from alpharsix_research.evaluation.mt5_tester_baseline import _trades
 
     start = 1_736_150_400_000
     raw = (

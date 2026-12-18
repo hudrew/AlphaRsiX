@@ -4,9 +4,9 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from io_utils import read_json_utf8, write_json_utf8
-from pilot_tools import calibration, synthetic_folds
-from sweep_validation import _folds
+from alpharsix_research.io_utils import read_json_utf8, write_json_utf8
+from alpharsix_research.runtime.pilot_tools import calibration, synthetic_folds
+from alpharsix_research.evaluation.sweep_validation import _folds
 
 
 def test_synthetic_fold_plan_uses_held_windows_and_rejects_train(tmp_path):

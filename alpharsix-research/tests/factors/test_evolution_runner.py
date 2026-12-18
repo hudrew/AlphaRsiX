@@ -7,12 +7,12 @@ from pathlib import Path
 import pyarrow.parquet as pq
 import pytest
 
-from deflated_sharpe import deflated_sharpe, sharpe
-from evolution_audit import AuditLog, ledger_lock
-from evolution_input import FrozenSource, ResearchWindow, assemble
-from evolution_runner import run_v2
-from io_utils import sha256_file, write_json_utf8
-from strategy_miner import materialize_micro_tables
+from alpharsix_research.evaluation.deflated_sharpe import deflated_sharpe, sharpe
+from alpharsix_research.factors.evolution_audit import AuditLog, ledger_lock
+from alpharsix_research.factors.evolution_input import FrozenSource, ResearchWindow, assemble
+from alpharsix_research.factors.evolution_runner import run_v2
+from alpharsix_research.io_utils import sha256_file, write_json_utf8
+from alpharsix_research.factors.strategy_miner import materialize_micro_tables
 from tests.factors.test_strategy_miner import _build_fixture_micro_dir
 
 DAY = 86_400_000
@@ -47,7 +47,7 @@ def test_cli_offline_multi_generation(tmp_path, monkeypatch, mode):
     window = tmp_path / 'window.json'
     write_json_utf8(window, vars(WINDOW))
     report = tmp_path / 'result'
-    cmd = [sys.executable, str((Path(__file__).resolve().parents[2] / 'evolve.py')), str(source), '--workflow', 'dsl-evolve/v2',
+    cmd = [sys.executable, str((Path(__file__).resolve().parents[2] / 'tools/research_cli.py')), 'evolve', str(source), '--workflow', 'dsl-evolve/v2',
            '--window', str(window), '--output-dir', str(report), '--campaign-id', 'test',
            '--budget', '12', '--proposer', mode, '--trials-log', str(ledger)]
     result = subprocess.run(cmd, capture_output=True, text=True, check=True)
@@ -116,8 +116,8 @@ def test_audited_noise_trials_and_tamper_detection(tmp_path):
 
 
 def test_forward_receipt_gates_never_release_synthetic_and_cost_slippage(monkeypatch):
-    import evolution_runner as runner
-    from evolution_protocol import ProposalPacket
+    import alpharsix_research.factors.evolution_runner as runner
+    from alpharsix_research.factors.evolution_protocol import ProposalPacket
 
     packet = ProposalPacket('demo', 1, None, 'momentum', 'Repricing is persistent.', 'sign(m5_direction)',
                             {'threshold': .05}, 'BOTH')
@@ -140,7 +140,7 @@ def test_forward_receipt_gates_never_release_synthetic_and_cost_slippage(monkeyp
 
 
 def test_validation_window_cannot_be_recycled_in_same_ledger(tmp_path):
-    from evolution_runner import _refuse_reused_validation
+    from alpharsix_research.factors.evolution_runner import _refuse_reused_validation
     log = tmp_path / 'validation.jsonl'
     with ledger_lock(log):
         audit = AuditLog(log, lock_held=True)
@@ -167,7 +167,7 @@ def test_peer_holdout_rejected_and_calibration_access_waits_for_admission(tmp_pa
 
 
 def test_recent_provider_history_family_classification_and_bound():
-    from evolution_runner import _recent_family_attempts
+    from alpharsix_research.factors.evolution_runner import _recent_family_attempts
     rows = [dict(family='momentum', classification='TRAIN', outcome='EVALUATED',
                  receipt=dict(proposal=dict(family='momentum', dsl_formula=f'delta(x, {n})',
                                             direction_mode='BOTH', params={'threshold': 5})),

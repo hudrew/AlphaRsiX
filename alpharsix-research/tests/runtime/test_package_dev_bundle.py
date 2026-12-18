@@ -3,8 +3,8 @@ import json
 
 import pytest
 
-from package_dev_bundle import main, package
-from replay_inputs import InputContractError
+from alpharsix_research.runtime.package_dev_bundle import main, package
+from alpharsix_research.replay.replay_inputs import InputContractError
 from tests.replay.test_research import _write_single_symbol_bundle
 
 

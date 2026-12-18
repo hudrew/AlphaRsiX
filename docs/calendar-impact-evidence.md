@@ -3,7 +3,7 @@
 此工具只读独立审阅的真实历史日历和券商原生 M1 数据，不接触实盘终端，不下载数据，也不使用 HOLDOUT。测试夹具不是实际证据。缺少可信样本的页面显示“暂无经核验的同品种、同类历史事件样本”。
 
 ```bash
-uv run --project alpharsix-research --frozen python alpharsix-research/build_calendar_impact.py \
+uv run --project alpharsix-research --frozen python alpharsix-research/tools/research_cli.py build-calendar-impact \
   --review /private/calendar-review.json --events /private/actual-releases.jsonl \
   --bars-dir /private/broker-m1 --output /private/calendar-impact-baseline.yaml
 ```
