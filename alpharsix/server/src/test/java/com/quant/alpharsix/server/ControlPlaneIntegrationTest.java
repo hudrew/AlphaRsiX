@@ -102,6 +102,66 @@ class ControlPlaneIntegrationTest {
     }
 
     @Test
+    void dialogueResearchRequiresConfirmationAndCompletesOnlySyntheticScopedRun() throws Exception {
+        String api = "/api/research/dialogue";
+        String session = java.util.UUID.randomUUID().toString();
+        String other = java.util.UUID.randomUUID().toString();
+        var info = http.send(request(api + "/capabilities").GET().build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, info.statusCode(), info.body());
+        assertEquals("SYNTHETIC", json(info).at("/data/classification").asText());
+        assertFalse(json(info).at("/data/formalAvailable").asBoolean(true));
+
+        var noAuth = http.send(HttpRequest.newBuilder(uri(api + "/capabilities")).GET().build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertEquals(401, noAuth.statusCode());
+
+        var draft = postDialogue(api + "/draft", "{\"question\":\"黄金过去 5 秒或 10 秒，未来 30 秒是否顺势？\"}");
+        assertEquals(200, draft.statusCode(), draft.body());
+        assertEquals("LOCAL_TEMPLATE", json(draft).at("/data/source").asText());
+        var card = json(draft).at("/data/card");
+        assertEquals(5, card.path("observationSeconds").asInt());
+        assertEquals(30, card.path("outcomeSeconds").asInt());
+        String payload = """
+                {"sessionId":"%s","card":%s,"dataVersion":"synthetic-xauusd-v1","confirmed":true}
+                """.formatted(session, card);
+        assertEquals(400, postDialogue(api + "/runs", payload.replace(":true", ":false")).statusCode());
+        assertEquals(400, postDialogue(api + "/runs", payload.replace("synthetic-xauusd-v1", "HOLDOUT")).statusCode());
+        assertEquals(400, postDialogue(api + "/runs", payload.replace("\"XAUUSD.s\"", "\"EURUSD\"")).statusCode());
+        var first = postDialogue(api + "/runs", payload);
+        assertEquals(200, first.statusCode(), first.body());
+        String id = json(first).at("/data/id").asText();
+        assertFalse(id.isEmpty());
+        assertEquals(id, json(postDialogue(api + "/runs", payload)).at("/data/id").asText());
+
+        var forbidden = http.send(request(api + "/runs/" + id + "?sessionId=" + other).GET().build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertEquals(404, forbidden.statusCode());
+        assertEquals(404, postDialogue(api + "/runs/" + id + "/cancel",
+                "{\"sessionId\":\"" + other + "\"}").statusCode());
+
+        JsonNode done = json(first).path("data");
+        long until = System.nanoTime() + Duration.ofSeconds(8).toNanos();
+        while (("QUEUED".equals(done.path("state").asText()) || "RUNNING".equals(done.path("state").asText()))
+                && System.nanoTime() < until) {
+            Thread.sleep(30);
+            done = json(http.send(request(api + "/runs/" + id + "?sessionId=" + session)
+                    .GET().build(), HttpResponse.BodyHandlers.ofString())).path("data");
+        }
+        assertEquals("COMPLETED", done.path("state").asText(), done.toString());
+        assertEquals("INSUFFICIENT_EVIDENCE", done.at("/result/disposition").asText());
+        assertFalse(done.at("/result/cells").isEmpty());
+        assertTrue(done.path("cardHash").asText().matches("[0-9a-f]{64}"));
+        assertTrue(done.at("/result/recommendedThreshold").isMissingNode());
+        assertEquals("COMPLETED", json(postDialogue(api + "/runs/" + id + "/cancel",
+                "{\"sessionId\":\"" + session + "\"}")).at("/data/state").asText());
+    }
+
+    private HttpResponse<String> postDialogue(String endpoint, String payload) throws Exception {
+        return http.send(request(endpoint).header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(payload)).build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    @Test
     void replayReadsPinnedArchiveAndCannotPromoteItToLive() throws Exception {
         Path out = ROOT.resolve("output");
         Path live = Files.createDirectories(out.resolve("dashboard_data"));
@@ -213,7 +273,11 @@ class ControlPlaneIntegrationTest {
                         "GET /api/research/factor-train", "POST /api/research/factor-train",
                         "GET /api/research/factor-train/{experiment}/readiness",
                         "POST /api/research/factor-train/tasks/{id}/retry",
-                        "POST /api/mt5/backtest/jobs/{jobId}/what-if", "POST /api/mt5/backtest/portfolio-analysis"));
+                        "POST /api/mt5/backtest/jobs/{jobId}/what-if", "POST /api/mt5/backtest/portfolio-analysis",
+                        "GET /api/research/dialogue/capabilities", "POST /api/research/dialogue/draft",
+                        "GET /api/research/dialogue/runs", "POST /api/research/dialogue/runs",
+                        "GET /api/research/dialogue/runs/{id}", "POST /api/research/dialogue/runs/{id}/cancel",
+                        "POST /api/research/dialogue/runs/{id}/retry"));
                 assertEquals(expected, actual);
             }
         }
