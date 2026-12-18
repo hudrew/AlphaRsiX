@@ -28,18 +28,34 @@ function resume(): { sessionId: string; ids: string[] } {
   return { sessionId: newSessionId(), ids: [] };
 }
 
-function validate(card: DialogueCard): string {
+type IssueKey = 'thresholdMinUsd' | 'thresholdMaxUsd' | 'thresholdStepUsd' | 'thresholdGrid'
+  | 'quoteAgeMs' | 'delayMs' | 'commissionUsd' | 'slippageUsd';
+
+function validate(card: DialogueCard): Partial<Record<IssueKey, string>> {
   const within = (n: number, low: number, high: number) => Number.isFinite(n) && n >= low && n <= high;
   const cents = (n: number) => Math.abs(n * 100 - Math.round(n * 100)) < 0.0000001;
-  if (![card.thresholdMinUsd, card.thresholdStepUsd, card.thresholdMaxUsd].every(n => within(n, 0.01, 100) && cents(n))
-    || card.thresholdMaxUsd < card.thresholdMinUsd) return '阈值与步长须在 0.01–100 USD 内（最多两位小数），且结束值不小于起始值。';
-  const increments = (card.thresholdMaxUsd - card.thresholdMinUsd) / card.thresholdStepUsd;
-  if (increments > 19.0000001 || Math.abs(increments - Math.round(increments)) > 0.0000001)
-    return '阈值网格最多 20 个值，结束值须落在步长上。';
-  if (!Number.isInteger(card.quoteAgeMs) || !within(card.quoteAgeMs, 100, 2000)
-    || !Number.isInteger(card.delayMs) || !within(card.delayMs, 0, 2000)) return '报价有效期和延迟须在标示范围内取整数。';
-  if (![card.commissionUsd, card.slippageUsd].every(n => within(n, 0, 10) && cents(n))) return '成本须在 0–10 USD 内（最多两位小数）。';
-  return '';
+  const issues: Partial<Record<IssueKey, string>> = {};
+  const thresholdKeys = ['thresholdMinUsd', 'thresholdMaxUsd', 'thresholdStepUsd'] as const;
+  for (const key of thresholdKeys) {
+    if (!within(card[key], 0.01, 100) || !cents(card[key])) issues[key] = '请输入 0.01–100，最多两位小数。';
+  }
+  if (!thresholdKeys.some(key => issues[key])) {
+    if (card.thresholdMaxUsd < card.thresholdMinUsd) {
+      issues.thresholdMaxUsd = '结束阈值不能小于起始阈值。';
+    } else {
+      const increments = (card.thresholdMaxUsd - card.thresholdMinUsd) / card.thresholdStepUsd;
+      if (increments > 19.0000001 || Math.abs(increments - Math.round(increments)) > 0.0000001)
+        issues.thresholdGrid = '阈值网格最多 20 个值，结束值须落在步长上。';
+    }
+  }
+  if (!Number.isInteger(card.quoteAgeMs) || !within(card.quoteAgeMs, 100, 2000))
+    issues.quoteAgeMs = '请输入 100–2000 的整数。';
+  if (!Number.isInteger(card.delayMs) || !within(card.delayMs, 0, 2000))
+    issues.delayMs = '请输入 0–2000 的整数。';
+  for (const key of ['commissionUsd', 'slippageUsd'] as const) {
+    if (!within(card[key], 0, 10) || !cents(card[key])) issues[key] = '请输入 0–10，最多两位小数。';
+  }
+  return issues;
 }
 
 export function useDialogueResearch() {
@@ -47,18 +63,19 @@ export function useDialogueResearch() {
   const versions = ref(initialVersions);
   const card = ref<DialogueCard>(defaults());
   const capability = ref<DialogueCapability>();
+  const checkingData = ref(false);
   const needsReview = ref<string[]>([]);
   const draftSource = ref<DialogueDraftSource>();
-  const modelAvailable = computed(() => capability.value?.modelAvailable === true);
+  const modelAvailable = computed(() => !checkingData.value && capability.value?.modelAvailable === true);
   const task = ref<DialogueRun>();
   const activeId = ref(versions.value[0] ?? '');
   const busy = ref(false);
   const confirmed = ref(false);
   const error = ref('');
   const capabilityError = ref('');
-  const validation = computed(() => validate(card.value));
+  const issues = computed(() => validate(card.value));
   const isPending = computed(() => pending(task.value));
-  const canSubmit = computed(() => !!capability.value && confirmed.value && !validation.value && !isPending.value && !busy.value);
+  const canSubmit = computed(() => !!capability.value && !checkingData.value && confirmed.value && !Object.keys(issues.value).length && !isPending.value && !busy.value);
   let disposed = false;
   let revision = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -92,6 +109,8 @@ export function useDialogueResearch() {
   }
 
   async function checkData() {
+    if (disposed || checkingData.value) return;
+    checkingData.value = true;
     capabilityError.value = '';
     try {
       const next = await dialogueResearch.capabilities();
@@ -104,6 +123,8 @@ export function useDialogueResearch() {
         capability.value = undefined;
         capabilityError.value = '无法确认演示数据：' + errorText(e);
       }
+    } finally {
+      if (!disposed) checkingData.value = false;
     }
   }
 
@@ -221,6 +242,6 @@ export function useDialogueResearch() {
   onUnmounted(() => { disposed = true; clearTimeout(timer); });
   return {
     card, capability, capabilityError, modelAvailable, draftSource, needsReview, task, activeId, versions, busy, confirmed, error,
-    validation, isPending, canSubmit, checkData, resetSession, propose, submit, readCurrent, readVersion, cancel, retry, refreshVersions,
+    checkingData, issues, isPending, canSubmit, checkData, resetSession, propose, submit, readCurrent, readVersion, cancel, retry, refreshVersions,
   };
 }

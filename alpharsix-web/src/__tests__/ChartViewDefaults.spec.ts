@@ -83,6 +83,43 @@ describe('chart preferences integration', () => {
   });
   afterEach(() => { view?.unmount(); view = undefined; });
 
+  it('labels movement over the loaded dataset and shows no fake zero for unavailable candles', async () => {
+    view = open();
+    expect(view.get('.pct-pill').text()).toBe('已加载区间 —');
+    expect(view.get('.pct-pill').classes()).not.toContain('up');
+    await flushPromises();
+    expect(view.get('.pct-pill').text()).toBe('已加载区间 +0.05%');
+    expect(view.get('.range-time').text()).toMatch(/2023-11-15 .* 至 .* BJT/);
+    await button('240根').trigger('click');
+    expect(view.get('.pct-pill').text()).toBe('已加载区间 +0.05%');
+    mocks.data.mockResolvedValue(candles(0));
+    state.datasetVersion++;
+    await flushPromises();
+    expect(view.get('.pct-pill').text()).toBe('已加载区间 —');
+    expect(view.find('.range-time').exists()).toBe(false);
+  });
+
+  it('restores overlays after clean chart without saving preferences or refetching candles', async () => {
+    view = open();
+    await flushPromises();
+    const before = range();
+    mocks.data.mockClear();
+    mocks.api.mockClear();
+    await button('净图').trigger('click');
+    expect(button('净图').attributes('aria-pressed')).toBe('true');
+    expect(button('EMA').attributes('disabled')).toBeDefined();
+    expect(view.find('.ribbon-strip').exists()).toBe(false);
+    expect(mocks.setOption.mock.lastCall?.[0].series.filter((series: any) => series.xAxisIndex === 0)
+      .map((series: any) => series.type)).toEqual(['candlestick']);
+    expect(range()).toEqual(before);
+    await button('净图').trigger('click');
+    expect(button('净图').attributes('aria-pressed')).toBe('false');
+    expect(button('EMA').attributes('aria-pressed')).toBe('true');
+    expect(view.find('.ribbon-strip').exists()).toBe(true);
+    expect(mocks.data).not.toHaveBeenCalled();
+    expect(mocks.api).not.toHaveBeenCalled();
+  });
+
   it('keeps the gold context above the chart and independent of candle rendering', async () => {
     view = open();
     await flushPromises();

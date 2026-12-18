@@ -11,14 +11,12 @@
           </div>
         </div>
         <div style="display: flex; gap: 8px; flex-wrap: wrap">
-          <el-button size="small" @click="loadOverview">刷新全量状态</el-button>
-          <el-button
-            size="small"
-            type="primary"
-            :loading="fullChecking"
-            @click="runFullCheck"
-          >
-            一键全链路连通自检
+          <el-button size="small" :disabled="fullChecking" @click="loadOverview">刷新全量状态</el-button>
+          <el-button size="small" type="primary" :loading="fullChecking" @click="runFullCheck(false)">
+            仅检查，不切源
+          </el-button>
+          <el-button size="small" :disabled="fullChecking" @click="runFullCheck(true)">
+            检查并允许切源
           </el-button>
         </div>
       </div>
@@ -84,6 +82,7 @@
         </div>
       </div>
 
+      <p v-if="fullCheckResult" class="check-result" role="status">{{ fullCheckResult }}</p>
       <div v-if="lastFullCheck" class="check-bar mono">
         最近全链路自检 ({{ formatBjt(lastFullCheck.checkedAtUtcMs) }} BJT · 耗时 {{ lastFullCheck.elapsedMs }}ms)：
         K线 {{ lastFullCheck.kline?.healthyCount }}/{{ lastFullCheck.kline?.checkedCount }} ·
@@ -610,6 +609,7 @@ const store = useAlpharsixStore();
 const { activeTab } = useUrlTab(['kline', 'macro-cal', 'webhooks', 'proxy', 'news'] as const, 'kline');
 const overview = ref<any>(null);
 const fullChecking = ref(false);
+const fullCheckResult = ref('');
 const probingKey = ref('');
 
 const savingMacroPolicy = ref(false);
@@ -687,15 +687,45 @@ async function loadOverview() {
   }
 }
 
-async function runFullCheck() {
+async function runFullCheck(allowAutoSwitch: boolean) {
+  if (fullChecking.value) return;
   fullChecking.value = true;
   try {
-    const res = await apiRequest('/external-sources/health-check', 'POST', { allowAutoSwitch: true });
+    if (allowAutoSwitch) {
+      try {
+        await ElMessageBox.confirm(
+          '本次检查将按已保存的策略允许 K 线、宏观和财经日历切换数据源。K 线也可能在高优先级源恢复时切回。是否继续？',
+          '确认检查并允许切源',
+          { type: 'warning', confirmButtonText: '允许切源并检查', cancelButtonText: '取消' },
+        );
+      } catch {
+        return;
+      }
+    }
+    fullCheckResult.value = '';
+    const res = await apiRequest('/external-sources/health-check', 'POST', { allowAutoSwitch });
     if (res?.overview) applyOverview(res.overview);
-    await store.refreshSystemStatus();
-    ElMessage.success(`全链路自检完成 (${res.elapsedMs}ms)`);
+    const domains = [['kline', 'K 线'], ['macro', '宏观'], ['calendar', '财经日历']] as const;
+    const switched = domains.flatMap(([key, label]) => {
+      const result = res?.[key];
+      const destination = result?.switchOutcome?.activeSourceName || result?.activeSourceId;
+      return result?.autoSwitched === true ? [destination ? `${label} → ${destination}` : label] : [];
+    });
+    const reported = domains.every(([key]) => typeof res?.[key]?.autoSwitched === 'boolean');
+    fullCheckResult.value = switched.length
+      ? `检查完成，已切源：${switched.join('、')}`
+      : !allowAutoSwitch ? '检查完成。本次未授权自动切源。'
+      : reported ? '检查完成，未触发切源。' : '检查完成，服务端未返回完整切源结果。';
+    try {
+      await store.refreshSystemStatus();
+    } catch {
+      ElMessage.warning('检查已完成，系统状态未刷新。');
+    }
   } catch (e: any) {
-    ElMessage.error(`全链路自检失败: ${e.message}`);
+    fullCheckResult.value = allowAutoSwitch
+      ? '未能确认检查结果，请先刷新全量状态核对当前数据源。'
+      : '未能读取检查结果，本次未授权自动切源。';
+    ElMessage.error(`全链路自检未确认: ${e.message}`);
   } finally {
     fullChecking.value = false;
   }
@@ -958,6 +988,7 @@ onMounted(loadOverview);
   margin-bottom: 14px;
   flex-wrap: wrap;
 }
+.check-result { margin: 12px 0 0; font-size: 12px; color: var(--text-secondary); overflow-wrap: anywhere; }
 .hub-title { font-size: 16px; font-weight: 600; letter-spacing: -0.015em; color: var(--text-primary); }
 .hub-sub { font-size: 12px; color: var(--text-secondary); margin-top: 3px; }
 .domain-cards {

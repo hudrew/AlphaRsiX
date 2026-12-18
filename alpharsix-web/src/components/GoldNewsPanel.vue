@@ -2,7 +2,9 @@
   <div class="news-panel">
     <AdminPageHeader title="黄金资讯" subtitle="黄金现货与宏观驱动资讯 · 仅供研判">
       <template #actions>
-        <el-button size="small" :loading="loading" @click="refresh">刷新列表</el-button>
+        <el-button class="news-refresh" size="small" :type="newItemsAvailable ? 'primary' : 'default'" :loading="loading" @click="refresh">
+          {{ newItemsAvailable ? '有新资讯，点击更新' : '刷新列表' }}
+        </el-button>
         <el-button size="small" :icon="Setting" aria-label="配置新闻源" title="配置新闻源" @click="openSettings" />
       </template>
     </AdminPageHeader>
@@ -32,6 +34,7 @@
         <el-input v-model="filters.keywords" clearable maxlength="120" placeholder="黄金、CPI、非农…" aria-label="搜索资讯关键词" />
       </div>
       <p v-if="lastRead" class="news-muted">最近读到列表：{{ showTime(lastRead) }} UTC；不代表上游已发布新消息。</p>
+      <span class="news-sr-only" role="status">{{ newItemsAvailable ? '黄金资讯已有新条目，可点击更新。' : '' }}</span>
       <p v-if="pagingNotice" role="status" class="news-muted">{{ pagingNotice }}</p>
       <div v-loading="loading" :aria-busy="loading">
         <p v-if="loading && !items.length" role="status" class="news-muted">正在读取资讯…</p>
@@ -147,7 +150,7 @@ const lastRead = ref(0);
 const filters = reactive<NewsFilters>({ group: '', source: '', language: '', range: 0, keywords: '' });
 const nextCursor = ref<string | null>(null);
 const pagingNotice = ref('');
-let appended = false;
+const newItemsAvailable = ref(false);
 let activeQuery: NewsQuery | undefined;
 const isPredictionSource = (source: NewsFeedStatus) => source.kind === 'POLYMARKET' || source.kind === 'KALSHI';
 const articleStatuses = computed(() => statuses.value.filter(source => !isPredictionSource(source)));
@@ -186,6 +189,21 @@ let request: AbortController | undefined;
 let filterTimer: number | undefined;
 let purgeFilter = false;
 const itemKey = (item: NewsItem) => item.sourceId + ':' + item.id;
+function itemTimestamp(value?: string | number | null) {
+  const timestamp = typeof value === 'number' ? value : Date.parse(value ?? '');
+  return Number.isFinite(timestamp) ? timestamp : -Infinity;
+}
+function containsNewItems(latest: NewsItem[]) {
+  if (!items.value.length) return latest.length > 0;
+  const keys = new Set(items.value.map(itemKey));
+  const newestLoaded = items.value.reduce((maximum, item) => Math.max(maximum, itemTimestamp(item.receivedAt)), -Infinity);
+  const firstKnown = latest.findIndex(item => keys.has(itemKey(item)));
+  // An item can arrive late with an older publication time, so compare receipt time.
+  // At equal millisecond precision, a new entry above a still-visible old head also counts.
+  return latest.some((item, index) => !keys.has(itemKey(item)) && (
+    itemTimestamp(item.receivedAt) > newestLoaded || (index < firstKnown && itemKey(latest[firstKnown]) === itemKey(items.value[0]))
+  ));
+}
 function cancelRead() {
   const old = request;
   request = undefined;
@@ -195,12 +213,14 @@ function clearFilterTimer() {
   if (filterTimer !== undefined) window.clearTimeout(filterTimer);
   filterTimer = undefined;
 }
-async function loadPage(query: NewsQuery, cursor?: string) {
+async function loadPage(query: NewsQuery, cursor?: string, checkOnly = false) {
   cancelRead();
   const controller = new AbortController();
   request = controller;
-  loading.value = true;
-  error.value = '';
+  if (!checkOnly) {
+    loading.value = true;
+    error.value = '';
+  }
   const timeout = window.setTimeout(() => controller.abort(), 10_000);
   try {
     const result = await getNewsItems(controller.signal, { ...query, cursor });
@@ -208,28 +228,40 @@ async function loadPage(query: NewsQuery, cursor?: string) {
     if (!Array.isArray(result.items)) throw new Error('Invalid news page');
     const allowedTelegram = new Set((result.statuses ?? [])
       .filter(source => source.kind === 'TELEGRAM').map(source => source.sourceId));
-    const previous = cursor ? items.value.filter(item => item.kind !== 'TELEGRAM' || allowedTelegram.has(item.sourceId)) : [];
-    items.value = [...new Map([...previous, ...result.items].map(item => [itemKey(item), item])).values()];
+    const stillAuthorized = (item: NewsItem) => item.kind !== 'TELEGRAM' || allowedTelegram.has(item.sourceId);
     predictions.value = result.predictions ?? [];
     statuses.value = result.statuses ?? [];
     links.value = (result.links ?? []).filter(link => safeNewsUrl(link.url));
+    if (checkOnly) {
+      newItemsAvailable.value = containsNewItems(result.items);
+      // A permission change is the sole reason a successful background check may
+      // remove content. Never replace the currently displayed pages or drawer.
+      if (items.value.some(item => !stillAuthorized(item))) items.value = items.value.filter(stillAuthorized);
+      if (selected.value && !stillAuthorized(selected.value)) selected.value = null;
+      error.value = '';
+      return;
+    }
+    const previous = cursor ? items.value.filter(stillAuthorized) : [];
+    items.value = [...new Map([...previous, ...result.items].map(item => [itemKey(item), item])).values()];
     if (selected.value) {
       const old = selected.value;
       selected.value = items.value.find(item => itemKey(item) === itemKey(old)) ?? null;
     }
     nextCursor.value = typeof result.nextCursor === 'string' && result.nextCursor && result.nextCursor !== cursor
       ? result.nextCursor : null;
-    appended = !!cursor;
+    if (!cursor) newItemsAvailable.value = false;
     activeQuery = query;
     lastRead.value = Date.now();
   } catch (cause) {
     if (request !== controller) return;
     predictions.value = [];
     statuses.value = [];
-    nextCursor.value = null;
+    newItemsAvailable.value = false;
+    if (!checkOnly) nextCursor.value = null;
     const { status } = cause as { status?: number };
     if (status === 401 || status === 403) {
       items.value = [];
+      nextCursor.value = null;
       links.value = [];
       selected.value = null;
       lastRead.value = 0;
@@ -279,12 +311,15 @@ watch(filters, () => {
   lastRead.value = 0;
   error.value = '';
   pagingNotice.value = '';
-  appended = false;
+  newItemsAvailable.value = false;
   loading.value = true;
   filterTimer = window.setTimeout(() => { void refresh(); }, 250);
 }, { flush: 'sync' });
 usePolling(() => {
-  if (!request && filterTimer === undefined && !appended && document.visibilityState !== 'hidden') return refresh();
+  if (request || filterTimer !== undefined || document.visibilityState === 'hidden') return;
+  if (!activeQuery) return refresh();
+  // Check the current filter at today's time, without altering its pinned cursor.
+  return loadPage(queryForNews(filters), undefined, true);
 }, 30_000);
 onUnmounted(() => {
   clearFilterTimer();
@@ -309,6 +344,8 @@ onUnmounted(() => {
 .news-title:hover { text-decoration: underline; }
 .news-labels { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; margin-top: 4px; }
 .news-pagination { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin: 8px 0; }
+.news-refresh { min-inline-size: 142px; }
+.news-sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
 .source-warning { margin-bottom: 8px; }
 .news-muted, .news-time, .news-labels { color: var(--text-tertiary); font-size: 12px; }
 .news-time { display: grid; gap: 3px; }
