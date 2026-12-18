@@ -14,12 +14,15 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 from io_utils import read_json_utf8, sha256_file as digest, write_json_utf8 as write
 from statistics_alpha import analyze, walk_forward
-from replay_inputs import InputContractError, read_manifest, replay_file_names, verify_replay_files
+# Keep the established helper imports public for existing Python callers.
+from replay_inputs import (
+    InputContractError, SUPPORTED_FEE_MODELS, prepare_input, read_manifest,
+    replay_file_names, resolve_fx_spec, verify_replay_files,
+)
 
 DECIMAL_PREC = 80
 PRICE = D('1e-18')
 M5_MS = 300_000
-SUPPORTED_FEE_MODELS = {'PER_LOT', 'BPS_OF_NOTIONAL'}
 WEEKDAY_NAMES = ('MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY', 'SUNDAY')
 MONEY = {'entry_px','exit_px','qty','multiplier','fx_rate','entry_fx','gross','slippage',
          'commission','taxes','financing','net','entry_notional','net_return'}
@@ -172,23 +175,6 @@ class Quotes:
 def quotes(file):
     with file.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as data:
         yield Quotes(data)
-
-
-def resolve_fx_spec(spec, plan, specs, account_ccy):
-    quote_ccy = spec['quoteCurrency']
-    if quote_ccy == account_ccy:
-        return None, None
-    fx_pairs = plan.get('fxPairs') or {}
-    fx_sym = fx_pairs.get(quote_ccy) or plan.get('fxSymbol')
-    require(bool(fx_sym), f"MISSING_FX: no FX pair configured for {spec['symbol']} ({quote_ccy}->{account_ccy})")
-    require(fx_sym in specs, f"MISSING_FX: missing FX spec {fx_sym} for {quote_ccy}->{account_ccy}")
-    fx_spec = specs[fx_sym]
-    valid_pair = (
-        (fx_spec.get('baseCurrency') == account_ccy and fx_spec.get('quoteCurrency') == quote_ccy)
-        or (fx_spec.get('baseCurrency') == quote_ccy and fx_spec.get('quoteCurrency') == account_ccy)
-    )
-    require(valid_pair, f"MISSING_FX: invalid FX pair {fx_sym} for {quote_ccy}->{account_ccy}")
-    return fx_sym, fx_spec
 
 
 def costs(spec, scenario, plan, direction, entry, exit_px, f0, f1, rollover_days=0):
@@ -365,31 +351,6 @@ def parquet(path, rows):
         else:
             columns[key] = pa.array(values)
     pq.write_table(pa.table(columns), path)
-
-
-def prepare_input(root, *, expected_sha256=None):
-    source = read_manifest(root, expected_sha256=expected_sha256)
-    manifest = source.document
-    symbols, names = replay_file_names(manifest)
-    plan = manifest['plan']
-    account_ccy = plan.get('accountCurrency') or 'USD'
-    fee_model = plan.get('feeModel') or 'PER_LOT'
-    if not isinstance(fee_model, str) or fee_model not in SUPPORTED_FEE_MODELS:
-        raise InputContractError('UNSUPPORTED_FEE_MODEL')
-    specs = manifest.get('specs')
-    if not isinstance(specs, dict) or any(not isinstance(specs.get(symbol), dict) for symbol in symbols):
-        raise InputContractError('MISSING_INSTRUMENT_SPEC')
-    fx_bindings = {}
-    for symbol in symbols:
-        try:
-            fx_sym, fx_spec = resolve_fx_spec(specs[symbol], plan, specs, account_ccy)
-        except (KeyError, AttributeError, TypeError, ValueError) as exc:
-            raise InputContractError('MISSING_FX' if 'MISSING_FX' in str(exc) else 'INVALID_INSTRUMENT_SPEC') from exc
-        if fx_sym is not None and fx_sym + '.bin' not in names:
-            raise InputContractError('MISSING_FX')
-        fx_bindings[symbol] = (fx_sym, fx_spec)
-    verify_replay_files(root, source, names)
-    return source, symbols, names, account_ccy, fee_model, fx_bindings
 
 
 def run(root, dest):

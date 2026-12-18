@@ -13,6 +13,7 @@ from research_contracts import ALLOWED_CLASSIFICATIONS
 SYMBOL_RE = re.compile(r'[A-Z0-9._-]{2,24}')
 SHA256 = re.compile(r'[0-9a-f]{64}')
 MAX_MANIFEST_BYTES = 4 * 1024 * 1024
+SUPPORTED_FEE_MODELS = {'PER_LOT', 'BPS_OF_NOTIONAL'}
 
 
 class InputContractError(ValueError):
@@ -115,3 +116,48 @@ def verify_replay_files(root: Path, manifest: ReplayManifest, names: tuple[str, 
             raise InputContractError('UNREADABLE_ARTIFACT', name) from exc
         if not hmac.compare_digest(actual, manifest.document['files'][name]):
             raise InputContractError('ARTIFACT_SHA_MISMATCH', name)
+
+
+def resolve_fx_spec(spec, plan, specs, account_ccy):
+    quote_ccy = spec['quoteCurrency']
+    if quote_ccy == account_ccy:
+        return None, None
+    fx_pairs = plan.get('fxPairs') or {}
+    fx_sym = fx_pairs.get(quote_ccy) or plan.get('fxSymbol')
+    if not fx_sym:
+        raise ValueError(f"MISSING_FX: no FX pair configured for {spec['symbol']} ({quote_ccy}->{account_ccy})")
+    if fx_sym not in specs:
+        raise ValueError(f"MISSING_FX: missing FX spec {fx_sym} for {quote_ccy}->{account_ccy}")
+    fx_spec = specs[fx_sym]
+    valid_pair = (
+        (fx_spec.get('baseCurrency') == account_ccy and fx_spec.get('quoteCurrency') == quote_ccy)
+        or (fx_spec.get('baseCurrency') == quote_ccy and fx_spec.get('quoteCurrency') == account_ccy)
+    )
+    if not valid_pair:
+        raise ValueError(f"MISSING_FX: invalid FX pair {fx_sym} for {quote_ccy}->{account_ccy}")
+    return fx_sym, fx_spec
+
+
+def prepare_input(root, *, expected_sha256=None):
+    source = read_manifest(root, expected_sha256=expected_sha256)
+    manifest = source.document
+    symbols, names = replay_file_names(manifest)
+    plan = manifest['plan']
+    account_ccy = plan.get('accountCurrency') or 'USD'
+    fee_model = plan.get('feeModel') or 'PER_LOT'
+    if not isinstance(fee_model, str) or fee_model not in SUPPORTED_FEE_MODELS:
+        raise InputContractError('UNSUPPORTED_FEE_MODEL')
+    specs = manifest.get('specs')
+    if not isinstance(specs, dict) or any(not isinstance(specs.get(symbol), dict) for symbol in symbols):
+        raise InputContractError('MISSING_INSTRUMENT_SPEC')
+    fx_bindings = {}
+    for symbol in symbols:
+        try:
+            fx_sym, fx_spec = resolve_fx_spec(specs[symbol], plan, specs, account_ccy)
+        except (KeyError, AttributeError, TypeError, ValueError) as exc:
+            raise InputContractError('MISSING_FX' if 'MISSING_FX' in str(exc) else 'INVALID_INSTRUMENT_SPEC') from exc
+        if fx_sym is not None and fx_sym + '.bin' not in names:
+            raise InputContractError('MISSING_FX')
+        fx_bindings[symbol] = (fx_sym, fx_spec)
+    verify_replay_files(root, source, names)
+    return source, symbols, names, account_ccy, fee_model, fx_bindings

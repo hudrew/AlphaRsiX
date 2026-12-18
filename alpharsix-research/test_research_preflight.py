@@ -1,5 +1,8 @@
 import hashlib
 import json
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -77,3 +80,62 @@ def test_symlink_payload_not_followed(tmp_path, capsys):
     except OSError:
         pytest.skip('symlinks unavailable')
     assert run(tmp_path, digest, capsys)[1]['reason'] == 'UNREADABLE_ARTIFACT'
+
+
+@pytest.mark.parametrize(('instrument', 'fee', 'reason'), [
+    ('JPY', 'PER_LOT', 'MISSING_FX'),
+    ('USD', 'unsupported', 'UNSUPPORTED_FEE_MODEL'),
+])
+def test_fee_and_fx_validation_identical_after_extraction(tmp_path, capsys, instrument, fee, reason):
+    fixture(tmp_path)
+    p = tmp_path/'manifest.json'
+    m = json.loads(p.read_bytes())
+    m['specs']['XAUUSD']['quoteCurrency'] = instrument
+    m['plan']['feeModel'] = fee
+    raw = json.dumps(m).encode()
+    p.write_bytes(raw)
+    assert run(tmp_path, hashlib.sha256(raw).hexdigest(), capsys) == (
+        2, {'status': 'NOT_READY', 'reason': reason, 'file': None},
+    )
+
+
+def test_legacy_consumer_helpers_still_use_shared_contract():
+    import research
+    assert research.prepare_input is replay_inputs.prepare_input
+    assert research.resolve_fx_spec is replay_inputs.resolve_fx_spec
+    assert research.InputContractError is replay_inputs.InputContractError
+
+
+def test_staged_preflight_runs_with_stdlib_only(tmp_path):
+    bash = shutil.which('bash')
+    if bash is None:
+        pytest.skip('Bash staging applies to WSL/Linux')
+    local = Path(__file__).resolve().parent
+    stage = tmp_path/'stage output'
+    stage.mkdir()
+    package = subprocess.run([bash, str(local/'stage_research_sources.sh'), str(stage)],
+                             capture_output=True, text=True, check=False)
+    assert package.returncode == 0, package.stderr
+    staged = stage/'alpharsix-research'
+    assert (staged/'research.py').is_file()
+    assert (staged/'worker.py').is_file()
+    assert (stage/'alpharsix/test-fixtures/config/xauusd-pilot.yaml').is_file()
+    assert not (stage/'config').exists() and not (stage/'output').exists()
+    bundle = tmp_path/'input bundle'
+    bundle.mkdir()
+    digest = fixture(bundle)
+
+    command = [sys.executable, '-B', '-E', '-S', str(staged/'research_preflight.py'),
+               str(bundle), '--expected-manifest-sha256', digest]
+    result = subprocess.run(command, cwd=tmp_path, capture_output=True, text=True, check=False)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)['status'] == 'ARTIFACTS_READY'
+
+    (bundle/'labels.json').write_text('[1]', encoding='utf-8')
+    result = subprocess.run(command, cwd=tmp_path, capture_output=True, text=True, check=False)
+    assert result.returncode == 2, result.stderr
+    assert json.loads(result.stdout) == {'status': 'NOT_READY', 'reason': 'ARTIFACT_SHA_MISMATCH', 'file': 'labels.json'}
+
+    again = subprocess.run([bash, str(local/'stage_research_sources.sh'), str(stage)],
+                           capture_output=True, text=True, check=False)
+    assert again.returncode == 2

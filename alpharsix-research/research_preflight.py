@@ -3,8 +3,7 @@ import argparse
 import json
 from pathlib import Path
 
-from replay_inputs import InputContractError
-from research import prepare_input
+from replay_inputs import InputContractError, prepare_input
 
 
 def main(argv=None):

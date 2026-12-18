@@ -21,6 +21,18 @@ UV_OFFLINE=1 ALPHA_OFFLINE=1 bash alpharsix-research/verify.sh
 uv run --project alpharsix-research --frozen python alpharsix-research/research.py INPUT NEW_REPORT
 ```
 
+## 核对隔离打包
+
+`verify.sh` 使用 `stage_research_sources.sh` 冻结研究代码和指定的合成配置，不复制仓库运行配置、真行情、研究产出或凭据。可单独检查这一步，不启动容器：
+
+```bash
+stage=$(mktemp -d)
+bash alpharsix-research/stage_research_sources.sh "$stage"
+python3.12 -E -S "$stage/alpharsix-research/research_preflight.py" --help
+```
+
+旧入口 `research_preflight.py`、`research.py` 和 `worker.py` 仍可按原路径调用。新增子包时应先更新隔离打包与入口回归，再移动文件。
+
 ## 输入与计算
 
 Java 入口为 com.quant.alpharsix.backtest.research.AlphaReplay，参数是配置目录、新输出目录、可选的只读训练分区目录。省略第三个参数即使用确定性的合成源。默认实验参数见 [alpha-001.yaml](../alpharsix/test-fixtures/config/alpha-001.yaml)。这里的 `alpha-001.yaml` 固定四个基准品种；试点可按各自实验配置声明单品种或多品种。旧演示的每手佣金与 ZERO（零额外滑点）、USD 分位 HALF_EVEN 舍入口径不等于正式报价成本。真实融资、税费、汇率和市场日历按实验规则及证据计算；缺失时不以演示零值补齐。
@@ -99,6 +111,8 @@ uv run --frozen python replay_tick_window.py \
 ```bash
 uv run --frozen python research_preflight.py /offline/dev/bundle --expected-manifest-sha256 REGISTERED_SHA256
 ```
+
+这条预检只依赖 Python 标准库。在没有安装 PyArrow 的隔离机器上，可以把上例的 `uv run --frozen python research_preflight.py` 换成 `python3.12 research_preflight.py`；正式回放对账和 Parquet 报告仍使用锁定的研究环境。
 
 摘要使用可信登记中已确认的值，不从待检查目录自行取值。命令只读，不计算收益、不创建任务或报告。成功返回 `ARTIFACTS_READY`（退出码 0），表示清单摘要、DEV 类型、品种范围、费用模型/必要汇率引用及本地文件摘要通过检查；不代表已配置执行器、已验证原始行情来源或已通过正式验收。失败返回 `NOT_READY`（退出码 2）和机器可读的原因与文件名（如 `MISSING_ARTIFACT`、`ARTIFACT_SHA_MISMATCH`）。非 DEV 清单在读取任何行情或标签文件前停止；不把 HOLDOUT 目录挂给 DEV。
 
