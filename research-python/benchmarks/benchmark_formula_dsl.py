@@ -8,7 +8,8 @@ import sys
 import time
 from tempfile import TemporaryDirectory
 
-from formula_dsl import compile_formula
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from alpharsix_research.factors.formula_dsl import compile_formula
 
 
 def main():

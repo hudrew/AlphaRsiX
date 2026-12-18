@@ -10,7 +10,7 @@
 |---|---|---|
 | P0a · B01～B03 | 六个 Maven 模块、旧 8 表、17 个页面、[旧 API 清单](../alpharsix/server/src/test/resources/legacy-api-routes.txt)、[OpenAPI 快照](../alpharsix/contracts/openapi.json)、独立 SDK 样例 | 首次隔离基线 98 项 JUnit 通过。兼容测试保留 150 个方法与路径组合，另精确检查 4 个研究接口。无 Spring、无外网、只用三个核心 JAR 的消费程序运行成功 |
 | P0b · D01～D04 | [研究参数](../alpharsix/test-fixtures/config/alpha-001.yaml)、[原始清单](../research-python/evidence/manifest.json)、[产物校验值](../research-python/evidence/demo/checksums.json) | 含新旧日切、规格时段、因子前缀、双向 8.40 金额夹具。独立 JVM 重跑后 Java 输出一致，Python 以原始报价重算各行并核对，报告、Parquet 和校验值全部相同。改动标签一个字节即拒绝，未留下可发布摘要 |
-| P0c · S01～S04 | [Flyway 增量](../alpharsix/server/src/main/resources/research)、[PostgreSQL 场景](../research-python/check_pg.py)、[执行器](../research-python/worker.py) | 空库 V1～V4 启动。100 次并发提交只建 1 个任务，同键异体拒绝。双执行器竞领、过期续租与回写、取消竞态、重复完成及发布、跨空间访问、撤权、两个空间重叠保留区申请均验证。本地投影重复消费无新增记录 |
+| P0c · S01～S04 | [Flyway 增量](../alpharsix/server/src/main/resources/research)、[PostgreSQL 场景](../research-python/tests/integration/postgres/check_pg.py)、[执行器](../research-python/worker.py) | 空库 V1～V4 启动。100 次并发提交只建 1 个任务，同键异体拒绝。双执行器竞领、过期续租与回写、取消竞态、重复完成及发布、跨空间访问、撤权、两个空间重叠保留区申请均验证。本地投影重复消费无新增记录 |
 | P0d · W01、O01～O03 | [研究中心](../alpharsix-web/src/views/ResearchView.vue)、[隔离联调](../research-python/smoke.sh)、[恢复校验](../research-python/evidence/restore.sha256) | 显式审批的合成数据通过 Nginx、Spring、Python、PostgreSQL 走完提交、领取、复核、批准和读者查看。18 条 SPA 路由返回首页。Edge 无头浏览器以模拟响应检查研究页深浅主题、查看摘要、空态与失权清空。逻辑备份恢复后禁用队列、撤销凭据、废弃在途租约，再逐表比对四类记录摘要 |
 | 兼容回归 · S05 | 原 AI、提醒、MT5、Quartz、SSE、CLI 及下载测试 | 隔离 Compose 强制编译运行 104 项 Java 测试、17 项 Vitest，另有 5 项 Pytest。最终同源复跑复用构建缓存。既有测试通过仅证明已覆盖场景，尚未完成旧业务域的数据迁移 |
 
@@ -70,7 +70,7 @@
 1. **`alpharsix/Dockerfile` 与 `verify.sh` 构建失效**：根目录已无 `pom.xml`，移除无效 `COPY pom.xml ./` 与 `cp pom.xml`，在 builder 阶段切换 `WORKDIR /build/alpharsix` 并更新 `.dockerignore`（纳入 `xauusd-pilot.yaml`、排除 `.openviking/`），删除根目录残留 `HTTP` 文件。
 2. **`alpharsix/server/pom.xml` Spring Boot 4.2 Starter 漂移**：工作区残留 `spring-boot-starter-aop` / `spring-boot-starter-web` 导致 Spring Boot 4.2.0 BOM 解析失败，已对齐恢复为 `spring-boot-starter-webmvc`、`spring-boot-starter-restclient`、`spring-boot-starter-aspectj`、`spring-boot-configuration-processor` 及 `spring-boot-starter-webmvc-test`。
 3. **`research-python/statistics_alpha.py` 边界缺陷**：修复 `continuous()` 在常量序列早返回缺失 `duplicate_cuts` 字段以及 `walk_forward()` 未判空 `r.get('group')` 引发的 `KeyError`。
-4. **`research-python/smoke_http.py` 协议解包**：兼容 `/api/system/schema` 经 `ApiResponseBodyAdvice` 包装的 `data` 字段（与 `ControlPlaneIntegrationTest` 口径一致）。
+4. **`research-python/tests/integration/http/smoke_http.py` 协议解包**：兼容 `/api/system/schema` 经 `ApiResponseBodyAdvice` 包装的 `data` 字段（与 `ControlPlaneIntegrationTest` 口径一致）。
 
 ### 剩余限制与回退说明
 
@@ -191,7 +191,7 @@ L3 镜像构建的 `mvn clean verify` 和前端构建步骤复用同源缓存，
 
 - 边界验证：Linux Java 25 定向 13 项通过；本地两项改动合并后的 Python 定向 32 项通过。
 - 隔离 PostgreSQL 16 应用 V2–V9，通过领取、续租、回执、发布与越权拒绝验证。错误的 manifest 摘要被拒绝，未留下登记票据；匹配清单只产生一次成功发布。
-- 真实独立封存服务、线上工作器部署、生产角色、真实训练和回放仍未开启。运行配置与失败恢复边界见 [独立制品验真](../research-python/independent-artifact-store.md)。
+- 真实独立封存服务、线上工作器部署、生产角色、真实训练和回放仍未开启。运行配置与失败恢复边界见 [独立制品验真](../research-python/docs/independent-artifact-store.md)。
 
 **补测：独立验证程序 → 隔离 PostgreSQL 端到端通过。** Linux 下以已构建的 server 普通 JAR 和锁定依赖直接启动验证主类，使用临时 PostgreSQL 16（V2–V9）、专用低权限验真角色、独立 Ed25519 签名的合成清单和只读封存挂载。程序返回预期任务 ID；数据库核对为 SUCCEEDED、仅一份制品及一次已消费回执。离线缓存缺少 Spring Boot loader 打包依赖，单文件可执行启动包和 PropertiesLauncher 未验证；没有连接生产环境。
 

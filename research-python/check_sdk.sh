@@ -8,7 +8,7 @@ docker run --rm --network none --user "$(id -u):$(id -g)" -e TZ=UTC \
   -v "$src/../alpharsix/backtest/src/main/java/com/quant/alpharsix/backtest/research/AlphaSampler.java:/src/AlphaSampler.java:ro" \
   -v "$src/../alpharsix/backtest/src/main/java/com/quant/alpharsix/backtest/research/BaseFeatureSampler.java:/src/BaseFeatureSampler.java:ro" \
   -v "$src/../alpharsix/backtest/src/main/java/com/quant/alpharsix/backtest/research/MicroEventSampler.java:/src/MicroEventSampler.java:ro" \
-  -v "$src/CoreConsumer.java:/src/CoreConsumer.java:ro" \
+  -v "$src/tests/integration/sdk/CoreConsumer.java:/src/CoreConsumer.java:ro" \
   --entrypoint bash maven:3.9-eclipse-temurin-25 -ec '
     for m in common engine indicator; do
       mkdir "/tmp/$m"

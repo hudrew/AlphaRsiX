@@ -4,6 +4,16 @@
 
 面向研究与维护人员。受管研究默认关闭。先根据手里的证据选择入口：仅验证想法用 [对话研究的合成演示](../docs/v3.0/13-AlphaRsiX-对话式因子研究.md)；准备真实报价走 [TRAIN 准入](../docs/training-tick-admission.md)；核对已实现和尚未验收的范围，看 [验收跟踪](../docs/v3.0/08-AlphaRsiX-P0差距与验收跟踪.md)。下列命令在工作区根目录、WSL Ubuntu 24.04 x86_64 执行。
 
+## 工程布局
+
+- `alpharsix_research/`：研究实现，按 data、replay、evaluation、factors、runtime 分层。
+- `tests/`：按研究模块放单测，另有 `contracts/` 和 `integration/`；后者收纳 SDK 编译夹具、HTTP 烟测、PostgreSQL 校验及专用 Compose。
+- `benchmarks/`：独立合成性能基准，不作为自动化测试运行。
+- `docs/`：研究工具使用手册；`evidence/`：原有的可复核证据，不参与运行或测试发现。
+- 根目录：保留常用 CLI、L1/L2/L3 验证入口与项目配置。旧工程路径的兼容入口仍可用。
+
+运行单个测试模块，例如：`uv run --project research-python --frozen python -m pytest research-python/tests/data`。
+
 ## 可重复的合成演示
 
 需要 Docker Engine、Compose、OpenSSL、Python 3.12、uv 0.8.22 和可用构建缓存。依赖见 [uv.lock](uv.lock)、alpharsix/pom.xml、alpharsix-web/package-lock.json。首次准备需要下载 Maven、npm、Python 依赖和镜像。脚本使用 node:24-alpine、nginx:alpine、Temurin 25、postgres:16-alpine 和 smoke.sh 内指定摘要的 python:3.12-slim。脚本不修改正在运行的 Compose 项目。检查构建配置只含开发参数后执行。

@@ -10,7 +10,7 @@ from strategy_miner import materialize_micro_tables
 from sweep_validation import (_digest, _execution_assumptions, _execution_counts, _filtered, _folds,
                               _index, _paired_comparison, _paired_days, _read_input, _window,
                               FrozenRule, main, run, structural_reference)
-from test_strategy_miner import _build_fixture_micro_dir
+from tests.factors.test_strategy_miner import _build_fixture_micro_dir
 
 BASE = 1_736_150_400_000
 DAY = 86_400_000

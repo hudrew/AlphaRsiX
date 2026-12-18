@@ -39,7 +39,7 @@ for i in {1..45}; do
   sleep 1
 done
 python3 "$src/register_demo.py" "$run/manifest.json" | docker exec -i "$pg" psql -q -U postgres -v ON_ERROR_STOP=1
-client=(docker run "${shared[@]}" -v "$src:/src:ro" -e ADMIN_API_TOKEN -e VIEWER_API_TOKEN "$py" python /src/smoke_http.py)
+client=(docker run "${shared[@]}" -v "$src:/src:ro" -e ADMIN_API_TOKEN -e VIEWER_API_TOKEN "$py" python /src/tests/integration/http/smoke_http.py)
 "${client[@]}" submit
 docker run "${shared[@]}" --read-only --memory=512m --cpus=1 --pids-limit=64 --cap-drop ALL \
   --security-opt no-new-privileges --user "$(id -u):$(id -g)" -v "$src:/src:ro" \
@@ -47,7 +47,7 @@ docker run "${shared[@]}" --read-only --memory=512m --cpus=1 --pids-limit=64 --c
   -e PYTHONDONTWRITEBYTECODE=1 -e ALPHA_WORKER_KEY -v "$run:/input:ro" -v "$stage:/staging" \
   "$py" python /src/worker.py /input /staging
 docker run "${shared[@]}" -v "$src:/src:ro" -v "$stage:/staging:ro" \
-  -e ADMIN_API_TOKEN -e VIEWER_API_TOKEN -e ALPHA_WORKER_KEY "$py" python /src/smoke_http.py forged
+  -e ADMIN_API_TOKEN -e VIEWER_API_TOKEN -e ALPHA_WORKER_KEY "$py" python /src/tests/integration/http/smoke_http.py forged
 report=$(find "$stage" -mindepth 3 -maxdepth 3 -name report.md -type f)
 test -f "$report"
 original=$(mktemp)

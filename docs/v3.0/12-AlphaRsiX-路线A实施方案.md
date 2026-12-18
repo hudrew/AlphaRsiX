@@ -22,7 +22,7 @@
 
 **PR #15 整改口径。** Windows/WSL 共用检出时，Shell、Python 和受 SHA-256 保护的文本夹具保持 LF。已有工作区若仍显示 CRLF，请用 `git ls-files --eol '*.sh'` 先检查；保留未提交改动，再使用干净检出验证，不必修改全局 Git 设置。离线 LLM 提案超时默认 15 秒，可通过 `ALPHARSIX_LLM_TIMEOUT_SEC` 设为有限的 1–60 秒；不改变在线 Copilot 超时。外发父代及最近四条同家族尝试仅允许重新生成的白名单 DSL、方向和枚举标签，不传行情、收益、样本数、路径、日期、ID 或验证区数据。旧 MT5 HTML/XML 继续要求规范化后才可参与分析。
 
-**DSL 微基准（PR #15 整改）。** 同一台 Windows 主机的 WSL2/Python 3.12，使用 `python research-python/benchmark_formula_dsl.py` 对比 `b9c1a8d`。固定随机种子，100,000 行合成特征（4 品种交错），窗口 64。预热先做逐点一致与 AST 指纹校验，再交替测量新旧各 5 次。
+**DSL 微基准（PR #15 整改）。** 同一台 Windows 主机的 WSL2/Python 3.12，使用 `python research-python/benchmarks/benchmark_formula_dsl.py` 对比 `b9c1a8d`。固定随机种子，100,000 行合成特征（4 品种交错），窗口 64。预热先做逐点一致与 AST 指纹校验，再交替测量新旧各 5 次。
 
 | 公式 | 中位耗时，优化前 → 后 | P95，优化前 → 后 | 中位倍数 |
 |---|---:|---:|---:|

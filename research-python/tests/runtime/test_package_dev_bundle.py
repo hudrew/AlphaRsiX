@@ -5,7 +5,7 @@ import pytest
 
 from package_dev_bundle import main, package
 from replay_inputs import InputContractError
-from test_research import _write_single_symbol_bundle
+from tests.replay.test_research import _write_single_symbol_bundle
 
 
 @pytest.fixture

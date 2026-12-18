@@ -9,7 +9,7 @@ from io_utils import read_json_utf8, sha256_file, write_json_utf8
 from mt5_tester_baseline import adapt
 from strategy_miner import materialize_micro_tables
 from sweep_validation import run
-from test_sweep_validation import _case
+from tests.evaluation.test_sweep_validation import _case
 
 
 def _html(start, stress=False, *, usd='USD', tag='Strategy Tester Report', volume='0.5', fee='-0.20'):

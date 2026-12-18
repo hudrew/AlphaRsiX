@@ -53,3 +53,5 @@ Python 研究实现按职责放在 `research-python/alpharsix_research/`。该�
 ## 4. 验证
 
 从 [工作区指南](../../README.md) 执行构建和隔离验证。检查六模块、SDK、旧接口、页面、基线摘要、研究报告与 PostgreSQL 受管流程。部署步骤需使用目标环境的实际挂载路径，Compose 项目标识为 `market-alpharsix-web`。
+
+Python 单测按模块存放于 [research-python/tests/](../../research-python/tests/)，验收脚本入口保持在工程根目录，集成验收材料位于 `tests/integration/`。局部手册、性能基准和验收证据分别放在 `docs/`、`benchmarks/` 和 `evidence/`。

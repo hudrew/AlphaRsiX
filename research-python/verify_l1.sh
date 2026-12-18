@@ -12,5 +12,5 @@ if ! command -v uv >/dev/null 2>&1; then
   exit 1
 fi
 uv sync --project research-python --frozen --quiet
-"$UV_PROJECT_ENVIRONMENT/bin/python" -m pytest -q -p no:cacheprovider research-python
+"$UV_PROJECT_ENVIRONMENT/bin/python" -m pytest -q -p no:cacheprovider research-python/tests
 echo "PASS: L1 fast research verification complete"

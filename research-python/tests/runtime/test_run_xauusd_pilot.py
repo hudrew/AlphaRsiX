@@ -8,7 +8,7 @@ import sys
 import pytest
 
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[3]
 pytestmark = pytest.mark.skipif(sys.platform != "linux" or not shutil.which("bash"),
                                 reason="Pilot is a Linux/WSL entry point")
 

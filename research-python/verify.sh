@@ -13,7 +13,7 @@ bash "$r/stage_research_sources.sh" "$tmp"
 r=$tmp/$r
 python3 "$r/check_contracts.py"
 uv sync --project "$r" --frozen
-"$tmp/env/bin/python" -m pytest -q -p no:cacheprovider "$r"
+"$tmp/env/bin/python" -m pytest -q -p no:cacheprovider "$r/tests"
 mkdir -p "$tmp/src"
 cp --parents -r .dockerignore alpharsix/{pom.xml,lombok.config,Dockerfile} \
   alpharsix/{common,engine,indicator,extensions,backtest,server}/pom.xml \
@@ -25,7 +25,7 @@ sed -i 's/mvn -B -ntp -U/mvn -B -ntp -Duser.timezone=UTC/' "$tmp/src/alpharsix/D
 if [[ "${ALPHA_OFFLINE:-0}" == 1 ]]; then
   sed -i 's/mvn -B -ntp/mvn -B -ntp -o/' "$tmp/src/alpharsix/Dockerfile"
 fi
-cp "$r/compose.check.yml" "$tmp/src/compose.yml"
+cp "$r/tests/integration/compose.check.yml" "$tmp/src/compose.yml"
 compose=(docker compose -p "$ALPHA_CHECK_TAG" -f "$tmp/src/compose.yml")
 "${compose[@]}" config --quiet
 "${compose[@]}" --progress plain build >"$tmp/build.log" 2>&1 || { tail -60 "$tmp/build.log"; exit 1; }
@@ -46,7 +46,7 @@ echo "PASS: byte-identical replay inputs, reports and Parquet"
 "${sandbox[@]}" --entrypoint java "$lab" -Duser.timezone=UTC -Xmx1g -cp /app/alpharsix-lab.jar \
   com.quant.alpharsix.backtest.research.MicroTableExporter --plan xauusd-pilot.yaml /app/config /work/micro
 ALPHA_MICRO_EXPORT="$tmp/runs/micro" "$tmp/env/bin/python" -m pytest -q -p no:cacheprovider \
-  "$r/test_sweep_validation.py" -k java_reclaim_export
+  "$r/tests/evaluation/test_sweep_validation.py" -k java_reclaim_export
 cp -r "$tmp/runs/A" "$tmp/runs/corrupt"
 printf 'X' >> "$tmp/runs/corrupt/labels.json"
 if "$tmp/env/bin/python" "$r/research.py" "$tmp/runs/corrupt" "$tmp/runs/rejected" 2>"$tmp/rejected.log"; then
@@ -66,8 +66,8 @@ for i in {1..30}; do
   sleep 1
 done
 cat "$tmp/src/alpharsix/server/src/main/resources"/research/V*.sql | docker exec -i "$pg" psql -U postgres -q -v ON_ERROR_STOP=1
-python3 "$r/check_pg.py" "$pg" "$tmp/runs/reportA/summary.json"
-docker exec -i "$pg" psql -U postgres -q -v ON_ERROR_STOP=1 < "$r/check_sealed_receipts.sql"
+python3 "$r/tests/integration/postgres/check_pg.py" "$pg" "$tmp/runs/reportA/summary.json"
+docker exec -i "$pg" psql -U postgres -q -v ON_ERROR_STOP=1 < "$r/tests/integration/postgres/check_sealed_receipts.sql"
 docker exec "$pg" pg_dump -U postgres -Fc postgres > "$tmp/synthetic.dump"
 docker exec "$pg" createdb -U postgres restored
 docker exec -i "$pg" pg_restore -U postgres -e -d restored < "$tmp/synthetic.dump"

@@ -8,7 +8,7 @@ import sys
 import pytest
 
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[2]
 PACKAGE = ROOT / 'alpharsix_research'
 
 
@@ -88,3 +88,9 @@ def test_legacy_checkout_entrypoints_delegate_from_another_cwd(tmp_path):
                            cwd=tmp_path, capture_output=True, check=True)
             for archive in (ROOT, LEGACY_ROOT)]
     assert cmds[0].stdout and cmds[0].stdout == cmds[1].stdout
+
+
+
+def test_unit_tests_are_not_at_the_project_root():
+    assert not list(ROOT.glob('test_*.py'))
+    assert (ROOT / 'tests' / 'data' / 'test_ingest_ticks.py').is_file()

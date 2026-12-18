@@ -4,7 +4,7 @@ import json
 import pytest
 
 from calibrate_profiles import DAY, PROFILES, _folds, _score, _select_rows, main
-from test_train_registrar import files, main as registrar_main
+from tests.data.test_train_registrar import files, main as registrar_main
 
 
 def test_fold_train_only_selection_is_not_reversed_by_dev_oos():

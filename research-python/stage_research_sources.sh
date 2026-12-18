@@ -25,7 +25,7 @@ for directory in "$r" "$repo/alpharsix" "$repo/alpharsix/test-fixtures" "$fixtur
 done
 
 shopt -s nullglob dotglob
-code=("$r"/*.py "$r"/*.sh "$r"/{pyproject.toml,uv.lock,compose.check.yml,check_sealed_receipts.sql})
+code=("$r"/*.py "$r"/*.sh "$r"/{pyproject.toml,uv.lock,tests/integration/compose.check.yml,tests/integration/postgres/check_sealed_receipts.sql})
 configs=("$fixtures"/{xauusd-pilot,instruments,alpharsix-engine-default}.yaml)
 for file in "${code[@]}" "${configs[@]}"; do
   [[ ! -L "$file" && -f "$file" ]] || unsafe "$file"
@@ -42,7 +42,8 @@ collect_package() {
     esac
     if [[ -d "$entry" ]]; then
       collect_package "$entry"
-    elif [[ "$entry" == *.py ]]; then
+    elif [[ "$entry" == *.py ||
+            ( "$dir" == "$r/tests/integration"* && ( "$entry" == *.sql || "$entry" == *.java || "$entry" == */compose.check.yml ) ) ]]; then
       [[ -f "$entry" ]] || unsafe "$entry"
       package_files+=("$entry")
     fi
@@ -51,12 +52,16 @@ collect_package() {
 
 package=$r/alpharsix_research
 collect_package "$package"
+collect_package "$r/tests"
 [[ -f "$package/__init__.py" ]] || unsafe "$package/__init__.py"
 
 # Validation precedes any writes; mkdir without -p rejects a concurrently created root.
 mkdir "$stage/research-python" "$stage/alpharsix"
 mkdir -p "$stage/alpharsix/test-fixtures/config"
-cp -- "${code[@]}" "$stage/research-python/"
+for file in "${code[@]}"; do
+  [[ "$file" != "$r/tests/"* ]] || continue  # Checked above; copied by the recursive pass.
+  cp -- "$file" "$stage/research-python/"
+done
 cp -- "${configs[@]}" "$stage/alpharsix/test-fixtures/config/"
 for file in "${package_files[@]}"; do
   relative=${file#"$r"/}

@@ -22,8 +22,8 @@ def tree(tmp_path):
         path.write_text(value, encoding='utf-8')
 
     command = research / 'stage_research_sources.sh'
-    put(command, Path(__file__).with_name(command.name).read_text(encoding='utf-8'))
-    for name in ('pyproject.toml', 'uv.lock', 'compose.check.yml', 'check_sealed_receipts.sql'):
+    put(command, (Path(__file__).resolve().parents[2] / command.name).read_text(encoding='utf-8'))
+    for name in ('pyproject.toml', 'uv.lock', 'tests/integration/compose.check.yml', 'tests/integration/postgres/check_sealed_receipts.sql'):
         put(research / name)
     for name in ('xauusd-pilot', 'instruments', 'alpharsix-engine-default'):
         put(repo / f'alpharsix/test-fixtures/config/{name}.yaml')
@@ -35,6 +35,8 @@ def tree(tmp_path):
     put(package / 'data/nested/quotes.csv', 'private quotes')
     put(package / 'data/__pycache__/generated.py', 'generated cache')
     put(package / 'fixtures/user.py', 'private fixtures')
+    put(research / 'tests/contracts/test_probe.py', 'VALUE = 1\n')
+    put(research / 'tests/contracts/private.csv', 'private quotes')
     put(research / 'local.csv', 'private quotes')
     put(research / 'entry.py', 'from alpharsix_research.data.nested.probe import VALUE\nprint(VALUE)\n')
 
@@ -53,6 +55,8 @@ def test_stage_recursive_python_only_and_no_overwrite(tree, tmp_path):
                             cwd=tmp_path, capture_output=True, text=True, check=False)
     assert result.returncode == 0, result.stderr
     assert result.stdout == '42\n'
+    assert (staged / 'tests/contracts/test_probe.py').is_file()
+    assert (staged / 'tests/integration/compose.check.yml').is_file()
     assert not (staged / 'local.csv').exists()
     assert not list(staged.rglob('*.csv'))
     assert not list(staged.rglob('__pycache__'))

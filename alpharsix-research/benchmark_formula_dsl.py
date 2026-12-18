@@ -2,4 +2,4 @@
 from _compat_entry import main
 
 if __name__ == "__main__":
-    main("benchmark_formula_dsl.py")
+    main("benchmarks/benchmark_formula_dsl.py")

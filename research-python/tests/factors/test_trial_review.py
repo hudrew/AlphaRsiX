@@ -4,7 +4,7 @@ import pytest
 
 from evolve import run
 from factor_harness import materialize_wide_tables
-from test_research import _write_synthetic_wide_bundle
+from tests.replay.test_research import _write_synthetic_wide_bundle
 from trial_review import review
 
 

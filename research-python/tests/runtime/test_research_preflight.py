@@ -110,7 +110,7 @@ def test_staged_preflight_runs_with_stdlib_only(tmp_path):
     bash = shutil.which('bash')
     if bash is None:
         pytest.skip('Bash staging applies to WSL/Linux')
-    local = Path(__file__).resolve().parent
+    local = Path(__file__).resolve().parents[2]
     stage = tmp_path/'stage output'
     stage.mkdir()
     package = subprocess.run([bash, str(local/'stage_research_sources.sh'), str(stage)],

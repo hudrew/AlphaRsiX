@@ -13,7 +13,7 @@ from evolution_input import FrozenSource, ResearchWindow, assemble
 from evolution_runner import run_v2
 from io_utils import sha256_file, write_json_utf8
 from strategy_miner import materialize_micro_tables
-from test_strategy_miner import _build_fixture_micro_dir
+from tests.factors.test_strategy_miner import _build_fixture_micro_dir
 
 DAY = 86_400_000
 BASE = 1_736_150_400_000 // DAY * DAY
@@ -47,7 +47,7 @@ def test_cli_offline_multi_generation(tmp_path, monkeypatch, mode):
     window = tmp_path / 'window.json'
     write_json_utf8(window, vars(WINDOW))
     report = tmp_path / 'result'
-    cmd = [sys.executable, str(Path(__file__).with_name('evolve.py')), str(source), '--workflow', 'dsl-evolve/v2',
+    cmd = [sys.executable, str((Path(__file__).resolve().parents[2] / 'evolve.py')), str(source), '--workflow', 'dsl-evolve/v2',
            '--window', str(window), '--output-dir', str(report), '--campaign-id', 'test',
            '--budget', '12', '--proposer', mode, '--trials-log', str(ledger)]
     result = subprocess.run(cmd, capture_output=True, text=True, check=True)
