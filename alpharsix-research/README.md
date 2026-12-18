@@ -23,7 +23,9 @@ uv run --project alpharsix-research --frozen python alpharsix-research/research.
 
 ## 核对隔离打包
 
-`verify.sh` 使用 `stage_research_sources.sh` 冻结研究代码和指定的合成配置，不复制仓库运行配置、真行情、研究产出或凭据。可单独检查这一步，不启动容器：
+实现已分到 `alpharsix_research/{data,replay,evaluation,factors,runtime}`，各层职责见 [工程目录与重构边界](../docs/v3.0/05-AlphaRsiX-工程目录与重构边界.md#python-研究入口与打包)。现有根目录脚本仍是兼容入口；不需要用新包路径调用，也不需要安装新项目或更换 `uv.lock`。
+
+`verify.sh` 使用 `stage_research_sources.sh` 冻结研究代码和指定的合成配置。包内按相对目录递归复制 `.py` 源码，不整体复制包目录；不纳入缓存、运行配置、真实行情、研究产出或凭据。可单独检查这一步，不启动容器：
 
 ```bash
 stage=$(mktemp -d)
@@ -31,7 +33,7 @@ bash alpharsix-research/stage_research_sources.sh "$stage"
 python3.12 -E -S "$stage/alpharsix-research/research_preflight.py" --help
 ```
 
-旧入口 `research_preflight.py`、`research.py` 和 `worker.py` 仍可按原路径调用。新增子包时应先更新隔离打包与入口回归，再移动文件。
+旧入口 `research_preflight.py`、`research.py` 和 `worker.py` 仍按原命令、参数和路径调用。验证脚本仍从根目录运行；改动包内实现时检查隔离暂存、旧入口和相关功能回归。分层不改变数据准入、签名、受管 DEV 或盲测边界。
 
 ## 输入与计算
 
