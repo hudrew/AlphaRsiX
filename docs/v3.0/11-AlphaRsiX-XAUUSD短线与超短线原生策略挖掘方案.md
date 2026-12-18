@@ -95,13 +95,13 @@ $$\text{Strategy} = \langle \text{Trigger},\ \text{Context Filter},\ \text{Order
 
 **对照。** 主对照保留同一收回事件并应用相同点差上限、延迟和退出规则。候选再加 Tick 速率与同向 10 秒报价失衡过滤。在每折训练窗口从 0.25 和 0.40 两个预先固定的报价失衡下限中选择，比较压力成本下每个主对照机会的净收益增量，并保留绝对正净期望与最低训练样本门槛。辅助对照用 30 秒中间价变动与最近 10 秒报价失衡反向的普通报价事件，共用候选的过滤及执行延迟。它提供整段行情的敏感度检验，与主对照的逐事件归因各有用途。旧 EA 只接受事先冻结且声明同源、同时段和同成本口径的复跑制品。
 
-**执行与成本。** 入场从确认后按计划延迟搜寻第一笔报价，多头 Ask 入 Bid 出。`SCALP_ASYM` 区分退出触发和成交时刻，模拟退出也应用同一延迟。报告分别列出无额外滑点、常态和压力三档净收益、可承受的额外往返成本、未成交与缺失标签原因。不同延迟可用冻结后的不同 `delayMs` 重新导出并比较。真实 TRAIN 校准通过 `slippage_calibrator.py --venue VENUE --broker-symbol SYMBOL` 按成交日志的 `symbol` 字段保留精确合约。校准场所和合约须与签名分区一致，pip 单位须与品种规格一致，成交观测须早于第一折训练。校准器默认至少 30 笔才形成分位数估计，稀疏时段回退全局，整体稀疏时使用品种配置。报价来源、请求价和样本代表性仍需独立核验。
+**执行与成本。** 入场从确认后按计划延迟搜寻第一笔报价，多头 Ask 入 Bid 出。`SCALP_ASYM` 区分退出触发和成交时刻，模拟退出也应用同一延迟。报告分别列出无额外滑点、常态和压力三档净收益、可承受的额外往返成本、未成交与缺失标签原因。不同延迟可用冻结后的不同 `delayMs` 重新导出并比较。真实 TRAIN 校准通过 `tools/research_cli.py slippage-calibrator --venue VENUE --broker-symbol SYMBOL` 按成交日志的 `symbol` 字段保留精确合约。校准场所和合约须与签名分区一致，pip 单位须与品种规格一致，成交观测须早于第一折训练。校准器默认至少 30 笔才形成分位数估计，稀疏时段回退全局，整体稀疏时使用品种配置。报价来源、请求价和样本代表性仍需独立核验。
 
 **样本外与证据。** 每折只用较早区间选规则，在评分前写入冻结摘要。开发验证窗口互不重叠，清除边界和晚到标签。无规则的折按候选不交易计入统一日历。主比较按 UTC 交易日计算候选与对照的已模拟成交净收益差，计入零交易日，以连续 5 个交易日为块给出探索性区间，至少需要 10 个有交易的块。覆盖率和缺失结算须与收益一起审阅。正式门槛和功效仍须在合规真实 TRAIN 上预登记，随后由独立验证方执行一次盲测。
 
 ```bash
-python strategy_miner.py materialize /path/to/java-micro /path/to/new-parquet
-python sweep_validation.py /path/to/new-parquet /path/to/fold-plan.json /path/to/new-result
+uv run --project alpharsix-research --frozen python alpharsix-research/tools/research_cli.py strategy-miner materialize /path/to/java-micro /path/to/new-parquet
+uv run --project alpharsix-research --frozen python alpharsix-research/tools/research_cli.py sweep-validation /path/to/new-parquet /path/to/fold-plan.json /path/to/new-result
 ```
 
 宽表须由带 `first-full-reclaim-v2` 标记的 Java 导出重新生成。`fold-plan.json` 采用 `{"schema":1,"folds":[...]}`，预登记 2 至 12 折。每折包含 `train_start_ms`、`train_end_ms`、`test_start_ms`、`test_end_ms` 四个 UTC 毫秒字段，区间左闭右开。`fold_ledger.jsonl` 保存规则与选择依据，`report.json` 保存开发对照及逐道筛选的样本数。无冻结规则的折以默认门槛统计筛选样本，候选实际信号仍为零。可用 `--ea-baseline FILE --ea-sha256 HEX` 提交既有 EA 的可比性声明。

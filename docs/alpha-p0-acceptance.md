@@ -1,5 +1,7 @@
 # AlphaRsiX P0 隔离实施与验收记录
 
+> 下文保留当时的验收命令与结果。当前入口见[研究命令迁移手册](../alpharsix-research/docs/local-command-migration.md)，不要直接运行历史旧路径。
+
 2026-12-13，Codex 实施及自审。当前目录无 Git 元数据，未产生提交。依据 [实施与验收方案](v3.0/04-AlphaRsiX-项目实施与验收方案.md)。本次允许在隔离环境实现并验证 P0c、P0d。**结论为合成开发链路通过，P0 整体仍未达到发布条件。** 未接入实盘、未外发通知、未更换运行实例及数据库、未公开发布。
 
 [运行指南](../alpharsix-research/README.md) · [合成报告](../alpharsix-research/evidence/demo/report.md) · [结果明细](../alpharsix-research/evidence/demo/summary.json) · [分折记录](../alpharsix-research/evidence/demo/folds.json) · [验收输出](../alpharsix-research/evidence/tests.txt)
@@ -10,8 +12,8 @@
 |---|---|---|
 | P0a · B01～B03 | 六个 Maven 模块、旧 8 表、17 个页面、[旧 API 清单](../alpharsix/server/src/test/resources/legacy-api-routes.txt)、[OpenAPI 快照](../alpharsix/contracts/openapi.json)、独立 SDK 样例 | 首次隔离基线 98 项 JUnit 通过。兼容测试保留 150 个方法与路径组合，另精确检查 4 个研究接口。无 Spring、无外网、只用三个核心 JAR 的消费程序运行成功 |
 | P0b · D01～D04 | [研究参数](../alpharsix/test-fixtures/config/alpha-001.yaml)、[原始清单](../alpharsix-research/evidence/manifest.json)、[产物校验值](../alpharsix-research/evidence/demo/checksums.json) | 含新旧日切、规格时段、因子前缀、双向 8.40 金额夹具。独立 JVM 重跑后 Java 输出一致，Python 以原始报价重算各行并核对，报告、Parquet 和校验值全部相同。改动标签一个字节即拒绝，未留下可发布摘要 |
-| P0c · S01～S04 | [Flyway 增量](../alpharsix/server/src/main/resources/research)、[PostgreSQL 场景](../alpharsix-research/tests/integration/postgres/check_pg.py)、[执行器](../alpharsix-research/worker.py) | 空库 V1～V4 启动。100 次并发提交只建 1 个任务，同键异体拒绝。双执行器竞领、过期续租与回写、取消竞态、重复完成及发布、跨空间访问、撤权、两个空间重叠保留区申请均验证。本地投影重复消费无新增记录 |
-| P0d · W01、O01～O03 | [研究中心](../alpharsix-web/src/views/ResearchView.vue)、[隔离联调](../alpharsix-research/smoke.sh)、[恢复校验](../alpharsix-research/evidence/restore.sha256) | 显式审批的合成数据通过 Nginx、Spring、Python、PostgreSQL 走完提交、领取、复核、批准和读者查看。18 条 SPA 路由返回首页。Edge 无头浏览器以模拟响应检查研究页深浅主题、查看摘要、空态与失权清空。逻辑备份恢复后禁用队列、撤销凭据、废弃在途租约，再逐表比对四类记录摘要 |
+| P0c · S01～S04 | [Flyway 增量](../alpharsix/server/src/main/resources/research)、[PostgreSQL 场景](../alpharsix-research/tests/integration/postgres/check_pg.py)、[执行器](../alpharsix-research/alpharsix_research/runtime/worker.py) | 空库 V1～V4 启动。100 次并发提交只建 1 个任务，同键异体拒绝。双执行器竞领、过期续租与回写、取消竞态、重复完成及发布、跨空间访问、撤权、两个空间重叠保留区申请均验证。本地投影重复消费无新增记录 |
+| P0d · W01、O01～O03 | [研究中心](../alpharsix-web/src/views/ResearchView.vue)、[隔离联调](../alpharsix-research/tools/_internal/smoke.sh)、[恢复校验](../alpharsix-research/evidence/restore.sha256) | 显式审批的合成数据通过 Nginx、Spring、Python、PostgreSQL 走完提交、领取、复核、批准和读者查看。18 条 SPA 路由返回首页。Edge 无头浏览器以模拟响应检查研究页深浅主题、查看摘要、空态与失权清空。逻辑备份恢复后禁用队列、撤销凭据、废弃在途租约，再逐表比对四类记录摘要 |
 | 兼容回归 · S05 | 原 AI、提醒、MT5、Quartz、SSE、CLI 及下载测试 | 隔离 Compose 强制编译运行 104 项 Java 测试、17 项 Vitest，另有 5 项 Pytest。最终同源复跑复用构建缓存。既有测试通过仅证明已覆盖场景，尚未完成旧业务域的数据迁移 |
 
 ### 兼容盘点

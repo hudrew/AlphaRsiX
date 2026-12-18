@@ -7,7 +7,7 @@
 先用 `export_mt5_train.py bounds` 将获准的 UTC 窗口转换为脚本输入框的四个时间。下例日期只演示命令格式。`--clock` 必须是已核实的该终端 API 时钟。若原生报价窗口与 API 返回时间不同，应先用同一笔已有诊断报价校对。已有的冬季样本只能核对该日期的偏移。
 
 ```bash
-python alpharsix-research/export_mt5_train.py bounds --clock US_DST_EET \
+python alpharsix-research/tools/research_cli.py export-mt5-train bounds --clock US_DST_EET \
   --train-start 2025-09-01T00:00:00Z --train-end 2025-09-15T00:00:00Z \
   --deals-start 2025-08-01T00:00:00Z --deals-end 2025-09-01T00:00:00Z
 ```
@@ -17,7 +17,7 @@ Tick 查询按小时分块，逐块终点为排他边界前一毫秒。`ticks.cs
 用同样的四个窗口和时钟运行 `prepare`，传入终端导出目录与新的本地输出目录。它核对区间、行数、双边报价与成交品种，按原字节留存 `XAUUSD.csv` 和 `deals-server.csv`。`deals.csv` 将成交时间转换为 UTC，并可按订单号匹配早于成交的原始请求价格。如果持有原始请求日志，可加 `--requests FILE --request-evidence REFERENCE`。日志列为 `order_ticket,symbol,side,time_utc_ms,requested_price`。MT5 历史订单里的 `ORDER_PRICE_OPEN` 独立保留，只有与原始请求日志成功匹配的成交会进入滑点校准候选。默认至少需要 30 笔具备请求价的成交。
 
 ```bash
-python alpharsix-research/export_mt5_train.py prepare /path/to/mt5/export /path/to/new/train-draft \
+python alpharsix-research/tools/research_cli.py export-mt5-train prepare /path/to/mt5/export /path/to/new/train-draft \
   --clock US_DST_EET \
   --train-start 2025-09-01T00:00:00Z --train-end 2025-09-15T00:00:00Z \
   --deals-start 2025-08-01T00:00:00Z --deals-end 2025-09-01T00:00:00Z
@@ -41,7 +41,7 @@ python alpharsix-research/export_mt5_train.py prepare /path/to/mt5/export /path/
 对保留了 `<FLAGS>` 列的 MT5 原始导出，可用：
 
 ```bash
-python tools/research_cli.py ingest-ticks audit /path/to/raw.csv --format mt5 --symbol XAUUSD \
+python alpharsix-research/tools/research_cli.py ingest-ticks audit /path/to/raw.csv --format mt5 --symbol XAUUSD \
   --clock YOUR_VERIFIED_CLOCK --verify-mt5-flags --out /path/to/audit-report
 ```
 

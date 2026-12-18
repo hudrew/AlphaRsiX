@@ -20,7 +20,7 @@
 | OpenAPI 与研究样例 | [contracts](../../alpharsix/contracts) |
 | 看板、统计与隔离验证 | [alpharsix-web](../../alpharsix-web)、[alpharsix-research](../../alpharsix-research/README.md) |
 
-engine 与 indicator 各自只依赖 common。[因子检查](../../alpharsix-research/check_sdk.sh) 仅用三个核心 JAR 单独编译 AlphaSampler。在常规 Maven 构建中，采样、结算与研究 CLI 编入同一回测制品。
+engine 与 indicator 各自只依赖 common。[因子检查](../../alpharsix-research/tools/_internal/check_sdk.sh) 仅用三个核心 JAR 单独编译 AlphaSampler。在常规 Maven 构建中，采样、结算与研究 CLI 编入同一回测制品。
 
 [schema.sql](../../alpharsix/server/src/main/resources/db/schema.sql) 是 V1 基线，Compose 和 server 打包均使用该文件。根 `config/` 供运行实例使用，Java 工程下的 [固定配置](../../alpharsix/test-fixtures/config) 供隔离构建与合成回放使用。
 
@@ -36,7 +36,7 @@ Python 研究实现按职责放在 `alpharsix-research/alpharsix_research/`。�
 | `factors/` | 因子、候选筛选与组合 |
 | `runtime/` | 任务编排和受控运行入口 |
 
-`research_preflight.py`、`research.py`、`worker.py` 等既有根目录入口仍可由原命令调用；验证及运维脚本保留在 `alpharsix-research/` 根目录。实现分层不改变 CLI 参数、路径、依赖锁或已冻结逻辑。DEV 输入校验仍不能证明原始报价来源，TRAIN/HOLDOUT 权限与签名域保持原样。隔离打包递归收集包内的 `.py` 文件并保留相对路径，其他产物不因此进入包。操作见[研究运行指南](../../alpharsix-research/README.md#核对隔离打包)。
+研究命令统一经 `alpharsix-research/tools/research_cli.py COMMAND`，验收统一经 `alpharsix-research/tools/verify.sh {l1|l2|l3}`。旧根目录和 `legacy-cli/` 转发入口已移除；只变更入口路径，不变更参数、依赖锁或已冻结逻辑。已有计划任务参照[迁移手册](../../alpharsix-research/docs/local-command-migration.md)修改。DEV 输入校验仍不能证明原始报价来源，TRAIN/HOLDOUT 权限与签名域保持原样。隔离打包递归收集包内的 `.py` 文件并保留相对路径，其他产物不因此进入包。操作见[研究运行指南](../../alpharsix-research/README.md#核对隔离打包)。
 
 ## 3. 改动从哪里开始
 
@@ -54,4 +54,4 @@ Python 研究实现按职责放在 `alpharsix-research/alpharsix_research/`。�
 
 从 [工作区指南](../../README.md) 执行构建和隔离验证。检查六模块、SDK、旧接口、页面、基线摘要、研究报告与 PostgreSQL 受管流程。部署步骤需使用目标环境的实际挂载路径，Compose 项目标识为 `market-alpharsix-web`。
 
-Python 单测按模块存放于 [alpharsix-research/tests/](../../alpharsix-research/tests/)，验收脚本入口保持在工程根目录，集成验收材料位于 `tests/integration/`。局部手册、性能基准和验收证据分别放在 `docs/`、`benchmarks/` 和 `evidence/`。
+Python 单测按模块存放于 [alpharsix-research/tests/](../../alpharsix-research/tests/)，验收脚本入口统一放在 `tools/`，集成验收材料位于 `tests/integration/`。局部手册、性能基准和验收证据分别放在 `docs/`、`benchmarks/` 和 `evidence/`。

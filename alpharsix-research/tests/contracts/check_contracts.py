@@ -13,8 +13,7 @@ os.chdir(parser.parse_args().repo_root)
 
 # Read bytes; universal-newline decoding would hide CRLF in a Windows checkout.
 project = Path('alpharsix-research')
-shell_files = (*project.glob('*.sh'), *(project / 'legacy-cli').glob('*.sh'),
-               *(project / 'tools').glob('*.sh'), *(project / 'tools/_internal').glob('*.sh'))
+shell_files = (project / 'tools').rglob('*.sh')
 for script in sorted(shell_files):
     if b'\r' in script.read_bytes():
         raise SystemExit(f'{script}: shell scripts require LF line endings (CR/CRLF found)')

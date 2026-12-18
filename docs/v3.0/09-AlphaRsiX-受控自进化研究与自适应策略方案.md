@@ -84,7 +84,7 @@ flowchart LR
 |---|---|---|---|
 | **L1 极速研究环** | 探索新因子、运行自进化迭代、调整统计与基线 | 强制 `TZ=UTC`，本地 `uv run pytest` + 基于冻结 Parquet 运行插件式因子脚手架与未来扰动自检 | **1～10 秒** |
 | **L2 核心变更环** | 修改 Java `engine`/`indicator`/`AlphaSettlement` 或冠军因子下沉 | 复用本地 Maven 缓存，定向运行 `PrefixInvarianceTest`、`StreamingIndicatorEngineTest`、`AlphaSettlementTest` 及 `check_sdk.sh` | **15～45 秒** |
-| **L3 隔离全量门禁** | 冻结实验版本、申请盲测、代码合入与发布前 | 运行完整 `bash alpharsix-research/verify.sh`（Docker 镜像、双次复现、PG 状态机、逻辑恢复、全量回归） | **5～10 分钟** |
+| **L3 隔离全量门禁** | 冻结实验版本、申请盲测、代码合入与发布前 | 运行完整 `bash alpharsix-research/tools/verify.sh l3`（Docker 镜像、双次复现、PG 状态机、逻辑恢复、全量回归） | **5～10 分钟** |
 
 ---
 

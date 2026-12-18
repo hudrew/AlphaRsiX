@@ -25,7 +25,7 @@ for directory in "$r" "$repo/alpharsix" "$repo/alpharsix/test-fixtures" "$fixtur
 done
 
 shopt -s nullglob dotglob
-# Explicit staging inputs; root and legacy wrappers are deliberately excluded.
+# Explicit staging inputs; never copy arbitrary files from the project root or tools directory.
 tool_names=(tools/research_cli.py tools/verify.sh tools/run_xauusd_pilot.sh
   tools/_internal/check_sdk.sh tools/_internal/smoke.sh tools/_internal/stage_research_sources.sh
   tools/_internal/verify_l1.sh tools/_internal/verify_l2.sh tools/_internal/verify_l3.sh)

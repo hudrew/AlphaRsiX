@@ -1,6 +1,6 @@
 # Windows、WSL 和云机：研究命令迁移手册
 
-适用于 AlphaRsiX 的研究工具（PR #32 起）。**现在就能迁移，旧入口目前仍保留。** 将来如果删除旧入口，仍指向旧路径的手动命令或计划任务只会启动失败，不会自动切到新命令。迁移时只改入口、参数传递和工作目录，不改交易终端、账户、策略设置或数据范围。
+本手册适用于仓库中已移除旧转发入口的版本。**旧根目录脚本和 `legacy-cli/` 不再存在**；更新代码后，仍使用旧路径的命令或计划任务会启动失败，不会自动切换。迁移只改入口、参数传递和工作目录，不改交易终端、账户、策略设置或数据范围。
 
 ## 1. 先找出要改的任务
 
@@ -10,7 +10,7 @@
 
 ## 2. 旧命令换成什么
 
-以下路径相对于**仓库根目录**。新入口后的参数照原样传；带空格的绝对路径仍应加引号。没有改 `alpharsix_research` 的 Python 导入名。
+表中路径相对于 **`alpharsix-research/` 工程目录**；从仓库根目录执行时加上 `alpharsix-research/` 前缀。新入口后的参数照原样传；带空格的绝对路径仍应加引号。没有改 `alpharsix_research` 的 Python 导入名。
 
 | 旧命令文件（原在 `alpharsix-research/` 下） | 新命令或子命令 |
 | --- | --- |
@@ -22,6 +22,11 @@
 | `verify_l1.sh` / `verify_l2.sh` / `verify.sh` | `tools/verify.sh l1` / `tools/verify.sh l2` / `tools/verify.sh l3` |
 | `check_contracts.py` | `tests/contracts/check_contracts.py` |
 | `run_xauusd_pilot.sh` | `tools/run_xauusd_pilot.sh` |
+| `check_sdk.sh` / `smoke.sh` / `stage_research_sources.sh` | 同名脚本移到 `tools/_internal/`，日常验收优先用 `tools/verify.sh` |
+| `benchmark_formula_dsl.py` | `benchmarks/benchmark_formula_dsl.py` |
+| `check_pg.py` / `smoke_http.py` | `tests/integration/postgres/check_pg.py` / `tests/integration/http/smoke_http.py` |
+
+此前从 `legacy-cli/` 调用的命令使用同一张对照表。其余有命令行入口的脚本统一遵循 `文件名.py → tools/research_cli.py 文件名`（把下划线换成短横线），完整命令以 `research_cli.py --help` 为准。只作为库使用的模块改为从 `alpharsix_research` 导入，不能按脚本调用。
 
 表内 Python 路径前使用原 Python 3.12 解释器，或使用以下 `uv` 命令形式。查看其他子命令时运行 `research_cli.py --help`。Windows 独立只读 MT5 采集器仍使用 [原导出脚本](../../scripts/mt5-tick-exporter/README.md)，**不要**把它改成 `export-mt5-train`：两者不是同一个入口。Bash 验证脚本用 WSL 或 Linux，不在原生 PowerShell 里直接执行。
 
@@ -60,4 +65,4 @@ cd '/srv/AlphaRsiX'  # 换成实际位置
 - [ ] 逐台替换任务，确认下一次**实际调度**正常后标记该机器完成。暂不使用的任务可以先停，之后需要时再迁移；不要让新旧两个任务并行写同一输出。
 - [ ] 如新任务异常，先暂停这项任务并查退出码和日志。若当前版本仍有兼容入口，可恢复备份的旧任务定义；若旧入口已删除，使用之前已验证且仍兼容的数据、配置和代码副本，或修正新命令。不要靠覆盖输出、修改签名规则或重置共享分支回退。
 
-**何时可以删兼容层：** 所有仍在用的 Windows、WSL 和云机任务已通过新命令实际运行，或负责人明确同意其旧任务不再运行。只更新仓库文档不代表机器已经迁移。
+**仓库清理不代表机器已经迁移。** 仍需运行的任务逐台按上面步骤修改、验收。
