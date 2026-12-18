@@ -22,6 +22,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -697,26 +698,31 @@ public final class KlineDataSourceManager {
         }
 
         Map<String, Object> primaryReport = syncWithSingleSource(
-                primary, symbols, targetTickDir, targetWarmupDir, totalMinutes, warmupCacheSec, snap.getFailureThreshold());
+                primary, symbols, targetTickDir, targetWarmupDir, totalMinutes, warmupCacheSec, snap.getFailureThreshold(), snap.getMaxStaleSec());
         int okCount = ((Number) primaryReport.getOrDefault("okCount", 0)).intValue();
         int totalCount = ((Number) primaryReport.getOrDefault("totalCount", 0)).intValue();
+
+        Set<String> attempted = new java.util.HashSet<>();
+        attempted.add(primaryId);
+        boolean switched = false;
 
         // 1. Full runtime auto-failover if active source failed completely and autoSwitchEnabled is ON
         if (okCount == 0 && (overrideSourceId == null || overrideSourceId.isBlank()) && snap.isAutoSwitchEnabled()) {
             List<KlineDataSourceConfig.SourceEntry> backups = snap.getSources().stream()
                     .filter(KlineDataSourceConfig.SourceEntry::isEnabled)
-                    .filter(s -> !s.getId().equalsIgnoreCase(primary.getId()))
+                    .filter(s -> !attempted.contains(s.getId()))
                     .sorted(Comparator.comparingInt((KlineDataSourceConfig.SourceEntry s) -> "LOCAL_CSV".equals(s.getType()) ? 1 : 0)
                             .thenComparingInt(KlineDataSourceConfig.SourceEntry::getPriority)
                             .thenComparing(KlineDataSourceConfig.SourceEntry::getId))
                     .toList();
 
             for (KlineDataSourceConfig.SourceEntry backup : backups) {
+                attempted.add(backup.getId());
                 log.warn("Primary K-line source '{}' returned 0 successful symbols; attempting auto-failover to '{}'",
                         primary.getId(), backup.getId());
                 // Force warmup refresh on failover so H1/H4/D1 match the backup source's price basis
                 Map<String, Object> backupReport = syncWithSingleSource(
-                        backup, symbols, targetTickDir, targetWarmupDir, totalMinutes, 0, snap.getFailureThreshold());
+                        backup, symbols, targetTickDir, targetWarmupDir, totalMinutes, 0, snap.getFailureThreshold(), snap.getMaxStaleSec());
                 int backupOk = ((Number) backupReport.getOrDefault("okCount", 0)).intValue();
                 if (backupOk > 0) {
                     String reason = "实时同步期间主源 " + primary.getName() + " 全部拉取失败，运行时自动故障切换至 " + backup.getName();
@@ -729,8 +735,12 @@ public final class KlineDataSourceManager {
                     backupReport.put("switchedFrom", primary.getId());
                     backupReport.put("switchedTo", backup.getId());
                     backupReport.put("failoverReason", reason);
-                    notifyFreshnessListeners();
-                    return backupReport;
+                    primary = backup;
+                    primaryReport = backupReport;
+                    okCount = backupOk;
+                    totalCount = ((Number) backupReport.getOrDefault("totalCount", totalCount)).intValue();
+                    switched = true;
+                    break;
                 }
             }
         }
@@ -751,7 +761,7 @@ public final class KlineDataSourceManager {
                 List<KlineDataSourceConfig.SourceEntry> liveBackups = snap.getSources().stream()
                         .filter(KlineDataSourceConfig.SourceEntry::isEnabled)
                         .filter(s -> !"LOCAL_CSV".equals(s.getType()))
-                        .filter(s -> !s.getId().equalsIgnoreCase(primary.getId()))
+                        .filter(s -> !attempted.contains(s.getId()))
                         .sorted(Comparator.comparingInt(KlineDataSourceConfig.SourceEntry::getPriority)
                                 .thenComparing(KlineDataSourceConfig.SourceEntry::getId))
                         .toList();
@@ -759,7 +769,7 @@ public final class KlineDataSourceManager {
                 for (KlineDataSourceConfig.SourceEntry backup : liveBackups) {
                     if (missing.isEmpty()) break;
                     Map<String, Object> partial = syncWithSingleSource(
-                            backup, missing, targetTickDir, targetWarmupDir, totalMinutes, 0, snap.getFailureThreshold());
+                            backup, missing, targetTickDir, targetWarmupDir, totalMinutes, 0, snap.getFailureThreshold(), snap.getMaxStaleSec());
                     if (partial.get("symbols") instanceof Map<?, ?> pMap) {
                         List<String> stillMissing = new ArrayList<>();
                         for (String sym : missing) {
@@ -789,7 +799,7 @@ public final class KlineDataSourceManager {
             }
         }
 
-        primaryReport.put("failoverOccurred", false);
+        primaryReport.put("failoverOccurred", switched);
         notifyFreshnessListeners();
         return primaryReport;
     }
@@ -801,9 +811,11 @@ public final class KlineDataSourceManager {
             Path targetWarmupDir,
             int totalMinutes,
             int warmupCacheSec,
-            int failureThreshold
+            int failureThreshold,
+            int maxStaleSec
     ) {
         long t0 = System.currentTimeMillis();
+        boolean marketOpen = isMarketOpenNow();
         List<String> normalized = symbols.stream()
                 .filter(s -> s != null && !s.isBlank())
                 .map(s -> s.trim().toUpperCase(Locale.ROOT))
@@ -811,7 +823,7 @@ public final class KlineDataSourceManager {
                 .toList();
 
         KlineDataSourceAdapter adapter = adapters.require(source.getType());
-        Map<String, Object> details = new LinkedHashMap<>();
+        Map<String, Map<String, Object>> details = new LinkedHashMap<>();
         int okCount = 0;
 
         if ("LOCAL_CSV".equals(source.getType())) {
@@ -854,6 +866,20 @@ public final class KlineDataSourceManager {
                                 return Map.entry(sym, info);
                             }
                             long latestSec = m1All.get(m1All.size() - 1).openSec();
+                            Instant lastBar = Instant.ofEpochSecond(latestSec);
+                            Instant receivedAt = Instant.now();
+                            info.put("lastUtcIso", lastBar.toString());
+                            if (latestSec <= 0 || lastBar.isAfter(receivedAt)) {
+                                info.put("ok", false);
+                                info.put("status", "INVALID_TIMESTAMP");
+                                return Map.entry(sym, info);
+                            }
+                            if (marketOpen && maxStaleSec > 0 && lastBar.isBefore(receivedAt.minusSeconds(maxStaleSec))) {
+                                info.put("ok", false);
+                                info.put("status", "STALE");
+                                info.put("error", "最新 M1 超出行情时效阈值");
+                                return Map.entry(sym, info);
+                            }
                             long cutoff = latestSec - totalMinutes * 60L;
                             List<KlineBar> window = m1All.stream().filter(b -> b.openSec() >= cutoff).toList();
                             if (window.isEmpty()) {
@@ -892,7 +918,6 @@ public final class KlineDataSourceManager {
                             info.put("tickProvenance", TickProvenance.SYNTHETIC_FROM_M1.name());
                             info.put("m1Bars", window.size());
                             info.put("ticks", ticks);
-                            info.put("lastUtcIso", Instant.ofEpochSecond(latestSec).toString());
                             info.put("lastClose", window.get(window.size() - 1).close());
                             info.put("warmupRefreshed", refreshedWarmup);
                         } catch (Exception ex) {
@@ -912,20 +937,26 @@ public final class KlineDataSourceManager {
             }
         }
 
-        long latestBarUtcMs = 0L;
-        for (Object v : details.values()) {
-            if (v instanceof Map<?, ?> m && Boolean.TRUE.equals(m.get("ok")) && m.get("lastUtcIso") != null) {
-                long ms = parseIsoUtcMs(String.valueOf(m.get("lastUtcIso")));
-                if (ms > latestBarUtcMs) latestBarUtcMs = ms;
-            }
-        }
+        details.values().forEach(row -> {
+            row.put("sourceId", source.getId());
+            row.put("sourceName", source.getName());
+            row.putIfAbsent("status", !Boolean.TRUE.equals(row.get("ok")) ? "UNAVAILABLE"
+                    : Boolean.TRUE.equals(row.get("localReuse")) ? "OFFLINE"
+                    : marketOpen ? "LIVE" : "MARKET_CLOSED");
+        });
+        long oldestBarUtcMs = details.values().stream()
+                .filter(row -> Boolean.TRUE.equals(row.get("ok")) && !Boolean.TRUE.equals(row.get("localReuse")))
+                .map(row -> row.get("lastUtcIso"))
+                .filter(java.util.Objects::nonNull)
+                .mapToLong(value -> parseIsoUtcMs(value.toString()))
+                .filter(value -> value > 0).min().orElse(0L);
         long elapsed = System.currentTimeMillis() - t0;
         SourceHealthState hs = healthStates.computeIfAbsent(source.getId(), k -> new SourceHealthState());
         boolean syncOk = okCount > 0;
         String syncMsg = syncOk
                 ? "同步成功 (" + okCount + "/" + normalized.size() + " 品种)"
                 : "同步失败 (0/" + normalized.size() + " 品种成功)";
-        hs.recordSyncOutcome(syncOk, elapsed, syncMsg, failureThreshold, source.isEnabled(), latestBarUtcMs);
+        hs.recordSyncOutcome(syncOk, elapsed, syncMsg, failureThreshold, source.isEnabled(), oldestBarUtcMs);
 
         Map<String, Object> summary = new LinkedHashMap<>();
         summary.put("sourceId", source.getId());
@@ -934,6 +965,7 @@ public final class KlineDataSourceManager {
         summary.put("tickProvenance", ("LOCAL_CSV".equals(source.getType())
                 ? TickProvenance.UNKNOWN : TickProvenance.SYNTHETIC_FROM_M1).name());
         summary.put("provider", source.getName());
+        summary.put("maxStaleSec", maxStaleSec);
         summary.put("syncedAtUtcMs", System.currentTimeMillis());
         summary.put("elapsedMs", elapsed);
         summary.put("okCount", okCount);

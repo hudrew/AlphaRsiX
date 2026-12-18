@@ -54,6 +54,8 @@ class DataSourceResilienceTest {
         AtomicBoolean primaryUp = new AtomicBoolean(true);
         AtomicBoolean primaryStale = new AtomicBoolean(false);
         AtomicBoolean primaryRejectEur = new AtomicBoolean(false);
+        AtomicBoolean primaryStaleEur = new AtomicBoolean(false);
+        AtomicBoolean backupStale = new AtomicBoolean(false);
 
         HttpServer mockHttp = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 32);
         int port = mockHttp.getAddress().getPort();
@@ -66,7 +68,7 @@ class DataSourceResilienceTest {
                 try (OutputStream os = ex.getResponseBody()) { os.write(err); }
                 return;
             }
-            long ageOffsetSec = primaryStale.get() ? 1800L : 60L; // 30min old when stale, 1min old when fresh
+            long ageOffsetSec = primaryStale.get() || (primaryStaleEur.get() && query.contains("EURUSD")) ? 1800L : 60L; // 30min old when stale, 1min old when fresh
             byte[] ok = buildMockBarsJson(2650.0, 20, ageOffsetSec).getBytes(StandardCharsets.UTF_8);
             ex.getResponseHeaders().set("Content-Type", "application/json");
             ex.sendResponseHeaders(200, ok.length);
@@ -74,7 +76,7 @@ class DataSourceResilienceTest {
         });
 
         mockHttp.createContext("/backup", ex -> {
-            byte[] ok = buildMockBarsJson(1.0820, 20, 60L).getBytes(StandardCharsets.UTF_8);
+            byte[] ok = buildMockBarsJson(1.0820, 20, backupStale.get() ? 1800L : 60L).getBytes(StandardCharsets.UTF_8);
             ex.getResponseHeaders().set("Content-Type", "application/json");
             ex.sendResponseHeaders(200, ok.length);
             try (OutputStream os = ex.getResponseBody()) { os.write(ok); }
@@ -134,6 +136,30 @@ class DataSourceResilienceTest {
             assertEquals(true, syncRes.get("partialFallbackUsed"));
             assertTrue(Files.exists(tickDir.resolve("XAUUSD.csv")));
             assertTrue(Files.exists(tickDir.resolve("EURUSD.csv")));
+
+            // HTTP success with an old EURUSD minute must not write a fresh-looking file.
+            primaryRejectEur.set(false);
+            primaryStaleEur.set(true);
+            Path freshOnly = Files.createDirectory(tempDir.resolve("fresh-only"));
+            var strict = mgr.syncSymbols(List.of("XAUUSD", "EURUSD"), freshOnly, warmupDir, 60, 0, "live-primary");
+            var strictRows = (Map<?, ?>) strict.get("symbols");
+            assertEquals(1, strict.get("okCount"));
+            assertEquals("STALE", ((Map<?, ?>) strictRows.get("EURUSD")).get("status"));
+            assertFalse(Files.exists(freshOnly.resolve("EURUSD.csv")));
+
+            var recovered = mgr.syncSymbols(List.of("XAUUSD", "EURUSD"), freshOnly, warmupDir, 60, 0, null);
+            var rows = (Map<?, ?>) recovered.get("symbols");
+            assertEquals("live-primary", ((Map<?, ?>) rows.get("XAUUSD")).get("sourceId"));
+            assertEquals("live-backup", ((Map<?, ?>) rows.get("EURUSD")).get("sourceId"));
+            assertEquals("LIVE", ((Map<?, ?>) rows.get("EURUSD")).get("status"));
+            assertEquals(2, recovered.get("okCount"));
+            byte[] lastValid = Files.readAllBytes(freshOnly.resolve("EURUSD.csv"));
+
+            backupStale.set(true);
+            var neither = mgr.syncSymbols(List.of("XAUUSD", "EURUSD"), freshOnly, warmupDir, 60, 0, null);
+            assertEquals(1, neither.get("okCount"));
+            assertArrayEquals(lastValid, Files.readAllBytes(freshOnly.resolve("EURUSD.csv")));
+
         } finally {
             mockHttp.stop(0);
         }

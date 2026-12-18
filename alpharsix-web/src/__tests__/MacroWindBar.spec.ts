@@ -10,7 +10,8 @@ vi.mock('@/api/client', () => ({
   apiRequest: mockApiRequest,
   loadJson: vi.fn(),
   TFS: ['MICRO', 'M5', 'M10', 'M15', 'M30', 'H1', 'H4', 'D1'],
-  tfLabel: (tf: string) => tf
+  tfLabel: (tf: string) => tf,
+  formatUtc: String
 }));
 
 import MacroWindBar from '@/components/MacroWindBar.vue';
@@ -70,5 +71,26 @@ describe('components/MacroWindBar.vue', () => {
 
     expect(mockApiRequest).toHaveBeenLastCalledWith('/macro/refresh', 'POST');
     expect(wrapper.find('.mw-badge').classes()).toContain('bear');
+    wrapper.unmount();
   });
+
+  it('rereads macro context while visible and labels the previous snapshot if refreshing fails', async () => {
+    vi.useFakeTimers();
+    mockApiRequest.mockResolvedValueOnce({ alpharsixLabel: '已知风向', factors: [] })
+      .mockRejectedValueOnce(new Error('offline'));
+    const wrapper = mount(MacroWindBar, { global: {
+      stubs: { 'el-tag': { template: '<span><slot /></span>' }, 'el-button': true, 'el-tooltip': true },
+    } });
+    try {
+      await flushPromises();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(mockApiRequest.mock.calls).toEqual([['/macro/context', 'GET'], ['/macro/context', 'GET']]);
+      expect(wrapper.text()).toContain('已知风向');
+      expect(wrapper.text()).toContain('刷新失败 · 保留上次数据');
+    } finally {
+      wrapper.unmount();
+      vi.useRealTimers();
+    }
+  });
+
 });

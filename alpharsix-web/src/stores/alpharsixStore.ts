@@ -80,6 +80,7 @@ export const useAlpharsixStore = defineStore('alpharsix', () => {
   // Shared macro context & latest briefing summary cache (prevents redundant cross-view fetches)
   const macroContext = ref<any>(null);
   const macroLoading = ref(false);
+  const macroRefreshFailed = ref(false);
   let macroFetchedAtMs = 0;
   const latestBriefing = ref<any>(null);
 
@@ -575,10 +576,13 @@ export const useAlpharsixStore = defineStore('alpharsix', () => {
     } catch {}
   }
 
+  let calendarRead = 0;
   async function refreshCalendarEvents() {
     if (!apiOnline.value) return;
+    const request = ++calendarRead;
     try {
       const res = await apiRequest('/calendar/events');
+      if (request !== calendarRead) return;
       calendarEvents.value = res.events || [];
       calendarMeta.value = {
         csvPath: res.csvPath,
@@ -848,15 +852,16 @@ export const useAlpharsixStore = defineStore('alpharsix', () => {
   }
 
   async function refreshMacroContext(force = false) {
-    if (!force && macroContext.value && Date.now() - macroFetchedAtMs < 60_000) {
+    if (macroLoading.value || (!force && macroContext.value && Date.now() - macroFetchedAtMs < 60_000)) {
       return macroContext.value;
     }
     macroLoading.value = true;
     try {
       macroContext.value = await apiRequest(force ? '/macro/refresh' : '/macro/context', force ? 'POST' : 'GET');
       macroFetchedAtMs = Date.now();
+      macroRefreshFailed.value = false;
     } catch {
-      // Non-blocking
+      macroRefreshFailed.value = true;
     } finally {
       macroLoading.value = false;
     }
@@ -920,6 +925,7 @@ export const useAlpharsixStore = defineStore('alpharsix', () => {
     mt5BtVersion,
     macroContext,
     macroLoading,
+    macroRefreshFailed,
     latestBriefing,
     refreshMacroContext,
     refreshLatestBriefing,

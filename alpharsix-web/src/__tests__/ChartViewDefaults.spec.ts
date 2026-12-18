@@ -31,7 +31,7 @@ vi.mock('@/utils/echarts', () => ({
 }));
 const state = reactive({
   selectedChartSymbol: 'XAUUSD', selectedChartTf: 'M5', datasetVersion: 1,
-  activeSymbols: ['XAUUSD', 'EURUSD'], calendarEvents: [], apiOnline: false,
+  activeSymbols: ['XAUUSD', 'EURUSD'], calendarEvents: [] as Array<Record<string, unknown>>, apiOnline: false,
   manifest: { runId: 'run-a' },
   matrixData: { runId: 'run-a', latestBySymbol: { XAUUSD: { overallAlignmentScore: 37 } } },
 });
@@ -75,7 +75,7 @@ describe('chart preferences integration', () => {
     vi.resetAllMocks();
     mocks.eventHandlers.clear();
     Object.assign(state, { selectedChartSymbol: 'XAUUSD', selectedChartTf: 'M5', datasetVersion: 1,
-      apiOnline: false, manifest: { runId: 'run-a' },
+      apiOnline: false, calendarEvents: [], manifest: { runId: 'run-a' },
       matrixData: { runId: 'run-a', latestBySymbol: { XAUUSD: { overallAlignmentScore: 37 } } } });
     mocks.data.mockImplementation(async () => candles(300));
     pinia = createPinia();
@@ -223,6 +223,22 @@ describe('chart preferences integration', () => {
     view.unmount();
     view = undefined;
     expect(current.aborted).toBe(true);
+  });
+
+
+  it('redraws updated calendar marks without downloading candles again', async () => {
+    view = open();
+    await flushPromises();
+    const cal = view.findAll('button').find(b => b.text().includes('财经事件'));
+    expect(cal).toBeDefined();
+    if (cal?.attributes('aria-pressed') !== 'true') await cal!.trigger('click');
+    const requests = mocks.data.mock.calls.length;
+    const draws = mocks.setOption.mock.calls.length;
+    state.calendarEvents = [{ eventId: 'nfp', eventUtcMs: 1_700_000_300_000, importance: 'HIGH',
+      category: 'NFP', affectedSymbols: ['XAUUSD'], actual: '123K' }];
+    await flushPromises();
+    expect(mocks.setOption.mock.calls.length).toBeGreaterThan(draws);
+    expect(mocks.data).toHaveBeenCalledTimes(requests);
   });
 
 });

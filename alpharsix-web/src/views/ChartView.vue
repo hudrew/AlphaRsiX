@@ -210,6 +210,8 @@
       </div>
     </div>
 
+    <MarketFeedBadge :quote="displayMarketFeed" :threshold="displayMarketThreshold" :now-ms="feedClock"
+      :candle-utc-ms="latestBar?.ct || latestBar?.t" />
     <el-alert v-if="chartRefreshWarning" :title="chartRefreshWarning" type="warning" :closable="false" />
 
     <!-- 3. DEEP SPACE OLED / OPTIONAL LIGHT CHART CANVAS CONTAINER -->
@@ -381,6 +383,9 @@
 import { assessmentMarkerAnchor } from '@/utils/assessmentMarker';
 import { useCopilotPageContext } from '@/composables/useCopilotPageContext';
 import { ref, reactive, computed, watch, onMounted, onUnmounted, nextTick } from 'vue';
+import MarketFeedBadge from '@/components/MarketFeedBadge.vue';
+import type { MarketFeedQuote } from '@/utils/marketFeed';
+import { usePolling } from '@/composables/usePolling';
 import { createLatestRequestGuard } from '@/composables/latestRequest';
 import * as echarts from '@/utils/echarts';
 import { ElMessage } from 'element-plus';
@@ -521,6 +526,13 @@ const windowPreset = ref<CandleWindow | null>(chartPrefs.defaults.candleWindow);
 const isFullscreen = ref(false);
 
 const payload = ref<any>(null);
+const displayMarketFeed = ref<MarketFeedQuote>();
+const displayMarketThreshold = ref<number>();
+const feedClock = ref(Date.now());
+usePolling(() => { feedClock.value = Date.now(); }, 5_000, { immediate: false });
+usePolling(() => {
+  if (store.apiOnline && document.visibilityState !== 'hidden') return store.refreshCalendarEvents();
+}, 60_000, { immediate: false });
 const zoomStartIdx = ref(0);
 const zoomEndIdx = ref(0);
 const hoverIdx = ref(-1);
@@ -752,6 +764,8 @@ async function loadChartData() {
     lastLoadedKey = '';
     activeChartKey = '';
     payload.value = null;
+    displayMarketFeed.value = undefined;
+    displayMarketThreshold.value = undefined;
     chart?.clear();
     chartRefreshWarning.value = '当前品种和周期暂无可用的 K 线数据。';
     return;
@@ -785,6 +799,8 @@ async function fetchAndRender() {
     // Never show candles from the preceding selection under the new instrument label.
     lastLoadedKey = '';
     payload.value = null;
+    displayMarketFeed.value = undefined;
+    displayMarketThreshold.value = undefined;
     chart?.clear();
     chartRefreshWarning.value = '';
   }
@@ -817,6 +833,9 @@ async function fetchAndRender() {
     const prevLen = bars.value.length;
     lastLoadedKey = key;
     payload.value = next;
+    displayMarketFeed.value = store.manifest?.marketDataBySymbol?.[sym];
+    displayMarketThreshold.value = store.manifest?.marketDataMaxStaleSec;
+    feedClock.value = Date.now();
     chartRefreshWarning.value = '';
     updateViewportForData(sameView, bars.value.length, prevLen);
     await nextTick();
@@ -1094,18 +1113,8 @@ function renderUnifiedChart() {
   }
 
   // Economic Calendar vertical markers (NFP / CPI / FOMC / Major Events) within chart range
-  if (overlays.calendar && store.calendarEvents.length > 0 && list.length > 0) {
-    const tMin = list[0].t;
-    const tMax = list[list.length - 1].ct;
-    const sym = store.selectedChartSymbol;
-    const matchedEvents = store.calendarEvents.filter(
-      (ev: any) =>
-        Array.isArray(ev.affectedSymbols) &&
-        ev.affectedSymbols.includes(sym) &&
-        ev.eventUtcMs >= tMin &&
-        ev.eventUtcMs <= tMax
-    );
-    matchedEvents.slice(0, 24).forEach((ev: any) => {
+  if (overlays.calendar && list.length > 0) {
+    calendarMarkers.value.forEach((ev: any) => {
       let bestIdx = 0;
       let bestDist = Infinity;
       for (let i = 0; i < list.length; i++) {
@@ -1494,6 +1503,20 @@ watch(diagnosisScope, () => {
   diagResult.value = null;
   diagnosing.value = false;
 }, { flush: 'sync' });
+
+const calendarMarkers = computed(() => {
+  const list = bars.value;
+  if (!overlays.calendar || !list.length) return [];
+  const tMin = list[0].t;
+  const last = list[list.length - 1];
+  return (store.calendarEvents || []).filter((event: any) =>
+    event.affectedSymbols?.includes(store.selectedChartSymbol)
+    && event.eventUtcMs >= tMin && event.eventUtcMs <= (last.ct ?? last.t)
+  ).slice(0, 24);
+});
+watch(() => JSON.stringify(calendarMarkers.value.map((event: any) =>
+  [event.eventId, event.eventUtcMs, event.importance, event.category, event.eventName, event.actual])),
+  () => { if (chart && overlays.calendar) renderUnifiedChart(); });
 
 watch(() => themeStore.chartCanvasDark, () => {
   renderUnifiedChart();

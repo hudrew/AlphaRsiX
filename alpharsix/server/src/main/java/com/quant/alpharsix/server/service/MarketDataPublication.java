@@ -1,0 +1,84 @@
+package com.quant.alpharsix.server.service;
+
+import com.quant.alpharsix.server.framework.util.JsonYamlUtils;
+import com.quant.alpharsix.server.framework.util.SafePathUtils;
+
+import java.io.IOException;
+import java.nio.file.Path;
+import java.time.Instant;
+import java.time.format.DateTimeParseException;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/** Publication-pinned source labels; file modification time is never a quote timestamp. */
+record MarketDataPublication(Map<String, Quote> quotes, int maxStaleSec) {
+    record Quote(String sourceId, String sourceName, String status, Long lastBarUtcMs, boolean fallback) {}
+
+    static MarketDataPublication empty() {
+        return new MarketDataPublication(Map.of(), 0);
+    }
+
+    static MarketDataPublication offlineFiles(List<String> symbols) {
+        Map<String, Quote> quotes = new LinkedHashMap<>();
+        symbols.forEach(symbol -> quotes.put(symbol, new Quote("local-csv", "本地 CSV", "OFFLINE", null, false)));
+        return new MarketDataPublication(quotes, 0);
+    }
+
+    static MarketDataPublication fromSync(Map<String, Object> report) {
+        Map<String, Quote> quotes = new LinkedHashMap<>();
+        if (report.get("symbols") instanceof Map<?, ?> details) {
+            details.forEach((key, value) -> {
+                if (!(key instanceof String symbol) || !(value instanceof Map<?, ?> info)) return;
+                String status = info.get("status") instanceof String s ? s : "UNAVAILABLE";
+                String sourceId = info.get("sourceId") instanceof String s ? s : "";
+                String sourceName = info.get("sourceName") instanceof String s ? s : "";
+                Long time = Boolean.TRUE.equals(info.get("localReuse")) ? null : parseTime(info.get("lastUtcIso"));
+                boolean fallback = info.containsKey("fallbackSourceId") || Boolean.TRUE.equals(report.get("failoverOccurred"));
+                quotes.put(symbol, new Quote(sourceId, sourceName, status, time, fallback));
+            });
+        }
+        int threshold = report.get("maxStaleSec") instanceof Number n ? n.intValue() : 0;
+        return new MarketDataPublication(quotes, threshold);
+    }
+
+    List<String> offlineSymbols() {
+        return quotes.entrySet().stream().filter(e -> "OFFLINE".equals(e.getValue().status()))
+                .map(Map.Entry::getKey).toList();
+    }
+
+    Map<String, Long> onlineTimes(boolean openOnly) {
+        Map<String, Long> times = new LinkedHashMap<>();
+        quotes.forEach((symbol, q) -> {
+            if (q.lastBarUtcMs() != null && ("LIVE".equals(q.status()) || (!openOnly && "MARKET_CLOSED".equals(q.status())))) {
+                times.put(symbol, q.lastBarUtcMs());
+            }
+        });
+        return times;
+    }
+
+    void verifyFreshAt(long nowMs) throws IOException {
+        if (maxStaleSec <= 0) return;
+        for (var item : onlineTimes(true).entrySet()) {
+            if (nowMs - item.getValue() > maxStaleSec * 1000L) {
+                throw new IOException("行情在计算期间已过时，保留上一批次: " + item.getKey());
+            }
+        }
+    }
+
+    void attachTo(Path path) throws IOException {
+        if (quotes.isEmpty()) return;
+        var manifest = JsonYamlUtils.readJsonMap(path);
+        manifest.put("marketDataBySymbol", quotes);
+        manifest.put("marketDataMaxStaleSec", maxStaleSec);
+        SafePathUtils.writeStringAtomic(path, JsonYamlUtils.writeJsonUnchecked(manifest));
+    }
+
+    private static Long parseTime(Object value) {
+        if (value instanceof String iso) {
+            try { return Instant.parse(iso).toEpochMilli(); }
+            catch (DateTimeParseException ignored) { /* Missing, not fresh. */ }
+        }
+        return null;
+    }
+}
