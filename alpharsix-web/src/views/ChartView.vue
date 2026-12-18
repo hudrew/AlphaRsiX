@@ -4,8 +4,16 @@
     <GoldCrossAssetBar v-if="isGoldChart && !isFullscreen && showCrossAssets" />
     <MacroWindBar v-if="!isFullscreen && showMacroBar" style="margin-bottom: 8px" />
 
+    <nav v-if="!isFullscreen" class="chart-workspace-tabs" aria-label="图表模式">
+      <button v-for="item in workspaceChoices" :key="item.key" type="button" class="ct-btn"
+        :class="{ active: workspace === item.key }" :aria-pressed="workspace === item.key"
+        @click="selectWorkspace(item.key)">{{ item.label }}</button>
+    </nav>
+    <ChartPeriodView v-if="workspace !== 'candles'" :mode="workspace" :symbol="store.selectedChartSymbol"
+      :manifest="store.manifest" :dataset-version="store.datasetVersion" />
+
     <!-- 1. APPLE STOCKS PRO TOP TICKER BAR -->
-    <div class="terminal-shell">
+    <div v-show="workspace === 'candles'" class="terminal-shell">
     <div class="ticker-bar">
       <div class="ticker-left">
         <el-select
@@ -90,7 +98,7 @@
           复盘标注{{ chartNotes.length ? ` (${chartNotes.length})` : '' }}
         </el-button>
         <el-button v-if="store.apiOnline" size="small" :type="pickingAlertPrice ? 'primary' : 'default'"
-          :disabled="!latestBar || !chartBatchCurrent" @click="pickingAlertPrice = !pickingAlertPrice">
+          :disabled="!latestBar || !chartBatchCurrent" @click="toggleAlertPricePick()">
           {{ pickingAlertPrice ? '点击主图选择价格' : '设置价位预警' }}
         </el-button>
         <el-button
@@ -230,6 +238,81 @@
 
     <MarketFeedBadge :quote="displayMarketFeed" :threshold="displayMarketThreshold" :now-ms="feedClock"
       :candle-utc-ms="latestBar?.ct || latestBar?.t" />
+    <div class="chart-tools">
+      <button class="ct-btn" type="button" :aria-expanded="studyToolsOpen" @click="studyToolsOpen = !studyToolsOpen">研究图层与绘图</button>
+      <div v-show="studyToolsOpen" class="chart-tools-panel">
+        <div class="study-actions">
+          <span>关键价位</span>
+          <button v-for="item in levelChoices" :key="item.key" type="button" class="pill-toggle" :class="{ on: levelGroups[item.key] }"
+            :aria-pressed="levelGroups[item.key]" :disabled="cleanChart" @click="levelGroups[item.key] = !levelGroups[item.key]">{{ item.label }}</button>
+          <button class="pill-toggle" type="button" :aria-pressed="showConfluence" :disabled="cleanChart" @click="showConfluence = !showConfluence">共振依据</button>
+          <button class="pill-toggle" type="button" @click="applyShortStudy">应用黄金短线（不保存）</button>
+        </div>
+        <div v-if="levelChoices.some(item => levelGroups[item.key])" class="study-meta">
+          <span v-if="!shownStudyLevels.length">当前批次暂无所选的有效参考价位。</span>
+          <template v-else>
+            <span>该批次已知价位（按已观测 K 线统计），仅作当前参考</span>
+            <span v-for="row in shownStudyLevels" :key="row.id"
+              :title="row.source + ' · ' + formatBjt(row.periodStartUtcMs) + ' 至 ' + formatBjt(row.periodEndUtcMs) + ' BJT'">
+              {{ row.label }} {{ formatP(row.price) }}{{ row.state === 'IN_PROGRESS' ? '（进行中）' : '' }}
+              <template v-if="latestBar && Number.isFinite(latestBar.c)"> · 距 {{ formatP(Math.abs(row.price - latestBar.c)) }}</template>
+            </span>
+          </template>
+        </div>
+        <div v-if="showConfluence" class="study-meta">
+          共振区依据（该批次）
+          <span v-if="!confluenceDetails.length">—</span>
+          <span v-for="(zone, i) in confluenceDetails" :key="i">{{ zone }}</span>
+        </div>
+        <div class="study-actions">
+          <span>收盘形态</span>
+          <button v-for="item in patternChoices" :key="item.key" type="button" class="pill-toggle" :class="{ on: patternGroups[item.key] }"
+            :aria-pressed="patternGroups[item.key]" :disabled="cleanChart" @click="patternGroups[item.key] = !patternGroups[item.key]">{{ item.label }}</button>
+          <button type="button" class="pill-toggle" :aria-pressed="trendLineStudy" :disabled="cleanChart" @click="trendLineStudy = !trendLineStudy">Supertrend</button>
+          <button type="button" class="pill-toggle" :aria-pressed="keltnerStudy" :disabled="cleanChart" @click="keltnerStudy = !keltnerStudy">肯特纳通道</button>
+        </div>
+        <p v-if="patternChoices.some(item => patternGroups[item.key])" class="study-meta" role="status">
+          只按已收盘数据确认，图上最多显示最近 24 处。形态、结构和背离不是交易信号。
+        </p>
+        <div class="study-actions">
+          <label>量价来源
+            <select v-model="weightBasis" aria-label="量价来源">
+              <option value="REAL_VOLUME">核验成交量</option><option value="TICK_PROXY">核验报价次数（代理）</option>
+            </select>
+          </label>
+          <label>筹码分布
+            <select v-model="profileScope" aria-label="筹码分布范围">
+              <option value="none">不叠加</option><option value="visible">可见区域</option><option value="selected">手选区间</option>
+            </select>
+          </label>
+          <template v-if="profileScope === 'selected'">
+            <button type="button" class="pill-toggle" :disabled="!pinnedBar || !chartBatchCurrent" @click="selectProfilePoint('from')">选中 K 线为起点</button>
+            <button type="button" class="pill-toggle" :disabled="!pinnedBar || !chartBatchCurrent" @click="selectProfilePoint('to')">选中 K 线为终点</button>
+          </template>
+          <label>锚定均价
+            <select v-model="vwapAnchorKind" aria-label="锚定均价">
+              <option value="none">不叠加</option><option value="WEEKLY">UTC 周初</option><option value="MONTHLY">UTC 月初</option><option value="MANUAL">手选锚点</option>
+            </select>
+          </label>
+          <button v-if="vwapAnchorKind === 'MANUAL'" type="button" class="pill-toggle" :disabled="!pinnedBar || !chartBatchCurrent"
+            @click="manualVwapAt = pinnedBar.t">选中 K 线为锚点</button>
+          <button type="button" class="pill-toggle" :aria-pressed="showActivity" @click="showActivity = !showActivity">量能活动</button>
+        </div>
+        <div class="study-meta">
+          <span v-if="profileScope !== 'none'">区间筹码：{{ selectedProfile?.status === 'READY'
+            ? '近似 POC ' + formatP(selectedProfile.poc) + ' · VAL ' + formatP(selectedProfile.val) + ' · VAH ' + formatP(selectedProfile.vah)
+            : volumeReason(selectedProfile?.reason, profileScope === 'selected' ? '请在图上选起点、终点' : '未取得可用区间') }}</span>
+          <span v-if="vwapAnchorKind !== 'none'">锚定均价：{{ selectedVwap?.status === 'READY' && selectedVwap.anchorUtcMs != null
+            ? formatBjt(selectedVwap.anchorUtcMs) + ' BJT 起算 · ' + (weightBasis === 'TICK_PROXY' ? '报价次数加权代理' : '成交量加权')
+            : volumeReason(selectedVwap?.reason, '请先选锚点或等待合格数据') }}</span>
+          <span v-if="showActivity">量能活动：{{ selectedActivity?.status === 'READY' && selectedActivity.ratio != null
+            ? selectedActivity.ratio.toFixed(2) + '× 前 20 根中位数（不是主力资金流）' : volumeReason(selectedActivity?.reason, '无合格来源') }}</span>
+        </div>
+        <ChartDrawingToolbar ref="drawingToolbar" :symbol="store.selectedChartSymbol" :timeframe="store.selectedChartTf"
+          :disabled="!chartBatchCurrent || cleanChart || workspace !== 'candles'" @change="setDrawings" @capture="captureDrawing" />
+        <div v-if="isGoldChart" class="study-meta">原生双边报价：{{ nativeState.status === 'UNAVAILABLE' ? '未接入可验证的实时来源' : '不可用' }} · 点差 — · 5 秒位移 — · 10 秒位移 —</div>
+      </div>
+    </div>
     <div v-if="chartRefreshWarning" class="chart-refresh">
       <el-alert :title="chartRefreshWarning" type="warning" :closable="false" />
       <button v-if="publication && store.selectedChartSymbol && (store.selectedChartTf !== 'MICRO' || microSlices.length)"
@@ -342,6 +425,10 @@
           <span :style="{ color: pal.accentGold }">日内 CVD: {{ formatDec(displayBar.ofCvd, 1) }}</span>
           <span :style="{ color: pal.accentBlue }">买压比: {{ displayBar.ofBuyRatio != null ? (displayBar.ofBuyRatio * 100).toFixed(0) + '%' : '--' }}</span>
         </template>
+        <template v-else-if="subMode === 'ATR'">
+          <span class="sub-title">Wilder ATR(14)</span>
+          <span>{{ formatDec(displayBar.atr14, 2) }} {{ isGoldChart ? 'USD／盎司' : '报价单位' }} · 当前已载入区间预热</span>
+        </template>
         <template v-else>
           <span class="sub-title">量化状态特征</span>
           <span :style="{ color: pal.accentBlue }">R_ATR: {{ displayBar.atrRatio }}</span>
@@ -425,6 +512,14 @@ import MultiTfSplitModal from '@/components/MultiTfSplitModal.vue';
 import { appendKeyLevelsOverlay } from '@/components/chart/keyLevelsOverlay';
 import { buildCapitalBombSeries, buildOrderFlowSubSeries } from '@/components/chart/orderFlowLayer';
 
+import ChartDrawingToolbar from '@/components/chart/ChartDrawingToolbar.vue';
+import { drawingSegments, type ChartDrawing } from '@/utils/chartDrawings';
+import { analyzePriceAction, type PriceActionCategory, type PriceActionKind } from '@/components/chart/priceAction';
+import { readStudyLevels, type StudyLevelGroup } from '@/components/chart/referenceStudyLevels';
+import { trendStudyLayers } from '@/components/chart/trendStudyLayers';
+import { activityRatio, anchoredVwap, rangeVolumeProfile, type VolumeBasis, type VwapAnchor } from '@/utils/chartVolumeTools';
+import { evaluateNativeQuoteDiagnostics } from '@/components/chart/nativeQuoteDiagnostics';
+import ChartPeriodView from '@/components/chart/ChartPeriodView.vue';
 import ChartIndicatorDefaultsDialog from '@/components/chart/ChartIndicatorDefaultsDialog.vue';
 import { useChartIndicatorPrefStore } from '@/stores/chartIndicatorPrefStore';
 import { OVERLAY_ITEMS, SUB_TABS, CANDLE_WINDOW_OPTIONS } from '@/config/chartIndicators';
@@ -443,6 +538,63 @@ const showCrossAssets = ref(true);
 const isGoldChart = computed(() => isGoldChartSymbol(store.selectedChartSymbol));
 const selectedSlice = ref('');
 const pickingAlertPrice = ref(false);
+const studyToolsOpen = ref(false);
+const drawingToolbar = ref<InstanceType<typeof ChartDrawingToolbar> | null>(null);
+const drawings = ref<ChartDrawing[]>([]);
+const drawingCapture = ref(false);
+const levelChoices = [
+  {key: 'day', label: '前日高低收'}, {key: 'week', label: '前周／前月'}, {key: 'session', label: '亚欧美盘'},
+] as const;
+const patternChoices = [
+  {key: 'candles', label: 'Pin Bar／孕线／吞没'},
+  {key: 'structure', label: '结构突破／扫回'},
+  {key: 'breakout', label: '突破回踩'},
+  {key: 'divergence', label: 'RSI／MACD 背离'},
+] as const;
+const levelGroups = reactive<Record<StudyLevelGroup, boolean>>({day:false,week:false,session:false});
+const patternGroups = reactive<Record<PriceActionCategory, boolean>>({candles:false,structure:false,breakout:false,divergence:false});
+const trendLineStudy = ref(false);
+const keltnerStudy = ref(false);
+const showConfluence = ref(false);
+const weightBasis = ref<VolumeBasis>('REAL_VOLUME');
+const profileScope = ref<'none'|'visible'|'selected'>('none');
+const profileFrom = ref<number>();
+const profileTo = ref<number>();
+const vwapAnchorKind = ref<VwapAnchor['kind']|'none'>('none');
+const manualVwapAt = ref<number>();
+const showActivity = ref(false);
+function selectProfilePoint(which: 'from'|'to') {
+  const time = pinnedBar.value?.t;
+  if (!Number.isSafeInteger(time) || !chartBatchCurrent.value) return;
+  if (which === 'from') profileFrom.value = time;
+  else profileTo.value = time;
+}
+function volumeReason(reason: string | null | undefined, fallback: string) {
+  if (!reason) return fallback;
+  if (['UNKNOWN_VOLUME_PROVENANCE','VOLUME_MODE_MISMATCH','MIXED_VOLUME_MODES','INVALID_VOLUME'].includes(reason)) return '暂无所选口径的核验量；不使用原有估算量代替';
+  if (reason === 'ANCHOR_NOT_COVERED') return '数据未覆盖锚点';
+  if (reason === 'INSUFFICIENT_BASELINE') return '预热样本不足';
+  if (reason === 'INVALID_ANCHOR') return '请先选一根有效 K 线';
+  return '当前区间数据不足或无法核验';
+}
+const nativeState = evaluateNativeQuoteDiagnostics(null, null, Date.now());
+function toggleAlertPricePick() {
+  if (drawingCapture.value) drawingToolbar.value?.cancel();
+  pickingAlertPrice.value = !pickingAlertPrice.value;
+}
+function captureDrawing(value: boolean) {
+  drawingCapture.value = value;
+  if (value) pickingAlertPrice.value = false;
+}
+function setDrawings(next: ChartDrawing[]) {
+  drawings.value = next;
+  if (chart) renderUnifiedChart();
+}
+const studyLabels: Record<PriceActionKind, string> = {
+  PIN_BAR:'Pin Bar', HARAMI:'孕线', INSIDE_BAR:'内包线', ENGULFING:'吞没',
+  STRUCTURE_BREAK:'结构突破', SWEEP_RECLAIM:'扫回', BREAKOUT_RETEST:'突破回踩',
+  RSI_DIVERGENCE:'RSI 背离', MACD_DIVERGENCE:'MACD 背离', VOLUME_PROXY_DIVERGENCE:'相对量代理背离',
+};
 const customAlertDialog = ref<InstanceType<typeof CustomAlertDialog> | null>(null);
 const multiTfModalRef = ref<InstanceType<typeof MultiTfSplitModal> | null>(null);
 const notesDrawerOpen = ref(false);
@@ -554,6 +706,15 @@ let hasManualIndicatorOverride = false;
 let hasManualZoomOverride = false;
 const windowPreset = ref<CandleWindow | null>(chartPrefs.defaults.candleWindow);
 const isFullscreen = ref(false);
+const workspaceChoices = [{ key: 'candles', label: 'K 线' }, { key: 'intraday', label: '分时' }, { key: 'long', label: '多周期研究' }] as const;
+type Workspace = (typeof workspaceChoices)[number]['key'];
+const workspace = ref<Workspace>('candles');
+function selectWorkspace(next: Workspace) {
+  if (workspace.value === next) return;
+  workspace.value = next;
+  pickingAlertPrice.value = false;
+  if (next === 'candles') void nextTick(() => chart?.resize());
+}
 
 const payload = ref<any>(null);
 const displayMarketFeed = ref<MarketFeedQuote>();
@@ -590,6 +751,31 @@ const chartBatchCurrent = computed(() => !!publication.value && payload.value?.r
   && payload.value.symbol === store.selectedChartSymbol && payload.value.timeframe === store.selectedChartTf
   && payload.value.slice === chartSlice.value);
 const chartRefreshWarning = ref('');
+const chartCutoff = computed(() => {
+  const n = store.manifest?.updatedAtUtcMs ?? store.manifest?.createdAtUtcMs;
+  return typeof n === 'number' && Number.isSafeInteger(n) && n > 0 && chartBatchCurrent.value ? n : 0;
+});
+const shownStudyLevels = computed(() => readStudyLevels(payload.value?.referenceLevels, chartCutoff.value)
+  .filter(level => levelGroups[level.group]));
+const patternMarks = computed(() => {
+  const categories = patternChoices.map(option => option.key).filter(key => patternGroups[key]);
+  if (!chartCutoff.value || !categories.length || cleanChart.value) return [];
+  const minutes: Record<string, number> = { MICRO:1, M5:5, M10:10, M15:15, M30:30, H1:60, H4:240, D1:1440 };
+  return analyzePriceAction(bars.value.slice(-2000), {categories, asOfUtcMs: chartCutoff.value,
+    maxGapMs: (minutes[store.selectedChartTf] ?? 1) * 60_000 * 2});
+});
+const trendStudies = computed(() => {
+  if (!chartCutoff.value || cleanChart.value || (!trendLineStudy.value && !keltnerStudy.value)) return [];
+  const minutes: Record<string, number> = { MICRO:1, M5:5, M10:10, M15:15, M30:30, H1:60, H4:240, D1:1440 };
+  return trendStudyLayers(bars.value, chartCutoff.value, (minutes[store.selectedChartTf] ?? 1) * 120_000);
+});
+const confluenceDetails = computed(() => {
+  const data = payload.value?.keyLevels;
+  if (!chartCutoff.value || !Number.isSafeInteger(data?.utcMs) || data.utcMs > chartCutoff.value
+      || !Array.isArray(data?.confluenceZones)) return [];
+  return data.confluenceZones.slice(0, 6).filter((zone: any) => Number.isFinite(zone.centerPrice))
+    .map((zone: any) => `${formatP(zone.centerPrice)}：${typeof zone.summary === 'string' ? zone.summary.slice(0, 120) : '已聚合关键价位'}`);
+});
 
 const bars = computed<any[]>(() => payload.value?.bars || []);
 const currentIndicatorPrefs = computed<ChartIndicatorPrefs>(() => {
@@ -605,6 +791,22 @@ const currentIndicatorPrefs = computed<ChartIndicatorPrefs>(() => {
 });
 const vpData = computed<any>(() => payload.value?.volumeProfile || null);
 const keyLevelsData = computed<any>(() => payload.value?.keyLevels || null);
+const selectedProfile = computed(() => {
+  if (!chartCutoff.value || profileScope.value === 'none' || !bars.value.length) return null;
+  let fromIndex = zoomStartIdx.value, toIndexExclusive = zoomEndIdx.value+1;
+  if (profileScope.value === 'selected') {
+    const a = bars.value.findIndex(b=>b.t===profileFrom.value), b = bars.value.findIndex(b=>b.t===profileTo.value);
+    if (a < 0 || b < 0) return null;
+    fromIndex = Math.min(a,b); toIndexExclusive = Math.max(a,b)+1;
+  }
+  return rangeVolumeProfile(bars.value,{fromIndex,toIndexExclusive},chartCutoff.value,weightBasis.value);
+});
+const selectedVwap = computed(() => vwapAnchorKind.value === 'none' || chartCutoff.value === 0 ? null
+  : anchoredVwap(bars.value,{kind:vwapAnchorKind.value,utcMs:manualVwapAt.value},chartCutoff.value,weightBasis.value));
+const selectedActivity = computed(() => showActivity.value && chartCutoff.value
+  ? activityRatio(bars.value,chartCutoff.value,weightBasis.value) : null);
+watch([selectedProfile, selectedVwap], () => { if (chart && !cleanChart.value) void nextTick(renderUnifiedChart); });
+watch(() => [noteScope.value, chartSlice.value], () => { profileFrom.value = profileTo.value = manualVwapAt.value = undefined; });
 
 const priceDecimals = computed(() => {
   const symMeta = (store.manifest?.symbols || []).find((s: any) => s.symbol === store.selectedChartSymbol);
@@ -726,6 +928,19 @@ function selectTf(tf: string) {
   if (store.selectedChartTf === tf) return;
   store.selectedChartTf = tf;
 }
+
+function applyShortStudy() {
+  hasManualIndicatorOverride = true;
+  hasManualZoomOverride = true;
+  cleanChart.value = false;
+  for (const item of OVERLAY_ITEMS) overlays[item.key] = false;
+  levelGroups.day = levelGroups.session = true;
+  levelGroups.week = false;
+  subMode.value = 'ATR';
+  applyWindowCount(60);
+  renderUnifiedChart();
+}
+watch([levelGroups, patternGroups, trendLineStudy, keltnerStudy], () => { void nextTick(renderUnifiedChart); }, {deep: true});
 
 function toggleCleanChart() {
   cleanChart.value = !cleanChart.value;
@@ -991,6 +1206,17 @@ function renderUnifiedChart() {
     });
 
     chart.getZr().on('click', (event) => {
+      if (drawingCapture.value) {
+        if (!chartBatchCurrent.value || cleanChart.value || workspace.value !== 'candles' || !chart) return;
+        const pixel = [event.offsetX,event.offsetY];
+        if (!chart.containPixel({ gridIndex: 0 }, pixel)) return;
+        const x = Number(chart.convertFromPixel({xAxisIndex:0}, event.offsetX));
+        const price = Number(chart.convertFromPixel({yAxisIndex:0}, event.offsetY));
+        const timeMs = bars.value[Math.round(x)]?.t;
+        if (Number.isSafeInteger(timeMs) && Number.isFinite(price) && price > 0)
+          drawingToolbar.value?.addPoint({timeMs,price:Number(price.toFixed(priceDecimals.value))});
+        return;
+      }
       if (!pickingAlertPrice.value || !chartBatchCurrent.value || !chart) return;
       if (!chart.containPixel({ gridIndex: 0 }, [event.offsetX, event.offsetY])) return;
       const price = Number(chart.convertFromPixel({ yAxisIndex: 0 }, event.offsetY));
@@ -1152,6 +1378,29 @@ function renderUnifiedChart() {
     });
   }
 
+  if (!cleanChart.value && chartBatchCurrent.value) {
+    const index = new Map<number, number>(list.map((bar,i) => [bar.t,i]));
+    for (const point of patternMarks.value.slice(-24)) {
+      const barIndex = index.get(point.timeUtcMs);
+      if (barIndex == null) continue;
+      const color = point.direction === 'BULLISH' ? p.up : point.direction === 'BEARISH' ? p.down : p.accentGray;
+      markPoints.push({name: studyLabels[point.kind], coord:[barIndex, point.price], value:studyLabels[point.kind],
+        symbol:'circle', symbolSize: 8, itemStyle:{color}, label:{show:false},
+        tooltip:{formatter:() => `${studyLabels[point.kind]} · ${formatBjt(point.availableAtUtcMs)} BJT 确认`}});
+    }
+    for (const row of shownStudyLevels.value) {
+      mainMarkLines.push({yAxis: row.price, lineStyle:{color: row.group === 'session' ? p.accentTeal : p.accentGold,
+        type: row.state === 'IN_PROGRESS' ? 'dashed' : 'dotted', width:1},
+        label:{show:true,position:'insideStartTop',formatter:() => row.label, color:p.axisLabel, fontSize:10}});
+    }
+    for (const segment of drawingSegments(drawings.value).slice(0, 200)) {
+      const left = index.get(segment.from.timeMs), right = index.get(segment.to.timeMs);
+      if (left == null || right == null || segment.from.price <= 0 || segment.to.price <= 0) continue;
+      mainMarkLines.push([{coord:[left,segment.from.price]}, {coord:[right,segment.to.price],
+        lineStyle:{color: segment.kind === 'fib' ? p.accentPurple : p.accentBlue}, label:{formatter:segment.label}}]);
+    }
+  }
+
   // Key Levels Confluence Zones, Bull/Bear Pivot & Liquidity Sweep Zones
   if (visibleOverlays.value.keyLevels && keyLevelsData.value) {
     appendKeyLevelsOverlay(keyLevelsData.value, formatP, markAreas, mainMarkLines, isDarkCanvas);
@@ -1301,12 +1550,41 @@ function renderUnifiedChart() {
     });
   }
 
+  if (!cleanChart.value && selectedVwap.value?.status === 'READY') {
+    const match = new Map(selectedVwap.value.points.map(point => [point.t,point.value]));
+    series.push({name:'锚定 VWAP',type:'line',xAxisIndex:0,yAxisIndex:0,
+      showSymbol:false,connectNulls:false,data:list.map(b=>match.get(b.t) ?? null),lineStyle:{color:p.accentPurple,width:1.3}});
+  }
+  if (!cleanChart.value && selectedProfile.value?.status === 'READY') {
+    const rows = selectedProfile.value.bins;
+    const max = Math.max(1,...rows.map(row => row.volume));
+    series.push({name:'区间近似筹码',type:'custom',xAxisIndex:0,yAxisIndex:0,z:2,silent:true,clip:true,
+      data:rows.map(row=>[0,row.low,row.high,row.volume]),
+      renderItem: (params: any, api: any) => {
+        const a = api.coord([0,api.value(1)])[1], b = api.coord([0,api.value(2)])[1];
+        const width = (api.value(3)/max)*params.coordSys.width*.18;
+        return {type:'rect',shape:{x:params.coordSys.x+params.coordSys.width-width,y:Math.min(a,b),width,height:Math.max(1,Math.abs(a-b)-1)},
+          style:{fill:isDarkCanvas?'rgba(175,105,250,0.26)':'rgba(138,71,220,0.22)'}};
+      }});
+  }
   // Main Overlay: Capital Bomb Bubbles
   if (visibleOverlays.value.bombs) {
     const bombSeries = buildCapitalBombSeries(list, isDarkCanvas);
     if (bombSeries) {
       series.push(bombSeries);
     }
+  }
+
+  if (trendStudies.value.length) {
+    const items = [
+      {name:'Supertrend (10,3)', key:'supertrend', show:trendLineStudy.value, color:p.up},
+      {name:'肯特纳中线', key:'keltnerMid', show:keltnerStudy.value, color:p.accentGray},
+      {name:'肯特纳上轨', key:'keltnerUpper', show:keltnerStudy.value, color:p.accentTeal},
+      {name:'肯特纳下轨', key:'keltnerLower', show:keltnerStudy.value, color:p.accentTeal},
+    ] as const;
+    for (const item of items) if (item.show) series.push({name:item.name,type:'line',xAxisIndex:0,yAxisIndex:0,
+      data:trendStudies.value.map(row => row[item.key]),lineStyle:{color:item.color,width:1.2},
+      showSymbol:false,connectNulls:false,silent:true});
   }
 
   // Sub-chart series
@@ -1385,6 +1663,10 @@ function renderUnifiedChart() {
         itemStyle: { color: b.c >= b.o ? p.upFade : p.downFade }
       }))
     });
+  } else if (subMode.value === 'ATR') {
+    series.push({name:'ATR14',type:'line',xAxisIndex:1,yAxisIndex:1,showSymbol:false,connectNulls:false,
+      data:list.map(b => Number.isFinite(b.atr14) && b.atr14 >= 0 ? b.atr14 : null),
+      lineStyle:{color:p.accentGold,width:1.3}});
   } else if (subMode.value === 'ORDERFLOW') {
     series.push(...buildOrderFlowSubSeries(list, isDarkCanvas));
   } else {
@@ -1643,6 +1925,15 @@ onUnmounted(() => {
   --ct-hud-bg: rgba(255, 255, 255, 0.78);
 }
 
+.chart-tools { padding: 7px 12px; border-top: 1px solid var(--ct-border); color: var(--ct-text); }
+.chart-tools-panel { margin-top: 8px; display: grid; gap: 8px; }
+.study-actions, .study-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 9px; }
+.study-actions label { font-size: 11px; color: var(--ct-muted); }
+.study-actions select { background: var(--ct-bar); color: var(--ct-text); border: 1px solid var(--ct-border); padding: 4px; border-radius: 4px; }
+.study-actions > span { color: var(--ct-muted); font-size: 11px; }
+.study-meta { color: var(--ct-dim); font-size: 11px; margin: 0; }
+.chart-workspace-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-block: 8px; }
+.chart-workspace-tabs .active { outline: 1px solid var(--ct-accent); }
 .terminal-shell {
   display: flex;
   flex-direction: column;

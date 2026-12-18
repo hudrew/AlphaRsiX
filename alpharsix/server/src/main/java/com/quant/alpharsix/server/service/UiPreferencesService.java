@@ -30,7 +30,7 @@ public class UiPreferencesService {
     private static final Map<String, Boolean> DEFAULT_OVERLAYS = Map.of(
             "ema", true, "boll", false, "vwap", false, "vpvr", true, "keyLevels", true,
             "bombs", true, "bands", false, "signals", true, "calendar", true, "ribbon", true);
-    private static final Set<String> SUB_MODES = Set.of("MACD", "RSI", "KDJ", "VOL", "ORDERFLOW", "ALPHARSIX");
+    private static final Set<String> SUB_MODES = Set.of("MACD", "RSI", "KDJ", "VOL", "ORDERFLOW", "ALPHARSIX", "ATR");
     private static final Set<Integer> WINDOWS = Set.of(0, 60, 120, 240);
     private static final Set<String> CHART_KEYS = Set.of("overlays", "subMode", "candleWindow");
 

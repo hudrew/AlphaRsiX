@@ -17,6 +17,7 @@ export const SUB_TABS = [
   { key: 'KDJ', label: 'KDJ' },
   { key: 'VOL', label: 'VOL' },
   { key: 'ORDERFLOW', label: '订单流CVD' },
+  { key: 'ATR', label: 'ATR(14)' },
   { key: 'ALPHARSIX', label: '量化特征' },
 ] as const;
 

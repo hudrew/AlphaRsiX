@@ -80,6 +80,7 @@ public final class DashboardDataExporter {
 
             // 1. Export M1(MICRO) date-sliced JSONs (preventing huge 180k-bar single JSON lag)
             List<SymbolBacktestPipeline.BarWithFeatures> m1Bars = res.barsByTf().getOrDefault(Timeframe.M1, List.of());
+            var dailyBars = res.barsByTf().getOrDefault(Timeframe.D1, List.of());
             Map<String, List<SymbolBacktestPipeline.BarWithFeatures>> m1ByDay = new TreeMap<>();
             for (SymbolBacktestPipeline.BarWithFeatures b : m1Bars) {
                 String day = UTC_DATE_FMT.format(Instant.ofEpochMilli(b.bar().openTimeUtcMs()));
@@ -93,7 +94,7 @@ public final class DashboardDataExporter {
                 List<AlpharsixSegment> segs = filterSegments(res.segmentsByTf().get(Timeframe.MICRO), dayStart, dayEnd);
                 List<AiAlpharsixAssessment> dayAi = filterAi(res.aiAssessments(), Timeframe.MICRO, dayStart, dayEnd);
                 Map<String, Object> payload = buildChartPayload(
-                        sym, "MICRO", day, dayBars, segs, dayAi, res.segmentsByTf(),
+                        sym, "MICRO", day, dayBars, segs, dayAi, res.segmentsByTf(), ChartReferenceLevels.wilderAtr14(dayBars), dailyBars, m1Bars,
                         res.volumeProfiles() != null ? res.volumeProfiles().get(Timeframe.MICRO) : null,
                         res.keyLevels() != null ? res.keyLevels().get(Timeframe.MICRO) : null);
                 payload.put("runId", runMeta.runId());
@@ -108,7 +109,7 @@ public final class DashboardDataExporter {
                         .filter(a -> a.timeframe() == tf)
                         .toList();
                 Map<String, Object> payload = buildChartPayload(
-                        sym, tf.name(), "all", tfBars, segs, tfAi, res.segmentsByTf(),
+                        sym, tf.name(), "all", tfBars, segs, tfAi, res.segmentsByTf(), ChartReferenceLevels.wilderAtr14(tfBars), dailyBars, m1Bars,
                         res.volumeProfiles() != null ? res.volumeProfiles().get(tf) : null,
                         res.keyLevels() != null ? res.keyLevels().get(tf) : null);
                 payload.put("runId", runMeta.runId());
@@ -307,7 +308,7 @@ public final class DashboardDataExporter {
         return selected;
     }
 
-    private static Map<String, Object> buildChartPayload(
+    static Map<String, Object> buildChartPayload(
             String symbol,
             String tfName,
             String sliceName,
@@ -315,6 +316,9 @@ public final class DashboardDataExporter {
             List<AlpharsixSegment> segments,
             List<AiAlpharsixAssessment> aiNotes,
             Map<Timeframe, List<AlpharsixSegment>> allSegments,
+            Map<Long, Double> atr14,
+            List<SymbolBacktestPipeline.BarWithFeatures> dailyBars,
+            List<SymbolBacktestPipeline.BarWithFeatures> minuteBars,
             VolumeProfileSnapshot vpSnap,
             KeyLevelsSnapshot klSnap
     ) {
@@ -323,6 +327,7 @@ public final class DashboardDataExporter {
             Map<String, Object> row = new LinkedHashMap<>();
             row.put("t", b.bar().openTimeUtcMs());
             row.put("ct", b.bar().closeTimeUtcMs());
+            row.put("closed", b.bar().closed());
             row.put("o", b.bar().open());
             row.put("h", b.bar().high());
             row.put("l", b.bar().low());
@@ -331,6 +336,7 @@ public final class DashboardDataExporter {
             row.put("dir", b.direction().name());
             row.put("conf", round3(b.confidence()));
             row.put("atrRatio", round3(b.atrRatio()));
+            row.put("atr14", atr14.get(b.bar().openTimeUtcMs()));
             row.put("volPct", round3(b.volPercentile()));
             row.put("er", round3(b.efficiencyRatio()));
             row.put("pos", round3(b.rangePosition()));
@@ -391,6 +397,11 @@ public final class DashboardDataExporter {
         payload.put("aiAssessments", aiNotes);
         payload.put("volumeProfile", serializeVolumeProfile(vpSnap));
         payload.put("keyLevels", serializeKeyLevels(klSnap));
+        var referenceLevels = ChartReferenceLevels.snapshot(bars, dailyBars, minuteBars);
+        payload.put("referenceLevels", referenceLevels);
+        payload.put("chartCalendar", "UTC_00_V2".equals(referenceLevels.tradingSession())
+                ? "UTC_24H" : referenceLevels.tradingSession());
+        payload.put("atr14Meta", Map.of("period", 14, "method", "WILDER", "unit", "QUOTE_PRICE", "seedScope", "LOADED_SERIES"));
         return payload;
     }
 

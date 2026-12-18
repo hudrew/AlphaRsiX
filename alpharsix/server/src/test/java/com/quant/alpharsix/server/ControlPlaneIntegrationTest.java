@@ -1432,7 +1432,7 @@ class ControlPlaneIntegrationTest {
         Path file = ROOT.resolve("ui-preferences.yaml");
         Files.deleteIfExists(file);
         HttpResponse<String> chartOnly = putUiPreferences("""
-                {"chartIndicators":{"overlays":{"ema":false,"boll":true},"subMode":"RSI","candleWindow":120}}
+                {"chartIndicators":{"overlays":{"ema":false,"boll":true},"subMode":"ATR","candleWindow":120}}
                 """);
         assertEquals(200, chartOnly.statusCode(), chartOnly.body());
         JsonNode saved = json(chartOnly).path("data");
@@ -1442,7 +1442,7 @@ class ControlPlaneIntegrationTest {
         assertEquals(10, firstChart.path("overlays").size());
         assertFalse(firstChart.path("overlays").path("ema").asBoolean(true));
         assertTrue(firstChart.path("overlays").path("boll").asBoolean());
-        assertEquals("RSI", firstChart.path("subMode").asText());
+        assertEquals("ATR", firstChart.path("subMode").asText());
         assertEquals(120, firstChart.path("candleWindow").asInt());
 
         HttpResponse<String> favoriteOnly = putUiPreferences("{\"favoriteMenus\":[\"/matrix\"]}");
