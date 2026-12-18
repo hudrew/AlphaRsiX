@@ -93,7 +93,7 @@ def request(key, action, **fields):
 def run_reconciliation(root: Path, dest: Path, key: str, ref: dict) -> None:
     env = {name: value for name, value in os.environ.items() if name.upper() in SUBPROCESS_ENV}
     env.update(TZ='UTC', PYTHONDONTWRITEBYTECODE='1', OMP_NUM_THREADS='1')
-    process = subprocess.Popen([sys.executable, str(RESEARCH_ROOT / 'research.py'), str(root), str(dest)],
+    process = subprocess.Popen([sys.executable, str(RESEARCH_ROOT / 'tools/research_cli.py'), 'research', str(root), str(dest)],
                                env=env)
     try:
         deadline = time.monotonic() + 1800

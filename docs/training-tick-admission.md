@@ -41,7 +41,7 @@ python alpharsix-research/export_mt5_train.py prepare /path/to/mt5/export /path/
 对保留了 `<FLAGS>` 列的 MT5 原始导出，可用：
 
 ```bash
-python ingest_ticks.py audit /path/to/raw.csv --format mt5 --symbol XAUUSD \
+python tools/research_cli.py ingest-ticks audit /path/to/raw.csv --format mt5 --symbol XAUUSD \
   --clock YOUR_VERIFIED_CLOCK --verify-mt5-flags --out /path/to/audit-report
 ```
 
@@ -76,12 +76,12 @@ python ingest_ticks.py audit /path/to/raw.csv --format mt5 --symbol XAUUSD \
 
 ```bash
 # 路线 A：操作者已取得获准的通用 UTC CSV
-python alpharsix-research/fetch_ticks.py --route generic_utc --symbol XAUUSD \
+python alpharsix-research/tools/research_cli.py fetch-ticks --route generic_utc --symbol XAUUSD \
   --broker-symbol "$SOURCE_SYMBOL" --input "$INCOMING_CSV" --out-dir "$RAW"
 
 # 只填写人工复核过的来源与许可引用，不要写 TBD
 : "${LICENSE_REFERENCE:?请先核对来源许可凭证}"
-python alpharsix-research/prepare_train_partition.py --route external_generic_utc \
+python alpharsix-research/tools/research_cli.py prepare-train-partition --route external_generic_utc \
   --raw-input "$RAW" --symbol XAUUSD --broker-symbol "$SOURCE_SYMBOL" \
   --venue "$SOURCE_VENUE" --source "$SOURCE_NAME" --instrument-type CFD \
   --license "$LICENSE_REFERENCE" --instruments "$SPEC" --clock UTC --calendar NY_17_V2 \

@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-import cross_asset_shadow as s
+import alpharsix_research.evaluation.cross_asset_shadow as s
 
 
 T = 1_750_000_020_000

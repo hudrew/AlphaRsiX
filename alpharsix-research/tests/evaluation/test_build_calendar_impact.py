@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from build_calendar_impact import MINUTE, build
+from alpharsix_research.evaluation.build_calendar_impact import MINUTE, build
 
 
 def evidence(tmp, gap=False):

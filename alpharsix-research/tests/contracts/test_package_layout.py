@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[2]
 PACKAGE = ROOT / 'alpharsix_research'
 
 
+@pytest.mark.skipif(not (ROOT / 'README.md').exists(), reason='minimal stage excludes wrappers')
 @pytest.mark.parametrize(('old', 'canonical'), [
     ('train_registrar', 'data.train_registrar'),
     ('replay_inputs', 'replay.replay_inputs'),
@@ -30,7 +31,7 @@ def test_old_import_reuses_canonical_module(old, canonical):
 
 def test_package_never_imports_root_compatibility_wrappers():
     sources = list(PACKAGE.rglob('*.py'))
-    legacy = {p.stem for p in sources if p.name != '__init__.py' and (ROOT / p.name).is_file()}
+    legacy = {p.stem for p in sources if not p.name.startswith('_')}
     assert {'research', 'train_registrar', 'formula_dsl', 'worker'} <= legacy
     for source in sources:
         for node in ast.walk(ast.parse(source.read_text(encoding='utf-8'))):
@@ -40,9 +41,9 @@ def test_package_never_imports_root_compatibility_wrappers():
                 assert node.module.split('.', 1)[0] not in legacy, source
 
 
-def test_stdlib_preflight_module_and_old_cli_share_help(tmp_path):
+def test_stdlib_preflight_module_and_new_cli_share_help(tmp_path):
     flags = [sys.executable, '-E', '-B', '-S']
-    old = subprocess.run([*flags, str(ROOT / 'research_preflight.py'), '--help'],
+    old = subprocess.run([*flags, str(ROOT / 'tools/research_cli.py'), 'research-preflight', '--help'],
                          cwd=tmp_path, capture_output=True, check=True)
     new = subprocess.run([*flags, '-m', 'alpharsix_research.runtime.research_preflight', '--help'],
                          cwd=ROOT, capture_output=True, check=True)
@@ -91,3 +92,13 @@ def test_nested_legacy_commands_delegate_to_the_project(tmp_path):
                for at in (ROOT, legacy)]
     assert b'--expected-manifest-sha256' in results[0].stdout
     assert results[0].stdout == results[1].stdout
+
+
+
+def test_cli_rejects_unknown_command_from_foreign_directory(tmp_path):
+    cli = ROOT / 'tools/research_cli.py'
+    result = subprocess.run([sys.executable, '-E', '-B', '-S', str(cli), 'not-a-command'],
+                            cwd=tmp_path, capture_output=True)
+    assert result.returncode == 2
+    assert b'Unknown research command' in result.stderr
+    assert not list(tmp_path.iterdir())

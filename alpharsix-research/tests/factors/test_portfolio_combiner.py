@@ -2,7 +2,7 @@ from copy import deepcopy
 
 import pytest
 
-from portfolio_combiner import combine_portfolio
+from alpharsix_research.factors.portfolio_combiner import combine_portfolio
 
 TRAIN = [f'2026-01-0{i}' for i in range(1, 5)]
 VAL = [f'2026-01-0{i}' for i in range(6, 10)]

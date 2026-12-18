@@ -74,4 +74,4 @@ jobs:
       - name: Run L1 on repository fixtures without dependency downloads
         env:
           UV_OFFLINE: '1'
-        run: bash alpharsix-research/verify_l1.sh
+        run: bash alpharsix-research/tools/verify.sh l1

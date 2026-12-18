@@ -3,7 +3,7 @@ from random import Random
 
 import pytest
 
-from deflated_sharpe import deflated_sharpe, sharpe
+from alpharsix_research.evaluation.deflated_sharpe import deflated_sharpe, sharpe
 
 
 def test_matches_manual_symmetric_return_reference():

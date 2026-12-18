@@ -16,9 +16,9 @@ AlphaRsiX 将行情研判、隔离因子研究、MT5 工作台和运维监控放
 
 ```bash
 docker compose --profile backtest --profile db --profile redis config --quiet
-python3 alpharsix-research/check_contracts.py
-bash alpharsix-research/check_sdk.sh
-bash alpharsix-research/verify.sh
+python3 alpharsix-research/tests/contracts/check_contracts.py
+bash alpharsix-research/tools/verify.sh l2
+bash alpharsix-research/tools/verify.sh l3
 ```
 
 Java 镜像从工作区根目录构建，前端镜像从 `alpharsix-web/` 构建。打开 `alpharsix/pom.xml` 导入 Java 六个模块。命令行构建使用 `mvn -f alpharsix/pom.xml verify`。数据库基线位于 [服务端标准资源目录](alpharsix/server/src/main/resources/db/schema.sql)，应用打包和 PostgreSQL 初始化使用同一份文件。

@@ -44,7 +44,7 @@ def pilot(tmp_path):
     shutil.copyfile(default / "instruments.yaml", config / "instruments.yaml")
 
     def run(out, plan=None, **override):
-        return subprocess.run(["bash", ROOT / "alpharsix-research/run_xauusd_pilot.sh",
+        return subprocess.run(["bash", ROOT / "alpharsix-research/tools/run_xauusd_pilot.sh",
                                "--train-dir", train, "--config-dir", config, "--out-dir", out,
                                "--lab-image", "test-forbidden", "--plan", plan or default / "xauusd-pilot.yaml"],
                               text=True, capture_output=True, env=dict(env, **override), timeout=20)
@@ -78,8 +78,8 @@ def test_real_preflight_reads_key_env_and_reaches_registrar_with_default_engine(
 
 @pytest.mark.skipif(not shutil.which("openssl"), reason="OpenSSL unavailable")
 def test_verified_fixture_passes_real_pilot_preflight_to_isolated_runner(pilot, tmp_path):
-    from io_utils import sha256_file, write_json_utf8
-    from train_registrar import main as registrar
+    from alpharsix_research.io_utils import sha256_file, write_json_utf8
+    from alpharsix_research.data.train_registrar import main as registrar
 
     run, _, train, docker_marker, _ = pilot
     spec = tmp_path / "config/instruments.yaml"

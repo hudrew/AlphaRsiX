@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from export_mt5_train import BROKER_SYMBOL, DEAL_FIELDS, _utc_timestamp, main
+from alpharsix_research.data.export_mt5_train import BROKER_SYMBOL, DEAL_FIELDS, _utc_timestamp, main
 
 
 def _epoch(value):

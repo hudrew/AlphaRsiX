@@ -3,10 +3,10 @@ import json
 
 import pytest
 
-from freeze_ea_baseline import describe, freeze, main
-from io_utils import read_json_utf8, sha256_file, write_json_utf8
-from strategy_miner import materialize_micro_tables
-from sweep_validation import run
+from alpharsix_research.evaluation.freeze_ea_baseline import describe, freeze, main
+from alpharsix_research.io_utils import read_json_utf8, sha256_file, write_json_utf8
+from alpharsix_research.factors.strategy_miner import materialize_micro_tables
+from alpharsix_research.evaluation.sweep_validation import run
 from tests.evaluation.test_sweep_validation import _case
 
 HEADER = 'entry_ms,exit_ms,entry_notional_usd,normal_net_usd,stress_net_usd\n'
@@ -104,7 +104,7 @@ def test_holdout_export_is_rejected_at_baseline_intake(tmp_path):
 
 
 def test_pinned_cost_window_matches_exporter_exclusive_end():
-    from sweep_validation import Fold, _execution_assumptions
+    from alpharsix_research.evaluation.sweep_validation import Fold, _execution_assumptions
 
     folds = [Fold(100, 180, 200, 300)]
     evidence = dict(status='PINNED_SCOPE_MATCHED', scalp_exit_delay_ms=250,

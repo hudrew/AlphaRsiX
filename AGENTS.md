@@ -58,10 +58,10 @@
 | 发布、迁移、租约、隔离边界 | 对应模块测试 + L3 隔离验收；必须有失败路径和回退证据。MT5、实盘数据或生产验收另走授权流程。 |
 
 ```bash
-python3 alpharsix-research/check_contracts.py
-UV_OFFLINE=1 bash alpharsix-research/verify_l1.sh
-ALPHA_OFFLINE=1 bash alpharsix-research/verify_l2.sh
-UV_OFFLINE=1 ALPHA_OFFLINE=1 bash alpharsix-research/verify.sh
+python3 alpharsix-research/tests/contracts/check_contracts.py
+UV_OFFLINE=1 bash alpharsix-research/tools/verify.sh l1
+ALPHA_OFFLINE=1 bash alpharsix-research/tools/verify.sh l2
+UV_OFFLINE=1 ALPHA_OFFLINE=1 bash alpharsix-research/tools/verify.sh l3
 ```
 
 测试使用隔离配置、夹具和必要的 Stub，不把开发命令当部署指令，不自行开启 GitHub Actions 或调用正式通知通道。

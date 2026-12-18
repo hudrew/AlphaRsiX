@@ -13,7 +13,7 @@
     <el-alert v-if="error" :title="error" type="error" :closable="false" style="margin-bottom: 12px" />
     <el-empty
       v-else-if="!runs.length"
-      description="暂无离线研究试点产物。在 WSL 中执行 run_xauusd_pilot.sh --out-dir output/research_pilot/<run_name> 后点击刷新即可在此复盘。"
+      description="暂无离线研究试点产物。在 WSL 中从仓库根目录执行 bash alpharsix-research/tools/run_xauusd_pilot.sh --out-dir output/research_pilot/<run_name> 后点击刷新即可在此复盘。"
     />
     <el-table v-else :data="runs" size="small" stripe>
       <el-table-column prop="runId" label="批次目录" min-width="180">

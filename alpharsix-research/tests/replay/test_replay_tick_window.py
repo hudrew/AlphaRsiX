@@ -9,7 +9,7 @@ import unittest
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from replay_tick_window import PURPOSE, SCHEMA, parse_utc, run_window
+from alpharsix_research.replay.replay_tick_window import PURPOSE, SCHEMA, parse_utc, run_window
 
 BEGIN = 1_797_388_200_000
 

@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 import pytest
 
-from ingest_ticks import (
+from alpharsix_research.data.ingest_ticks import (
     audit_raw_csv,
     broker_to_utc_ms,
     is_us_dst,
@@ -15,7 +15,7 @@ from ingest_ticks import (
     parse_iso_utc_ms,
     partition_raw_csv,
 )
-from io_utils import sha256_file
+from alpharsix_research.io_utils import sha256_file
 
 
 def _write_raw_mt5_csv(path: Path, rows: list[str]) -> Path:

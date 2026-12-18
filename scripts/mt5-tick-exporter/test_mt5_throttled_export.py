@@ -53,7 +53,7 @@ class ExportTest(unittest.TestCase):
                 rows = list(csv.reader(source, dialect='excel-tab'))
             self.assertEqual(rows[0], list(tool.HEADER))
             self.assertEqual(rows[2][:2], ['2025.01.01', '00:00:00.123'])
-            from ingest_ticks import audit_raw_csv
+            from alpharsix_research.data.ingest_ticks import audit_raw_csv
             shards = [opts['out'] / chunk['file'] for chunk in manifest['chunks']]
             audit = audit_raw_csv(shards, 'XAUUSD', 'UTC', root / 'audit')
             self.assertEqual(audit['total_rows'], 4)
@@ -79,7 +79,7 @@ class ExportTest(unittest.TestCase):
         cases = [('US_DST_EET', '2025-03-10T00:00:00Z', 3),
                  ('EU_DST_EET', '2025-03-10T00:00:00Z', 2),
                  ('EU_DST_EET', '2025-04-01T00:00:00Z', 3)]
-        from ingest_ticks import audit_raw_csv
+        from alpharsix_research.data.ingest_ticks import audit_raw_csv
         for clock, start, hour in cases:
             with self.subTest(clock=clock, start=start), tempfile.TemporaryDirectory() as temp:
                 root = Path(temp)

@@ -6,7 +6,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from fit_forecast_confidence import fit, main
+from alpharsix_research.evaluation.fit_forecast_confidence import fit, main
 
 
 class FitForecastConfidenceTest(unittest.TestCase):

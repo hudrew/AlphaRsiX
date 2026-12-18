@@ -25,11 +25,11 @@ def preflight(train, key, instruments, plan, micro):
         raise ValueError('The sweep pilot currently requires a single XAUUSD symbol')
     for symbol in symbols:
         proof = train / f'{symbol}.json'
-        subprocess.run([sys.executable, HERE / 'train_registrar.py', 'verify',
+        subprocess.run([sys.executable, HERE / 'tools/research_cli.py', 'train-registrar', 'verify',
                         '--train-dir', train, '--symbol', symbol,
                         '--public-key', key, '--instruments', instruments], check=True)
         manifest = read_json_utf8(proof)
-        subprocess.run([sys.executable, HERE / 'validate_research_config.py',
+        subprocess.run([sys.executable, HERE / 'tools/research_cli.py', 'validate-research-config',
                         '--instruments', instruments, '--plan', plan, '--proof', proof,
                         '--train-start-ms', str(manifest['start_ms']),
                         '--train-end-ms', str(manifest['end_ms'])], check=True)

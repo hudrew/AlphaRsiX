@@ -5,9 +5,9 @@ from pathlib import Path
 
 import pytest
 
-from io_utils import read_json_utf8, sha256_file, write_json_utf8
-from strategy_miner import materialize_micro_tables
-from sweep_validation import (_digest, _execution_assumptions, _execution_counts, _filtered, _folds,
+from alpharsix_research.io_utils import read_json_utf8, sha256_file, write_json_utf8
+from alpharsix_research.factors.strategy_miner import materialize_micro_tables
+from alpharsix_research.evaluation.sweep_validation import (_digest, _execution_assumptions, _execution_counts, _filtered, _folds,
                               _index, _paired_comparison, _paired_days, _read_input, _window,
                               FrozenRule, main, run, structural_reference)
 from tests.factors.test_strategy_miner import _build_fixture_micro_dir
