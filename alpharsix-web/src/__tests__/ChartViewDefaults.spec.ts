@@ -31,9 +31,13 @@ vi.mock('@/utils/echarts', () => ({
 }));
 const state = reactive({
   selectedChartSymbol: 'XAUUSD', selectedChartTf: 'M5', datasetVersion: 1,
-  activeSymbols: ['XAUUSD'], calendarEvents: [], apiOnline: false,
+  activeSymbols: ['XAUUSD', 'EURUSD'], calendarEvents: [], apiOnline: false,
+  manifest: { runId: 'run-a' },
+  matrixData: { runId: 'run-a', latestBySymbol: { XAUUSD: { overallAlignmentScore: 37 } } },
 });
-const candles = (n: number) => ({ bars: Array.from({ length: n }, (_, i) => ({
+const candles = (n: number, runId = state.manifest.runId) => ({
+  runId, symbol: state.selectedChartSymbol, timeframe: state.selectedChartTf, slice: 'all',
+  bars: Array.from({ length: n }, (_, i) => ({
   t: 1_700_000_000_000 + i * 300000, o: 2000, h: 2002, l: 1999, c: 2001,
 })) });
 function delayedRead() {
@@ -55,7 +59,8 @@ function open() {
     ElDialog: { props: ['modelValue'], template: '<section v-if="modelValue"><slot /><slot name="footer" /></section>' },
     ElButton: { template: '<button><slot /></button>' },
     ElSelect: true, ElOption: true, ElIcon: true, ElTag: true,
-    ElDrawer: true, ElInput: true, ElTooltip: true, ElAlert: true, ElEmpty: true,
+    ElDrawer: true, ElInput: true, ElTooltip: true,
+    ElAlert: { props: ['title'], template: '<div role="alert">{{ title }}</div>' }, ElEmpty: true,
   } } });
 }
 function button(label: string) {
@@ -69,8 +74,10 @@ describe('chart preferences integration', () => {
     localStorage.clear();
     vi.resetAllMocks();
     mocks.eventHandlers.clear();
-    mocks.data.mockResolvedValue(candles(300));
-    Object.assign(state, { selectedChartSymbol: 'XAUUSD', selectedChartTf: 'M5', datasetVersion: 1 });
+    Object.assign(state, { selectedChartSymbol: 'XAUUSD', selectedChartTf: 'M5', datasetVersion: 1,
+      apiOnline: false, manifest: { runId: 'run-a' },
+      matrixData: { runId: 'run-a', latestBySymbol: { XAUUSD: { overallAlignmentScore: 37 } } } });
+    mocks.data.mockImplementation(async () => candles(300));
     pinia = createPinia();
     setActivePinia(pinia);
   });
@@ -147,4 +154,55 @@ describe('chart preferences integration', () => {
     await view.get('.canvas-shell').trigger('dblclick');
     expect(mocks.dispatchAction.mock.lastCall?.[0].startValue).toBe(60);
   });
+
+  it('keeps the confirmed candles across a mismatched batch, then replaces them on retry', async () => {
+    view = open();
+    await flushPromises();
+    expect(range()[1]).toBe(299);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      expect(view.text()).toContain('+37');
+      state.manifest.runId = 'run-b';
+      state.matrixData = { runId: 'run-b', latestBySymbol: { XAUUSD: { overallAlignmentScore: 87 } } };
+      mocks.data.mockResolvedValueOnce(candles(500, 'run-c')).mockResolvedValueOnce(candles(321));
+      state.datasetVersion++;
+      await flushPromises();
+      expect(range()[1]).toBe(299);
+      expect(view.text()).toContain('K 线与行情批次不一致');
+      expect(view.text()).not.toContain('+87');
+      expect(view.text()).not.toContain('+37');
+      await vi.advanceTimersByTimeAsync(500);
+      await flushPromises();
+      expect(range()[1]).toBe(320);
+      expect(view.text()).not.toContain('批次不一致');
+      expect(view.text()).toContain('+87');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('ignores delayed notes and diagnosis after changing instruments', async () => {
+    const replies = new Map<string, (value: object) => void>();
+    state.apiOnline = true;
+    mocks.api.mockImplementation((path: string) => {
+      if (path.includes('symbol=XAUUSD') || path === '/ai/diagnose') {
+        return new Promise<object>(resolve => { replies.set(path, resolve); });
+      }
+      if (path.includes('symbol=EURUSD')) return Promise.resolve({ notes: [{ id: 'eur', barUtcMs: 0 }] });
+      return Promise.resolve({});
+    });
+    view = open();
+    await flushPromises();
+    await view.get('.apple-ai-btn').trigger('click');
+    expect(replies.has('/ai/diagnose')).toBe(true);
+    state.selectedChartSymbol = 'EURUSD';
+    await flushPromises();
+    expect(view.text()).toContain('复盘标注 (1)');
+    replies.get('/chart/notes?symbol=XAUUSD&timeframe=M5')?.({ notes: [{ id: 'old1' }, { id: 'old2' }] });
+    replies.get('/ai/diagnose')?.({ symbol: 'XAUUSD', timeframe: 'M5', reasoningSummary: 'OLD DIAGNOSIS' });
+    await flushPromises();
+    expect(view.text()).toContain('复盘标注 (1)');
+    expect(view.find('.diag-banner').exists()).toBe(false);
+  });
+
 });

@@ -50,7 +50,7 @@ async function readApiResponse<T>(resp: Response): Promise<T> {
   if (!resp.ok || (envelope && data.code !== 0)) {
     const message = (envelope ? data.message : data?.error) || `HTTP ${resp.status}`;
     const traceId = data?.traceId || resp.headers.get('X-Trace-Id');
-    throw Object.assign(new Error(traceId ? `${message}（Trace ID ${traceId}）` : message), { traceId });
+    throw Object.assign(new Error(traceId ? `${message}（Trace ID ${traceId}）` : message), { traceId, status: resp.status });
   }
   return (envelope ? data.data : data) as T;
 }
