@@ -140,6 +140,14 @@ export const ADMIN_MENU_TREE: MenuDomain[] = [
             label: '冲击规律与事件模板',
             icon: 'Document',
             keywords: ['guide', '模板', '规律']
+          },
+          {
+            key: '/calendar?tab=news',
+            path: '/calendar',
+            tab: 'news',
+            label: '黄金资讯',
+            icon: 'Document',
+            keywords: ['news', '黄金', 'XAUUSD', '金十', '快讯', '新闻']
           }
         ]
       }
@@ -477,6 +485,14 @@ export const ADMIN_MENU_TREE: MenuDomain[] = [
             label: '全局出网代理',
             icon: 'Switch',
             keywords: ['proxy', '代理', '网络']
+          },
+          {
+            key: '/external-sources?tab=news',
+            path: '/external-sources',
+            tab: 'news',
+            label: '新闻源',
+            icon: 'Document',
+            keywords: ['news', '资讯', '新闻源', 'RSS', 'X', 'telegram']
           }
         ]
       },

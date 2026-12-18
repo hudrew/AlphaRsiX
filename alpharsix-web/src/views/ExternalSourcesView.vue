@@ -1,5 +1,5 @@
 <template>
-  <div class="page-section">
+  <div class="page-section" :class="{ 'news-config-view': activeTab === 'news' }">
     <!-- TOP UNIFIED HEALTH BANNER -->
     <el-card shadow="never" class="hub-banner">
       <div class="hub-banner-top">
@@ -96,6 +96,9 @@
 
     <!-- 4-DOMAIN UNIFIED TABS (AI MODELS SINGLE SOURCE OF TRUTH LIVES IN /ai-center) -->
     <el-tabs v-model="activeTab" type="border-card" class="hub-tabs">
+      <el-tab-pane label="新闻源" name="news" lazy>
+        <NewsSourcesTab v-if="activeTab === 'news'" />
+      </el-tab-pane>
       <!-- TAB 1: K-LINE DATA SOURCES -->
       <el-tab-pane label="K 线行情数据源" name="kline">
         <KlineSourcesTab />
@@ -598,12 +601,13 @@ import { apiRequest, formatBjt } from '@/api/client';
 import { useAlpharsixStore } from '@/stores/alpharsixStore';
 import { useUrlTab } from '@/composables/useUrlTab';
 import KlineSourcesTab from '@/components/external-sources/KlineSourcesTab.vue';
+import NewsSourcesTab from '@/components/external-sources/NewsSourcesTab.vue';
 import { healthDotClass as dotClass, healthTagType, healthLabel as healthText } from '@/utils/healthStatus';
 
 const router = useRouter();
 const store = useAlpharsixStore();
 
-const { activeTab } = useUrlTab(['kline', 'macro-cal', 'webhooks', 'proxy'] as const, 'kline');
+const { activeTab } = useUrlTab(['kline', 'macro-cal', 'webhooks', 'proxy', 'news'] as const, 'kline');
 const overview = ref<any>(null);
 const fullChecking = ref(false);
 const probingKey = ref('');
@@ -1036,6 +1040,9 @@ onMounted(loadOverview);
 }
 .proxy-info-title { font-size: 13px; font-weight: 600; color: var(--text-primary); margin-bottom: 10px; }
 .section-sub-hdr { font-size: 13px; font-weight: 600; color: var(--text-primary); }
+@media (max-width: 700px) {
+  .news-config-view .hub-banner { display: none; }
+}
 @media (max-width: 960px) {
   .proxy-grid { grid-template-columns: 1fr; }
 }

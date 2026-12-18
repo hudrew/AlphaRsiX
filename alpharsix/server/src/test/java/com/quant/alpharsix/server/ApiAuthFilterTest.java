@@ -73,6 +73,19 @@ class ApiAuthFilterTest {
     }
 
     @Test
+    void newsFeedAllowsViewerButSourceAndOutboundOperationsRequireAdmin() throws Exception {
+        enableRemote();
+        String viewer = basic("viewer:fixture-viewer");
+        String admin = basic("admin:fixture-admin");
+        assertEquals(200, remote(filter, "GET", "/api/news/items", viewer, null, null));
+        assertEquals(401, remote(filter, "GET", "/api/news/items", null, null, null));
+        assertEquals(403, remote(filter, "GET", "/api/news/sources", viewer, null, null));
+        assertEquals(403, remote(filter, "POST", "/api/news/sources/fed/test", viewer, null, "same-origin"));
+        assertEquals(403, remote(filter, "PUT", "/api/news/sources/fed", admin, null, "cross-site"));
+        assertEquals(200, remote(filter, "PUT", "/api/news/sources/fed", admin, null, "same-origin"));
+    }
+
+    @Test
     void bridgeRequiresItsOwnCredentialInRemoteMode() throws Exception {
         enableRemote();
         String heartbeat = "/api/mt5/bridge/heartbeat";

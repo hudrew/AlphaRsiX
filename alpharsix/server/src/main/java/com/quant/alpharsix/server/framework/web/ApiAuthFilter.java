@@ -33,13 +33,15 @@ import java.util.Set;
 @RequiredArgsConstructor
 public class ApiAuthFilter extends OncePerRequestFilter {
 
+    public static final String DASHBOARD_VIEWER_ATTRIBUTE = "alpharsix.dashboard.viewer";
+
     private static final String DASHBOARD_AUTH = "/internal/dashboard-auth";
     private static final Set<String> VIEWER_PATHS = Set.of(DASHBOARD_AUTH, "/api/research", "/api/research/plan",
             "/api/research/offline", "/api/stream/events",
             "/api/system/status", "/api/mt5/overview", "/api/mt5/backtest/overview",
             "/api/instruments", "/api/alerts", "/api/alerts/quality", "/api/runs",
             "/api/analytics/cross-symbol", "/api/calendar/events", "/api/calendar/outlook",
-            "/api/macro/context", "/api/briefings", "/api/ui/preferences", "/api/forecast/accuracy");
+            "/api/macro/context", "/api/briefings", "/api/ui/preferences", "/api/forecast/accuracy", "/api/news/items");
 
     private static final java.util.regex.Pattern VIEWER_REPLAY_PATH =
             java.util.regex.Pattern.compile("/api/runs/[a-zA-Z0-9._-]+/replay");
@@ -117,6 +119,7 @@ public class ApiAuthFilter extends OncePerRequestFilter {
                     return;
                 }
                 request.setAttribute("research.key", viewer);
+                request.setAttribute(DASHBOARD_VIEWER_ATTRIBUTE, Boolean.TRUE);
                 if (!read || !(VIEWER_PATHS.contains(path) || VIEWER_REPLAY_PATH.matcher(path).matches())) {
                     deny(response, 403, "Administrator credentials required");
                     return;

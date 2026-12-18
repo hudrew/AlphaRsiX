@@ -1,7 +1,7 @@
 <template>
   <div class="page-section">
     <!-- 1. NEXT MAJOR GOLD EVENT COUNTDOWN BANNER -->
-    <div class="hero-banner" :class="heroToneClass">
+    <div v-if="activeTab !== 'news'" class="hero-banner" :class="heroToneClass">
       <div class="hero-left">
         <div class="hero-badges">
           <el-tag effect="dark" type="danger" size="small">宏观核心驱动日历</el-tag>
@@ -53,7 +53,7 @@
     </div>
 
     <!-- 2. KPI SUMMARY STRIP -->
-    <div class="kpi-grid">
+    <div v-if="activeTab !== 'news'" class="kpi-grid">
       <div class="kpi-box">
         <div class="kpi-label">7日内重点高危事件</div>
         <div class="kpi-val" style="color: var(--apple-orange)">{{ upcoming7dGoldHighCount }}</div>
@@ -102,8 +102,11 @@
     </div>
 
     <!-- 3. MAIN WORKSPACE TABS -->
-    <el-card shadow="never">
+    <el-card shadow="never" :class="{ 'news-calendar-card': activeTab === 'news' }">
       <el-tabs v-model="activeTab">
+        <el-tab-pane label="黄金资讯" name="news" lazy>
+          <GoldNewsPanel v-if="activeTab === 'news'" />
+        </el-tab-pane>
         <!-- TAB 1: INDICATOR x CALENDAR LINKAGE & PRE-EVENT OUTLOOK -->
         <el-tab-pane label="事件前指标联动预判" name="outlook">
           <div class="outlook-toolbar">
@@ -591,6 +594,7 @@ import { ElMessage, ElMessageBox } from 'element-plus';
 import { useAlpharsixStore } from '@/stores/alpharsixStore';
 import { apiRequest, tfLabel, ALPHARSIX_CN, DIR_ICON, DIR_CN, formatUtc } from '@/api/client';
 import { useUrlTab } from '@/composables/useUrlTab';
+import GoldNewsPanel from '@/components/GoldNewsPanel.vue';
 
 interface EventPreset {
   key: string;
@@ -697,7 +701,7 @@ const PRESETS: EventPreset[] = [
 const router = useRouter();
 const store = useAlpharsixStore();
 
-const { activeTab } = useUrlTab(['calendar', 'outlook', 'guide'] as const, 'calendar');
+const { activeTab } = useUrlTab(['calendar', 'outlook', 'guide', 'news'] as const, 'calendar');
 const selectedSymbol = ref('XAUUSD');
 const selectedEventId = ref('');
 const outlook = ref<any>(null);
@@ -1155,7 +1159,7 @@ watch(
 );
 
 usePolling(async () => {
-  if (!store.apiOnline || document.visibilityState === 'hidden') return;
+  if (activeTab.value === 'news' || !store.apiOnline || document.visibilityState === 'hidden') return;
   await store.refreshCalendarEvents();
   await loadOutlook(true);
 }, 60_000, { immediate: false });
@@ -1164,6 +1168,14 @@ onMounted(async () => {
   tickTimer = window.setInterval(() => {
     nowMs.value = Date.now();
   }, 1000);
+  if (activeTab.value !== 'news') {
+    await store.refreshCalendarEvents();
+    await loadOutlook();
+  }
+});
+
+watch(activeTab, async (next, previous) => {
+  if (previous !== 'news' || next === 'news') return;
   await store.refreshCalendarEvents();
   await loadOutlook();
 });
@@ -1175,6 +1187,10 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
+@media (max-width: 700px) {
+  .news-calendar-card :deep(.el-card__body) { padding: 9px; }
+}
+
 .hero-banner {
   background: var(--bg-card);
   border: 1px solid var(--border-hairline);
