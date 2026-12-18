@@ -1,6 +1,5 @@
 package com.quant.alpharsix.server.service;
 
-import com.quant.alpharsix.backtest.report.DashboardGeneration;
 import com.quant.alpharsix.ai.config.AiAdvisorConfig;
 import com.quant.alpharsix.ai.config.AiTaskType;
 import com.quant.alpharsix.backtest.admin.InMemoryLogBufferAppender;
@@ -16,6 +15,9 @@ import com.quant.alpharsix.server.framework.web.SseEventGateway;
 import java.lang.management.ManagementFactory;
 import java.lang.management.MemoryMXBean;
 import java.time.Instant;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -51,7 +53,13 @@ final class SystemStatusService {
         AlpharsixEngineConfig engCfg = ctx.loadEngineConfigSafe();
         EngineRunMeta meta = EngineConfigLoader.createRunMeta(engCfg, "ADMIN");
         AiAdvisorConfig aiCfg = ctx.loadAiConfigSafe();
-        Map<String, Object> activeManifest = readActiveManifest();
+        var scheduler = ctx.getLiveSyncScheduler();
+        Map<String, Object> schedule = scheduler == null ? Map.of() : scheduler.getSummary();
+        var reportedSymbols = schedule.get("configuredSymbols");
+        List<String> scheduledSymbols = reportedSymbols instanceof List<?> values
+                ? values.stream().filter(String.class::isInstance).map(String.class::cast).toList() : List.of();
+        long nowMs = System.currentTimeMillis();
+        var published = MarketPipelineStatus.read(ctx.getOutputDir(), scheduledSymbols, nowMs);
 
         long cacheLines = AlpharsixPortalContext.countFileLines(ctx.getOutputDir().resolve("ai_cache.jsonl"));
         var taskSnapshot = ctx.listTasksNewestFirst();
@@ -62,9 +70,9 @@ final class SystemStatusService {
         resp.put("framework", "Spring Boot 4.2.0 (Java 25 Virtual Threads)");
         resp.put("bindHost", bindHost);
         resp.put("authEnabled", properties.isAuthEnabled());
-        resp.put("utcNowIso", Instant.now().toString());
-        resp.put("utcNowMs", System.currentTimeMillis());
-        resp.put("uptimeSec", (System.currentTimeMillis() - serverStartMs) / 1000L);
+        resp.put("utcNowIso", Instant.ofEpochMilli(nowMs).toString());
+        resp.put("utcNowMs", nowMs);
+        resp.put("uptimeSec", (nowMs - serverStartMs) / 1000L);
         resp.put("javaVersion", System.getProperty("java.version"));
         resp.put("timezone", System.getProperty("user.timezone"));
         resp.put("engineVersion", engCfg.getEngineVersion());
@@ -79,9 +87,12 @@ final class SystemStatusService {
         resp.put("aiCacheEntries", cacheLines);
         resp.put("runningTasks", runningTasks);
         resp.put("totalTasks", taskSnapshot.size());
-        resp.put("activeRunId", activeManifest != null ? activeManifest.get("runId") : null);
-        resp.put("activeRunSymbols", activeManifest != null ? activeManifest.get("symbols") : List.of());
-        resp.put("liveSyncScheduler", ctx.getLiveSyncScheduler() != null ? ctx.getLiveSyncScheduler().getSummary() : Map.of());
+        resp.put("activeRunId", published.pipeline().runId());
+        resp.put("activeRunSymbols", published.activeRunSymbols());
+        resp.put("marketPipeline", published.pipeline());
+        resp.put("liveSyncScheduler", schedule);
+        resp.put("taskQueue", summarizeBacktestQueue(taskSnapshot));
+        resp.put("storage", Map.of("output", readSpace(ctx.getOutputDir())));
         resp.put("activeKlineSource", ctx.getKlineDataSourceManager() != null ? ctx.getKlineDataSourceManager().getActiveSourceSummary() : Map.of());
         resp.put("redis", buildRedisStatus());
         resp.put("notificationPersistence", ctx.getNotificationConfigService() != null
@@ -120,12 +131,48 @@ final class SystemStatusService {
         paths.put("outputDir", ctx.getOutputDir().toString());
         return paths;
     }
-    private Map<String, Object> readActiveManifest() {
-        try {
-            return ctx.readManifestSafe(DashboardGeneration.active(ctx.getOutputDir()).resolve("manifest.json"));
-        } catch (java.io.IOException unavailable) {
-            return null;
+    private static Map<String, Object> summarizeBacktestQueue(List<AlpharsixPortalContext.BacktestTaskRecord> tasks) {
+        long queued = 0;
+        long oldestQueued = Long.MAX_VALUE;
+        long oldestRunning = Long.MAX_VALUE;
+        for (var task : tasks) {
+            String state = task.status;
+            if ("QUEUED".equals(state)) {
+                queued++;
+                if (task.createdAtUtcMs > 0) oldestQueued = Math.min(oldestQueued, task.createdAtUtcMs);
+            } else if ("RUNNING".equals(state)) {
+                long started = task.startedAtUtcMs;
+                if (started > 0) oldestRunning = Math.min(oldestRunning, started);
+            }
         }
+        Map<String, Object> queue = new LinkedHashMap<>();
+        queue.put("scope", "BACKTEST");
+        queue.put("queued", queued);
+        queue.put("oldestQueuedUtcMs", oldestQueued == Long.MAX_VALUE ? null : oldestQueued);
+        queue.put("oldestRunningUtcMs", oldestRunning == Long.MAX_VALUE ? null : oldestRunning);
+        return queue;
     }
+
+    private static Map<String, Object> readSpace(Path output) {
+        Map<String, Object> space = new LinkedHashMap<>();
+        try {
+            var store = Files.getFileStore(output);
+            long total = store.getTotalSpace();
+            long usable = store.getUsableSpace();
+            if (total > 0 && usable >= 0 && usable <= total) {
+                space.put("state", "AVAILABLE");
+                space.put("totalBytes", total);
+                space.put("usableBytes", usable);
+                return space;
+            }
+        } catch (IOException | SecurityException unavailable) {
+            // Missing or inaccessible mount is unknown, not zero disk capacity.
+        }
+        space.put("state", "UNKNOWN");
+        space.put("totalBytes", null);
+        space.put("usableBytes", null);
+        return space;
+    }
+
 
 }

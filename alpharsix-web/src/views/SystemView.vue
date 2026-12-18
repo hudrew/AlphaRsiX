@@ -1,22 +1,23 @@
 <template>
   <div class="page-section">
+    <el-alert v-if="!statusCurrent" :title="statusNotice" :type="store.systemStatusState === 'UNCHECKED' ? 'info' : 'warning'" :closable="false" show-icon />
     <!-- TOP OPS KPI STRIP -->
     <div v-if="store.sysStatus" class="kpi-grid">
       <div class="kpi-box">
         <div class="kpi-label">Admin 服务 &amp; SSE 实时流</div>
-        <div class="kpi-val" style="color: var(--apple-green)">
-          {{ store.sysStatus.status }}
+        <div class="kpi-val" :style="{ color: statusCurrent && store.sysStatus.status === 'UP' ? 'var(--apple-green)' : 'var(--apple-orange)' }">
+          {{ statusCurrent ? (store.sysStatus.status === 'UP' ? 'API 可达' : '服务异常') : '状态未确认' }}
           <el-tag
             size="small"
             effect="dark"
-            :type="store.sseConnected ? 'success' : 'warning'"
+            :type="statusCurrent && store.sseConnected ? 'success' : 'warning'"
             style="margin-left: 6px; vertical-align: middle"
           >
-            {{ store.sseConnected ? 'SSE 已连接' : '轮询降级' }}
+            {{ !statusCurrent ? 'SSE 状态未确认' : store.sseConnected ? 'SSE 已连接' : 'SSE 未连接' }}
           </el-tag>
         </div>
         <div class="kpi-sub">
-          已运行 {{ store.sysStatus.uptimeSec }}s · 在线 SSE 终端 {{ store.sysStatus.sseClients ?? 0 }}
+          上次成功读取：{{ timeText(store.systemStatusCheckedAt) }} · SSE 连接数 {{ store.sysStatus.sseClients ?? '—' }}
         </div>
       </div>
 
@@ -45,9 +46,12 @@
       </div>
     </div>
 
+    <SystemMonitoringPanel :status="store.sysStatus" :current="statusCurrent" :manifest="store.manifest"
+      :dataset-refresh-failed="store.liveDatasetRefreshFailed" />
+
     <!-- MAIN OPS TABS -->
     <el-card shadow="never">
-      <el-tabs v-model="activeTab" @tab-change="onTabChange">
+      <el-tabs v-model="activeTab">
         <!-- TAB 1: RUNTIME ENV, POSTGRESQL 8-TABLE PROBE & DDL -->
         <el-tab-pane label="运行环境 &amp; PostgreSQL 状态" name="env">
           <div class="grid-2">
@@ -167,7 +171,7 @@
         </el-tab-pane>
 
         <!-- TAB 3: LIVE IN-MEMORY LOG STREAM -->
-        <el-tab-pane :label="`实时系统日志流 (${logCounts.TOTAL || 0})`" name="logs">
+        <el-tab-pane :label="`近期系统日志 (${logCounts.TOTAL || 0})`" name="logs">
           <div class="ops-bar">
             <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap">
               <el-select v-model="logLevel" size="small" style="width: 135px" @change="loadLogs">
@@ -187,9 +191,11 @@
               />
               <el-button size="small" type="primary" plain :loading="loadingLogs" @click="loadLogs">立即刷新日志</el-button>
             </div>
-            <span class="hint-text">内存环形缓冲最新 600 条（实时捕获 Logback 控制台日志，免翻 Docker stdout）</span>
+            <span class="hint-text">内存环形缓冲最多 600 条，重启清空；此页签打开时每 15 秒读取。</span>
           </div>
 
+          <el-alert v-if="logsError" :title="logsError" type="warning" :closable="false" />
+          <p v-if="logsCheckedAt" class="hint-text">日志最后成功读取：{{ timeText(logsCheckedAt) }}</p>
           <div class="log-console mono">
             <div v-if="!logRows.length" class="hint-text" style="padding: 16px">暂无匹配的日志记录</div>
             <div v-for="(entry, i) in logRows" :key="i" class="log-line" :class="`lvl-${entry.level}`">
@@ -238,11 +244,13 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed, onMounted } from 'vue';
+import { ref, reactive, computed, onMounted, onUnmounted } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { useAlpharsixStore } from '@/stores/alpharsixStore';
 import { apiRequest, formatBjt, formatBytes } from '@/api/client';
 import { useUrlTab } from '@/composables/useUrlTab';
+import { usePolling } from '@/composables/usePolling';
+import SystemMonitoringPanel from '@/components/SystemMonitoringPanel.vue';
 
 const store = useAlpharsixStore();
 const { activeTab } = useUrlTab(['env', 'history', 'logs'] as const, 'env', (tab) => onTabChange(tab));
@@ -264,6 +272,22 @@ const logKeyword = ref('');
 const logRows = ref<any[]>([]);
 const liveLogCounts = ref<any>(null);
 const loadingLogs = ref(false);
+const logsError = ref('');
+const logsCheckedAt = ref<number | null>(null);
+let logRequest = 0;
+let sysLogAbort: AbortController | undefined;
+const now = ref(Date.now());
+const statusCurrent = computed(() => store.systemStatusState === 'REACHABLE' &&
+  store.systemStatusCheckedAt != null && now.value - store.systemStatusCheckedAt <= 45000);
+const timeText = (stamp: number | null) => stamp == null ? '未取得' : formatBjt(stamp);
+const statusNotice = computed(() => {
+  switch (store.systemStatusState) {
+    case 'UNAUTHORIZED': return '无权读取系统状态，请检查登录与权限。';
+    case 'UNCHECKED': return '尚未取得系统状态。';
+    case 'UNREACHABLE': return store.sysStatus ? '连接失败。以下为上次成功读取的快照，不代表当前状态。' : '连接失败，尚无可用的系统状态。';
+    default: return '监控快照已过期，正在等待重新读取。';
+  }
+});
 
 const logCounts = computed(() => liveLogCounts.value || store.sysStatus?.logCounts || { INFO: 0, WARN: 0, ERROR: 0, TOTAL: 0 });
 
@@ -327,17 +351,36 @@ async function rollbackSnapshot(row: any) {
 }
 
 async function loadLogs() {
+  const request = ++logRequest;
+  sysLogAbort?.abort();
+  const abort = new AbortController();
+  sysLogAbort = abort;
+  const timeout = window.setTimeout(() => abort.abort(), 5000);
   loadingLogs.value = true;
   try {
     const res = await apiRequest(
-      `/system/logs?level=${encodeURIComponent(logLevel.value)}&keyword=${encodeURIComponent(logKeyword.value)}&limit=250`
+      `/system/logs?level=${encodeURIComponent(logLevel.value)}&keyword=${encodeURIComponent(logKeyword.value)}&limit=250`,
+      'GET', undefined, undefined, abort.signal
     );
+    if (request !== logRequest) return;
     liveLogCounts.value = res.counts || null;
     logRows.value = res.logs || [];
-  } catch (e: any) {
-    ElMessage.error(`读取日志失败: ${e.message}`);
+    logsError.value = '';
+    logsCheckedAt.value = Date.now();
+  } catch (e) {
+    if (request !== logRequest) return;
+    const status = (e as { status?: number } | null)?.status;
+    if (status === 401 || status === 403) {
+      liveLogCounts.value = null;
+      logRows.value = [];
+      logsCheckedAt.value = null;
+      logsError.value = '无权读取系统日志。';
+    } else {
+      logsError.value = logsCheckedAt.value ? '日志刷新失败，当前为上次读取的记录。' : '日志读取失败。';
+    }
   } finally {
-    loadingLogs.value = false;
+    window.clearTimeout(timeout);
+    if (request === logRequest) loadingLogs.value = false;
   }
 }
 
@@ -346,9 +389,23 @@ function onTabChange(name: any) {
   if (name === 'logs') loadLogs();
 }
 
-onMounted(async () => {
-  await refreshEnv();
+async function refreshVisibleMonitoring() {
+  if (document.visibilityState === 'hidden') return;
+  now.value = Date.now();
+  await Promise.all([store.refreshSystemStatus(), activeTab.value === 'logs' && !loadingLogs.value ? loadLogs() : undefined]);
+  now.value = Date.now();
+}
+const onVisibility = () => { void refreshVisibleMonitoring(); };
+onMounted(() => {
+  document.addEventListener('visibilitychange', onVisibility);
+  void refreshEnv();
   onTabChange(activeTab.value);
+});
+usePolling(refreshVisibleMonitoring, 15000, { immediate: false });
+onUnmounted(() => {
+  document.removeEventListener('visibilitychange', onVisibility);
+  logRequest++;
+  sysLogAbort?.abort();
 });
 </script>
 

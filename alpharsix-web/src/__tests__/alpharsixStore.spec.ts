@@ -32,7 +32,36 @@ describe('stores/alpharsixStore', () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
+  });
+
+  it('marks a retained system snapshot offline, coalesces requests, and clears stale data on authorization failure', async () => {
+    vi.useFakeTimers();
+    const store = useAlpharsixStore();
+    const sample = { status: 'UP', activeRunId: 'initial' };
+    mockApiRequest.mockResolvedValueOnce(sample);
+    await store.refreshSystemStatus();
+    expect(store.systemStatusState).toBe('REACHABLE');
+    const successAt = store.systemStatusCheckedAt;
+    mockApiRequest.mockRejectedValueOnce(new Error('offline')).mockRejectedValueOnce(new Error('offline'));
+    const pending = store.refreshSystemStatus();
+    const same = store.refreshSystemStatus();
+    await vi.advanceTimersByTimeAsync(350);
+    await Promise.all([pending, same]);
+    expect(mockApiRequest).toHaveBeenCalledTimes(3);
+    expect(store.systemStatusState).toBe('UNREACHABLE');
+    expect(store.systemStatusCheckedAt).toBe(successAt);
+    expect(store.sysStatus).toEqual(sample);
+    mockApiRequest.mockRejectedValueOnce(Object.assign(new Error('forbidden'), { status: 403 }));
+    await store.refreshSystemStatus();
+    expect(store.systemStatusState).toBe('UNAUTHORIZED');
+    expect(store.sysStatus).toBeNull();
+    expect(store.systemStatusCheckedAt).toBeNull();
+    mockApiRequest.mockResolvedValueOnce({ status: 'UP', activeRunId: 'recovered' });
+    await store.refreshSystemStatus();
+    expect(store.systemStatusState).toBe('REACHABLE');
+    expect(store.sysStatus.activeRunId).toBe('recovered');
   });
 
   it('filters alerts by monitored symbols, timeframes, severity and custom alert bypass', () => {

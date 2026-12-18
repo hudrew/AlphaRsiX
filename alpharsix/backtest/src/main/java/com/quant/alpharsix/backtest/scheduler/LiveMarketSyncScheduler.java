@@ -92,6 +92,7 @@ public final class LiveMarketSyncScheduler implements AutoCloseable {
     private volatile String lastBriefingError = null;
     private volatile long lastStartedUtcMs = 0L;
     private volatile long lastFinishedUtcMs = 0L;
+    private volatile long lastSuccessUtcMs = 0L;
     private volatile long lastElapsedMs = 0L;
     private volatile String lastRunId = null;
     private volatile String lastStatus = "IDLE";
@@ -292,6 +293,7 @@ public final class LiveMarketSyncScheduler implements AutoCloseable {
         } finally {
             long finished = System.currentTimeMillis();
             lastFinishedUtcMs = finished;
+            if ("SUCCESS".equals(status)) lastSuccessUtcMs = finished;
             lastElapsedMs = finished - t0;
             jobRunning.set(false);
 
@@ -387,6 +389,9 @@ public final class LiveMarketSyncScheduler implements AutoCloseable {
         out.put("lastStartedUtcIso", lastStartedUtcMs > 0 ? Instant.ofEpochMilli(lastStartedUtcMs).toString() : null);
         out.put("lastFinishedUtcIso", lastFinishedUtcMs > 0 ? Instant.ofEpochMilli(lastFinishedUtcMs).toString() : null);
         out.put("lastError", lastError);
+        long completedSuccess = lastSuccessUtcMs;
+        out.put("lastSuccessUtcIso", completedSuccess > 0 ? Instant.ofEpochMilli(completedSuccess).toString() : null);
+        out.put("configuredSymbols", List.copyOf(cfg.getSymbols()));
         out.put("config", cfg);
         out.put("sessionBriefing", buildBriefingStatus());
         out.put("dataSourceHealthCheck", getHealthCheckStatus());
@@ -532,6 +537,8 @@ public final class LiveMarketSyncScheduler implements AutoCloseable {
         summary.put("lastStatus", full.get("lastStatus"));
         summary.put("lastRunId", full.get("lastRunId"));
         summary.put("lastFinishedUtcIso", full.get("lastFinishedUtcIso"));
+        summary.put("lastSuccessUtcIso", full.get("lastSuccessUtcIso"));
+        summary.put("configuredSymbols", full.get("configuredSymbols"));
         return summary;
     }
 

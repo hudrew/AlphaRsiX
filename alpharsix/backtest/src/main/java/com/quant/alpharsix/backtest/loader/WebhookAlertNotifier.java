@@ -25,18 +25,24 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.ToIntFunction;
 
 /**
  * Optional real-time Webhook AlertNotifier SPI implementation (compatible with DingTalk, Feishu, Slack, Telegram bridges, or custom HTTP webhooks).
  * Deduplicates by channelId + alertId across live polling refreshes (using optional Redis HotStateStore with local fallback)
- * so the same alert is never pushed twice even across container restarts.
+ * after successful delivery. In-flight claims are separate from the delivered marker.
  */
 public final class WebhookAlertNotifier implements AlertNotifier {
     private static final Logger log = LoggerFactory.getLogger(WebhookAlertNotifier.class);
     private static final ObjectMapper JSON = com.quant.alpharsix.ai.util.JsonYamlMappers.json();
     private static final ZoneId BJT = ZoneId.of("Asia/Shanghai");
     private static final Set<String> DELIVERED_IDS = ConcurrentHashMap.newKeySet();
+    private static final Set<String> IN_FLIGHT = ConcurrentHashMap.newKeySet();
+    private static final Duration FLIGHT_TTL = Duration.ofSeconds(45);
+    private static final String REDIS_FLIGHT_PREFIX = "alert:inflight:";
+    private static final int MAX_ATTEMPTS = 2;
     public static final String REDIS_DEDUP_PREFIX = "alert:dedup:";
     private static final Duration DEDUP_TTL = Duration.ofHours(24);
     private static volatile HotStateStore dedupStore = HotStateStore.noop();
@@ -114,11 +120,73 @@ public final class WebhookAlertNotifier implements AlertNotifier {
 
     @Override
     public void notifyAlert(AlertSignal signal) {
-        if (webhookUrl.isEmpty() || signal == null) return;
-        if (signal.utcTimestampMs() < minAlertUtcMs) return;
-        if (!tryClaimDelivery(channelId, signal.alertId())) return;
-        sendSync(signal);
+        deliverAlert(signal);
     }
+
+    /**
+     * Performs a bounded delivery attempt. Empty means skipped, not a success.
+     * Shared completion is written only after the destination acknowledged the message.
+     */
+    public Optional<DeliveryResult> deliverAlert(AlertSignal signal) {
+        return deliverAlert(signal, this::sendSync);
+    }
+
+    Optional<DeliveryResult> deliverAlert(AlertSignal signal, ToIntFunction<AlertSignal> transport) {
+        if (webhookUrl.isEmpty() || signal == null || signal.utcTimestampMs() < minAlertUtcMs) return Optional.empty();
+        String key = channelId + "|" + signal.alertId();
+        if (DELIVERED_IDS.contains(key) || !IN_FLIGHT.add(key)) return Optional.empty();
+        HotStateStore store = dedupStore;
+        String lockKey = REDIS_FLIGHT_PREFIX + key;
+        String owner = UUID.randomUUID().toString();
+        boolean locked = false;
+        try {
+            if (store.isAvailable()) {
+                try {
+                    if (!store.tryLock(lockKey, owner, FLIGHT_TTL)) return Optional.empty();
+                    locked = true;
+                    if (store.get(REDIS_DEDUP_PREFIX + key).isPresent()) {
+                        recordLocalDedup(key);
+                        return Optional.empty();
+                    }
+                } catch (RuntimeException ex) {
+                    log.debug("Shared webhook dedup unavailable: {}", ex.getClass().getSimpleName());
+                }
+            }
+
+            int status = -1;
+            int attempts = 0;
+            do {
+                ++attempts;
+                status = transport.applyAsInt(signal);
+                // Retry explicit upstream failures only. A transport timeout can follow provider acceptance,
+                // and rate limits should not be retried immediately.
+            } while (attempts < MAX_ATTEMPTS && status >= 500 && status < 600 && !Thread.currentThread().isInterrupted());
+            boolean delivered = status >= 200 && status < 300;
+            if (delivered) {
+                recordLocalDedup(key);
+                if (locked) {
+                    try {
+                        store.set(REDIS_DEDUP_PREFIX + key, "1", DEDUP_TTL);
+                    } catch (RuntimeException ex) {
+                        log.debug("Unable to persist webhook completion: {}", ex.getClass().getSimpleName());
+                    }
+                }
+            } else {
+                log.warn("Automatic webhook not acknowledged (provider={}, result={}, attempts={})", provider, status, attempts);
+            }
+            return Optional.of(new DeliveryResult(delivered, status, attempts));
+        } finally {
+            try {
+                if (locked) store.unlock(lockKey, owner);
+            } catch (RuntimeException ex) {
+                log.debug("Unable to release webhook delivery claim: {}", ex.getClass().getSimpleName());
+            } finally {
+                IN_FLIGHT.remove(key);
+            }
+        }
+    }
+
+    public record DeliveryResult(boolean delivered, int status, int attempts) {}
 
     /**
      * Claims a one-time delivery slot for {@code channelId + alertId} using optional shared HotStateStore (Redis SET NX EX),
@@ -249,10 +317,30 @@ public final class WebhookAlertNotifier implements AlertNotifier {
                     ? OutboundHttpClientFactory.POLICY_DIRECT
                     : OutboundHttpClientFactory.POLICY_AUTO;
             HttpResponse<String> resp = f.sendPostJson(finalUrl, body, 6, Map.of(), proxyPolicy);
-            return resp.statusCode();
-        } catch (Exception ex) {
-            log.warn("Webhook delivery failed ({}): {}", provider, ex.getMessage());
+            int status = resp.statusCode();
+            if (status >= 200 && status < 300 && !providerAccepted(prov, resp.body())) return -2;
+            return status;
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
             return -1;
+        } catch (Exception ex) {
+            // Transport exception messages may contain token-bearing request URLs.
+            log.warn("Webhook delivery failed ({}): {}", provider, ex.getClass().getSimpleName());
+            return -1;
+        }
+    }
+
+    static boolean providerAccepted(String provider, String body) {
+        if (!Set.of("DINGTALK", "WECOM", "FEISHU", "TELEGRAM").contains(provider)) return true;
+        try {
+            var data = JSON.readTree(body);
+            if (data == null || !data.isObject()) return false;
+            if ("TELEGRAM".equals(provider)) return data.path("ok").isBoolean() && data.path("ok").booleanValue();
+            var code = "FEISHU".equals(provider)
+                    ? (data.has("code") ? data.path("code") : data.path("StatusCode")) : data.path("errcode");
+            return code.isIntegralNumber() && code.canConvertToInt() && code.intValue() == 0;
+        } catch (Exception malformed) {
+            return false;
         }
     }
 
