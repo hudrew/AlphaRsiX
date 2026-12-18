@@ -14,11 +14,15 @@
         <button v-if="error" class="period-button" type="button" :disabled="loading" @click="read">重新读取</button>
       </div>
     </template>
-    <p v-if="loading" class="period-muted" role="status">正在读取同批行情…</p>
-    <p v-else-if="error || emptyText" class="period-muted" role="status">{{ error || emptyText }}</p>
-    <div v-if="!loading && !error && details" class="period-details" aria-live="polite">{{ details }}</div>
-    <p v-if="publishedAt" class="period-muted">看板批次 {{ utc(publishedAt) }} UTC；不代表逐笔实时。</p>
-    <div v-show="!loading && !error && plotReady" ref="canvas" class="period-canvas"
+    <p v-if="loading" class="period-muted" role="status">
+      {{ plotReady ? '正在读取新批次，当前仍显示上次已确认行情。' : '正在读取同批行情…' }}
+    </p>
+    <p v-else-if="error || emptyText" class="period-muted" role="status">
+      {{ error && plotReady ? error + ' 当前仍显示上次已确认行情。' : error || emptyText }}
+    </p>
+    <div v-if="details" class="period-details" aria-live="polite">{{ details }}</div>
+    <p v-if="raw" class="period-muted">当前画面批次 {{ utc(raw.asOfUtcMs) }} UTC；不代表逐笔实时。</p>
+    <div v-show="plotReady" ref="canvas" class="period-canvas"
       role="img" :aria-label="mode === 'intraday' ? '已收盘分钟分时图' : '独立长周期 K 线图'" />
   </el-card>
 </template>
@@ -30,19 +34,61 @@ import { dashboardAsset } from '@/utils/dashboardPublication';
 import { useThemeStore } from '@/stores/themeStore';
 import { getChartPalette } from '@/styles/chartTheme';
 import * as echarts from '@/utils/echarts';
-import { aggregateConfirmedD1, longPeriodStudies, selectIntradaySession } from './chartPeriods';
+import { aggregateConfirmedD1, longPeriodStudies, markObservedStudyBreaks, selectIntradaySession } from './chartPeriods';
+import { approvedChartClosedDateKeys } from './chartClosureCalendar';
 
 const props = defineProps<{ mode: 'intraday' | 'long'; symbol: string; manifest?: any; datasetVersion: number }>();
 const PERIODS = ['H1', 'H4', 'D1', 'W1', 'MN1'] as const;
 const period = ref<(typeof PERIODS)[number]>('H4');
 const theme = useThemeStore();
 const canvas = ref<HTMLElement>();
-const raw = ref<{ rows: any[]; slice: string; previousClose?: number }>();
+type PeriodSnapshot = {
+  scope: string; asOfUtcMs: number; runId: string; slice: string; rows: any[];
+  previousClose?: number; closedDateKeys: ReadonlySet<string>;
+};
+const raw = ref<PeriodSnapshot>();
 const loading = ref(false);
 const error = ref('');
 let chart: echarts.ECharts | undefined;
 let observer: ResizeObserver | undefined;
 let request: AbortController | undefined;
+let disposed = false;
+type ZoomState = { startUtcMs: number; endUtcMs: number; bars: number; toLatest: boolean };
+let viewport: { key: string; times: number[] } | undefined;
+const zoomByView = new Map<string, ZoomState>();
+function rememberZoom(evt: any) {
+  if (!viewport?.times.length || props.mode !== 'long') return;
+  const view = viewport, batch = evt?.batch?.[0] ?? evt;
+  if (!batch) return;
+  const last = view.times.length - 1;
+  const clamp = (i: number) => Math.max(0, Math.min(last, i));
+  const start = clamp(Number.isFinite(batch.startValue) ? Math.floor(batch.startValue)
+    : Math.floor((Number(batch.start) / 100) * last));
+  const end = clamp(Number.isFinite(batch.endValue) ? Math.ceil(batch.endValue)
+    : Math.ceil((Number(batch.end) / 100) * last));
+  if (!Number.isInteger(start) || !Number.isInteger(end) || start > end) return;
+  zoomByView.set(view.key, { startUtcMs: view.times[start], endUtcMs: view.times[end], bars: end-start+1, toLatest: end >= last });
+  if (zoomByView.size > 20) {
+    const first = zoomByView.keys().next().value;
+    if (first != null) zoomByView.delete(first);
+  }
+}
+function chartRange(key: string, times: number[]) {
+  const last = times.length - 1;
+  const saved = zoomByView.get(key);
+  if (!saved) return { startValue: Math.max(0, last-89), endValue: last };
+  if (saved.toLatest) return { startValue: Math.max(0, last-saved.bars+1), endValue: last };
+  const start = times.findIndex(t => t >= saved.startUtcMs);
+  const beyond = times.findIndex(t => t > saved.endUtcMs);
+  const end = beyond < 0 ? last : beyond-1;
+  if (start < 0 || end < start) {
+    // History may age out of the published slice; move to the nearest edge.
+    const at = saved.endUtcMs < times[0] ? 0 : last;
+    return { startValue: at === 0 ? 0 : Math.max(0,last-saved.bars+1),
+      endValue: at === 0 ? Math.min(last,saved.bars-1) : last };
+  }
+  return { startValue: start, endValue: end };
+}
 const source = computed(() => props.mode === 'intraday' ? 'MICRO' : ['W1', 'MN1'].includes(period.value) ? 'D1' : period.value);
 const publishedAt = computed(() => {
   const value = props.manifest?.updatedAtUtcMs ?? props.manifest?.createdAtUtcMs;
@@ -55,14 +101,20 @@ const utc = (value: number) => new Date(value).toISOString().slice(0, 16).replac
 async function read() {
   request?.abort();
   request = undefined;
-  raw.value = undefined;
   loading.value = false;
   error.value = '';
   const symbol = props.symbol;
   const manifest = props.manifest;
   const tf = source.value;
   const slice = tf === 'MICRO' ? dateSlice.value : 'all';
-  if (!manifest?.runId || !/^[A-Z0-9][A-Z0-9._-]{1,23}$/i.test(symbol) || !publishedAt.value) {
+  const scope = JSON.stringify([props.mode, symbol, tf, slice]);
+  const asOfUtcMs = publishedAt.value;
+  if (raw.value?.scope !== scope) {
+    viewport = undefined;
+    chart?.clear();
+    raw.value = undefined;
+  }
+  if (typeof manifest?.runId !== 'string' || !manifest.runId || !/^[A-Z0-9][A-Z0-9._-]{1,23}$/i.test(symbol) || !asOfUtcMs) {
     error.value = '暂无可验证的同批行情。';
     return;
   }
@@ -73,22 +125,42 @@ async function read() {
   const own = new AbortController();
   request = own;
   loading.value = true;
+  const timeout = window.setTimeout(() => own.abort(), 8_000);
   try {
     const snapshot = await fetchDataJson(dashboardAsset(manifest, `${symbol}/${tf}_bars_${slice}.json`), own.signal);
-    if (request !== own) return;
-    if (snapshot.runId !== manifest.runId || snapshot.symbol !== symbol || snapshot.timeframe !== tf ||
+    if (request !== own || disposed) return;
+    if (own.signal.aborted || snapshot?.runId !== manifest.runId || snapshot.symbol !== symbol || snapshot.timeframe !== tf ||
         snapshot.slice !== slice || !Array.isArray(snapshot.bars)) throw new Error('scope mismatch');
+    if (raw.value && asOfUtcMs < raw.value.asOfUtcMs) throw new Error('older replacement');
     const levels = snapshot.referenceLevels;
+    const closedDateKeys = tf === 'D1' ? approvedChartClosedDateKeys(snapshot.verifiedClosureCalendar, {
+      symbol, runId: manifest.runId, generation: manifest.generation, sourceId: levels?.sourceId,
+      convention: snapshot.chartCalendar, asOfUtcMs,
+    }) : new Set<string>();
     const pdc = levels?.tradingSession === 'UTC_00_V2' && Array.isArray(levels.levels)
       ? levels.levels.find((value: any) => value?.id === 'PDC' && value.state === 'AVAILABLE'
         && Number.isFinite(value.price) && value.price > 0
         && Number.isSafeInteger(value.periodEndUtcMs)
         && value.periodEndUtcMs <= Date.parse(`${slice}T00:00:00Z`))
       : undefined;
-    raw.value = { rows: snapshot.bars, slice, previousClose: pdc?.price };
+    // A malformed or incomplete replacement must not remove a drawable good snapshot.
+    if (tf === 'MICRO') {
+      const session = selectIntradaySession(snapshot.bars, scope, asOfUtcMs);
+      if (session && session.utcDate !== slice) throw new Error('wrong intraday date');
+    }
+    if (raw.value && plotReady.value) {
+      const nextReady = tf === 'MICRO' ? !!selectIntradaySession(snapshot.bars, scope, asOfUtcMs)?.bars.length
+        : period.value === 'W1' || period.value === 'MN1'
+          ? aggregateConfirmedD1(snapshot.bars, period.value, asOfUtcMs, closedDateKeys).length > 0
+          : validClosed(snapshot.bars, asOfUtcMs).length > 0;
+      if (!nextReady) throw new Error('replacement has no valid bars');
+    }
+    raw.value = { scope, asOfUtcMs, rows: snapshot.bars, runId: manifest.runId, slice,
+      previousClose: pdc?.price, closedDateKeys };
   } catch {
     if (request === own) error.value = '未取得匹配品种、周期和发布批次的行情。';
   } finally {
+    window.clearTimeout(timeout);
     if (request === own) {
       request = undefined;
       loading.value = false;
@@ -97,13 +169,13 @@ async function read() {
 }
 
 const intraday = computed(() => props.mode === 'intraday' && raw.value
-  ? selectIntradaySession(raw.value.rows, JSON.stringify([props.manifest?.runId, props.symbol, raw.value.slice]), publishedAt.value)
+  ? selectIntradaySession(raw.value.rows, raw.value.scope, raw.value.asOfUtcMs)
   : null);
-function validClosed(rows: any[]) {
+function validClosed(rows: any[], asOfUtcMs: number) {
   let end = 0;
   return rows.filter(bar => {
     if (bar?.closed === false || ![bar?.t, bar?.ct, bar?.o, bar?.h, bar?.l, bar?.c].every(Number.isFinite)
-        || bar.t < end || bar.ct <= bar.t || bar.ct > publishedAt.value
+        || bar.t < end || bar.ct <= bar.t || bar.ct > asOfUtcMs
         || bar.l <= 0 || bar.l > Math.min(bar.o, bar.c) || bar.h < Math.max(bar.o, bar.c)) return false;
     end = bar.ct;
     return true;
@@ -111,8 +183,9 @@ function validClosed(rows: any[]) {
 }
 const longRows = computed(() => {
   if (props.mode !== 'long' || !raw.value) return [];
-  if (period.value === 'W1' || period.value === 'MN1') return aggregateConfirmedD1(raw.value.rows, period.value, publishedAt.value);
-  return validClosed(raw.value.rows);
+  if (period.value === 'W1' || period.value === 'MN1')
+    return aggregateConfirmedD1(raw.value.rows, period.value, raw.value.asOfUtcMs, raw.value.closedDateKeys);
+  return markObservedStudyBreaks(validClosed(raw.value.rows, raw.value.asOfUtcMs), period.value, raw.value.closedDateKeys);
 });
 const studies = computed(() => longPeriodStudies(longRows.value));
 const plotReady = computed(() => props.mode === 'intraday' ? !!intraday.value?.bars?.length : longRows.value.length > 0);
@@ -132,14 +205,17 @@ const details = computed(() => {
   const last = longRows.value.at(-1);
   if (!last) return '';
   const study = studies.value.at(-1);
-  return `${longRows.value.length} 根已确认 ${period.value} · 收盘 ${last.c.toFixed(2)} · ATR% ${study?.atr14Pct?.toFixed(2) ?? '—'} · ${utc(last.ct)} UTC`;
+  const breaks = longRows.value.filter(bar => bar.breakBefore).length;
+  const gap = breaks ? ` · ${breaks} 处待核对间断，指标分段预热` : '';
+  return `${longRows.value.length} 根已确认 ${period.value} · 收盘 ${last.c.toFixed(2)} · ATR% ${study?.atr14Pct?.toFixed(2) ?? '—'} · ${utc(last.ct)} UTC${gap}`;
 });
 
 async function render() {
   await nextTick();
-  if (!canvas.value || !plotReady.value || loading.value || error.value) return;
+  if (disposed || !canvas.value || !plotReady.value) return;
   if (!chart) {
     chart = echarts.init(canvas.value, undefined, { renderer: 'canvas' });
+    chart.on('datazoom', rememberZoom);
     if (typeof ResizeObserver !== 'undefined') {
       observer = new ResizeObserver(() => chart?.resize());
       observer.observe(canvas.value);
@@ -163,6 +239,10 @@ async function render() {
         lineStyle: { color: p.accentBlue, width: 1.6 } }] }, true);
   } else {
     const rows = longRows.value;
+    const key = JSON.stringify([raw.value?.scope, period.value]);
+    const times = rows.map(b=>b.t);
+    const zoom = chartRange(key,times);
+    viewport = {key,times};
     const lines = [
       { name: 'EMA20', data: studies.value.map(r => r.ema20), color: p.accentGold },
       { name: 'EMA50', data: studies.value.map(r => r.ema50), color: p.accentBlue },
@@ -173,7 +253,7 @@ async function render() {
       { name: 'Donchian 55 下沿', data: studies.value.map(r => r.donchian55?.lower ?? null), color: p.accentTeal },
     ].filter(line => line.data.some(x => x != null));
     chart.setOption({ ...base, xAxis: { ...axis, type: 'category', data: rows.map(b => utc(b.t)) },
-      dataZoom: [{ type: 'inside', startValue: Math.max(0, rows.length - 90) }, { type: 'slider', height: 14, bottom: 5 }],
+      dataZoom: [{ type: 'inside', ...zoom }, { type: 'slider', ...zoom, height: 14, bottom: 5 }],
       series: [{ name: period.value, type: 'candlestick', data: rows.map(b => [b.o,b.c,b.l,b.h]), large: false,
         itemStyle: { color: p.up, color0: p.down, borderColor: p.up, borderColor0: p.down } },
         ...lines.map(line => ({ type: 'line', name: line.name, data: line.data, showSymbol: false,
@@ -181,8 +261,9 @@ async function render() {
   }
 }
 watch(() => [props.mode, props.symbol, props.manifest?.runId, props.manifest?.generation, props.datasetVersion, source.value], () => { void read(); }, { immediate: true });
-watch([raw, () => props.mode, period, loading, () => theme.chartCanvasDark], () => { void render(); }, { flush:'post' });
+watch([raw, () => props.mode, period, () => theme.chartCanvasDark], () => { void render(); }, { flush:'post' });
 onUnmounted(() => {
+  disposed = true;
   request?.abort();
   request = undefined;
   observer?.disconnect();

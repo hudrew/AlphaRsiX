@@ -258,6 +258,28 @@ describe('chart preferences integration', () => {
     }
   });
 
+  it('passes review note tag and content to the chart tooltip as literal text', async () => {
+    state.apiOnline = true;
+    const tag = '复盘 < 3000 & "回踩"';
+    const content = "价格 > 2990，'观察' & 等待";
+    mocks.api.mockImplementation(async (path: string) => path.startsWith('/chart/notes?')
+      ? { notes: [{ id: 'literal-note', barUtcMs: 1_700_000_000_000, price: 2001, tag, content }] }
+      : {});
+    view = open();
+    await flushPromises();
+    const option = mocks.setOption.mock.lastCall?.[0];
+    const chartNote = option.series.find((series: any) => series.type === 'candlestick')
+      .markPoint.data.find((marker: any) => marker.value === '📝');
+    expect(chartNote.name).toBe('📝 复盘标注');
+    expect(option.tooltip.formatter()).toBe('');
+    const tooltip = document.createElement('div');
+    tooltip.innerHTML = chartNote.tooltip.formatter();
+    expect(tooltip.querySelector('b')?.textContent).toBe('📝 ' + tag);
+    expect(tooltip.textContent).toContain(content);
+    expect(tooltip.querySelector('span')?.textContent).toContain('BJT · 2001');
+    expect([...tooltip.querySelectorAll('*')].map(element => element.tagName)).toEqual(['B', 'BR', 'BR', 'SPAN']);
+  });
+
   it('ignores delayed notes and diagnosis after changing instruments', async () => {
     const replies = new Map<string, (value: object) => void>();
     state.apiOnline = true;
