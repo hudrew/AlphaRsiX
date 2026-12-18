@@ -85,39 +85,39 @@ flowchart TB
 #### 1.1 改动范围与精确落点
 | 文件路径 | 改动类型 | 具体设计 |
 |---|---|---|
-| [factor_harness.py](../../alpharsix-research/factor_harness.py) | 性能优化 | 保留 `materialize_wide_tables` 与现有对外函数签名；新增列式批处理读取路径（使用 `pyarrow.parquet` + `pyarrow.compute` 向量化计算，将逐行 `dict` 遍历替换为 Arrow 列视图），单次 4 品种 1 年期宽表评估压至 **< 500 ms**。 |
-| [strategy_miner.py](../../alpharsix-research/strategy_miner.py) | 性能优化 | 将 4 大微结构原型家族的筛选、邻域平滑（±15% 扰动）与 E-Ratio 计算向量化；保持与现有单测和输出 JSON 契约完全兼容。 |
-| `alpharsix-research/cross_symbol_context.py` | **新增模块** | **严格因果跨品种特征对齐器**：按 `signal_available_ms` 仅做向前（backward-asof，禁未来对齐）同步，生成跨品种特征列：美元指数代理同步方向（`usd_sync_align`）、跨品种相对波动分位差（`rel_vol_pct_diff`）、黄金-日元/欧元领滞动量差（`xau_vs_fx_ret_spread`）、跨品种 `HALT` 传染标志（`peer_halt_active`）。 |
-| [slippage_calibrator.py](../../alpharsix-research/slippage_calibrator.py) | 增量增强 | 支持将本机 MT5 实盘/仿真成交日志的真实滑点分布，按盘口（Asia/London/NY/Rollover）与波动分位导出标准 `calibration.json`，直接注入 `strategy_miner.py` 与 `evolve.py` 压力成本门槛。 |
+| [factor_harness.py](../../alpharsix-research/alpharsix_research/factors/factor_harness.py) | 性能优化 | 保留 `materialize_wide_tables` 与现有对外函数签名；新增列式批处理读取路径（使用 `pyarrow.parquet` + `pyarrow.compute` 向量化计算，将逐行 `dict` 遍历替换为 Arrow 列视图），单次 4 品种 1 年期宽表评估压至 **< 500 ms**。 |
+| [strategy_miner.py](../../alpharsix-research/alpharsix_research/factors/strategy_miner.py) | 性能优化 | 将 4 大微结构原型家族的筛选、邻域平滑（±15% 扰动）与 E-Ratio 计算向量化；保持与现有单测和输出 JSON 契约完全兼容。 |
+| `alpharsix-research/alpharsix_research/factors/cross_symbol_context.py` | **新增模块** | **严格因果跨品种特征对齐器**：按 `signal_available_ms` 仅做向前（backward-asof，禁未来对齐）同步，生成跨品种特征列：美元指数代理同步方向（`usd_sync_align`）、跨品种相对波动分位差（`rel_vol_pct_diff`）、黄金-日元/欧元领滞动量差（`xau_vs_fx_ret_spread`）、跨品种 `HALT` 传染标志（`peer_halt_active`）。 |
+| [slippage_calibrator.py](../../alpharsix-research/alpharsix_research/evaluation/slippage_calibrator.py) | 增量增强 | 支持将本机 MT5 实盘/仿真成交日志的真实滑点分布，按盘口（Asia/London/NY/Rollover）与波动分位导出标准 `calibration.json`，直接注入 `strategy_miner.py` 与 `evolve.py` 压力成本门槛。 |
 
 #### 1.2 验收标准与回退点
-* **验收**：新增 `test_cross_symbol_context.py`（包含跨品种未来时间戳泄露反例，必须 100% 被 `causal_perturbation_check` 拦截）；向量化路径与原行式路径在合成样例上产出**逐笔数值一致**；`UV_OFFLINE=1 bash alpharsix-research/verify_l1.sh` 全绿。
+* **验收**：新增 `test_cross_symbol_context.py`（包含跨品种未来时间戳泄露反例，必须 100% 被 `causal_perturbation_check` 拦截）；向量化路径与原行式路径在合成样例上产出**逐笔数值一致**；`UV_OFFLINE=1 bash alpharsix-research/tools/verify.sh l1` 全绿。
 * **回退点**：`cross_symbol_context` 为可选宽表增强步骤，关闭开关即回退原单品种宽表流程，零影响 Java 端。
 
 ---
 
 ### 阶段 2：AI 因子挖掘与受控自进化闭环（核心产出，预估：4 ～ 6 天）
 
-**目标**：将当前仅为 5 点 ADX 网格扫描的 [evolve.py](../../alpharsix-research/evolve.py)，升级为融合 **PandaFactor 表达式 DSL + Microsoft RD-Agent(Q) 提案/反思闭环 + PandaAI VST 强 Schema 审计 + 多因子正交组合** 的可控 Alpha 工厂。
+**目标**：将当前仅为 5 点 ADX 网格扫描的 [evolve.py](../../alpharsix-research/alpharsix_research/factors/evolve.py)，升级为融合 **PandaFactor 表达式 DSL + Microsoft RD-Agent(Q) 提案/反思闭环 + PandaAI VST 强 Schema 审计 + 多因子正交组合** 的可控 Alpha 工厂。
 
 #### 2.1 四大核心模块设计
 
-1. **语义受限公式 DSL（`alpharsix-research/formula_dsl.py`，新增）**
+1. **语义受限公式 DSL（`alpharsix-research/alpharsix_research/factors/formula_dsl.py`，新增）**
    * **白名单算子空间**（严格因果、禁止全局标准化与负向 `shift`）：
      * 时序算子：`delay(x, k)`、`ts_mean(x, w)`、`ts_std(x, w)`、`ts_zscore(x, w)`、`ts_rank(x, w)`、`ts_max(x, w)`、`ts_min(x, w)`、`delta(x, k)`、`ema(x, w)`（全部强制 `w >= 2, k >= 1`，仅使用 `[t-w+1 .. t]`）。
      * 截面/组合与门控算子：`clip(x, lo, hi)`、`sign(x)`、`abs(x)`、`safe_div(a, b)`、`gate(cond, expr)`、`and_mask(c1, c2)`。
    * **反过拟合硬约束（解析期即拦截）**：
      * 表达式 AST 深度 `<= 4`，叶子数值常量自由度（DOF）`<= 4`；
-     * 编译期静态白名单校验（复用 [research_contracts.py](../../alpharsix-research/research_contracts.py)）+ 运行期强制过 **3 切点未来扰动自检**（`require_cutpoints=True`）。
+     * 编译期静态白名单校验（复用 [research_contracts.py](../../alpharsix-research/alpharsix_research/research_contracts.py)）+ 运行期强制过 **3 切点未来扰动自检**（`require_cutpoints=True`）。
    * **确定性因子指纹**：对规范化 AST 计算 `SHA-256`（`factor_ast_hash`），去重等价变形公式，防止刷试错预算。
 
-2. **VST 强 Schema 提案与反思协议（`alpharsix-research/evolution_protocol.py`，新增）**
+2. **VST 强 Schema 提案与反思协议（`alpharsix-research/alpharsix_research/factors/evolution_protocol.py`，新增）**
    * 借鉴 PandaAI VST，禁止 Agent 之间传自由文本；每轮进化强制产出结构化数据包：
      * `ProposalPacket`：`campaign_id`、`generation`、`parent_trial_id`、`family`（如 `sweep_reclaim` / `vol_compression` / `cross_symbol_leadlag` / `regime_momentum`）、`economic_hypothesis`（不超过 200 字微观结构解释）、`dsl_formula`、`params`、`direction_mode`。
      * `EvaluationReceipt`：由不可变评判器生成，含各品种常态/压力滑点净期望、双基线差值、E-Ratio、邻域平滑分、Top-5% 剔除后期望、与现有冠军库最大秩相关、累计试验数 $N$ 与 **Deflated Sharpe Ratio（DSR）**。
      * `ReflectionLesson`：结构化失败/成功归因标签（`FAIL_SINGLE_SYMBOL`、`FAIL_STRESS_SLIPPAGE`、`FAIL_HIGH_CORR`、`FAIL_TOP5_DEPENDENCY`、`FAIL_CAUSAL_LEAK`、`PROMOTED_CANDIDATE`），追加写入只读脱敏记忆库 `lessons_rag.jsonl`。
 
-3. **受控进化编排器（升级 [evolve.py](../../alpharsix-research/evolve.py)）**
+3. **受控进化编排器（升级 [evolve.py](../../alpharsix-research/alpharsix_research/factors/evolve.py)）**
    * **双引擎提案策略（支持离线 Mock / 确定性遗传 + 在线 LLM 提案）**：
      * `--proposer mock|genetic`：零网络依赖，用于 CI、L1 回归与受限遗传变异基线；
      * `--proposer llm`：通过配置化 HTTP/OpenAI 兼容接口（或经 `alpharsix-extensions` 代理，复用时间/绝对价脱敏器 `TemporalPromptMasker`）读取最近 $K$ 条 `lessons_rag.jsonl` 与各家族表现，定向生成下一代 `ProposalPacket`。
@@ -127,7 +127,7 @@ flowchart TB
      * `dsl-evolve/v2` 对两条基线分别做单侧五交易日块符号置换，跨基线、跨品种取最不利 p 值。零差块不贡献信息，少于 5 个非零完整块不报 p 值；最多 28 个非零块使用精确计数（含平局），更多块使用固定次数、保留加一修正的蒙特卡洛检验。抽样次数在首个提案之前按已有总试验数 + 本轮预算确定；fit/forward 一致，报告记录 `permutation_plan` 及每品种 `permutation_p_floor`。若分辨率仍不够，不允许晋级；Bonferroni 的累计计数和 0.05 门槛不变。参考 [Phipson & Smyth (2010)](https://pubmed.ncbi.nlm.nih.gov/21044043/)。
      * 保持 `HOLDOUT` 访问 100% 拒绝并记审计，输出 `disposition = HUMAN_REVIEW_ONLY`。
 
-4. **多因子正交合成器（`alpharsix-research/portfolio_combiner.py`，新增）**
+4. **多因子正交合成器（`alpharsix-research/alpharsix_research/factors/portfolio_combiner.py`，新增）**
    * 解决“单因子难全天候稳定盈利”的根本问题：
      * 输入：`champions/` 中通过单因子门禁的候选池（含日频净收益序列与行情态表现）；
      * 算法：贪心正交筛选（要求新入选因子与已选集合最大日收益相关性 `< 0.50`）→ 仅使用训练折波动率倒数（Inverse-Vol）或风险平价定权 → 在验证折上输出组合级净期望、Calmar、最大回撤、剔除 Top-5% 最佳日稳健性及各品种贡献度；
@@ -180,10 +180,10 @@ flowchart TB
 
 | 周期 | 阶段与核心交付 | 必跑验证命令 | 退出里程碑 |
 |---|---|---|---|
-| **Day 1 ～ 2** | **阶段 1**：Arrow/Polars 宽表向量化 + 跨品种上下文 + 滑点校准打通 | `UV_OFFLINE=1 bash alpharsix-research/verify_l1.sh` | 多品种宽表评测 < 500ms；跨品种因果反例 100% 拦截 |
-| **Day 3 ～ 6** | **阶段 2**：公式 DSL + `evolve.py`（RD-Agent/VST 闭环 + MAB）+ 正交组合器 | `UV_OFFLINE=1 bash alpharsix-research/verify_l1.sh` + `ALPHA_OFFLINE=1 bash alpharsix-research/verify_l2.sh` | 跑通多代受控进化与正交组合；AT19 全部反例通过 |
+| **Day 1 ～ 2** | **阶段 1**：Arrow/Polars 宽表向量化 + 跨品种上下文 + 滑点校准打通 | `UV_OFFLINE=1 bash alpharsix-research/tools/verify.sh l1` | 多品种宽表评测 < 500ms；跨品种因果反例 100% 拦截 |
+| **Day 3 ～ 6** | **阶段 2**：公式 DSL + `evolve.py`（RD-Agent/VST 闭环 + MAB）+ 正交组合器 | `UV_OFFLINE=1 bash alpharsix-research/tools/verify.sh l1` + `ALPHA_OFFLINE=1 bash alpharsix-research/tools/verify.sh l2` | 跑通多代受控进化与正交组合；AT19 全部反例通过 |
 | **Day 7 ～ 9** | **阶段 3**：MT5 What-If 归因 + 多 Magic 相关性与组合回撤面板 | `mvn -f alpharsix/pom.xml test -Dtest=Mt5BacktestServiceTest,Mt5StrategyControlTest` + `vitest run` | 回测页可交互做行情态/盘口/滑点 What-If 与多 EA 组合压测 |
-| **Day 10 ～ 12** | **阶段 4**：全局上下文 AI Copilot + 图表局部增强 + 全量 L3 验收 | `UV_OFFLINE=1 ALPHA_OFFLINE=1 bash alpharsix-research/verify.sh` + `docker compose build` | 全量 JUnit / Vitest / pytest / 合约与镜像构建全绿 |
+| **Day 10 ～ 12** | **阶段 4**：全局上下文 AI Copilot + 图表局部增强 + 全量 L3 验收 | `UV_OFFLINE=1 ALPHA_OFFLINE=1 bash alpharsix-research/tools/verify.sh l3` + `docker compose build` | 全量 JUnit / Vitest / pytest / 合约与镜像构建全绿 |
 
 ---
 

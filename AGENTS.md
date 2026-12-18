@@ -12,7 +12,7 @@
 
 ### 2.1 核心隔离与因果
 - `common` 零非测试依赖；`engine`、`indicator` 仅依赖 `common`，不引入 AI、控制面、数据库、网络或框架依赖。保留现有 SPI（如 `MarketDataFeed`、`StrategyRouter`、`AlertNotifier`）；不得反向依赖实现层。
-- `AlphaSampler`、`BaseFeatureSampler`、`MicroEventSampler` 只能用核心 SDK 独立编译，不能引用回放、结算、标签、导出或统计评估层。`check_sdk.sh` 与 `check_contracts.py` 锁定物理边界。
+- `AlphaSampler`、`BaseFeatureSampler`、`MicroEventSampler` 只能用核心 SDK 独立编译，不能引用回放、结算、标签、导出或统计评估层。`alpharsix-research/tools/_internal/check_sdk.sh` 与 `alpharsix-research/tests/contracts/check_contracts.py` 锁定物理边界。研究工程根目录仅保留 README、项目配置和锁文件；新增命令注册到 `tools/research_cli.py`，不新增根目录转发脚本。
 - 决策只消费当时可用的数据。预热 Bar 须满足 `closeTimeUtcMs <= firstTickUtcMs`，预热不告警；已收盘数据不得被未来输入改写。改特征、指标、聚合或 FSM 时检查全 8 周期前缀逐位不变（追加至少 5,000 个 Tick）、`VAL <= POC <= VAH` 与 `HALT` 静默。
 - 数值、阈值、时区或特征公式按生效规格和冻结配置执行。采用 `InstrumentSpec.pipSize` 计算价格尺度，不用观测到的 `rawTickSize` 缩放阈值，也不为黄金写死点差。券商数据按经核实的服务器时钟换算 UTC；未核实的夏令时或休市规则标未知，不猜测。
 - Tick 热路径流式读、复用原始类型窗口和增量聚合，不在 `onTick()` 同步调用网络、数据库或大模型。缺报价不补合成平盘；冷启动、断流和换源不得借用未来数据或未经校验的其他源预热数据。长间隔只重置 MICRO 短窗、BOCPD 与未闭合 M1，保留 60 分钟基线和大周期历史；性能验收按 v2.2 的输入规模与资源预算。`HALT` 抢占 MICRO，但不抹掉 M5–D1 的既有状态。

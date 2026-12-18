@@ -8,7 +8,7 @@ Windows、WSL 或云机的旧命令和计划任务，见[本机命令迁移手�
 
 从仓库根目录运行：`bash alpharsix-research/tools/verify.sh l1`（或显式指定 `l2`、`l3`）。
 Python 命令使用 `uv run --project alpharsix-research --frozen python alpharsix-research/tools/research_cli.py --help`。
-试跑用 `bash alpharsix-research/tools/run_xauusd_pilot.sh`。旧根目录脚本仅供迁移期间的计划任务；仓内工具和最小暂存不再借用它们。
+试跑用 `bash alpharsix-research/tools/run_xauusd_pilot.sh`。旧根目录脚本和 `legacy-cli/` 已移除，仍使用旧路径的任务须先迁移。
 
 ## 工程布局
 
@@ -16,7 +16,8 @@ Python 命令使用 `uv run --project alpharsix-research --frozen python alphars
 - `tests/`：按研究模块放单测，另有 `contracts/` 和 `integration/`；后者收纳 SDK 编译夹具、HTTP 烟测、PostgreSQL 校验及专用 Compose。
 - `benchmarks/`：独立合成性能基准，不作为自动化测试运行。
 - `docs/`：研究工具使用手册；`evidence/`：原有的可复核证据，不参与运行或测试发现。
-- 根目录：保留常用 CLI、L1/L2/L3 验证入口与项目配置。原有 `alpharsix-research/` 命令可直接运行。之前独立的兼容入口归到 [`legacy-cli/`](legacy-cli/README.md)，不含业务实现。
+- `tools/`：研究 CLI、试跑、L1/L2/L3 验证与内部运维脚本。
+- 根目录文件仅 `README.md`、`pyproject.toml` 和 `uv.lock`。
 
 运行单个测试模块，例如：`uv run --project alpharsix-research --frozen python -m pytest alpharsix-research/tests/data`。
 
@@ -41,17 +42,17 @@ uv run --project alpharsix-research --frozen python alpharsix-research/tools/res
 
 ## 核对隔离打包
 
-实现已分到 `alpharsix_research/{data,replay,evaluation,factors,runtime}`，各层职责见 [工程目录与重构边界](../docs/v3.0/05-AlphaRsiX-工程目录与重构边界.md#python-研究入口与打包)。现有根目录脚本仍是兼容入口；不需要用新包路径调用，也不需要安装新项目或更换 `uv.lock`。
+实现已分到 `alpharsix_research/{data,replay,evaluation,factors,runtime}`，各层职责见 [工程目录与重构边界](../docs/v3.0/05-AlphaRsiX-工程目录与重构边界.md#python-研究入口与打包)。切换入口不需要安装新项目或更换 `uv.lock`。
 
 `verify.sh` 使用 `stage_research_sources.sh` 冻结研究代码和指定的合成配置。包内按相对目录递归复制 `.py` 源码，不整体复制包目录；不纳入缓存、运行配置、真实行情、研究产出或凭据。可单独检查这一步，不启动容器：
 
 ```bash
 stage=$(mktemp -d)
 bash alpharsix-research/tools/_internal/stage_research_sources.sh "$stage"
-python3.12 -E -S "$stage/alpharsix-research/tools/research_cli.py research-preflight" --help
+python3.12 -E -S "$stage/alpharsix-research/tools/research_cli.py" research-preflight --help
 ```
 
-旧入口 `research_preflight.py`、`research.py` 和 `worker.py` 仍按原命令、参数和路径调用。正式入口在 `tools/`，仓库可以保留旧命令供外部计划任务过渡；隔离暂存不复制这些旧入口。改动包内实现时检查暂存、新入口和兼容运行。分层不改变数据准入、签名、受管 DEV 或盲测边界。
+正式入口与最小隔离包都使用 `tools/` 下的同一命令。改动包内实现时，验证完整检出和最小暂存的入口。分层不改变数据准入、签名、受管 DEV 或盲测边界。
 
 ## 输入与计算
 
@@ -63,7 +64,7 @@ Java 入口为 com.quant.alpharsix.backtest.research.AlphaReplay，参数是配�
 
 ## 受管接口和回退
 
-[OpenAPI 快照](../alpharsix/contracts/openapi.json) 与 [旧接口清单](../alpharsix/server/src/test/resources/legacy-api-routes.txt) 一起核验。当前使用本地适配路径。ALPHARSIX_DB_ENABLED、ALPHARSIX_RESEARCH_ENABLED 同时启用并指向隔离空库，Flyway 才会创建研究对象。旧非空无历史库会拒绝自动基线。不要把此配置指向共享运行库。注册脚本只接受全新空空间与合成数据。测试链路见 [smoke.sh](smoke.sh)。
+[OpenAPI 快照](../alpharsix/contracts/openapi.json) 与 [旧接口清单](../alpharsix/server/src/test/resources/legacy-api-routes.txt) 一起核验。当前使用本地适配路径。ALPHARSIX_DB_ENABLED、ALPHARSIX_RESEARCH_ENABLED 同时启用并指向隔离空库，Flyway 才会创建研究对象。旧非空无历史库会拒绝自动基线。不要把此配置指向共享运行库。注册脚本只接受全新空空间与合成数据。测试链路见 [smoke.sh](tools/_internal/smoke.sh)。
 
 | 路径 | 适用身份和行为 |
 |---|---|
@@ -72,15 +73,15 @@ Java 入口为 com.quant.alpharsix.backtest.research.AlphaReplay，参数是配�
 | POST /api/research/tasks/{id}/cancel 或 publish | 管理者取消或确认发布。发布需要已批准且由服务端核验的制品回执，发布后本空间读者可见 |
 | POST /api/research/worker | X-Research-Key 单独鉴权。claim、renew、complete、fail 绑定空间、机器、队列和尝试序号。60 秒租约，15 秒续租，最多三次领取 |
 
-运行 `worker.py INPUT STAGING` 时，`ALPHA_WORKER_HOST` 和 `ALPHA_WORKER_PORT` 默认使用 `127.0.0.1` 与 `8089`。开发执行器显式领取 `DEV`。将同一制品根目录只读挂载给服务器，并用 `ALPHARSIX_RESEARCH_ARTIFACT_DIR` 指定该绝对路径。目录位于看板静态目录之外，限定给受信开发执行器写入。每次尝试写入 `<workspace UUID>/<task UUID>-<epoch>/`，含原始输入清单字节、复核报告及逐文件 SHA-256 清单。服务端需要支持 `SecureDirectoryStream` 的文件系统，隔离验收使用 Linux。
+运行 `python alpharsix-research/tools/research_cli.py worker INPUT STAGING` 时，`ALPHA_WORKER_HOST` 和 `ALPHA_WORKER_PORT` 默认使用 `127.0.0.1` 与 `8089`。开发执行器显式领取 `DEV`。将同一制品根目录只读挂载给服务器，并用 `ALPHARSIX_RESEARCH_ARTIFACT_DIR` 指定该绝对路径。目录位于看板静态目录之外，限定给受信开发执行器写入。每次尝试写入 `<workspace UUID>/<task UUID>-<epoch>/`，含原始输入清单字节、复核报告及逐文件 SHA-256 清单。服务端需要支持 `SecureDirectoryStream` 的文件系统，隔离验收使用 Linux。
 
 V5 在完成时封存核验后的校验清单摘要，并在发布时复验原制品。新发布要求存在该封存摘要。已发布的旧记录保留历史可见性。哈希核验提供来源清单绑定和文件完整性，真实数据准入及对执行环境的信任仍遵循既有审批。
 
-临时库仅开 DEV 队列。worker.py 只运行预挂载的单个开发分区，拒绝真实保留区。重复揭盲防护使用单独合成账本测试。待投递数仅代表本地研究投影积压，不向外部系统广播。数据库中断先暂停领取，核对未结束的尝试、制品摘要和审计。恢复副本时禁用队列和凭据，废弃旧租约，核对独立消耗记录后才考虑恢复。回退只停研究执行器并关闭隔离应用，保留数据库与记录。已升级研究库不要用旧版 Flyway 直接启动。现有线上服务无需切换。
+临时库仅开 DEV 队列。DEV worker 只运行预挂载的单个开发分区，拒绝真实保留区。重复揭盲防护使用单独合成账本测试。待投递数仅代表本地研究投影积压，不向外部系统广播。数据库中断先暂停领取，核对未结束的尝试、制品摘要和审计。恢复副本时禁用队列和凭据，废弃旧租约，核对独立消耗记录后才考虑恢复。回退只停研究执行器并关闭隔离应用，保留数据库与记录。已升级研究库不要用旧版 Flyway 直接启动。现有线上服务无需切换。
 
 ## Stage 2 离线因子提案（MVP）
 
-对已用 `factor_harness.py materialize` 生成、由研究员冻结并确认来源的 TRAIN/SYNTHETIC 宽表执行：
+对已用 `tools/research_cli.py factor-harness materialize` 生成、由研究员冻结并确认来源的 TRAIN/SYNTHETIC 宽表执行：
 
 ```bash
 uv run --frozen python tools/research_cli.py evolve /offline/train-wide --budget 3 \
@@ -102,7 +103,7 @@ uv run --frozen python tools/research_cli.py trial-review /offline/experiments/t
 
 ## 本地 Parquet 时间窗诊断回放
 
-`replay_tick_window.py` 是 XAUUSD 双小数位的离线验证入口，不是 TRAIN、HOLDOUT 或看板发布入口。先选定一个本地诊断 Parquet 分区并核对独立取得的文件 SHA-256，输入窗口为 UTC 左闭右开；最多 1 小时、50 万 Tick、128 MiB 分区文件。程序流式核对分区摘要，只解码与窗口相交的数据块，按源顺序保留同毫秒报价，再在**全新**输出目录生成 UTC CSV 和校验清单。
+`replay-tick-window` 是 XAUUSD 双小数位的离线验证入口，不是 TRAIN、HOLDOUT 或看板发布入口。先选定一个本地诊断 Parquet 分区并核对独立取得的文件 SHA-256，输入窗口为 UTC 左闭右开；最多 1 小时、50 万 Tick、128 MiB 分区文件。程序流式核对分区摘要，只解码与窗口相交的数据块，按源顺序保留同毫秒报价，再在**全新**输出目录生成 UTC CSV 和校验清单。
 
 ```bash
 uv run --frozen python tools/research_cli.py replay-tick-window \
@@ -136,7 +137,7 @@ uv run --frozen python tools/research_cli.py research-preflight /offline/dev/bun
 
 摘要使用可信登记中已确认的值，不从待检查目录自行取值。命令只读，不计算收益、不创建任务或报告。成功返回 `ARTIFACTS_READY`（退出码 0），表示清单摘要、DEV 类型、品种范围、费用模型/必要汇率引用及本地文件摘要通过检查；不代表已配置执行器、已验证原始行情来源或已通过正式验收。失败返回 `NOT_READY`（退出码 2）和机器可读的原因与文件名（如 `MISSING_ARTIFACT`、`ARTIFACT_SHA_MISMATCH`）。非 DEV 清单在读取任何行情或标签文件前停止；不把 HOLDOUT 目录挂给 DEV。
 
-`research_contracts.py` 维护离线因果检查，`replay_inputs.py` 维护回放输入契约，`trial_ledger.py` 保存现有试验记录逻辑。原有 `research.py`、`worker.py` 和因子脚本入口不变；这次预检是本机 CLI，不改变网页提交状态或隔离队列权限。
+`research_contracts.py` 维护离线因果检查，`replay_inputs.py` 维护回放输入契约，`trial_ledger.py` 保存现有试验记录逻辑。研究、worker 和因子命令均由统一 CLI 调用；预检不改变网页提交状态或隔离队列权限。
 
 
 ### 网页提交前的就绪状态
@@ -159,7 +160,7 @@ uv run --frozen python tools/research_cli.py research-preflight /offline/dev/bun
 ### XAUUSD 离线 EA 基线与固定滑点
 
 - `MicroTableExporter --require-pinned-costs --slippage-calibration FILE CONFIG NEW_OUTPUT TRAIN_DIRECTORY` 要求预先独立固定 `ALPHARSIX_BROKER_COST_SHA256`。严格文件使用 `schema: 1`、`kind: BROKER_SLIPPAGE`、`symbol: XAUUSD`、`instrument_type: CFD`、`time_basis: UTC`，并携带券商别名、场所、报价源、规格/计划/执行证据 SHA-256，以及 `sample_start_ms`、`sample_end_ms`、`coverage_start_ms`、`coverage_end_ms`。样本区间右端不包含边界，最迟可到 TRAIN 起点。用到的 UTC 时段需要至少 5 条 `EMPIRICAL` 样本和 `normal_pips` / `stress_pips`，不允许默认值代替。旧 `slippage_calibrator.py` 产物仍可用于未核验开发研究，不会自动升级为严格凭证。固定摘要只验证文件内容与使用范围，不证明券商来源、佣金、隔夜费或真实成交质量。
-- 用 `python tools/research_cli.py freeze-ea-baseline describe PARQUET FOLDS` 获取数据、成本摘要和开发验证窗口；`python tools/research_cli.py mt5-tester-baseline --help` 查看如何导入成对的 USD MT5 Tester HTML，不接受实盘账户对账单。再用 `freeze_ea_baseline.py freeze` 固定规范化结果，通过 `sweep_validation.py --ea-baseline FILE --ea-sha256 SHA` 加入对比。没有分类标签的旧 EA 产物不可用于 TRAIN，请重新冻结。
+- 用 `python tools/research_cli.py freeze-ea-baseline describe PARQUET FOLDS` 获取数据、成本摘要和开发验证窗口；`python tools/research_cli.py mt5-tester-baseline --help` 查看如何导入成对的 USD MT5 Tester HTML，不接受实盘账户对账单。再用 `python tools/research_cli.py freeze-ea-baseline freeze` 固定规范化结果，通过 `python tools/research_cli.py sweep-validation --ea-baseline FILE --ea-sha256 SHA` 加入对比。没有分类标签的旧 EA 产物不可用于 TRAIN，请重新冻结。
 - 这条流程只接受 TRAIN 或 SYNTHETIC，基线由操作者声明，未经独立证实。不会运行 HOLDOUT、改交易路由或给策略上线背书。
 
 ## 双路线开发资料工具链
@@ -168,14 +169,14 @@ uv run --frozen python tools/research_cli.py research-preflight /offline/dev/bun
 
 | CLI | 职责 |
 |---|---|
-| `fetch_ticks.py` | 采集/归档外部原件，记录摘要；不授予使用许可。 |
-| `prepare_train_partition.py` | 选择来源、审计报价、分开落盘 TRAIN 与 HOLDOUT、输出登记草稿。 |
-| `validate_research_config.py` | 只读核对计划、成本、日历、时钟与登记摘要。 |
-| `train_registrar.py` | 独立登记角色生成 Ed25519 密钥，签署逐字节绑定的 TRAIN 登记，或只读验签。 |
-| `run_xauusd_pilot.sh --with-micro` | 默认保持旧流程；可额外做 XAUUSD 微结构开发对照。冻结报告只说明 TRAIN 功效规划。 |
-| `package_dev_bundle.py` | 将完成对账的 TRAIN/SYNTHETIC 制品打包到摘要目录，复跑 DEV 预检，不改数据库或自动开启工作器。 |
+| `fetch-ticks` | 采集/归档外部原件，记录摘要；不授予使用许可。 |
+| `prepare-train-partition` | 选择来源、审计报价、分开落盘 TRAIN 与 HOLDOUT、输出登记草稿。 |
+| `validate-research-config` | 只读核对计划、成本、日历、时钟与登记摘要。 |
+| `train-registrar` | 独立登记角色生成 Ed25519 密钥，签署逐字节绑定的 TRAIN 登记，或只读验签。 |
+| `tools/run_xauusd_pilot.sh --with-micro` | 默认保持旧流程；可额外做 XAUUSD 微结构开发对照。冻结报告只说明 TRAIN 功效规划。 |
+| `package-dev-bundle` | 将完成对账的 TRAIN/SYNTHETIC 制品打包到摘要目录，复跑 DEV 预检，不改数据库或自动开启工作器。 |
 
-从各 CLI 的 `--help` 获取准确参数及范围。DEV 打包只表示本地制品完整，仍要独立审核登记、配置两个工作器一致的只读挂载和最小权限。真实数据、成本有效性和正式盲测仍待单独验收。
+Python 行是 `tools/research_cli.py` 的子命令；用 `research_cli.py COMMAND --help` 获取准确参数及范围。DEV 打包只表示本地制品完整，仍要独立审核登记、配置两个工作器一致的只读挂载和最小权限。真实数据、成本有效性和正式盲测仍待单独验收。
 
 最小 DEV 示例（只读源制品，目标根目录须事先新建和隔离）：
 
@@ -234,7 +235,7 @@ disjoint validation campaigns; no HOLDOUT is used here.
 
 ```bash
 UV_OFFLINE=1 uv run --project alpharsix-research --frozen python \
-  alpharsix-research/evolve.py /path/to/frozen-micro \
+  alpharsix-research/tools/research_cli.py evolve /path/to/frozen-micro \
   --workflow dsl-evolve/v2 --proposer mock --seed 617 --budget 24 \
   --campaign-id research-001 --window /path/to/window.json \
   --trials-log /path/to/trials_log.jsonl --output-dir /path/to/new-campaign
