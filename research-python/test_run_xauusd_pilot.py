@@ -44,7 +44,7 @@ def pilot(tmp_path):
     shutil.copyfile(default / "instruments.yaml", config / "instruments.yaml")
 
     def run(out, plan=None, **override):
-        return subprocess.run(["bash", ROOT / "alpharsix-research/run_xauusd_pilot.sh",
+        return subprocess.run(["bash", ROOT / "research-python/run_xauusd_pilot.sh",
                                "--train-dir", train, "--config-dir", config, "--out-dir", out,
                                "--lab-image", "test-forbidden", "--plan", plan or default / "xauusd-pilot.yaml"],
                               text=True, capture_output=True, env=dict(env, **override), timeout=20)

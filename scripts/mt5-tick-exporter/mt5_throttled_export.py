@@ -12,7 +12,7 @@ import sys
 import tempfile
 import time
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'alpharsix-research'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'research-python'))
 from ingest_ticks import SUPPORTED_CLOCKS, broker_to_utc_ms, parse_iso_utc_ms, utc_ms_to_broker_parts
 from io_utils import read_json_utf8, sha256_file, write_json_utf8
 

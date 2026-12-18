@@ -18,15 +18,15 @@
 | 应用服务与协议 | server 的 [service](../../alpharsix/server/src/main/java/com/quant/alpharsix/server/service)、[controller](../../alpharsix/server/src/main/java/com/quant/alpharsix/server/controller) 和 [Flyway 资源](../../alpharsix/server/src/main/resources/research) |
 | AI、MT5 与通知 | [extensions](../../alpharsix/extensions) 负责 AI。MT5 与通知 Java 实现归 backtest，客户端工具从 [scripts](../../scripts) 进入 |
 | OpenAPI 与研究样例 | [contracts](../../alpharsix/contracts) |
-| 看板、统计与隔离验证 | [alpharsix-web](../../alpharsix-web)、[alpharsix-research](../../alpharsix-research/README.md) |
+| 看板、统计与隔离验证 | [alpharsix-web](../../alpharsix-web)、[research-python](../../research-python/README.md) |
 
-engine 与 indicator 各自只依赖 common。[因子检查](../../alpharsix-research/check_sdk.sh) 仅用三个核心 JAR 单独编译 AlphaSampler。在常规 Maven 构建中，采样、结算与研究 CLI 编入同一回测制品。
+engine 与 indicator 各自只依赖 common。[因子检查](../../research-python/check_sdk.sh) 仅用三个核心 JAR 单独编译 AlphaSampler。在常规 Maven 构建中，采样、结算与研究 CLI 编入同一回测制品。
 
 [schema.sql](../../alpharsix/server/src/main/resources/db/schema.sql) 是 V1 基线，Compose 和 server 打包均使用该文件。根 `config/` 供运行实例使用，Java 工程下的 [固定配置](../../alpharsix/test-fixtures/config) 供隔离构建与合成回放使用。
 
 ## Python 研究入口与打包
 
-Python 研究实现按职责放在 `alpharsix-research/alpharsix_research/`。该目录是源码组织边界，不是新的服务、安装流程或物理数据权限边界。
+Python 研究实现按职责放在 `research-python/alpharsix_research/`。该目录是源码组织边界，不是新的服务、安装流程或物理数据权限边界。
 
 | 层 | 负责什么 |
 |---|---|
@@ -36,7 +36,7 @@ Python 研究实现按职责放在 `alpharsix-research/alpharsix_research/`。�
 | `factors/` | 因子、候选筛选与组合 |
 | `runtime/` | 任务编排和受控运行入口 |
 
-`research_preflight.py`、`research.py`、`worker.py` 等既有根目录入口仍可由原命令调用；验证及运维脚本保留在 `alpharsix-research/` 根目录。实现分层不改变 CLI 参数、路径、依赖锁或已冻结逻辑。DEV 输入校验仍不能证明原始报价来源，TRAIN/HOLDOUT 权限与签名域保持原样。隔离打包递归收集包内的 `.py` 文件并保留相对路径，其他产物不因此进入包。操作见[研究运行指南](../../alpharsix-research/README.md#核对隔离打包)。
+`research_preflight.py`、`research.py`、`worker.py` 等既有根目录入口仍可由原命令调用；验证及运维脚本保留在 `research-python/` 根目录。实现分层不改变 CLI 参数、路径、依赖锁或已冻结逻辑。DEV 输入校验仍不能证明原始报价来源，TRAIN/HOLDOUT 权限与签名域保持原样。隔离打包递归收集包内的 `.py` 文件并保留相对路径，其他产物不因此进入包。操作见[研究运行指南](../../research-python/README.md#核对隔离打包)。
 
 ## 3. 改动从哪里开始
 
@@ -47,7 +47,7 @@ Python 研究实现按职责放在 `alpharsix-research/alpharsix_research/`。�
 | 修改研究授权或租约 | ApiAuthFilter、ResearchController、[研究迁移](../../alpharsix/server/src/main/resources/research)及角色测试 | 不复用桥接凭据，不把外部调用包进数据库事务，不回写已执行的 V1～V4 |
 | 新增研究交互 | [研究页](../../alpharsix-web/src/views/ResearchView.vue)、[路由](../../alpharsix-web/src/router/index.ts)、服务端受权接口 | 不把原始分区放进 dashboard_data，不把研究审核变成交易授权 |
 | 调整核心算法、模型或验收红线 | 先评审 v2.2 与 AGENTS，核对所有调用方，明确新旧版本 | 不为改善一个实验改写公共阈值或引入单一黄金分支 |
-| 扩展受控自进化或行情自适应路由（P1/P2） | 先遵循 [09 方案](09-AlphaRsiX-受控自进化研究与自适应策略方案.md)，离线进化限定在 `alpharsix-research` + `extensions` 提案层，在线路由限定在 `Mt5StrategyControlService` 开关表 | 不向 `engine`/`indicator` 注入反馈依赖，不触碰保留区，不盘中热改参数，不绕过人工审批与 `HALT` 护盾 |
+| 扩展受控自进化或行情自适应路由（P1/P2） | 先遵循 [09 方案](09-AlphaRsiX-受控自进化研究与自适应策略方案.md)，离线进化限定在 `research-python` + `extensions` 提案层，在线路由限定在 `Mt5StrategyControlService` 开关表 | 不向 `engine`/`indicator` 注入反馈依赖，不触碰保留区，不盘中热改参数，不绕过人工审批与 `HALT` 护盾 |
 | 泛化品种池 / 单品种先行（如 XAUUSD）与新市场接入 | 先遵循 [10 方案](10-AlphaRsiX-XAUUSD单品种先行与多市场扩展实施方案.md)，改动 `AlphaReplay`、`ResearchPartition`、`AlphaSettlement`、`research.py` 及独立 Plan YAML（如 `xauusd-pilot.yaml`） | 不在 `engine`/`indicator` 写单一黄金分支，不破坏既有 4 品种 `alpha-001.yaml` 与 `verify.sh` 回归 |
 
 ## 4. 验证

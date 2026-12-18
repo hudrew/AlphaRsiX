@@ -7,7 +7,7 @@
 先用 `export_mt5_train.py bounds` 将获准的 UTC 窗口转换为脚本输入框的四个时间。下例日期只演示命令格式。`--clock` 必须是已核实的该终端 API 时钟。若原生报价窗口与 API 返回时间不同，应先用同一笔已有诊断报价校对。已有的冬季样本只能核对该日期的偏移。
 
 ```bash
-python alpharsix-research/export_mt5_train.py bounds --clock US_DST_EET \
+python research-python/export_mt5_train.py bounds --clock US_DST_EET \
   --train-start 2025-09-01T00:00:00Z --train-end 2025-09-15T00:00:00Z \
   --deals-start 2025-08-01T00:00:00Z --deals-end 2025-09-01T00:00:00Z
 ```
@@ -17,7 +17,7 @@ Tick 查询按小时分块，逐块终点为排他边界前一毫秒。`ticks.cs
 用同样的四个窗口和时钟运行 `prepare`，传入终端导出目录与新的本地输出目录。它核对区间、行数、双边报价与成交品种，按原字节留存 `XAUUSD.csv` 和 `deals-server.csv`。`deals.csv` 将成交时间转换为 UTC，并可按订单号匹配早于成交的原始请求价格。如果持有原始请求日志，可加 `--requests FILE --request-evidence REFERENCE`。日志列为 `order_ticket,symbol,side,time_utc_ms,requested_price`。MT5 历史订单里的 `ORDER_PRICE_OPEN` 独立保留，只有与原始请求日志成功匹配的成交会进入滑点校准候选。默认至少需要 30 笔具备请求价的成交。
 
 ```bash
-python alpharsix-research/export_mt5_train.py prepare /path/to/mt5/export /path/to/new/train-draft \
+python research-python/export_mt5_train.py prepare /path/to/mt5/export /path/to/new/train-draft \
   --clock US_DST_EET \
   --train-start 2025-09-01T00:00:00Z --train-end 2025-09-15T00:00:00Z \
   --deals-start 2025-08-01T00:00:00Z --deals-end 2025-09-01T00:00:00Z
@@ -76,12 +76,12 @@ python ingest_ticks.py audit /path/to/raw.csv --format mt5 --symbol XAUUSD \
 
 ```bash
 # 路线 A：操作者已取得获准的通用 UTC CSV
-python alpharsix-research/fetch_ticks.py --route generic_utc --symbol XAUUSD \
+python research-python/fetch_ticks.py --route generic_utc --symbol XAUUSD \
   --broker-symbol "$SOURCE_SYMBOL" --input "$INCOMING_CSV" --out-dir "$RAW"
 
 # 只填写人工复核过的来源与许可引用，不要写 TBD
 : "${LICENSE_REFERENCE:?请先核对来源许可凭证}"
-python alpharsix-research/prepare_train_partition.py --route external_generic_utc \
+python research-python/prepare_train_partition.py --route external_generic_utc \
   --raw-input "$RAW" --symbol XAUUSD --broker-symbol "$SOURCE_SYMBOL" \
   --venue "$SOURCE_VENUE" --source "$SOURCE_NAME" --instrument-type CFD \
   --license "$LICENSE_REFERENCE" --instruments "$SPEC" --clock UTC --calendar NY_17_V2 \

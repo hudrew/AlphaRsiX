@@ -32,7 +32,7 @@
 | 改动 | 入口与边界 |
 |---|---|
 | Java 内核、回放、控制面 | `alpharsix/pom.xml`、[05 工程目录](docs/v3.0/05-AlphaRsiX-工程目录与重构边界.md)。六模块保持标准 Maven 目录；`extensions` 放 AI，`backtest` 放数据、回放和 MT5 领域，`server` 放 REST/SSE、鉴权和持久化。 |
-| 研究、数据准入与签名 | `alpharsix-research/`、[07 数据准入](docs/v3.0/07-AlphaRsiX-数据准入与实验预登记.md)、[12 路线 A](docs/v3.0/12-AlphaRsiX-路线A实施方案.md)。复用 A/B 准入、归档与回放工具，不复制多年原始报价，不提交交易数据。 |
+| 研究、数据准入与签名 | `research-python/`、[07 数据准入](docs/v3.0/07-AlphaRsiX-数据准入与实验预登记.md)、[12 路线 A](docs/v3.0/12-AlphaRsiX-路线A实施方案.md)。复用 A/B 准入、归档与回放工具，不复制多年原始报价，不提交交易数据。 |
 | 对话因子和 Tester 包 | [13 对话式因子研究](docs/v3.0/13-AlphaRsiX-对话式因子研究.md)、[Tester 源码和验收工具](scripts/mql5/dialogue-factor/README.md)。网页只跑合成演示；本地模型默认关闭、逐次同意、输出仅是草稿。正式流程走独立签名数据与成本证明、实际 Tester 事件比对和独立批准；网页不得读取 HOLDOUT 或直接产出可交易 EA。 |
 | 看板和发布 | `alpharsix-web/`、`DashboardGeneration`、[14 行情链路监控](docs/v3.0/14-AlphaRsiX-行情链路监控.md)。读者锁定同一代；校验完成后原子切换，不能覆盖活跃批次或绕过只读挂载/鉴权。历史回放和平铺 CLI 输出独立。 |
 | 运维监控 | `SystemView.vue`、`SystemStatusService`、[独立探活手册](scripts/monitoring/README.md)。默认不部署探活、不启用通知或公开端口。监控不控制 MT5。 |
@@ -58,10 +58,10 @@
 | 发布、迁移、租约、隔离边界 | 对应模块测试 + L3 隔离验收；必须有失败路径和回退证据。MT5、实盘数据或生产验收另走授权流程。 |
 
 ```bash
-python3 alpharsix-research/check_contracts.py
-UV_OFFLINE=1 bash alpharsix-research/verify_l1.sh
-ALPHA_OFFLINE=1 bash alpharsix-research/verify_l2.sh
-UV_OFFLINE=1 ALPHA_OFFLINE=1 bash alpharsix-research/verify.sh
+python3 research-python/check_contracts.py
+UV_OFFLINE=1 bash research-python/verify_l1.sh
+ALPHA_OFFLINE=1 bash research-python/verify_l2.sh
+UV_OFFLINE=1 ALPHA_OFFLINE=1 bash research-python/verify.sh
 ```
 
 测试使用隔离配置、夹具和必要的 Stub，不把开发命令当部署指令，不自行开启 GitHub Actions 或调用正式通知通道。

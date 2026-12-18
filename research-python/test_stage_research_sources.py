@@ -13,7 +13,7 @@ def tree(tmp_path):
     if not bash or sys.platform == 'win32':
         pytest.skip('Source freeze uses the Linux/WSL Bash entrypoint')
     repo = tmp_path / 'source tree'
-    research = repo / 'alpharsix-research'
+    research = repo / 'research-python'
     stage = tmp_path / 'staging area'
     stage.mkdir()
 
@@ -48,7 +48,7 @@ def test_stage_recursive_python_only_and_no_overwrite(tree, tmp_path):
     _, _, stage, invoke = tree
     first = invoke()
     assert first.returncode == 0, first.stderr
-    staged = stage / 'alpharsix-research'
+    staged = stage / 'research-python'
     result = subprocess.run([sys.executable, '-B', '-E', '-S', str(staged / 'entry.py')],
                             cwd=tmp_path, capture_output=True, text=True, check=False)
     assert result.returncode == 0, result.stderr

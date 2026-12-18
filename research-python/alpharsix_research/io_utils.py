@@ -1,4 +1,4 @@
-"""Shared UTF-8 JSON and SHA-256 I/O utilities for alpharsix-research."""
+"""Shared UTF-8 JSON and SHA-256 I/O utilities for research-python."""
 from __future__ import annotations
 
 import hashlib

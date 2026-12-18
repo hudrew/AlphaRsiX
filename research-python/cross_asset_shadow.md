@@ -3,7 +3,7 @@
 此脚本仅在授权的离线开发资料上运行，不请求行情、不读取封存 HOLDOUT／BLIND、不修改现行黄金预测，也不向网页加载模型或概率。结果固定 `active: false`、`promotionAllowed: false`。即使输入声明真实行情，也不能替代独立签名、成本与权限审查。
 
 ```bash
-python3 alpharsix-research/cross_asset_shadow.py PLAN.json APPROVED_DEV_QUOTES.jsonl NEW_REPORT.json
+python3 research-python/cross_asset_shadow.py PLAN.json APPROVED_DEV_QUOTES.jsonl NEW_REPORT.json
 ```
 
 目标文件不得已存在。只需 Python 3 标准库和系统 IANA 时区数据（没有时区表时不伪造伦敦或纽约时段）。
@@ -28,6 +28,6 @@ python3 alpharsix-research/cross_asset_shadow.py PLAN.json APPROVED_DEV_QUOTES.j
 输出每类准确/召回、覆盖/不出判断占比、未校准 Brier 与分桶诊断，以及固定因子组留一剔除、配对 UTC 日块重抽样区间。样本太少或不足 10 天块时不出区间；区间为探索结果，即使表面提分也不能直接授权启用。报价侧经济诊断仅使用已声明成本、原生 XAUUSD 双边报价且报价时间精确匹配标签起点与终点的行；没有证据输出 null。该诊断不证明订单延迟、真实费用、成交、盈利或执行可行。
 
 ```bash
-cd alpharsix-research
+cd research-python
 python3 -m unittest -v test_cross_asset_shadow
 ```

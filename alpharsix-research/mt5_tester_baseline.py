@@ -1,4 +1,5 @@
-"""Compatibility entry point; implementation is in alpharsix_research.evaluation.mt5_tester_baseline."""
-from alpharsix_research._compat import run_legacy as _run_legacy
+"""Compatibility entry point; prefer research-python/mt5_tester_baseline.py."""
+from _compat_entry import main
 
-_run_legacy(__name__, "alpharsix_research.evaluation.mt5_tester_baseline")
+if __name__ == "__main__":
+    main("mt5_tester_baseline.py")

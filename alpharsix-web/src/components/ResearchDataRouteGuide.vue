@@ -87,7 +87,7 @@ function bash(...lines: string[]) {
   return lines.join(' \\\n  ');
 }
 function archive(provider: 'exness' | 'generic_utc', input: string) {
-  return bash('uv run --project alpharsix-research --frozen python alpharsix-research/fetch_ticks.py --route ' + provider + ' --symbol XAUUSD',
+  return bash('uv run --project research-python --frozen python research-python/fetch_ticks.py --route ' + provider + ' --symbol XAUUSD',
     '--broker-symbol "$BROKER_SYMBOL" --input "$' + input + '" --out-dir "$RAW"');
 }
 
@@ -97,7 +97,7 @@ const sources: Record<Source, SourceGuide> = {
     hint: '按小时限流归档。先确认数据使用许可；外部报价不等于你的 MT5 券商报价。',
     firstStep: '在终端准备归档',
     commandHint: '在仓库根目录的 Bash / WSL 中执行。先设置 RAW、FROM_UTC 和 TO_UTC，时间用带 Z 的 UTC 值。',
-    command: bash('uv run --project alpharsix-research --frozen python alpharsix-research/fetch_ticks.py --route dukascopy --symbol XAUUSD',
+    command: bash('uv run --project research-python --frozen python research-python/fetch_ticks.py --route dukascopy --symbol XAUUSD',
       '--start "$FROM_UTC" --end "$TO_UTC" --rate-limit-ms 200 --out-dir "$RAW"'),
     copyLabel: '复制归档命令',
   },
@@ -134,7 +134,7 @@ const sources: Record<Source, SourceGuide> = {
     hint: '现有脚本用于 Bybit-Live-2 / XAUUSD.s。两种导出方式均须核实源时钟，不能假设为 UTC。',
     firstStep: '换算时间后手动运行脚本',
     commandHint: '先设置已核实的 BROKER_CLOCK、训练窗和更早的成交窗。此命令只换算时间，不运行 MT5。再把结果填入独立终端中的 AlpharsixExportTrain.mq5；首次建议 5 分钟和 ChunkMinutes=5。',
-    command: bash('uv run --project alpharsix-research --frozen python alpharsix-research/export_mt5_train.py bounds --clock "$BROKER_CLOCK"',
+    command: bash('uv run --project research-python --frozen python research-python/export_mt5_train.py bounds --clock "$BROKER_CLOCK"',
       '--train-start "$FROM_UTC" --train-end "$TO_UTC"',
       '--deals-start "$DEALS_FROM_UTC" --deals-end "$DEALS_TO_UTC"'),
     copyLabel: '复制时间换算命令',
@@ -150,7 +150,7 @@ const source = computed({
 });
 const current = computed(() => sources[source.value]);
 const partition = computed(() => bash(
-  'uv run --project alpharsix-research --frozen python alpharsix-research/prepare_train_partition.py --route ' + current.value.inputRoute,
+  'uv run --project research-python --frozen python research-python/prepare_train_partition.py --route ' + current.value.inputRoute,
   '--raw-input "$RAW" --symbol XAUUSD --broker-symbol "$BROKER_SYMBOL"',
   '--venue "$SOURCE_VENUE" --source "$SOURCE_NAME" --instrument-type "$INSTRUMENT_TYPE"',
   '--license "$LICENSE_REFERENCE" --instruments "$SPEC" --clock ' + current.value.clock + ' --calendar "$CALENDAR"',

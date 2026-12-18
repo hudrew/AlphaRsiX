@@ -3,7 +3,7 @@
 没有经过独立复核的真实样本外（OOS）数据时，不应生成校准表。该工具不读取 MT5 账户、不读取封存 HOLDOUT、不修改 FSM 或生产配置，也不接受在线统计结果直接作为校准证据。生成的 YAML 固定为 `active: false`，没有生产自动加载路径。
 
 ```bash
-uv run --project alpharsix-research --frozen python alpharsix-research/fit_forecast_confidence.py \
+uv run --project research-python --frozen python research-python/fit_forecast_confidence.py \
   --review-manifest /private/review.json \
   --observations /private/observations.jsonl \
   --output /private/forecast-confidence-review.yaml \

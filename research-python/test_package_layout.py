@@ -65,3 +65,26 @@ def test_every_legacy_wrapper_has_its_packaged_source():
                 if not target.is_file():
                     missing.append((entry.name, module))
     assert not missing
+
+
+LEGACY_ROOT = ROOT.with_name('alpharsix-research')
+
+
+@pytest.mark.skipif(not LEGACY_ROOT.is_dir(), reason='canonical-only isolated verification stage')
+def test_legacy_checkout_entrypoints_delegate_from_another_cwd(tmp_path):
+    assert not (LEGACY_ROOT / 'alpharsix_research').exists()
+    for name in ('pyproject.toml', 'uv.lock'):
+        assert (LEGACY_ROOT / name).read_bytes() == (ROOT / name).read_bytes()
+    for pattern in ("*.sh", "*.py"):
+        for entry in ROOT.glob(pattern):
+            if not entry.name.startswith("test_"):
+                assert (LEGACY_ROOT / entry.name).is_file(), entry.name
+    flags = [sys.executable, '-E', '-B', '-S']
+    for archive in (ROOT, LEGACY_ROOT):
+        result = subprocess.run([*flags, str(archive / 'research_preflight.py'), '--help'],
+                                cwd=tmp_path, capture_output=True, check=True)
+        assert b'--expected-manifest-sha256' in result.stdout
+    cmds = [subprocess.run(['bash', str(archive / 'run_xauusd_pilot.sh'), '--help'],
+                           cwd=tmp_path, capture_output=True, check=True)
+            for archive in (ROOT, LEGACY_ROOT)]
+    assert cmds[0].stdout and cmds[0].stdout == cmds[1].stdout

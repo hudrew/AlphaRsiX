@@ -116,7 +116,7 @@ def test_staged_preflight_runs_with_stdlib_only(tmp_path):
     package = subprocess.run([bash, str(local/'stage_research_sources.sh'), str(stage)],
                              capture_output=True, text=True, check=False)
     assert package.returncode == 0, package.stderr
-    staged = stage/'alpharsix-research'
+    staged = stage/'research-python'
     assert (staged/'research.py').is_file()
     assert (staged/'worker.py').is_file()
     assert (stage/'alpharsix/test-fixtures/config/xauusd-pilot.yaml').is_file()
