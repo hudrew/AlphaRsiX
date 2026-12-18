@@ -70,8 +70,8 @@ jobs:
           python -m pip install --disable-pip-version-check 'uv==0.13.15'
           export UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/alpharsix-research-venv"
           echo "UV_PROJECT_ENVIRONMENT=$UV_PROJECT_ENVIRONMENT" >> "$GITHUB_ENV"
-          uv sync --project research-python --frozen
+          uv sync --project alpharsix-research --frozen
       - name: Run L1 on repository fixtures without dependency downloads
         env:
           UV_OFFLINE: '1'
-        run: bash research-python/verify_l1.sh
+        run: bash alpharsix-research/verify_l1.sh

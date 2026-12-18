@@ -30,4 +30,4 @@ jobs:
       # A fresh runner needs network access to fetch package dependencies and
       # container images. verify.sh isolates the synthetic runtime from the network.
       - name: Verify with synthetic fixtures and temporary containers
-        run: bash research-python/verify.sh
+        run: bash alpharsix-research/verify.sh

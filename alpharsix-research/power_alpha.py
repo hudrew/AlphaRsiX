@@ -1,5 +1,4 @@
-"""Compatibility entry point; prefer research-python/power_alpha.py."""
-from _compat_entry import main
+"""Compatibility entry point; implementation is in alpharsix_research.evaluation.power_alpha."""
+from alpharsix_research._compat import run_legacy as _run_legacy
 
-if __name__ == "__main__":
-    main("power_alpha.py")
+_run_legacy(__name__, "alpharsix_research.evaluation.power_alpha")

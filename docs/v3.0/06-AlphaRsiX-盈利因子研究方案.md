@@ -16,7 +16,7 @@ G1 是主统计检验，G2 是经济准入条件，G3 是稳健性诊断。行�
 
 ### 已有证据和下一步
 
-[上轮开发报告](../../research-python/evidence/demo/report.md) 来自 72 小时合成行情。下表从 [结果明细](../../research-python/evidence/demo/summary.json) 复核，分组按固定视界的有效事件统计。
+[上轮开发报告](../../alpharsix-research/evidence/demo/report.md) 来自 72 小时合成行情。下表从 [结果明细](../../alpharsix-research/evidence/demo/summary.json) 复核，分组按固定视界的有效事件统计。
 
 | 品种 | 全部 A | 同向 B | 逆向 C | 中性 D | UTC 日期块 | 当前结论 |
 |---|---:|---:|---:|---:|---:|---|
