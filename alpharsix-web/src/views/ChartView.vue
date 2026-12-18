@@ -1,6 +1,7 @@
 <template>
   <div class="chart-terminal" :class="{ fullscreen: isFullscreen, 'canvas-light': !themeStore.chartCanvasDark }">
-    <!-- 0. OPTIONAL COLLAPSIBLE CROSS-ASSET MACRO WIND BAR (DEFAULT COLLAPSED TO MAXIMIZE CANVAS) -->
+    <!-- Keep gold context independent of the K-line chart lifecycle. -->
+    <GoldCrossAssetBar v-if="isGoldChart && !isFullscreen && showCrossAssets" />
     <MacroWindBar v-if="!isFullscreen && showMacroBar" style="margin-bottom: 8px" />
 
     <!-- 1. APPLE STOCKS PRO TOP TICKER BAR -->
@@ -62,9 +63,20 @@
 
       <div class="ticker-right">
         <button
+          v-if="isGoldChart && !isFullscreen"
+          class="ct-btn"
+          :class="{ active: showCrossAssets }"
+          :aria-expanded="showCrossAssets"
+          title="展开或折叠黄金关联行情"
+          @click="showCrossAssets = !showCrossAssets"
+        >
+          {{ showCrossAssets ? '收起关联行情' : '黄金关联行情' }}
+        </button>
+        <button
           v-if="!isFullscreen"
           class="ct-btn"
           :class="{ active: showMacroBar }"
+          :aria-expanded="showMacroBar"
           title="展开或折叠跨资产宏观风向条"
           @click="showMacroBar = !showMacroBar"
         >
@@ -395,6 +407,8 @@ import { useThemeStore } from '@/stores/themeStore';
 import { getChartPalette } from '@/styles/chartTheme';
 import { apiRequest, fetchDataJson, TFS, tfLabel, ALPHARSIX_CN, DIR_ICON, DIR_CN, formatBjt } from '@/api/client';
 import MacroWindBar from '@/components/MacroWindBar.vue';
+import GoldCrossAssetBar from '@/components/GoldCrossAssetBar.vue';
+import { isGoldChartSymbol } from '@/api/crossAssets';
 import CustomAlertDialog from '@/components/CustomAlertDialog.vue';
 import { dashboardAsset } from '@/utils/dashboardPublication';
 import MultiTfSplitModal from '@/components/MultiTfSplitModal.vue';
@@ -415,6 +429,8 @@ const chartRef = ref<HTMLElement | null>(null);
 const pal = computed(() => getChartPalette(themeStore.chartCanvasDark));
 const MONO_FONT = '"SF Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
 const showMacroBar = ref(false);
+const showCrossAssets = ref(true);
+const isGoldChart = computed(() => isGoldChartSymbol(store.selectedChartSymbol));
 const selectedSlice = ref('');
 const pickingAlertPrice = ref(false);
 const customAlertDialog = ref<InstanceType<typeof CustomAlertDialog> | null>(null);
@@ -1646,7 +1662,7 @@ onUnmounted(() => {
   flex-wrap: wrap;
 }
 .ticker-left { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
-.ticker-right { display: flex; align-items: center; gap: 7px; }
+.ticker-right { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; min-width: 0; }
 
 .price-block { display: flex; align-items: baseline; gap: 8px; }
 .big-price { font-size: 21px; font-weight: 700; letter-spacing: -0.02em; }
@@ -1859,5 +1875,10 @@ onUnmounted(() => {
   width: 100%;
   min-height: 520px;
   background: var(--ct-bg);
+}
+@media (max-width: 700px) {
+  .ticker-bar, .tf-bar { padding-inline: 8px; }
+  .tf-tabs { flex-wrap: wrap; min-width: 0; }
+  .ticker-right :deep(.el-button + .el-button) { margin-left: 0; }
 }
 </style>
