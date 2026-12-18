@@ -39,6 +39,7 @@ import static org.junit.jupiter.api.Assertions.*;
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
         "alpharsix.server.live-sync-scheduler-enabled=false",
         "alpharsix.server.api-token=integration-admin",
+        "alpharsix.dialogue.dev-enabled=false",
         "ALPHARSIX_DIALOGUE_OLLAMA_MODEL="
 })
 @DirtiesContext
@@ -100,6 +101,25 @@ class ControlPlaneIntegrationTest {
 
     private JsonNode json(HttpResponse<String> response) {
         return mapper.readTree(response.body());
+    }
+
+    @Test
+    void formalDialogueIsClosedByDefaultAndHasNoWorkerOrRawInputRoute() throws Exception {
+        String api = "/api/research/dialogue/dev";
+        var status = http.send(request(api + "/readiness").GET().build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, status.statusCode(), status.body());
+        assertFalse(json(status).at("/data/available").asBoolean(true));
+        assertEquals("DEV_DISABLED", json(status).at("/data/reasonCode").asText());
+        assertEquals(0, json(status).at("/data/inputs").size());
+        var unauthorized = http.send(HttpRequest.newBuilder(uri(api + "/readiness")).GET().build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertEquals(401, unauthorized.statusCode());
+        String approvedShape = "{\"inputId\":\"" + java.util.UUID.randomUUID()
+                + "\",\"confirmation\":true,\"idempotencyKey\":\"fixture-only\"}";
+        assertEquals(503, postDialogue(api + "/runs", approvedShape).statusCode());
+        // Path-like inputs are refused at the browser boundary even while the feature is disabled.
+        assertEquals(400, postDialogue(api + "/runs",
+                approvedShape.replace("\"confirmation\"", "\"path\":\"fixture-only\",\"confirmation\"")).statusCode());
     }
 
     @Test
@@ -286,6 +306,9 @@ class ControlPlaneIntegrationTest {
                         "GET /api/research/dialogue/runs", "POST /api/research/dialogue/runs",
                         "GET /api/research/dialogue/runs/{id}", "POST /api/research/dialogue/runs/{id}/cancel",
                         "POST /api/research/dialogue/runs/{id}/retry",
+                        "GET /api/research/dialogue/dev/readiness", "GET /api/research/dialogue/dev/runs",
+                        "POST /api/research/dialogue/dev/runs", "GET /api/research/dialogue/dev/runs/{id}",
+                        "POST /api/research/dialogue/dev/runs/{id}/cancel", "POST /api/research/dialogue/dev/runs/{id}/retry",
                         "GET /api/news/items", "GET /api/news/sources", "PUT /api/news/sources/{id}",
                         "DELETE /api/news/sources/{id}", "POST /api/news/sources/{id}/test",
                         "POST /api/news/sources/{id}/sync", "GET /api/cross-assets/snapshot"));
