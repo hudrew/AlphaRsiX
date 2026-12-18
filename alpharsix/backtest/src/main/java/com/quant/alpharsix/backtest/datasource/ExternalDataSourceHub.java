@@ -600,7 +600,12 @@ public final class ExternalDataSourceHub {
             WebhookAlertNotifier notifier = new WebhookAlertNotifier(
                     ch.getId(), ch.getProvider(), secret, url, freshCutoffMs, httpFactory
             );
-            notifier.notifyAlert(signal);
+            long started = System.nanoTime();
+            notifier.deliverAlert(signal).ifPresent(result -> recordSimpleHealth(
+                    webhookHealth, ch.getId(), result.delivered(), (System.nanoTime() - started) / 1_000_000L,
+                    "自动行情告警：" + (result.status() == -2 ? "服务端未确认接收"
+                            : result.status() == -1 ? "网络请求未确认" : "HTTP " + result.status())
+                            + "（尝试 " + result.attempts() + " 次）", true));
         }
     }
 

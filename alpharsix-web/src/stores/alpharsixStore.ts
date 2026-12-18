@@ -32,6 +32,9 @@ function severityRank(sev?: string): number {
 export const useAlpharsixStore = defineStore('alpharsix', () => {
   const apiOnline = ref(false);
   const sysStatus = ref<any>(null);
+  const systemStatusState = ref<'UNCHECKED' | 'REACHABLE' | 'UNREACHABLE' | 'UNAUTHORIZED'>('UNCHECKED');
+  const systemStatusCheckedAt = ref<number | null>(null);
+  let systemStatusInFlight: Promise<void> | undefined;
   const manifest = ref<any>(null);
   const matrixData = ref<any>(null);
   const indicatorRadar = ref<any>(null);
@@ -327,20 +330,37 @@ export const useAlpharsixStore = defineStore('alpharsix', () => {
     unreadAlertCount.value = 0;
   }
 
-  async function refreshSystemStatus() {
-    for (let attempt = 0; attempt < 2; attempt++) {
-      try {
-        sysStatus.value = await apiRequest('/system/status');
-        apiOnline.value = true;
-        return;
-      } catch {
-        if (attempt === 0) {
-          await new Promise((r) => setTimeout(r, 350));
-        } else {
-          apiOnline.value = false;
+  function refreshSystemStatus(): Promise<void> {
+    if (systemStatusInFlight) return systemStatusInFlight;
+    systemStatusInFlight = (async () => {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const next = await apiRequest('/system/status', 'GET', undefined, undefined, AbortSignal.timeout(5000));
+          if (typeof next?.status !== 'string' || !next.status) throw new Error('无效的系统状态响应');
+          sysStatus.value = next;
+          systemStatusState.value = 'REACHABLE';
+          systemStatusCheckedAt.value = Date.now();
+          apiOnline.value = true;
+          return;
+        } catch (e) {
+          const status = (e as { status?: number } | null)?.status;
+          if (status === 401 || status === 403) {
+            sysStatus.value = null;
+            systemStatusCheckedAt.value = null;
+            systemStatusState.value = 'UNAUTHORIZED';
+            apiOnline.value = false;
+            return;
+          }
+          if (attempt === 0) {
+            await new Promise((r) => setTimeout(r, 350));
+          } else {
+            systemStatusState.value = 'UNREACHABLE';
+            apiOnline.value = false;
+          }
         }
       }
-    }
+    })().finally(() => { systemStatusInFlight = undefined; });
+    return systemStatusInFlight;
   }
 
   async function refreshActiveDataset(onlyIfChanged = false) {
@@ -892,6 +912,8 @@ export const useAlpharsixStore = defineStore('alpharsix', () => {
   return {
     apiOnline,
     sysStatus,
+    systemStatusState,
+    systemStatusCheckedAt,
     manifest,
     matrixData,
     indicatorRadar,

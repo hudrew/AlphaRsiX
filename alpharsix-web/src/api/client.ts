@@ -28,10 +28,12 @@ export async function apiRequest<T = any>(
   path: string,
   method = 'GET',
   body?: any,
-  extraHeaders?: Record<string, string>
+  extraHeaders?: Record<string, string>,
+  signal?: AbortSignal
 ): Promise<T> {
   const headers = new Headers(extraHeaders);
   const opts: RequestInit = { method, headers, credentials: 'same-origin' };
+  if (signal) opts.signal = signal;
   if (body instanceof Blob || body instanceof FormData) {
     opts.body = body;
   } else if (body !== undefined) {

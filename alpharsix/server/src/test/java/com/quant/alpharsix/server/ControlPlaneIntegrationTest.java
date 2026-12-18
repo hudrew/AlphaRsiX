@@ -618,6 +618,11 @@ class ControlPlaneIntegrationTest {
         );
         assertEquals(200, status.statusCode(), status.body());
         assertTrue(status.body().contains("\"status\":\"UP\""));
+        JsonNode ops = json(status).path("data");
+        assertTrue(ops.path("marketPipeline").path("symbols").isArray());
+        assertTrue(ops.path("marketPipeline").path("publicationState").isTextual());
+        assertEquals("BACKTEST", ops.path("taskQueue").path("scope").asText());
+        assertTrue(ops.path("storage").path("output").path("state").isTextual());
 
         // 2. Instruments GET
         HttpResponse<String> insts = http.send(
