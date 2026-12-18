@@ -1,4 +1,5 @@
-"""Compatibility entry point; implementation is in alpharsix_research.factors.factor_harness."""
-from alpharsix_research._compat import run_legacy as _run_legacy
+"""Compatibility entry point; prefer research-python/factor_harness.py."""
+from _compat_entry import main
 
-_run_legacy(__name__, "alpharsix_research.factors.factor_harness")
+if __name__ == "__main__":
+    main("factor_harness.py")

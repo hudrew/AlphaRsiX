@@ -2,23 +2,23 @@
 
 2026-12-13，Codex 实施及自审。当前目录无 Git 元数据，未产生提交。依据 [实施与验收方案](v3.0/04-AlphaRsiX-项目实施与验收方案.md)。本次允许在隔离环境实现并验证 P0c、P0d。**结论为合成开发链路通过，P0 整体仍未达到发布条件。** 未接入实盘、未外发通知、未更换运行实例及数据库、未公开发布。
 
-[运行指南](../alpharsix-research/README.md) · [合成报告](../alpharsix-research/evidence/demo/report.md) · [结果明细](../alpharsix-research/evidence/demo/summary.json) · [分折记录](../alpharsix-research/evidence/demo/folds.json) · [验收输出](../alpharsix-research/evidence/tests.txt)
+[运行指南](../research-python/README.md) · [合成报告](../research-python/evidence/demo/report.md) · [结果明细](../research-python/evidence/demo/summary.json) · [分折记录](../research-python/evidence/demo/folds.json) · [验收输出](../research-python/evidence/tests.txt)
 
 ## 已验证的范围
 
 | 阶段 | 入口和证据 | 本轮结果 |
 |---|---|---|
 | P0a · B01～B03 | 六个 Maven 模块、旧 8 表、17 个页面、[旧 API 清单](../alpharsix/server/src/test/resources/legacy-api-routes.txt)、[OpenAPI 快照](../alpharsix/contracts/openapi.json)、独立 SDK 样例 | 首次隔离基线 98 项 JUnit 通过。兼容测试保留 150 个方法与路径组合，另精确检查 4 个研究接口。无 Spring、无外网、只用三个核心 JAR 的消费程序运行成功 |
-| P0b · D01～D04 | [研究参数](../alpharsix/test-fixtures/config/alpha-001.yaml)、[原始清单](../alpharsix-research/evidence/manifest.json)、[产物校验值](../alpharsix-research/evidence/demo/checksums.json) | 含新旧日切、规格时段、因子前缀、双向 8.40 金额夹具。独立 JVM 重跑后 Java 输出一致，Python 以原始报价重算各行并核对，报告、Parquet 和校验值全部相同。改动标签一个字节即拒绝，未留下可发布摘要 |
-| P0c · S01～S04 | [Flyway 增量](../alpharsix/server/src/main/resources/research)、[PostgreSQL 场景](../alpharsix-research/check_pg.py)、[执行器](../alpharsix-research/worker.py) | 空库 V1～V4 启动。100 次并发提交只建 1 个任务，同键异体拒绝。双执行器竞领、过期续租与回写、取消竞态、重复完成及发布、跨空间访问、撤权、两个空间重叠保留区申请均验证。本地投影重复消费无新增记录 |
-| P0d · W01、O01～O03 | [研究中心](../alpharsix-web/src/views/ResearchView.vue)、[隔离联调](../alpharsix-research/smoke.sh)、[恢复校验](../alpharsix-research/evidence/restore.sha256) | 显式审批的合成数据通过 Nginx、Spring、Python、PostgreSQL 走完提交、领取、复核、批准和读者查看。18 条 SPA 路由返回首页。Edge 无头浏览器以模拟响应检查研究页深浅主题、查看摘要、空态与失权清空。逻辑备份恢复后禁用队列、撤销凭据、废弃在途租约，再逐表比对四类记录摘要 |
+| P0b · D01～D04 | [研究参数](../alpharsix/test-fixtures/config/alpha-001.yaml)、[原始清单](../research-python/evidence/manifest.json)、[产物校验值](../research-python/evidence/demo/checksums.json) | 含新旧日切、规格时段、因子前缀、双向 8.40 金额夹具。独立 JVM 重跑后 Java 输出一致，Python 以原始报价重算各行并核对，报告、Parquet 和校验值全部相同。改动标签一个字节即拒绝，未留下可发布摘要 |
+| P0c · S01～S04 | [Flyway 增量](../alpharsix/server/src/main/resources/research)、[PostgreSQL 场景](../research-python/tests/integration/postgres/check_pg.py)、[执行器](../research-python/worker.py) | 空库 V1～V4 启动。100 次并发提交只建 1 个任务，同键异体拒绝。双执行器竞领、过期续租与回写、取消竞态、重复完成及发布、跨空间访问、撤权、两个空间重叠保留区申请均验证。本地投影重复消费无新增记录 |
+| P0d · W01、O01～O03 | [研究中心](../alpharsix-web/src/views/ResearchView.vue)、[隔离联调](../research-python/smoke.sh)、[恢复校验](../research-python/evidence/restore.sha256) | 显式审批的合成数据通过 Nginx、Spring、Python、PostgreSQL 走完提交、领取、复核、批准和读者查看。18 条 SPA 路由返回首页。Edge 无头浏览器以模拟响应检查研究页深浅主题、查看摘要、空态与失权清空。逻辑备份恢复后禁用队列、撤销凭据、废弃在途租约，再逐表比对四类记录摘要 |
 | 兼容回归 · S05 | 原 AI、提醒、MT5、Quartz、SSE、CLI 及下载测试 | 隔离 Compose 强制编译运行 104 项 Java 测试、17 项 Vitest，另有 5 项 Pytest。最终同源复跑复用构建缓存。既有测试通过仅证明已覆盖场景，尚未完成旧业务域的数据迁移 |
 
 ### 兼容盘点
 
-原控制面仍通过 AlpharsixPortalContext 和任务历史文件管理旧批次，Quartz 及内存日志保持原入口。原挂载为配置、SQL、Tick、预热与输出，Nginx 数据目录为 dashboard_data。研究执行器只挂载单个独立的开发分区，未把分区放入静态目录。盘点时有 30 个历史批次目录、任务历史 2 条，仅统计规模，未复制历史业务内容。CLI 保留原 BacktestRunner，研究独立使用 AlphaReplay。SDK、CLI 和服务 1.0.0，Web 1.8.0，研究工程 0.1.0，研究文件 schema 1，Bridge 1.20，Tester Agent 1.2.0。参见 [镜像摘要](../alpharsix-research/evidence/images.txt)、[Java 包摘要](../alpharsix-research/evidence/java-packages.tsv)、[Web 依赖](../alpharsix-research/evidence/web-licenses.tsv)、[Python 依赖](../alpharsix-research/evidence/python-packages.tsv)。
+原控制面仍通过 AlpharsixPortalContext 和任务历史文件管理旧批次，Quartz 及内存日志保持原入口。原挂载为配置、SQL、Tick、预热与输出，Nginx 数据目录为 dashboard_data。研究执行器只挂载单个独立的开发分区，未把分区放入静态目录。盘点时有 30 个历史批次目录、任务历史 2 条，仅统计规模，未复制历史业务内容。CLI 保留原 BacktestRunner，研究独立使用 AlphaReplay。SDK、CLI 和服务 1.0.0，Web 1.8.0，研究工程 0.1.0，研究文件 schema 1，Bridge 1.20，Tester Agent 1.2.0。参见 [镜像摘要](../research-python/evidence/images.txt)、[Java 包摘要](../research-python/evidence/java-packages.tsv)、[Web 依赖](../research-python/evidence/web-licenses.tsv)、[Python 依赖](../research-python/evidence/python-packages.tsv)。
 
-旧演示固定为 72 小时、Mock、单线程、UTC。各品种特征文件均有 6,134 条记录。XAUUSD、EURUSD、USDJPY、GBPJPY 时间线依次为 627、658、634、638 条。对比重构前后的 [8 份 CSV 摘要](../alpharsix-research/evidence/baseline.sha256)，逐字节一致。
+旧演示固定为 72 小时、Mock、单线程、UTC。各品种特征文件均有 6,134 条记录。XAUUSD、EURUSD、USDJPY、GBPJPY 时间线依次为 627、658、634、638 条。对比重构前后的 [8 份 CSV 摘要](../research-python/evidence/baseline.sha256)，逐字节一致。
 
 ### ALPHA-001 开发判断
 
@@ -59,18 +59,18 @@
 
 | 验证项 | 执行命令 | 实测结果与证据 |
 |---|---|---|
-| 核心 SDK 隔离编译 | `bash alpharsix-research/check_sdk.sh` | **PASS**：`common`/`engine`/`indicator` 与 `AlphaSampler` 独立编译通过，8 周期 `M5 close=1.10005` |
-| L1 秒级研究环 | `UV_OFFLINE=1 bash alpharsix-research/verify_l1.sh` | **PASS**：`check_contracts.py`（6 模块、核心隔离、17+1 页面、150 旧路由）+ `17 passed in 0.47s`（覆盖单品种 XAUUSD 无 USDJPY、非 6 字母 `BTCUSDT`/`AU2606` + `BPS_OF_NOTIONAL`、`MISSING_FX` 拒绝、正反向 FX 折算） |
-| L2 增量 Java 环 | `ALPHA_OFFLINE=1 bash alpharsix-research/verify_l2.sh` | **PASS**：`check_sdk.sh` + 9 个核心/研究测试类全绿（含新增 `AlphaReplayGeneralizationTest` 6 项，验证 4 品种 `alpha-001.yaml` 的 `labels.json` 与 `ledger.json` SHA-256 与历史基线逐字节一致） |
+| 核心 SDK 隔离编译 | `bash research-python/check_sdk.sh` | **PASS**：`common`/`engine`/`indicator` 与 `AlphaSampler` 独立编译通过，8 周期 `M5 close=1.10005` |
+| L1 秒级研究环 | `UV_OFFLINE=1 bash research-python/verify_l1.sh` | **PASS**：`check_contracts.py`（6 模块、核心隔离、17+1 页面、150 旧路由）+ `17 passed in 0.47s`（覆盖单品种 XAUUSD 无 USDJPY、非 6 字母 `BTCUSDT`/`AU2606` + `BPS_OF_NOTIONAL`、`MISSING_FX` 拒绝、正反向 FX 折算） |
+| L2 增量 Java 环 | `ALPHA_OFFLINE=1 bash research-python/verify_l2.sh` | **PASS**：`check_sdk.sh` + 9 个核心/研究测试类全绿（含新增 `AlphaReplayGeneralizationTest` 6 项，验证 4 品种 `alpha-001.yaml` 的 `labels.json` 与 `ledger.json` SHA-256 与历史基线逐字节一致） |
 | XAUUSD 单品种试点双次复现 | `AlphaReplay --plan xauusd-pilot.yaml` → `research.py`（`P1`/`P2`） | **PASS**：无 `USDJPY.bin` 依赖；`manifest.json` 与 `summary.json` 均输出 `universe_scope=SINGLE_INSTRUMENT_PILOT`；`71` 样本（`A=71, B=48, C=2, D=21, B−C=87.7080`）、`426` 行台账；`P1`/`P2` 与 `reportP1`/`reportP2` `diff -qr` 零差异；Parquet、Report、Checksums 完整产出 |
-| 完整隔离回归套件 | `UV_OFFLINE=1 ALPHA_OFFLINE=1 bash alpharsix-research/verify.sh` | **PASS**：`110` 项 JUnit（原 104 + 新增 6）、`17` 项 Vitest、`17` 项 pytest 全绿；4 品种 A/B 逐字节一致；篡改 `labels.json` 拒绝；18 SPA 路由 + 受管任务闭环通过；PG 100 并发/租约/盲测隔离/备份恢复四表哈希完全一致；根 `docker-compose.yml` 校验通过 |
+| 完整隔离回归套件 | `UV_OFFLINE=1 ALPHA_OFFLINE=1 bash research-python/verify.sh` | **PASS**：`110` 项 JUnit（原 104 + 新增 6）、`17` 项 Vitest、`17` 项 pytest 全绿；4 品种 A/B 逐字节一致；篡改 `labels.json` 拒绝；18 SPA 路由 + 受管任务闭环通过；PG 100 并发/租约/盲测隔离/备份恢复四表哈希完全一致；根 `docker-compose.yml` 校验通过 |
 
 ### 本轮发现并同步修复的问题
 
 1. **`alpharsix/Dockerfile` 与 `verify.sh` 构建失效**：根目录已无 `pom.xml`，移除无效 `COPY pom.xml ./` 与 `cp pom.xml`，在 builder 阶段切换 `WORKDIR /build/alpharsix` 并更新 `.dockerignore`（纳入 `xauusd-pilot.yaml`、排除 `.openviking/`），删除根目录残留 `HTTP` 文件。
 2. **`alpharsix/server/pom.xml` Spring Boot 4.2 Starter 漂移**：工作区残留 `spring-boot-starter-aop` / `spring-boot-starter-web` 导致 Spring Boot 4.2.0 BOM 解析失败，已对齐恢复为 `spring-boot-starter-webmvc`、`spring-boot-starter-restclient`、`spring-boot-starter-aspectj`、`spring-boot-configuration-processor` 及 `spring-boot-starter-webmvc-test`。
-3. **`alpharsix-research/statistics_alpha.py` 边界缺陷**：修复 `continuous()` 在常量序列早返回缺失 `duplicate_cuts` 字段以及 `walk_forward()` 未判空 `r.get('group')` 引发的 `KeyError`。
-4. **`alpharsix-research/smoke_http.py` 协议解包**：兼容 `/api/system/schema` 经 `ApiResponseBodyAdvice` 包装的 `data` 字段（与 `ControlPlaneIntegrationTest` 口径一致）。
+3. **`research-python/statistics_alpha.py` 边界缺陷**：修复 `continuous()` 在常量序列早返回缺失 `duplicate_cuts` 字段以及 `walk_forward()` 未判空 `r.get('group')` 引发的 `KeyError`。
+4. **`research-python/tests/integration/http/smoke_http.py` 协议解包**：兼容 `/api/system/schema` 经 `ApiResponseBodyAdvice` 包装的 `data` 字段（与 `ControlPlaneIntegrationTest` 口径一致）。
 
 ### 剩余限制与回退说明
 
@@ -94,9 +94,9 @@
 
 | 验证项 | 执行命令 | 实测结果与证据 |
 |---|---|---|
-| L1 秒级研究环 | `UV_OFFLINE=1 bash alpharsix-research/verify_l1.sh` | **PASS**：静态契约通过 + `24 passed in 1.02s`（新增夏冬令时/周三三倍隔夜费计数、税费与正负跨日融资、`MARKET_CLOSED`/`MISSING_FINANCING` 对账、方向无关 `REV-01` `MID_PRICE_UNIFIED` + `trading_days` 零事件日、动量/静态时段双基线、四类正式结论夹具与 `power_alpha.py` 功效模拟） |
-| L2 增量 Java 环 | `ALPHA_OFFLINE=1 bash alpharsix-research/verify_l2.sh` | **PASS**：`check_sdk.sh` + 9 个核心/研究测试类全绿（`AlphaSettlementTest` 扩展至 6 项，覆盖 DST+周三三倍隔夜费、税费与带符号融资、`MARKET_CLOSED`、`MISSING_FINANCING`；`AlphaReplayGeneralizationTest` 6/6 全绿，4 品种 `labels.json`/`ledger.json` SHA-256 逐字节一致） |
-| 完整隔离回归套件（L3） | `UV_OFFLINE=1 ALPHA_OFFLINE=1 bash alpharsix-research/verify.sh` | **PASS**：`114` 项 JUnit（原 110 + 新增 4）、`17` 项 Vitest、`24` 项 pytest 全绿；4 品种 `summary.json` 大小 `36,697 B`（远低于 PG 64 KB 上限），通过 `smoke.sh` + `check_pg.py`（100 并发/租约/盲测隔离/备份恢复四表哈希一致）；A/B 逐字节一致；篡改拒绝 |
+| L1 秒级研究环 | `UV_OFFLINE=1 bash research-python/verify_l1.sh` | **PASS**：静态契约通过 + `24 passed in 1.02s`（新增夏冬令时/周三三倍隔夜费计数、税费与正负跨日融资、`MARKET_CLOSED`/`MISSING_FINANCING` 对账、方向无关 `REV-01` `MID_PRICE_UNIFIED` + `trading_days` 零事件日、动量/静态时段双基线、四类正式结论夹具与 `power_alpha.py` 功效模拟） |
+| L2 增量 Java 环 | `ALPHA_OFFLINE=1 bash research-python/verify_l2.sh` | **PASS**：`check_sdk.sh` + 9 个核心/研究测试类全绿（`AlphaSettlementTest` 扩展至 6 项，覆盖 DST+周三三倍隔夜费、税费与带符号融资、`MARKET_CLOSED`、`MISSING_FINANCING`；`AlphaReplayGeneralizationTest` 6/6 全绿，4 品种 `labels.json`/`ledger.json` SHA-256 逐字节一致） |
+| 完整隔离回归套件（L3） | `UV_OFFLINE=1 ALPHA_OFFLINE=1 bash research-python/verify.sh` | **PASS**：`114` 项 JUnit（原 110 + 新增 4）、`17` 项 Vitest、`24` 项 pytest 全绿；4 品种 `summary.json` 大小 `36,697 B`（远低于 PG 64 KB 上限），通过 `smoke.sh` + `check_pg.py`（100 并发/租约/盲测隔离/备份恢复四表哈希一致）；A/B 逐字节一致；篡改拒绝 |
 | XAUUSD 试点 + 功效 CLI | `AlphaReplay --plan xauusd-pilot.yaml` → `research.py` → `power_alpha.py` | **PASS**：`XAUUSD` `summary.json` `9,467 B`，`report.md` 输出动量基线覆盖 `100.0%`、静态时段覆盖 `42.3%`、统一中间价 `MID_PRICE_UNIFIED`；`power_alpha.py` 输出同步分块功效报告与 `recommended_min_group` / `recommended_min_blocks` |
 
 ### 剩余限制与回退说明
@@ -121,9 +121,9 @@
 
 | 验证项 | 执行命令 | 实测结果与证据 |
 |---|---|---|
-| L1 秒级研究环 | `UV_OFFLINE=1 bash alpharsix-research/verify_l1.sh` | **PASS**：静态契约（含 `BaseFeatureSampler` 隔离）通过 + `28 passed in 0.88s`（新增 `HOLDOUT` 防火墙拒绝、3 类未来泄露反例 100% 拦截、AST 静态沙箱拦截、`EVENT`/`CONTINUOUS` 插件评估与只追加 `trials_log.jsonl`） |
-| L2 增量 Java 环 | `ALPHA_OFFLINE=1 bash alpharsix-research/verify_l2.sh` | **PASS**：`check_sdk.sh` 双采样器纯核心编译通过 + `BaseTableExporterTest` 2/2 通过（`BaseFeatureSampler` 前缀不变性 + `XAUUSD` 宽表双次逐字节复现及与 `AlphaReplay` 逐笔零差异对账） |
-| 完整隔离回归套件（L3） | `UV_OFFLINE=1 ALPHA_OFFLINE=1 bash alpharsix-research/verify.sh` | **PASS**：`116` 项 JUnit（原 114 + 新增 2）、`17` 项 Vitest、`28` 项 pytest 全绿；A/B 逐字节一致；篡改拒绝；18 SPA 路由 + PG 100 并发/租约/盲测隔离/恢复哈希全绿 |
+| L1 秒级研究环 | `UV_OFFLINE=1 bash research-python/verify_l1.sh` | **PASS**：静态契约（含 `BaseFeatureSampler` 隔离）通过 + `28 passed in 0.88s`（新增 `HOLDOUT` 防火墙拒绝、3 类未来泄露反例 100% 拦截、AST 静态沙箱拦截、`EVENT`/`CONTINUOUS` 插件评估与只追加 `trials_log.jsonl`） |
+| L2 增量 Java 环 | `ALPHA_OFFLINE=1 bash research-python/verify_l2.sh` | **PASS**：`check_sdk.sh` 双采样器纯核心编译通过 + `BaseTableExporterTest` 2/2 通过（`BaseFeatureSampler` 前缀不变性 + `XAUUSD` 宽表双次逐字节复现及与 `AlphaReplay` 逐笔零差异对账） |
+| 完整隔离回归套件（L3） | `UV_OFFLINE=1 ALPHA_OFFLINE=1 bash research-python/verify.sh` | **PASS**：`116` 项 JUnit（原 114 + 新增 2）、`17` 项 Vitest、`28` 项 pytest 全绿；A/B 逐字节一致；篡改拒绝；18 SPA 路由 + PG 100 并发/租约/盲测隔离/恢复哈希全绿 |
 | XAUUSD 宽表端到端复核 | `BaseTableExporter --plan xauusd-pilot.yaml` → `factor_harness.py materialize/eval` | **PASS**：导出 `863` 条 M5 宽表特征行、`6,904` 条预物化标签行（`M5x3`/`M5x6`/`M5x12`/`M5x3_BARRIER` × 双向）；`mtf_01` 与 `AlphaReplay+research.py` 逐笔零差异（`A=71, B=48, C=2, D=21`, `delta_bc=87.708013` 精确吻合）；`mtf_01` 耗时 `178.41 ms`、`rev_01` `178.20 ms`、`ema_trend_gate` `160.83 ms`（远低于 `< 5s` 目标），`trials_log.jsonl` 完整记账 3 条 |
 
 ### 剩余限制与回退说明
@@ -139,9 +139,9 @@ Codex 在 WSL2 Ubuntu 24.04、Docker Engine 29.10.0、Python 3.12.3 和 uv 0.8.2
 
 | 验证项 | 命令或环境 | 实测结果 |
 |---|---|---|
-| L1 | `UV_OFFLINE=1 bash alpharsix-research/verify_l1.sh` | 静态契约通过，pytest 28 项通过 |
-| 独立 SDK | `bash alpharsix-research/check_sdk.sh` | 双采样器独立编译及八周期 SDK 烟测通过，M5 收盘价为 `1.10005` |
-| L3 | `UV_OFFLINE=1 ALPHA_OFFLINE=1 bash alpharsix-research/verify.sh` | 退出码 0。A/B 合成回放、报告和 Parquet 逐字节一致，篡改标签被拒绝。18 条 SPA 路由、权限拒绝、受管任务、100 次并发提交、租约、隔离保留区拒绝及备份恢复四类摘要检查通过 |
+| L1 | `UV_OFFLINE=1 bash research-python/verify_l1.sh` | 静态契约通过，pytest 28 项通过 |
+| 独立 SDK | `bash research-python/check_sdk.sh` | 双采样器独立编译及八周期 SDK 烟测通过，M5 收盘价为 `1.10005` |
+| L3 | `UV_OFFLINE=1 ALPHA_OFFLINE=1 bash research-python/verify.sh` | 退出码 0。A/B 合成回放、报告和 Parquet 逐字节一致，篡改标签被拒绝。18 条 SPA 路由、权限拒绝、受管任务、100 次并发提交、租约、隔离保留区拒绝及备份恢复四类摘要检查通过 |
 | Java 新执行 | WSL2 Temurin 25 禁网容器内 `mvn -o -B -ntp clean test` | 六模块 120 项 JUnit 通过，包含前缀不变性、预热因果、日历方向和任务历史回归 |
 | 前端新执行 | Node 24 禁网构建阶段运行 `npm run test && npm run build` | Vitest 5 个文件、17 项测试通过，Vite 生产构建通过 |
 | MT5 Agent | `python3 -B -m unittest discover -s scripts/mt5-tester-agent -v` | 3 项模拟测试通过，覆盖断网保留原件、补传、归档确认清理及服务端失败保留 |
@@ -160,10 +160,10 @@ L3 镜像构建的 `mvn clean verify` 和前端构建步骤复用同源缓存，
 
 | 范围 | 执行与证据 |
 |---|---|
-| L1 与旧契约 | `UV_OFFLINE=1 bash alpharsix-research/verify_l1.sh` 通过，32 项 pytest。静态门禁继续校验 150 条旧接口、17+1 页面及依赖边界 |
+| L1 与旧契约 | `UV_OFFLINE=1 bash research-python/verify_l1.sh` 通过，32 项 pytest。静态门禁继续校验 150 条旧接口、17+1 页面及依赖边界 |
 | 制品与摘要 | Linux 制品测试核对任务目录、注册输入、计划和逐文件摘要，拒绝被替换的文件、伪造汇总、越界清单及符号链接。验证完成后 V5 写入 `bundle_sha256`，发布前复验封存摘要 |
 | 短事务和盲测隔离 | PostgreSQL 反例验证跳过制品证明、旧 lease epoch、超时、撤权、撤销实验审批及取消任务均被拒绝。开发执行器拒绝 `BLIND` 和 `HOLDOUT`，数据库在登记保留区消耗前验证队列和凭据能力 |
-| L3 | `UV_OFFLINE=1 ALPHA_OFFLINE=1 bash alpharsix-research/verify.sh` 通过。Linux 六模块 124 项 JUnit 通过。隔离 HTTP 演练拒绝伪造汇总与已完成制品替换，原制品通过复验后可发布。合成回放、并发和恢复通过 |
+| L3 | `UV_OFFLINE=1 ALPHA_OFFLINE=1 bash research-python/verify.sh` 通过。Linux 六模块 124 项 JUnit 通过。隔离 HTTP 演练拒绝伪造汇总与已完成制品替换，原制品通过复验后可发布。合成回放、并发和恢复通过 |
 
 初次离线构建在 Maven BOM 解析阶段退出。以现有工具链补齐本机构建缓存后，用原离线命令复验。制品一致性证据依赖受信执行环境与受限挂载。真实保留区和独立验证员流程仍待隔离验收。
 
@@ -191,7 +191,7 @@ L3 镜像构建的 `mvn clean verify` 和前端构建步骤复用同源缓存，
 
 - 边界验证：Linux Java 25 定向 13 项通过；本地两项改动合并后的 Python 定向 32 项通过。
 - 隔离 PostgreSQL 16 应用 V2–V9，通过领取、续租、回执、发布与越权拒绝验证。错误的 manifest 摘要被拒绝，未留下登记票据；匹配清单只产生一次成功发布。
-- 真实独立封存服务、线上工作器部署、生产角色、真实训练和回放仍未开启。运行配置与失败恢复边界见 [独立制品验真](../alpharsix-research/independent-artifact-store.md)。
+- 真实独立封存服务、线上工作器部署、生产角色、真实训练和回放仍未开启。运行配置与失败恢复边界见 [独立制品验真](../research-python/docs/independent-artifact-store.md)。
 
 **补测：独立验证程序 → 隔离 PostgreSQL 端到端通过。** Linux 下以已构建的 server 普通 JAR 和锁定依赖直接启动验证主类，使用临时 PostgreSQL 16（V2–V9）、专用低权限验真角色、独立 Ed25519 签名的合成清单和只读封存挂载。程序返回预期任务 ID；数据库核对为 SUCCEEDED、仅一份制品及一次已消费回执。离线缓存缺少 Spring Boot loader 打包依赖，单文件可执行启动包和 PropertiesLauncher 未验证；没有连接生产环境。
 
@@ -211,12 +211,12 @@ L3 镜像构建的 `mvn clean verify` 和前端构建步骤复用同源缓存，
 
 | 用例 | 执行入口 | 结果 |
 |---|---|---|
-| AT03–AT06：路线切换、分区、配置与签名 | `UV_OFFLINE=1 bash alpharsix-research/verify_l1.sh` | 退出 0；159 项通过、1 项需 Java 微结构出口的依赖用例在 L1 跳过。两条路线的合成输入均通过原件摘要、分区、独立签名和试点预检；错误时钟、占位许可和权限失败均拒绝。 |
-| AT06 / SDK 与跨语言签名 | `ALPHA_OFFLINE=1 bash alpharsix-research/verify_l2.sh` | 退出 0；60 项 Java 检查及采样器隔离 SDK 编译通过，包含 OpenSSL 签名到 Java 逐字节验签。 |
+| AT03–AT06：路线切换、分区、配置与签名 | `UV_OFFLINE=1 bash research-python/verify_l1.sh` | 退出 0；159 项通过、1 项需 Java 微结构出口的依赖用例在 L1 跳过。两条路线的合成输入均通过原件摘要、分区、独立签名和试点预检；错误时钟、占位许可和权限失败均拒绝。 |
+| AT06 / SDK 与跨语言签名 | `ALPHA_OFFLINE=1 bash research-python/verify_l2.sh` | 退出 0；60 项 Java 检查及采样器隔离 SDK 编译通过，包含 OpenSSL 签名到 Java 逐字节验签。 |
 | AT03：Windows 只读导出 | `python3.12 -m unittest discover -s scripts/mt5-tick-exporter -p 'test_*.py'`；MetaEditor 临时副本编译 | 退出 0；3 项合成 SDK/入库测试通过，MQL5 编译 0 错误、0 警告，PowerShell 语法无错误。未启动实盘终端。 |
-| AT08–AT10：试点及微结构 | `UV_OFFLINE=1 bash alpharsix-research/run_xauusd_pilot.sh --synthetic --with-micro --out-dir <空目录> --lab-image <本轮离线编译镜像>` | 退出 0；Java/Python 对账 0 差异，11,683 行微结构特征及 280,392 行标签，校准报告标记 TRAIN_DEVELOPMENT_ONLY，结果仍为证据不足。 |
+| AT08–AT10：试点及微结构 | `UV_OFFLINE=1 bash research-python/run_xauusd_pilot.sh --synthetic --with-micro --out-dir <空目录> --lab-image <本轮离线编译镜像>` | 退出 0；Java/Python 对账 0 差异，11,683 行微结构特征及 280,392 行标签，校准报告标记 TRAIN_DEVELOPMENT_ONLY，结果仍为证据不足。 |
 | DEV 打包 | `package_dev_bundle.py <合成试点 replay> --dev-root <隔离根> --expected-manifest-sha256 <原清单摘要>` | 退出 0；精确摘要目录、4 个回放制品经独立复算，`ARTIFACTS_READY`，且 `registered=false`。 |
 
 静态复核：依赖锁文件、Java 生产准入、控制面生产端点和 V1 表未改；不包含真实行情、账户、私钥或临时制品。停用新增可选入口即可回退。真实采集、许可留证、合约时钟和成本核验、独立盲测均未验收。
 
-**Docker L3（复验退出 0）**：`UV_OFFLINE=1 ALPHA_OFFLINE=1 bash alpharsix-research/verify.sh`。Java 174 项通过、2 项跳过；两次合成回放和 Parquet 逐字节一致，独立补跑 Java 微结构导出到 Python 读取用例通过。18 条 SPA 路径、DEV 提交和复跑、篡改拦截、隔离 PostgreSQL 并发租约和恢复哈希均通过。首次红灯是已有 DEV 四条路由没有写入测试的预期集合；本轮只补齐测试预期，150 条旧路由清单和实际生产路由均未改。L3 使用合成夹具，不关闭真实盲测退出条件。
+**Docker L3（复验退出 0）**：`UV_OFFLINE=1 ALPHA_OFFLINE=1 bash research-python/verify.sh`。Java 174 项通过、2 项跳过；两次合成回放和 Parquet 逐字节一致，独立补跑 Java 微结构导出到 Python 读取用例通过。18 条 SPA 路径、DEV 提交和复跑、篡改拦截、隔离 PostgreSQL 并发租约和恢复哈希均通过。首次红灯是已有 DEV 四条路由没有写入测试的预期集合；本轮只补齐测试预期，150 条旧路由清单和实际生产路由均未改。L3 使用合成夹具，不关闭真实盲测退出条件。

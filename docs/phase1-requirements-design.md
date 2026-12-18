@@ -214,7 +214,7 @@ AlphaRsiX/
 │   ├── contracts/           接口契约和合成样例
 │   └── test-fixtures/       隔离验证的固定配置
 ├── alpharsix-web/           Vue 和 Nginx
-├── alpharsix-research/      Python 研究及验收
+├── research-python/      Python 研究及验收
 ├── docs/                    Phase 1 与 v3.0 设计文档
 ├── scripts/                 Windows、WSL 与 MT5 工具
 ├── config/                  运行配置

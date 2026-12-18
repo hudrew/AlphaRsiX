@@ -1,4 +1,5 @@
-"""Compatibility entry point; implementation is in alpharsix_research.runtime.pilot_tools."""
-from alpharsix_research._compat import run_legacy as _run_legacy
+"""Compatibility entry point; prefer research-python/pilot_tools.py."""
+from _compat_entry import main
 
-_run_legacy(__name__, "alpharsix_research.runtime.pilot_tools")
+if __name__ == "__main__":
+    main("pilot_tools.py")

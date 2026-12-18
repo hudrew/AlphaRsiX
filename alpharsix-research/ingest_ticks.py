@@ -1,4 +1,5 @@
-"""Compatibility entry point; implementation is in alpharsix_research.data.ingest_ticks."""
-from alpharsix_research._compat import run_legacy as _run_legacy
+"""Compatibility entry point; prefer research-python/ingest_ticks.py."""
+from _compat_entry import main
 
-_run_legacy(__name__, "alpharsix_research.data.ingest_ticks")
+if __name__ == "__main__":
+    main("ingest_ticks.py")
