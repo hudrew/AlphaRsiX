@@ -15,10 +15,10 @@
         </select>
       </label>
     </div>
-    <button type="button" :disabled="loading || !leftId || !rightId || leftId === rightId" @click="compare">
+    <el-button class="compare-action" size="small" type="primary" :disabled="loading || !leftId || !rightId || leftId === rightId" @click="compare">
       {{ loading ? '正在读取' : '比较版本' }}
-    </button>
-    <p v-if="error" role="alert">{{ error }}</p>
+    </el-button>
+    <el-alert v-if="error" type="error" :closable="false" :title="error" />
     <template v-if="pair">
       <p v-if="incomparable" role="status">数据版本或成交假设不同，不可直接比较结果。</p>
       <p v-else role="status">同一演示数据与成交假设，可核对规则差异；不表示策略优劣。</p>
@@ -129,15 +129,17 @@ async function compare() {
 </script>
 
 <style scoped>
-.comparison-panel { margin-top: 20px; }
-.comparison-options { display: flex; flex-wrap: wrap; gap: 12px; }
-.comparison-options label { display: grid; gap: 4px; max-width: 100%; }
-.comparison-panel :is(button, select) { color: var(--el-text-color-primary); background: var(--el-fill-color-blank); border: 1px solid var(--el-border-color); padding: 6px; border-radius: 4px; }
-.comparison-panel button { margin-top: 8px; }
-.comparison-panel button:disabled { opacity: .55; }
+.comparison-panel { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--el-border-color-lighter); }
+.comparison-panel h3 { margin: 0 0 12px; font-size: 14px; }
+.comparison-options { display: flex; flex-wrap: wrap; gap: 8px 12px; margin-bottom: 8px; }
+.comparison-options label { display: grid; gap: 4px; min-width: 0; max-width: 100%; color: var(--el-text-color-regular); }
+.comparison-options select { width: 100%; color: var(--el-text-color-regular); background: var(--el-fill-color-blank); border: 1px solid var(--el-border-color); padding: 7px 10px; border-radius: var(--el-border-radius-base); }
+.comparison-options select:focus-visible { outline: 2px solid var(--el-color-primary); outline-offset: 1px; }
+.compare-action { margin-bottom: 8px; }
 .comparison-table { overflow-x: auto; }
-.comparison-table table { width: 100%; border-collapse: collapse; margin-bottom: 12px; }
-.comparison-table :is(th, td) { border: 1px solid var(--el-border-color); padding: 6px; text-align: left; overflow-wrap: anywhere; }
-.comparison-table caption { text-align: left; padding: 6px 0; }
+.comparison-table table { width: 100%; table-layout: fixed; border-collapse: collapse; margin-bottom: 12px; }
+.comparison-table :is(th, td) { border-bottom: 1px solid var(--el-border-color-lighter); padding: 8px 10px; text-align: left; overflow-wrap: anywhere; }
+.comparison-table thead { background: var(--el-fill-color-light); color: var(--el-text-color-secondary); }
+.comparison-table caption { text-align: left; padding: 8px 0; color: var(--el-text-color-secondary); font-size: 12px; }
 .rule-changed { background: var(--el-color-warning-light-9); }
 </style>
