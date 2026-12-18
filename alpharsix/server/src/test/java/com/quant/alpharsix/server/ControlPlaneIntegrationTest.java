@@ -288,7 +288,7 @@ class ControlPlaneIntegrationTest {
                         "POST /api/research/dialogue/runs/{id}/retry",
                         "GET /api/news/items", "GET /api/news/sources", "PUT /api/news/sources/{id}",
                         "DELETE /api/news/sources/{id}", "POST /api/news/sources/{id}/test",
-                        "POST /api/news/sources/{id}/sync"));
+                        "POST /api/news/sources/{id}/sync", "GET /api/cross-assets/snapshot"));
                 assertEquals(expected, actual);
             }
         }

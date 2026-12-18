@@ -58,6 +58,9 @@ class ApiAuthFilterTest {
         enableRemote();
         String viewer = basic("viewer:fixture-viewer");
         assertEquals(204, remote(filter, "GET", "/internal/dashboard-auth", viewer, null, null));
+        assertEquals(200, remote(filter, "GET", "/api/cross-assets/snapshot", viewer, null, null));
+        assertEquals(401, remote(filter, "GET", "/api/cross-assets/snapshot", null, null, null));
+        assertEquals(403, remote(filter, "POST", "/api/cross-assets/snapshot", viewer, null, "same-origin"));
         assertEquals(200, remote(filter, "GET", "/api/stream/events", viewer, null, null));
         assertEquals(401, remote(filter, "GET", "/api/stream/events", null, null, null));
         assertEquals(200, remote(filter, "GET", "/api/runs/history-one/replay", viewer, null, null));

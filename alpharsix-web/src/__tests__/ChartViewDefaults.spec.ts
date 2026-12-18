@@ -55,7 +55,7 @@ let view: ReturnType<typeof open> | undefined;
 let pinia: ReturnType<typeof createPinia>;
 function open() {
   return mount(ChartView, { global: { plugins: [pinia], stubs: {
-    MacroWindBar: true, CustomAlertDialog: true, MultiTfSplitModal: true,
+    MacroWindBar: true, GoldCrossAssetBar: true, CustomAlertDialog: true, MultiTfSplitModal: true,
     ElDialog: { props: ['modelValue'], template: '<section v-if="modelValue"><slot /><slot name="footer" /></section>' },
     ElButton: { template: '<button><slot /></button>' },
     ElSelect: true, ElOption: true, ElIcon: true, ElTag: true,
@@ -82,6 +82,22 @@ describe('chart preferences integration', () => {
     setActivePinia(pinia);
   });
   afterEach(() => { view?.unmount(); view = undefined; });
+
+  it('keeps the gold context above the chart and independent of candle rendering', async () => {
+    view = open();
+    await flushPromises();
+    expect(view.get('gold-cross-asset-bar-stub').element.compareDocumentPosition(view.get('.terminal-shell').element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const canvas = view.get('.canvas-shell').element;
+    await button('收起关联行情').trigger('click');
+    expect(view.find('gold-cross-asset-bar-stub').exists()).toBe(false);
+    await button('黄金关联行情').trigger('click');
+    expect(view.find('gold-cross-asset-bar-stub').exists()).toBe(true);
+    expect(view.get('.canvas-shell').element).toBe(canvas);
+    state.selectedChartSymbol = 'EURUSD';
+    await flushPromises();
+    expect(view.find('gold-cross-asset-bar-stub').exists()).toBe(false);
+    expect(button('宏观风向').exists()).toBe(true);
+  });
 
   it('renders cache first, then applies server preferences, including all candles and reset', async () => {
     localStorage.setItem(CHART_INDICATOR_STORAGE_KEY, JSON.stringify({

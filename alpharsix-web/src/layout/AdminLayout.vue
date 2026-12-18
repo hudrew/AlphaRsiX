@@ -1,7 +1,7 @@
 <template>
-  <el-container class="admin-container" :class="{ 'news-compact-shell': newsCompact }">
+  <el-container class="admin-container" :class="{ 'compact-workspace-shell': compactWorkspace }">
     <!-- 3-LEVEL COLLAPSIBLE ENTERPRISE ADMIN SIDEBAR -->
-    <el-aside v-show="!newsCompact || !collapsed" id="workspace-navigation" :width="collapsed ? '64px' : '252px'" class="admin-aside">
+    <el-aside v-show="!compactWorkspace || !collapsed" id="workspace-navigation" :width="collapsed ? '64px' : '252px'" class="admin-aside">
       <div class="aside-brand" @click="router.push('/dashboard')">
         <div class="brand-logo">AX</div>
         <div v-if="!collapsed" class="brand-meta">
@@ -608,22 +608,22 @@ const store = useAlpharsixStore();
 const themeStore = useThemeStore();
 const favoriteStore = useFavoriteMenuStore();
 
-// Make only the new news pages compact, preserving desktop and other routes.
+// The chart and news tools need workspace width on narrow screens.
 const desktopCollapsed = ref(false);
-const newsMobileCollapsed = ref(true);
+const mobileWorkspaceCollapsed = ref(true);
 const mobileMedia = typeof window.matchMedia === 'function' ? window.matchMedia('(max-width: 700px)') : undefined;
 const narrowViewport = ref(mobileMedia?.matches ?? false);
-const newsCompact = computed(() => narrowViewport.value
-  && (route.path === '/calendar' || route.path === '/external-sources') && route.query.tab === 'news');
+const compactWorkspace = computed(() => narrowViewport.value
+  && (route.path === '/chart' || ((route.path === '/calendar' || route.path === '/external-sources') && route.query.tab === 'news')));
 const collapsed = computed({
-  get: () => newsCompact.value ? newsMobileCollapsed.value : desktopCollapsed.value,
+  get: () => compactWorkspace.value ? mobileWorkspaceCollapsed.value : desktopCollapsed.value,
   set: (value: boolean) => {
-    if (newsCompact.value) newsMobileCollapsed.value = value;
+    if (compactWorkspace.value) mobileWorkspaceCollapsed.value = value;
     else desktopCollapsed.value = value;
   },
 });
-function onNewsViewportChange(event: MediaQueryListEvent) { narrowViewport.value = event.matches; }
-watch(() => route.fullPath, () => { newsMobileCollapsed.value = true; });
+function onWorkspaceViewportChange(event: MediaQueryListEvent) { narrowViewport.value = event.matches; }
+watch(() => route.fullPath, () => { mobileWorkspaceCollapsed.value = true; });
 const menuFilter = ref('');
 const cmdOpen = ref(false);
 const activeFromFavKey = ref<string | null>(null);
@@ -946,13 +946,13 @@ onMounted(() => {
   updateClock();
   clockTimer = window.setInterval(updateClock, 1000);
   window.addEventListener('keydown', onGlobalKeydown);
-  mobileMedia?.addEventListener('change', onNewsViewportChange);
+  mobileMedia?.addEventListener('change', onWorkspaceViewportChange);
 });
 
 onUnmounted(() => {
   if (clockTimer) clearInterval(clockTimer);
   window.removeEventListener('keydown', onGlobalKeydown);
-  mobileMedia?.removeEventListener('change', onNewsViewportChange);
+  mobileMedia?.removeEventListener('change', onWorkspaceViewportChange);
   store.dispose();
 });
 
@@ -1487,22 +1487,22 @@ async function submitTask() {
 .ai-spark { font-size: 12px; }
 .ai-count { font-size: 11px; opacity: 0.85; }
 
-.news-compact-shell .admin-aside {
+.compact-workspace-shell .admin-aside {
   position: fixed;
   inset: 52px auto 0 0;
   z-index: 21;
   max-width: calc(100vw - 36px);
   box-shadow: var(--shadow-card);
 }
-.news-compact-shell .admin-main { padding: 10px; }
-.news-compact-shell .admin-header { padding: 0 8px; gap: 6px; }
-.news-compact-shell .hdr-left,
-.news-compact-shell .hdr-right { gap: 4px; }
-.news-compact-shell .status-cluster,
-.news-compact-shell .mt5-mini-pill { display: none; }
-.news-compact-shell .admin-breadcrumb { min-width: 0; }
-.news-compact-shell .hdr-left > .icon-btn,
-.news-compact-shell .cmd-trigger-btn { flex-shrink: 0; }
+.compact-workspace-shell .admin-main { padding: 10px; }
+.compact-workspace-shell .admin-header { padding: 0 8px; gap: 6px; }
+.compact-workspace-shell .hdr-left,
+.compact-workspace-shell .hdr-right { gap: 4px; }
+.compact-workspace-shell .status-cluster,
+.compact-workspace-shell .mt5-mini-pill { display: none; }
+.compact-workspace-shell .admin-breadcrumb { min-width: 0; }
+.compact-workspace-shell .hdr-left > .icon-btn,
+.compact-workspace-shell .cmd-trigger-btn { flex-shrink: 0; }
 
 .admin-main {
   background: var(--bg-canvas);

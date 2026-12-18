@@ -1,0 +1,9 @@
+{
+  "assets": {
+    "DXY": {"kind":"CASH_INDEX","source":"authorized-provider","contract":"DXY","symbol":"REPLACE_DXY"},
+    "US10Y": {"kind":"NOMINAL_YIELD","source":"authorized-provider","contract":"US10Y-YIELD","symbol":"REPLACE_US10Y"},
+    "XAGUSD": {"kind":"XAGUSD_CFD","source":"authorized-provider","contract":"XAGUSD","symbol":"REPLACE_XAGUSD"},
+    "WTI": {"kind":"WTI_CFD","source":"authorized-provider","contract":"WTI-CFD","symbol":"REPLACE_WTI"},
+    "NASDAQ": {"kind":"NAS100_CFD","source":"authorized-provider","contract":"NAS100-CFD","symbol":"REPLACE_NAS100"}
+  }
+}

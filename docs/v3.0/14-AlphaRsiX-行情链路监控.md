@@ -23,3 +23,5 @@
 - `liveSyncScheduler.lastSuccessUtcIso` 是进程内上次成功完成调度的时间，区别于任意尝试的 `lastFinishedUtcIso` 和实际发布的批次时间；未成功或重启时为 null。
 - `taskQueue` 汇总本服务 BACKTEST 队列的 `queued`、最早排队时间和最早正在运行的任务起始时间。它不是研究 DEV/BLIND 的租约监控。
 - `storage.output` 报告服务进程可见的输出目录所在文件系统的 `usableBytes` 与 `totalBytes`；目录不存在或不可读时为 `UNKNOWN` + null，不误报为满盘。独立监控仍需部署在不同故障域。
+
+**黄金跨资产栏独立于上述主行情链。** 看 API UP 或浏览器每几秒轮询都不能证明美元、利率、白银等报价已实时。按来源合约、报价时间和快照状态分开排查，见[跨资产运行手册](16-AlphaRsiX-黄金跨资产参考与影子研究.md)。
