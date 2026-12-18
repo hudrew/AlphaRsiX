@@ -21,6 +21,8 @@ public final class DialogueReviewCli {
     private static final int CONFIG_LIMIT = 64 * 1024;
     private static final int ROW_LIMIT = 100_000;
     private static final int MAX_SLICES = 256;
+    private static final int COHORT_BYTES = 12 * 1024 * 1024;
+    private static final int QUOTE_BYTES = 8 * 1024 * 1024;
 
     record Study(DialogueTickReplay.Card card, Plan plan) {}
     record Frozen(String devResultSha256, String planSha256, String costProfileSha256,
@@ -38,9 +40,10 @@ public final class DialogueReviewCli {
         if (!(args.length == 5 && "DEV".equals(args[0]) || args.length == 6 && "HOLDOUT".equals(args[0]))) {
             throw new IllegalArgumentException("Expected stage bundle public-key key-sha output [holdout-journal]");
         }
-        Path root = Path.of(args[1]);
+        Path root = Path.of(args[1]).toAbsolutePath().normalize();
         Path output = Path.of(args[4]).toAbsolutePath().normalize();
-        if (output.startsWith(root.toAbsolutePath().normalize()) || Files.exists(output, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+        boolean blind = "HOLDOUT".equals(args[0]);
+        if (output.startsWith(root) || !blind && DialogueHoldoutJournal.exists(output)) {
             throw new IOException("Expected a new output path outside the signed input");
         }
         try (var signed = DialogueReviewFiles.open(root, Path.of(args[2]), args[3], args[0])) {
@@ -48,42 +51,75 @@ public final class DialogueReviewCli {
             var fingerprint = CryptoHashUtils.sha256Hex(input);
             Study study = DialogueReviewFiles.JSON.forType(Study.class).readValue(input);
             validateStudy(study);
-            boolean blind = args[0].equals("HOLDOUT");
-            Frozen frozen = blind ? frozen(signed, fingerprint) : null;
-            if (blind) consumeHoldout(Path.of(args[5]), signed.metadata().path("sourceProofSha256").asText(), fingerprint);
-            List<ExpectedEntry> expected = List.of(DialogueReviewFiles.JSON.forType(ExpectedEntry[].class)
-                    .<ExpectedEntry[]>readValue(signed.verified("expected.json", 12 * 1024 * 1024)));
-            List<Opportunity> opportunities = List.of(DialogueReviewFiles.JSON.forType(Opportunity[].class)
-                    .<Opportunity[]>readValue(signed.verified("opportunities.json", 12 * 1024 * 1024)));
-            var triggers = replay(signed, study, blind, expected);
-            var meta = signed.metadata();
-            var report = new java.util.LinkedHashMap<String, Object>(Map.of(
-                    "schema", "ALPHARSIX_DIALOGUE_EVIDENCE_V1", "stage", args[0],
-                    "reviewManifestSha256", signed.digest(), "planSha256", fingerprint,
-                    "sourceProofSha256", meta.path("sourceProofSha256").asText(),
-                    "baselineSha256", meta.path("baselineSha256").asText(),
-                    "costProfileSha256", meta.path("costProfileSha256").asText(),
-                    "disposition", "HUMAN_REVIEW_ONLY"));
-            if (blind) {
-                var score = DialogueEvidenceEvaluator.compareFrozenHoldout(study.plan(), frozen.candidate(),
-                        triggers, expected, opportunities);
-                report.put("evidence", score);
-                report.put("reviewDisposition", DialogueEvidenceEvaluator.disposition(study.plan(), score));
-                report.put("devResultSha256", frozen.devResultSha256());
-                report.put("frozen", Map.of("observationSeconds", study.card().observationSeconds(),
-                        "outcomeSeconds", study.card().outcomeSeconds(), "quoteAgeMs", study.card().quoteAgeMs(),
-                        "thresholdCents", Math.round(100 * frozen.candidate().thresholdUsd()), "band", frozen.candidate().band()));
-            } else {
-                var selection = DialogueEvidenceEvaluator.select(study.plan(), triggers, expected, opportunities);
-                var detail = new java.util.LinkedHashMap<String, Object>();
-                detail.put("disposition", selection.disposition());
-                detail.put("candidate", selection.candidate());
-                detail.put("training", selection.training());
-                detail.put("validation", selection.validation());
-                report.put("evidence", detail);
+            var quoteSlices = slices(signed.metadata(), study.plan(), blind);
+            if (!blind) {
+                writeOnce(output, evaluate(signed, study, fingerprint, null, quoteSlices));
+                return;
             }
-            writeOnce(output, report);
+            Frozen frozen = frozen(signed, fingerprint);
+            if (!study.plan().candidates().contains(frozen.candidate())) {
+                throw new IOException("Frozen HOLDOUT candidate was not preregistered");
+            }
+            Path journal = Path.of(args[5]).toAbsolutePath().normalize();
+            if (journal.startsWith(root) || root.startsWith(journal) || output.startsWith(journal)) {
+                throw new IOException("Expected a separate HOLDOUT journal outside input and output");
+            }
+            try (var transaction = new DialogueHoldoutJournal(journal,
+                    signed.metadata().path("sourceProofSha256").asText(), signed.digest(), fingerprint, frozen.devResultSha256())) {
+                DialogueHoldoutJournal.preflightOutput(output);
+                if (!transaction.started()) {
+                    if (DialogueHoldoutJournal.exists(output)) throw new IOException("New HOLDOUT review requires a fresh output path");
+                    transaction.preflight();
+                    // Inspect only signed inventory metadata and stat bounded regular artifacts before the claim.
+                    signed.preflight("expected.json", COHORT_BYTES);
+                    signed.preflight("opportunities.json", COHORT_BYTES);
+                    for (var slice : quoteSlices) signed.preflight(slice.file(), QUOTE_BYTES);
+                    if (transaction.tryClaim()) {
+                        var report = evaluate(signed, study, fingerprint, frozen, quoteSlices);
+                        transaction.persist(JsonYamlUtils.jsonMapper().writeValueAsBytes(report));
+                    }
+                }
+                // Fresh and recovery paths publish the same exact bytes, never evaluate again.
+                DialogueHoldoutJournal.publish(output, transaction.loadComplete());
+            }
         }
+    }
+
+    private static Map<String, Object> evaluate(DialogueReviewFiles signed, Study study, String fingerprint,
+                                                Frozen frozen, List<QuoteSlice> quoteSlices) throws IOException {
+        boolean blind = frozen != null;
+        List<ExpectedEntry> expected = List.of(DialogueReviewFiles.JSON.forType(ExpectedEntry[].class)
+                .<ExpectedEntry[]>readValue(signed.verified("expected.json", COHORT_BYTES)));
+        List<Opportunity> opportunities = List.of(DialogueReviewFiles.JSON.forType(Opportunity[].class)
+                .<Opportunity[]>readValue(signed.verified("opportunities.json", COHORT_BYTES)));
+        var triggers = replay(signed, study, quoteSlices, expected);
+        var meta = signed.metadata();
+        var report = new java.util.LinkedHashMap<String, Object>(Map.of(
+                "schema", "ALPHARSIX_DIALOGUE_EVIDENCE_V1", "stage", blind ? "HOLDOUT" : "DEV",
+                "reviewManifestSha256", signed.digest(), "planSha256", fingerprint,
+                "sourceProofSha256", meta.path("sourceProofSha256").asText(),
+                "baselineSha256", meta.path("baselineSha256").asText(),
+                "costProfileSha256", meta.path("costProfileSha256").asText(),
+                "disposition", "HUMAN_REVIEW_ONLY"));
+        if (blind) {
+            var score = DialogueEvidenceEvaluator.compareFrozenHoldout(study.plan(), frozen.candidate(),
+                    triggers, expected, opportunities);
+            report.put("evidence", score);
+            report.put("reviewDisposition", DialogueEvidenceEvaluator.disposition(study.plan(), score));
+            report.put("devResultSha256", frozen.devResultSha256());
+            report.put("frozen", Map.of("observationSeconds", study.card().observationSeconds(),
+                    "outcomeSeconds", study.card().outcomeSeconds(), "quoteAgeMs", study.card().quoteAgeMs(),
+                    "thresholdCents", Math.round(100 * frozen.candidate().thresholdUsd()), "band", frozen.candidate().band()));
+        } else {
+            var selection = DialogueEvidenceEvaluator.select(study.plan(), triggers, expected, opportunities);
+            var detail = new java.util.LinkedHashMap<String, Object>();
+            detail.put("disposition", selection.disposition());
+            detail.put("candidate", selection.candidate());
+            detail.put("training", selection.training());
+            detail.put("validation", selection.validation());
+            report.put("evidence", detail);
+        }
+        return report;
     }
 
     private static void validateStudy(Study study) throws IOException {
@@ -113,27 +149,13 @@ public final class DialogueReviewCli {
         return frozen;
     }
 
-    private static void consumeHoldout(Path journal, String sourceDigest, String fingerprint) throws IOException {
-        if (!Files.isDirectory(journal, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
-            throw new IOException("The independent reviewer must provision a durable journal directory");
-        }
-        try (var directory = com.quant.alpharsix.server.framework.util.SafePathUtils.openSecureDirectory(journal);
-             var receipt = directory.newByteChannel(Path.of(sourceDigest + ".used"), java.util.Set.of(
-                     java.nio.file.StandardOpenOption.WRITE, java.nio.file.StandardOpenOption.CREATE_NEW,
-                     java.nio.file.StandardOpenOption.SYNC, java.nio.file.LinkOption.NOFOLLOW_LINKS))) {
-            var bytes = java.nio.ByteBuffer.wrap(fingerprint.getBytes(StandardCharsets.US_ASCII));
-            while (bytes.hasRemaining()) receipt.write(bytes);
-        }
-    }
-
     private static List<DialogueTickReplay.Trigger> replay(DialogueReviewFiles signed, Study study,
-                                                           boolean blind, List<ExpectedEntry> expected) throws IOException {
-        var slices = slices(signed.metadata(), study.plan(), blind);
+                                                           List<QuoteSlice> slices, List<ExpectedEntry> expected) throws IOException {
         if (expected.size() > ROW_LIMIT) throw new IOException("EA cohort exceeds the review budget");
         var out = new ArrayList<DialogueTickReplay.Trigger>();
         int assigned = 0;
         for (var slice : slices) {
-            var ticks = parseQuotes(signed.verified(slice.file(), 8 * 1024 * 1024), slice);
+            var ticks = parseQuotes(signed.verified(slice.file(), QUOTE_BYTES), slice);
             assigned += localCoverage(ticks, expected, slice, study);
             out.addAll(DialogueTickReplay.replayTriggers(study.card(), ticks, () -> false));
             if (out.size() > 1_000_000) throw new IOException("Trigger count exceeds evidence budget");
@@ -180,8 +202,14 @@ public final class DialogueReviewCli {
         long previous = 0;
         for (JsonNode row : items) {
             String name = row.path("file").asText();
-            long from = row.path("fromUtcMs").asLong(-1);
-            long to = row.path("toUtcMs").asLong(-1);
+            var fromNode = row.path("fromUtcMs");
+            var toNode = row.path("toUtcMs");
+            if (!fromNode.isIntegralNumber() || !fromNode.canConvertToLong()
+                    || !toNode.isIntegralNumber() || !toNode.canConvertToLong()) {
+                throw new IOException("Expected exact UTC milliseconds for the signed quote interval");
+            }
+            long from = fromNode.longValue();
+            long to = toNode.longValue();
             boolean inSplit = blind ? within(from, to, plan.holdout())
                     : within(from, to, plan.train()) || within(from, to, plan.validation());
             if (!name.matches("ticks-[0-9]{3}\\.csv") || !names.add(name) || !inSplit || from < previous
