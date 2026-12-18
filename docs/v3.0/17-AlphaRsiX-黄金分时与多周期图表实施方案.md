@@ -120,3 +120,9 @@
 - [金十 TradingHero：关键反应带](https://xnews.jin10.com/details/232242)、[金十期货：足迹、量价与订单流](https://qihuo.jin10.com/vip/watch/index.html?group_id=qh_pr_monitor)。参考产品用途，不声称复刻其专有算法。
 - [TradingView：ATR](https://www.tradingview.com/support/solutions/43000501823-average-true-range-atr/)、[锚定 VWAP](https://www.tradingview.com/support/solutions/43000669764-anchored-vwap-drawing-tool/)。
 - [CME：期货盘口深度数据说明](https://www.cmegroup.com/market-data/files/cme-group-market-depth-faq.pdf)。
+
+## 行情批次发布前校验
+
+本节只影响实时看板的已完成导出发布。发布器在切换活跃批次之前检查清单和核心文件，核对每个已列出的品种、周期及 UTC 日切片对应的 K 线载荷、时间顺序和 OHLC。指标摘要按对象校验，AI 记录按数组校验，不为旧格式虚构 `runId`。合法空周期和数据缺口仍可保留，不补造行情，不推断休市。
+
+校验以流式方式读取大型载荷，约束文件大小及批次范围；无效或不完整的新批次不替换上一批。发布仍使用原有的原子代次指针，前端保留旧画面的机制另行生效。此检验不授权新数据源，也不把合成 Tick 标记为真实报价。
