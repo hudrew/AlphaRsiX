@@ -66,19 +66,116 @@ class DashboardPublisherTest {
         assertThrows(IOException.class, () -> DashboardGeneration.active(output));
     }
 
+    @Test
+    void rejectsWrongPayloadScopeMissingBarsAndMalformedJsonBeforeSwitch() throws IOException {
+        assertRejected("XAUUSD/M5_bars_all.json", chart("wrong", "XAUUSD", "M5", "all", List.of()));
+        assertRejected("XAUUSD/M5_bars_all.json", chart("next", "EURUSD", "M5", "all", List.of()));
+        assertRejected("XAUUSD/M5_bars_all.json", chart("next", "XAUUSD", "M15", "all", List.of()));
+        assertRejected("XAUUSD/M5_bars_all.json", chart("next", "XAUUSD", "M5", "2026-12-18", List.of()));
+        assertRejected("XAUUSD/M5_bars_all.json", Map.of("runId", "next", "symbol", "XAUUSD", "timeframe", "M5", "slice", "all"));
+        assertRejected("XAUUSD/M5_bars_all.json", chart("next", "XAUUSD", "M5", "all", Map.of()));
+        assertRejectedRaw("XAUUSD/M5_bars_all.json", "{invalid");
+        assertRejectedRaw("XAUUSD/M5_bars_all.json",
+                "{\"runId\":\"next\",\"runId\":\"next\",\"symbol\":\"XAUUSD\",\"timeframe\":\"M5\",\"slice\":\"all\",\"bars\":[]}");
+        assertRejectedRaw("XAUUSD/M5_bars_all.json",
+                "{\"runId\":\"next\",\"symbol\":\"XAUUSD\",\"timeframe\":\"M5\",\"slice\":\"all\",\"bars\":[]} {}");
+    }
+
+    @Test
+    void rejectsOverlappingNonFiniteOrOutOfSliceBarsButAllowsEmptyAndCalendarGaps() throws IOException {
+        final long start = Instant.parse("2026-12-18T00:00:00Z").toEpochMilli();
+        final long weekend = start + 3L * 86_400_000;
+        var first = bar(start, start + 300_000);
+        var second = bar(weekend, weekend + 300_000);
+        var gap = stage("gap");
+        write(gap.resolve("dashboard_data/XAUUSD/M5_bars_all.json"), chart("gap", "XAUUSD", "M5", "all",
+                List.of(first, second)));
+        DashboardPublisher.publish(gap, output);
+        assertEquals("gap", run(DashboardGeneration.active(output).resolve("manifest.json")));
+
+        for (Object rows : List.of(
+                List.of(second, first), List.of(first, first), List.of(first, bar(start + 60_000, start + 360_000)),
+                List.of(bar(start, start)), List.of(bar(start, start - 1)),
+                List.of(Map.of("t", "1766025600000", "ct", start + 300_000, "o", 100, "h", 105, "l", 95, "c", 102)),
+                List.of(Map.of("t", start, "ct", start + 300_000, "o", 100, "h", 101, "l", 95, "c", 102)),
+                List.of(Map.of("t", start, "ct", start + 300_000, "o", 100, "h", 105, "l", 101, "c", 102)),
+                List.of(Map.of("t", start, "ct", start + 300_000, "o", 100, "h", 105, "l", 95)))) {
+            assertRejected("XAUUSD/M5_bars_all.json", chart("next", "XAUUSD", "M5", "all", rows));
+        }
+        assertRejected("XAUUSD/MICRO_bars_2026-12-18.json", chart("next", "XAUUSD", "MICRO", "2026-12-18",
+                List.of(bar(start - 60_000, start))));
+        assertRejectedRaw("XAUUSD/M5_bars_all.json",
+                "{\"runId\":\"next\",\"symbol\":\"XAUUSD\",\"timeframe\":\"M5\",\"slice\":\"all\",\"bars\":[{\"t\":1000,\"ct\":2000,\"o\":100,\"h\":1e999,\"l\":95,\"c\":102}]}");
+    }
+
+    @Test
+    void validatesLegacyMetricsAndAssessmentShapesAndStageBudget() throws IOException {
+        assertRejected("XAUUSD/metrics_summary.json", List.of());
+        assertRejected("XAUUSD/metrics_summary.json", Map.of("symbol", "EURUSD", "oos", Map.of()));
+        assertRejected("XAUUSD/ai_assessments.json", Map.of("runId", "next"));
+        assertRejected("XAUUSD/ai_assessments.json", List.of(Map.of("symbol", "EURUSD")));
+        assertRejected("manifest.json", Map.of("runId", "next", "symbols",
+                List.of(Map.of("symbol", "XAUUSD", "microSlices", List.of("2026-02-31")))));
+        assertRejected("manifest.json", Map.of("runId", "next", "symbols", List.of(
+                Map.of("symbol", "XAUUSD", "microSlices", List.of()), Map.of("symbol", "xauusd", "microSlices", List.of()))));
+        Path stage = stage("next");
+        try (var f = new java.io.RandomAccessFile(stage.resolve("dashboard_data/XAUUSD/M5_bars_all.json").toFile(), "rw")) {
+            f.setLength(129L * 1024 * 1024);
+        }
+        assertRejectedStage(stage);
+    }
+
+    private void assertRejected(String asset, Object data) throws IOException {
+        Path staged = stage("next");
+        write(staged.resolve("dashboard_data").resolve(asset), data);
+        assertRejectedStage(staged);
+    }
+
+    private void assertRejectedRaw(String asset, String data) throws IOException {
+        Path staged = stage("next");
+        Files.writeString(staged.resolve("dashboard_data").resolve(asset), data);
+        assertRejectedStage(staged);
+    }
+
+    private void assertRejectedStage(Path staged) throws IOException {
+        Path pointer = output.resolve("dashboard_data").resolve(DashboardGeneration.POINTER);
+        if (!Files.exists(pointer)) DashboardPublisher.publish(stage("prior"), output);
+        String before = Files.readString(pointer);
+        Path active = DashboardGeneration.active(output);
+        long count;
+        try (var dirs = Files.list(active.getParent())) { count = dirs.count(); }
+        assertThrows(IOException.class, () -> DashboardPublisher.publish(staged, output));
+        assertEquals(before, Files.readString(pointer));
+        assertEquals(active, DashboardGeneration.active(output));
+        assertTrue(Files.isDirectory(staged.resolve("dashboard_data")));
+        try (var dirs = Files.list(active.getParent())) { assertEquals(count, dirs.count()); }
+    }
+
+    private static Map<String, Object> chart(String run, String symbol, String tf, String slice, Object bars) {
+        return Map.of("runId", run, "symbol", symbol, "timeframe", tf, "slice", slice, "bars", bars);
+    }
+
+    private static Map<String, Object> bar(long start, long end) {
+        return Map.of("t", start, "ct", end, "o", 100, "h", 105, "l", 95, "c", 102);
+    }
+
     private Path stage(String run) throws IOException {
         Path stage = Files.createTempDirectory(output, ".test-stage-");
         Path dashboard = Files.createDirectories(stage.resolve("dashboard_data/XAUUSD")).getParent();
         write(dashboard.resolve("manifest.json"), Map.of("runId", run, "symbols",
                 List.of(Map.of("symbol", "XAUUSD", "microSlices", List.of("2026-12-18")))));
         for (String file : List.of("matrix_snapshots", "indicators_radar", "alerts_live", "alert_quality",
-                "cross_symbol_analytics", "ai_attribution", "XAUUSD/metrics_summary", "XAUUSD/MICRO_bars_2026-12-18")) {
+                "cross_symbol_analytics", "ai_attribution")) {
             write(dashboard.resolve(file + ".json"), Map.of("runId", run));
         }
         for (Timeframe tf : Timeframe.BAR_DETECTOR_TIMEFRAMES) {
-            write(dashboard.resolve("XAUUSD/" + tf.name() + "_bars_all.json"), Map.of("runId", run));
+            write(dashboard.resolve("XAUUSD/" + tf.name() + "_bars_all.json"),
+                    chart(run, "XAUUSD", tf.name(), "all", List.of()));
         }
-        write(dashboard.resolve("XAUUSD/ai_assessments.json"), List.of());
+        write(dashboard.resolve("XAUUSD/MICRO_bars_2026-12-18.json"),
+                chart(run, "XAUUSD", "MICRO", "2026-12-18", List.of()));
+        write(dashboard.resolve("XAUUSD/metrics_summary.json"), Map.of("symbol", "XAUUSD", "oos", Map.of()));
+        write(dashboard.resolve("XAUUSD/ai_assessments.json"), List.of(Map.of("symbol", "XAUUSD", "timeframe", "M5")));
         return stage;
     }
 
