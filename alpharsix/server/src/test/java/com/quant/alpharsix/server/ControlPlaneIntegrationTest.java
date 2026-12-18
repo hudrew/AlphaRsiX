@@ -285,7 +285,10 @@ class ControlPlaneIntegrationTest {
                         "GET /api/research/dialogue/capabilities", "POST /api/research/dialogue/draft",
                         "GET /api/research/dialogue/runs", "POST /api/research/dialogue/runs",
                         "GET /api/research/dialogue/runs/{id}", "POST /api/research/dialogue/runs/{id}/cancel",
-                        "POST /api/research/dialogue/runs/{id}/retry"));
+                        "POST /api/research/dialogue/runs/{id}/retry",
+                        "GET /api/news/items", "GET /api/news/sources", "PUT /api/news/sources/{id}",
+                        "DELETE /api/news/sources/{id}", "POST /api/news/sources/{id}/test",
+                        "POST /api/news/sources/{id}/sync"));
                 assertEquals(expected, actual);
             }
         }
