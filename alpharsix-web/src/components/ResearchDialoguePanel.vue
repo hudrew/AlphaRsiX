@@ -1,5 +1,11 @@
 <template>
   <section class="dialogue-workspace">
+    <div class="dialogue-actions dialogue-mode" role="group" aria-label="对话研究模式">
+      <el-button size="small" :type="mode === 'synthetic' ? 'primary' : 'default'" :aria-pressed="mode === 'synthetic'" @click="mode = 'synthetic'">合成演示</el-button>
+      <el-button size="small" :type="mode === 'dev' ? 'primary' : 'default'" :aria-pressed="mode === 'dev'" @click="mode = 'dev'">正式 DEV</el-button>
+    </div>
+    <ResearchDialogueDevPanel v-if="mode === 'dev'" />
+    <div v-show="mode === 'synthetic'" class="dialogue-workspace">
     <el-alert class="dialogue-notice" type="warning" show-icon :closable="false"
       title="合成演示 · 证据不足"
       description="仅验证流程，不使用真实报价，不推荐阈值，也不生成交易代码。" />
@@ -133,11 +139,13 @@
           <ResearchDialogueVersionCompare v-if="versions.length >= 2" :versions="versions" :read="readVersion" />
         </template>
     </el-card>
+    </div>
   </section>
 </template>
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
+import ResearchDialogueDevPanel from '@/components/ResearchDialogueDevPanel.vue';
 import ResearchDialogueVersionCompare from '@/components/ResearchDialogueVersionCompare.vue';
 import { completedDemo, downloadDemoReceipt } from '@/api/dialogueReceipts';
 import { useDialogueResearch } from '@/composables/useDialogueResearch';
@@ -149,6 +157,7 @@ const {
 } = useDialogueResearch();
 
 const tabs = { card: '研究卡', data: '数据检查', results: '结果', versions: '版本' } as const;
+const mode = ref<'synthetic' | 'dev'>('synthetic');
 const tab = ref<keyof typeof tabs>('card');
 const question = ref('');
 const useModel = ref(false);
