@@ -29,6 +29,12 @@ public final class DialogueTickReplay {
 
     public record Cell(String band, double thresholdUsd, String direction, int events, int hits, Double netMeanUsd) {}
     public record Result(String disposition, int events, List<Cell> cells) {}
+    /** Causal trigger, deliberately present even when its future label or executable fill is unavailable. */
+    public record Trigger(long triggerUtcMs, String band, double thresholdUsd, String direction) {}
+
+    /** Fully settled diagnostic event; do not use this future-filtered list to gate EA entries. */
+    public record Event(long triggerUtcMs, long closeUtcMs, String band, double thresholdUsd, String direction,
+                        double netUsd, boolean hit) {}
     record Signal(int tick, int band, int level, int side) {}
 
     public static void validate(Card c) {
@@ -79,10 +85,10 @@ public final class DialogueTickReplay {
 
     public static Result replay(Card card, List<Tick> ticks, BooleanSupplier cancelled) {
         double[] levels = grid(card);
-        QuoteSeries series = new QuoteSeries(ticks, card.quoteAgeMs(), cancelled);
         var stats = new Stats[levels.length][2][3];
         for (var level : stats) for (var side : level) Arrays.setAll(side, i -> new Stats());
         int count = 0;
+        QuoteSeries series = new QuoteSeries(ticks, card.quoteAgeMs(), cancelled);
         for (Signal signal : scan(card, series, levels, cancelled)) {
             checkCancellation(cancelled);
             var fill = settle(card, series, signal);
@@ -100,6 +106,32 @@ public final class DialogueTickReplay {
         }
         // This is cells' event count; the same impulse can be counted under different candidate thresholds.
         return new Result("INSUFFICIENT_EVIDENCE", count, List.copyOf(cells));
+    }
+
+    public static List<Trigger> replayTriggers(Card card, List<Tick> ticks, BooleanSupplier cancelled) {
+        double[] levels = grid(card);
+        QuoteSeries series = new QuoteSeries(ticks, card.quoteAgeMs(), cancelled);
+        var out = new ArrayList<Trigger>();
+        for (Signal signal : scan(card, series, levels, cancelled)) {
+            checkCancellation(cancelled);
+            out.add(new Trigger(series.ticks[signal.tick].utcMs, BANDS[signal.band],
+                    levels[signal.level], SIDES[signal.side]));
+        }
+        return List.copyOf(out);
+    }
+
+    public static List<Event> replayEvents(Card card, List<Tick> ticks, BooleanSupplier cancelled) {
+        double[] levels = grid(card);
+        QuoteSeries series = new QuoteSeries(ticks, card.quoteAgeMs(), cancelled);
+        var out = new ArrayList<Event>();
+        for (Signal signal : scan(card, series, levels, cancelled)) {
+            checkCancellation(cancelled);
+            var fill = settle(card, series, signal);
+            if (fill == null) continue;
+            out.add(new Event(series.ticks[signal.tick].utcMs, fill.closeUtcMs, BANDS[signal.band],
+                    levels[signal.level], SIDES[signal.side], fill.net, fill.hit));
+        }
+        return List.copyOf(out);
     }
 
     static List<Signal> signals(Card card, List<Tick> ticks, BooleanSupplier cancelled) {
@@ -245,7 +277,7 @@ public final class DialogueTickReplay {
         }
     }
 
-    private record Fill(boolean hit, double net) {}
+    private record Fill(boolean hit, double net, long closeUtcMs) {}
 
     private static Fill settle(Card card, QuoteSeries q, Signal signal) {
         int start = signal.tick;
@@ -263,7 +295,7 @@ public final class DialogueTickReplay {
         boolean longer = signal.side == 0;
         double signedMove = (q.ticks[outcome].mid() - decision.mid()) * (longer ? 1 : -1);
         double executableMove = longer ? exitQuote.bid - entryQuote.ask : entryQuote.bid - exitQuote.ask;
-        return new Fill(signedMove > 0, executableMove - card.commissionUsd() - card.slippageUsd());
+        return new Fill(signedMove > 0, executableMove - card.commissionUsd() - card.slippageUsd(), exitQuote.utcMs);
     }
 
     private static final class Stats {

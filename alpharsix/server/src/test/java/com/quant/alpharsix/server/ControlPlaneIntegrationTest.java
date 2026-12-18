@@ -38,7 +38,8 @@ import static org.junit.jupiter.api.Assertions.*;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
         "alpharsix.server.live-sync-scheduler-enabled=false",
-        "alpharsix.server.api-token=integration-admin"
+        "alpharsix.server.api-token=integration-admin",
+        "ALPHARSIX_DIALOGUE_OLLAMA_MODEL="
 })
 @DirtiesContext
 class ControlPlaneIntegrationTest {
@@ -110,6 +111,13 @@ class ControlPlaneIntegrationTest {
         assertEquals(200, info.statusCode(), info.body());
         assertEquals("SYNTHETIC", json(info).at("/data/classification").asText());
         assertFalse(json(info).at("/data/formalAvailable").asBoolean(true));
+        assertFalse(json(info).at("/data/modelAvailable").asBoolean(true));
+        var modelOff = postDialogue(api + "/draft",
+                "{\"question\":\"黄金过去五秒是否顺势？\",\"useModel\":true}");
+        assertEquals(200, modelOff.statusCode(), modelOff.body());
+        assertEquals("LOCAL_TEMPLATE", json(modelOff).at("/data/source").asText());
+        assertTrue(json(modelOff).at("/data/needsReview").toString().contains("本机模型未配置"));
+
 
         var noAuth = http.send(HttpRequest.newBuilder(uri(api + "/capabilities")).GET().build(),
                 HttpResponse.BodyHandlers.ofString());

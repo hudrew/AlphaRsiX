@@ -81,6 +81,16 @@ class DialogueTickReplayTest {
     }
 
     @Test
+    void causalTriggerRemainsUsableWhenFutureOutcomeIsMissing() {
+        var prefix = ticks(910, DialogueTickReplayTest::impulse);
+        assertEquals(BASE + 906_000, replayTriggers(CARD, prefix, () -> false).getFirst().triggerUtcMs());
+        assertTrue(replayEvents(CARD, prefix, () -> false).isEmpty());
+        var completed = replayEvents(CARD, ticks(926, DialogueTickReplayTest::impulse), () -> false).getFirst();
+        assertEquals(BASE + 916_000, completed.closeUtcMs());
+        assertFalse(completed.hit());
+    }
+
+    @Test
     void rejectsInvalidInputAndSupportsCancellationDuringTheReplay() {
         var invalidGrid = new Card("XAUUSD.s", 5, 10, .01, .01, .21, "BOTH", "RANGE_15M", 100, 0, 0, 0);
         assertThrows(IllegalArgumentException.class, () -> validate(invalidGrid));

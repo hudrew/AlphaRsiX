@@ -1,5 +1,5 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue';
-import { dialogueResearch, type DialogueCapability, type DialogueCard, type DialogueRun } from '@/api/dialogueResearch';
+import { dialogueResearch, type DialogueCapability, type DialogueCard, type DialogueDraftSource, type DialogueRun } from '@/api/dialogueResearch';
 
 const storageKey = 'alpharsix-dialogue-demo';
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -48,6 +48,8 @@ export function useDialogueResearch() {
   const card = ref<DialogueCard>(defaults());
   const capability = ref<DialogueCapability>();
   const needsReview = ref<string[]>([]);
+  const draftSource = ref<DialogueDraftSource>();
+  const modelAvailable = computed(() => capability.value?.modelAvailable === true);
   const task = ref<DialogueRun>();
   const activeId = ref(versions.value[0] ?? '');
   const busy = ref(false);
@@ -116,23 +118,27 @@ export function useDialogueResearch() {
     card.value = defaults();
     confirmed.value = false;
     needsReview.value = [];
+    draftSource.value = undefined;
     error.value = '';
     persist();
   }
 
-  function propose(question: string) {
+  function propose(question: string, useModel = false) {
     const prompt = question.trim();
     if (!prompt || isPending.value) return;
     confirmed.value = false;
     needsReview.value = [];
+    draftSource.value = undefined;
+    const optedIn = useModel && modelAvailable.value;
     return perform(async key => {
-      const draft = await dialogueResearch.draft(prompt);
+      const draft = optedIn ? await dialogueResearch.draft(prompt, true) : await dialogueResearch.draft(prompt);
       if (!isCurrent(key)) return;
-      if (draft?.source !== 'LOCAL_TEMPLATE' || draft.card?.symbol !== 'XAUUSD.s' ||
+      if (!(draft?.source === 'LOCAL_TEMPLATE' || (optedIn && draft?.source === 'LOCAL_MODEL')) || draft.card?.symbol !== 'XAUUSD.s' ||
         draft.card?.priceLevelMode !== 'RANGE_15M' || !Array.isArray(draft.needsReview))
         throw new Error('未收到受支持的研究草稿。可手动填写研究卡。');
       card.value = draft.card;
       needsReview.value = draft.needsReview;
+      draftSource.value = draft.source;
     });
   }
 
@@ -185,6 +191,14 @@ export function useDialogueResearch() {
     });
   }
 
+  async function readVersion(id: string) {
+    const owner = sessionId;
+    if (disposed || !versions.value.includes(id)) throw new Error('该版本不属于当前会话');
+    const next = await dialogueResearch.read(owner, id);
+    if (disposed || owner !== sessionId || !versions.value.includes(id)) throw new Error('会话或版本已切换');
+    return next;
+  }
+
   function cancel() {
     if (!task.value || !isPending.value) return;
     const id = task.value.id;
@@ -206,7 +220,7 @@ export function useDialogueResearch() {
   onMounted(() => { persist(); void checkData(); void refreshVersions(); });
   onUnmounted(() => { disposed = true; clearTimeout(timer); });
   return {
-    card, capability, capabilityError, needsReview, task, activeId, versions, busy, confirmed, error,
-    validation, isPending, canSubmit, checkData, resetSession, propose, submit, readCurrent, cancel, retry, refreshVersions,
+    card, capability, capabilityError, modelAvailable, draftSource, needsReview, task, activeId, versions, busy, confirmed, error,
+    validation, isPending, canSubmit, checkData, resetSession, propose, submit, readCurrent, readVersion, cancel, retry, refreshVersions,
   };
 }

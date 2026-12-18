@@ -4,11 +4,29 @@
 
 ## 已实现
 
-- 研究卡是本地受限模板，不调用大模型，不保留原始问题。不支持的品种、观察窗和明确超出模板的规则拒绝。规则与合成数据版本一起计算不可变 SHA-256 指纹；同一浏览器会话重复提交去重。
+- 研究卡默认由本地受限模板生成，不保留原始问题。不支持的品种、观察窗和明确超出模板的规则拒绝。规则与合成数据版本一起计算不可变 SHA-256 指纹；同一浏览器会话重复提交去重。
 - 内置固定、双边的毫秒级合成报价。使用触发前历史区间、5/10 秒中间价位移与首次越线，逐候选阈值去重，共用双方向观察冷却；对同一毫秒保留输入顺序，空档过长后重新预热。10/30 秒结果标签只用于结算。
 - 模拟入场考虑延迟与双边报价，往返佣金和滑点按每单位 USD 扣除。分组统计展示事件数、顺势数与模拟净均值，跨阈值样本不可相加作为独立样本。
 - 拒绝非内置数据版本、任意路径或字段。沿用控制面管理员鉴权，不扩大查看角色权限。会话不能读取、取消其他会话任务；单执行器与有界队列；取消后不发布结果。演示运行记录在当前进程最多保留 64 条，终态 2 小时过期，后端重启不会保留；浏览器当前页签可恢复会话。
 
 ## 当前门槛与后续
 
-所有演示一律「证据不足」。不接正式券商档案或盲测，不推荐交易阈值、不生成 MQL5、不变更任何实盘设置。后续先接独立数据/成本准入、正式样本外评价和冻结版本对照，再接可选的模型提案与 MT5 一致性验证。现有 A/B 工具链不变。
+所有网页演示一律「证据不足」，不得读取正式报价或盲测档案，也不提供 MQL5 按钮。正式工作走下面的独立离线评审，不改变 A/B 数据准入或实盘设置。
+
+## 可选：本机 Ollama 生成研究卡
+
+默认不开启。运行 AlphaRsiX 的机器须已有 Ollama 和已安装的本地模型。Ollama 应用设置 `OLLAMA_NO_CLOUD=1` 后重启；不要把 Ollama 端口公开或反代到云端。给 AlphaRsiX 服务设置 `ALPHARSIX_DIALOGUE_OLLAMA_MODEL=<本机模型标签>` 后重启；服务只访问自身网络命名空间的 `127.0.0.1:11434`。容器若无法到达自己的回环地址上的 Ollama，保持关闭或按部署要求配置同一网络命名空间；不建议扩大监听范围。
+
+在研究页每次可选择「用本机模型辅助生成」。只有勾选时才发送本次问题，不附带数据文件或运行记录。问题中不要输入交易账户、密钥或原始行情；检出明显的敏感内容时退回本地模板。模型只可补充未明确的观察窗、结果窗及方向，不能改变价格阈值、品种、资金或数据准入。程序校验结构并限时，失败退回本地模板；无论来源，都须人工确认后才可运行合成回放。不支持云模型或浏览器传入模型地址。此功能不下载模型、不调用外部接口、不触发实盘。
+
+## P1：独立离线评审与 Tester 批准包
+
+正式流不接到网页或模型。签名者须先用现有 A/B 准入流程和 `train_registrar.py verify` 核验来源，核对原始双边报价、Bybit-Live-2 的 `XAUUSD.s` 映射和券商时钟，另行复核固定 EA 版本、完整入场机会清单及对应净结果、账户成本。只准备覆盖所需的报价切片，不必把多年 Tick 复制进研究任务。短样本、合成 Tick、账户成本不明的归档不签正式收据。
+
+1. **预登记。** 把研究卡及计算计划写入 `plan.json`。顶层是 `card`、`plan`；后者包含 `train`、`validation`、`holdout`（UTC 日边界、半开区间：`fromUtcMs`、`toUtcMs`）、`candidates`（`band`、`thresholdUsd`）、`ordinaryThresholdUsd`、`signalMaxAgeMs`、`minDays`、`minOpportunities`、`minAccepted`、`costsVerified`。阈值须落到同一张冻结研究卡的网格。DEV 用 TRAIN 选择、用独立 VALID 判断是否值得送审，两者不读取 HOLDOUT。
+2. **独立材料。** 常规评审机得到只读 DEV 材料；另一处独立机只在获批时得到 HOLDOUT 材料。每个目录固定有 `review.json` 和 64 字节 `review.sig`，Ed25519 签名覆盖域前缀 `ALPHARSIX_DIALOGUE_REVIEW_V1` 加一个 LF，再加清单的准确字节。清单写入同名 `schema`，`stage`、`venue`、`brokerSymbol`、`dataKind: ORIGINAL_BID_ASK`、`costsVerified`、`sourceProofSha256`、`costProfileSha256`、`baselineSha256`，以及 `files` 的文件 SHA-256 和 `quoteSlices` 的 `file/fromUtcMs/toUtcMs`。每个 `ticks-NNN.csv` 的列为 `utcMs,bid,ask`，毫秒非降序、含足量因果预热；不跨区、每片最多 10 万报价。 `expected.json` 是冻结 EA 的入场清单（`id,entryUtcMs,direction`）；`opportunities.json` 同序且增加 `closeUtcMs,netUsd`。所有输入哈希都在读入前校验，拒绝符号链接和未签名材料。
+3. **只读运行。** 使用仓库已有的 [PropertiesLauncher 启动方式](../../alpharsix-research/independent-artifact-store.md)，主类换成 `com.quant.alpharsix.server.service.DialogueReviewCli`。参数：`DEV 材料目录 独立公钥DER 公钥SHA256 新报告.json`。HOLDOUT 的参数在末尾额外加独立审计目录，并要求签入 `frozen.json`（`devResultSha256,planSha256,costProfileSha256,baselineSha256,candidate`）；只有评审者确认 DEV 有支持证据后才签。盲测开始前消费同一来源摘要的一次性标记，失败亦不得自动重跑。材料与审计目录不要挂到 Web 进程。
+4. **解释结果。** 同一批基准 EA 机会计算原策略、普通动量过滤、价位阈值过滤。过滤掉的机会计零，不以减少交易次数抬高结果；比较 UTC 日的增量，缺样本、成本证据或保守下界不支持都不升级。按 UTC 日计算的下界是诊断，不是跨试验校正后的统计置信区间，不能替代研究登记和人工审批。评审输出只供复核，不自动发布。
+5. **MT5 交付。** [模板、仅 Tester 使用的校验壳及逐事件比对](../../scripts/mql5/dialogue-factor/)均不发单。独立评审者必须核对冻结配置、干净编译记录，以及对同一报价输入的实际 Tester 事件一致性。签署独立的 `ALPHARSIX_DIALOGUE_EXPORT_V1` 批准后，`alpharsix-research/export_dialogue_mql5.py` 才能打包 Tester 源码和冻结配置；只产出新的 ZIP，不包含原始行情，不改终端。批准文件 `approval.json` 的签名域是 `ALPHARSIX_DIALOGUE_EXPORT_V1` 加一个 LF，再加原始 JSON 字节。清单必须签入 `testerRunVerified: true`、`compileVerified: true`，绑定 `holdout-report.json`、`parity-report.json`、`metaeditor.log` 及两份 MQL5 源码摘要。参数见脚本 `--help`。带合成夹具的通过只证明实现可运行，不是正式验收。
+
+当前未使用独立签名的真实 Bybit TRAIN/HOLDOUT、账户成本证明或固定 EA 交易清单。没有这些材料，不应给出盈利阈值或发布正式包。

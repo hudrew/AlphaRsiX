@@ -19,6 +19,7 @@ export type DialogueCapability = {
   dataVersion: 'synthetic-xauusd-v1';
   classification: 'SYNTHETIC';
   formalAvailable: false;
+  modelAvailable?: boolean;
   reason: string;
 };
 
@@ -42,11 +43,13 @@ export type DialogueRun = {
   error?: string;
 };
 
+export type DialogueDraftSource = 'LOCAL_TEMPLATE' | 'LOCAL_MODEL';
+
 const base = '/research/dialogue';
 export const dialogueResearch = {
   capabilities: () => apiRequest<DialogueCapability>(base + '/capabilities'),
-  draft: (question: string) => apiRequest<{ card: DialogueCard; needsReview: string[]; source: 'LOCAL_TEMPLATE' }>(
-    base + '/draft', 'POST', { question }
+  draft: (question: string, useModel = false) => apiRequest<{ card: DialogueCard; needsReview: string[]; source: DialogueDraftSource }>(
+    base + '/draft', 'POST', useModel ? { question, useModel: true } : { question }
   ),
   submit: (sessionId: string, dataVersion: DialogueCapability['dataVersion'], card: DialogueCard) =>
     apiRequest<DialogueRun>(base + '/runs', 'POST', { sessionId, card, dataVersion, confirmed: true }),

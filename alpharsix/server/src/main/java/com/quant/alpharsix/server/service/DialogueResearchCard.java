@@ -20,7 +20,14 @@ final class DialogueResearchCard {
 
     private DialogueResearchCard() {}
 
+    record Extraction(DialogueResearchService.Draft draft, boolean observationExplicit,
+                      boolean outcomeExplicit, boolean directionExplicit) {}
+
     static DialogueResearchService.Draft draft(String question) {
+        return extract(question).draft();
+    }
+
+    static Extraction extract(String question) {
         if (question == null || question.isBlank() || question.length() > 600) {
             throw bad("请输入 1–600 字的研究问题");
         }
@@ -31,7 +38,7 @@ final class DialogueResearchCard {
                 || question.matches("(?s).*(白银|比特币|以太坊|跨品种|持仓量|机器学习|实盘下单|反向开仓|反转|反弹|均值回归|绝对价位|整数关口).*")) {
             throw bad("当前模板不支持其他品种、指定关口分组或非顺势规则；可手填已有模板");
         }
-        String[] windows = AFTER.split(question, 2);
+        String[] windows = AFTER.split(question.replaceAll("过去\\s*15\\s*分钟(?:内)?(?:的)?(?:价格)?区间", "价位"), 2);
         var review = new ArrayList<String>();
         int observation = seconds(windows[0], 5, Set.of(5, 10), "观察窗", review);
         int outcome = windows.length == 2 ? seconds(windows[1], 10, Set.of(10, 30), "结果窗", review) : 10;
@@ -48,8 +55,11 @@ final class DialogueResearchCard {
             review.add("0.5–2 USD 是演示网格，不是模型或系统推荐值。");
         }
         review.add("价位默认使用触发前 15 分钟区间；请确认方向、网格和模拟成本。");
-        return new DialogueResearchService.Draft(new DialogueTickReplay.Card("XAUUSD.s", observation, outcome,
+        var draft = new DialogueResearchService.Draft(new DialogueTickReplay.Card("XAUUSD.s", observation, outcome,
                 min, .5, max, direction, "RANGE_15M", 1000, 250, 0, .05), List.copyOf(review), "LOCAL_TEMPLATE");
+        return new Extraction(draft, SECONDS.matcher(windows[0]).find(),
+                windows.length == 2 && SECONDS.matcher(windows[1]).find(),
+                !"BOTH".equals(direction) || question.matches("(?s).*(双向|涨跌都看|多空都看|上涨和下跌).*"));
     }
 
     private static int seconds(String phrase, int fallback, Set<Integer> allowed, String label, List<String> review) {

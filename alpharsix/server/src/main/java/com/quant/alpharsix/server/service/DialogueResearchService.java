@@ -49,7 +49,7 @@ public final class DialogueResearchService {
         DialogueTickReplay.Result evaluate(DialogueTickReplay.Card card, BooleanSupplier cancelled);
     }
 
-    public record Capabilities(String dataVersion, String classification, boolean formalAvailable, String reason) {}
+    public record Capabilities(String dataVersion, String classification, boolean formalAvailable, String reason, boolean modelAvailable) {}
     public record Draft(DialogueTickReplay.Card card, List<String> needsReview, String source) {}
     public record Task(UUID id, State state, DialogueTickReplay.Card card, String dataVersion, String cardHash,
                        long createdAtUtcMs, DialogueTickReplay.Result result, String error) {}
@@ -58,9 +58,9 @@ public final class DialogueResearchService {
         boolean terminal() { return this != QUEUED && this != RUNNING; }
     }
 
-    public Capabilities capabilities() {
+    public Capabilities capabilities(boolean modelAvailable) {
         return new Capabilities(DATA_VERSION, "SYNTHETIC", false,
-                "仅能演示。未接入该模板的正式签名数据、成本复核及样本外证据；禁止导出策略。");
+                "仅能演示。未接入该模板的正式签名数据、成本复核及样本外证据；禁止导出策略。", modelAvailable);
     }
 
     public Draft draft(String question) {

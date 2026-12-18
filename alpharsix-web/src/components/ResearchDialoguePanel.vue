@@ -7,8 +7,14 @@
         <label for="factor-question">你想验证什么？</label>
         <textarea id="factor-question" v-model="question" rows="4" maxlength="500" :disabled="busy || isPending"
           placeholder="例如：黄金在不同价位，过去 5 秒上涨多少美元后，未来 30 秒更容易顺势？" />
-        <p class="subtext">当前由本地模板生成草稿，未连接大模型。也可以直接编辑研究卡。</p>
-        <button type="button" :disabled="!question.trim() || busy || isPending" @click="propose(question)">生成研究卡</button>
+        <p class="subtext">默认用本地模板生成草稿，也可以直接编辑研究卡。</p>
+        <label v-if="modelAvailable" class="confirm-rule">
+          <input id="dialogue-use-local-model" v-model="useModel" type="checkbox" :disabled="!question.trim() || busy || isPending">
+          仅本次使用已配置的本地模型
+        </label>
+        <p v-if="modelAvailable" class="subtext">勾选后，只有本次问题会发给已配置的本地模型，不会发送原始交易数据。请勿在问题中填写账户或密钥。</p>
+        <button type="button" :disabled="!question.trim() || busy || isPending" @click="generateCard">生成研究卡</button>
+        <p v-if="draftSource" class="subtext" role="status">草稿来源：{{ draftSource === 'LOCAL_MODEL' ? '本地模型' : '本地模板' }}</p>
         <ul v-if="needsReview.length" class="subtext"><li v-for="(item, index) in needsReview" :key="index">{{ item }}</li></ul>
         <button type="button" :disabled="busy || isPending" @click="startNew">新会话</button>
       </section>
@@ -57,6 +63,7 @@
             <button type="button" :disabled="busy" @click="readCurrent()">刷新任务</button>
             <button v-if="['FAILED', 'CANCELLED'].includes(task.state)" type="button" :disabled="busy" @click="retry">按冻结规则重试</button>
             <template v-if="task.state === 'COMPLETED' && task.result?.disposition === 'INSUFFICIENT_EVIDENCE'">
+              <button v-if="completedDemo(task)" type="button" @click="downloadDemoReceipt(task)">下载合成演示 JSON</button>
               <p><strong>证据不足，不能给出盈利阈值。</strong> 以下仅为演示统计；不同阈值的事件可能重复，不能把单元格样本相加。</p>
               <div v-for="direction in directions" :key="direction" class="dialogue-table">
                 <table>
@@ -82,6 +89,7 @@
           </li></ul>
           <p v-else>当前会话暂无运行记录。</p>
           <p v-if="task">卡片指纹：<code class="fingerprint">{{ task.cardHash }}</code></p>
+          <ResearchDialogueVersionCompare v-if="versions.length >= 2" :versions="versions" :read="readVersion" />
         </template>
       </section>
     </div>
@@ -90,17 +98,20 @@
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
+import ResearchDialogueVersionCompare from '@/components/ResearchDialogueVersionCompare.vue';
+import { completedDemo, downloadDemoReceipt } from '@/api/dialogueReceipts';
 import { useDialogueResearch } from '@/composables/useDialogueResearch';
 import type { DialogueCell, DialogueRun } from '@/api/dialogueResearch';
 
 const {
-  card, capability, capabilityError, needsReview, task, activeId, versions, busy, confirmed, error,
-  validation, isPending, canSubmit, checkData, resetSession, propose, submit, readCurrent, cancel, retry, refreshVersions,
+  card, capability, capabilityError, modelAvailable, draftSource, needsReview, task, activeId, versions, busy, confirmed, error,
+  validation, isPending, canSubmit, checkData, resetSession, propose, submit, readCurrent, readVersion, cancel, retry, refreshVersions,
 } = useDialogueResearch();
 
 const tabs = { card: '研究卡', data: '数据检查', results: '结果', versions: '版本' } as const;
 const tab = ref<keyof typeof tabs>('card');
 const question = ref('');
+const useModel = ref(false);
 const statusLabel: Record<DialogueRun['state'], string> = {
   QUEUED: '排队中', RUNNING: '回放中', COMPLETED: '已完成', FAILED: '失败', CANCELLED: '已取消',
 };
@@ -115,6 +126,15 @@ watch(card, () => { confirmed.value = false; }, { deep: true, flush: 'sync' });
 function cellTone(dir: DialogueCell['direction'], band: DialogueCell['band'], threshold: number) {
   const mean = cellIndex.value.get(cellKey(dir, band, threshold))?.netMeanUsd;
   return mean == null || mean === 0 ? 'neutral' : mean > 0 ? 'positive' : 'negative';
+}
+
+watch(question, () => { useModel.value = false; }, { flush: 'sync' });
+watch(modelAvailable, available => { if (!available) useModel.value = false; }, { flush: 'sync' });
+
+function generateCard() {
+  const optedIn = useModel.value;
+  useModel.value = false;
+  return propose(question.value, optedIn);
 }
 
 function cellText(dir: DialogueCell['direction'], band: DialogueCell['band'], threshold: number) {
@@ -136,6 +156,7 @@ async function openVersion(id: string) {
 function startNew() {
   resetSession();
   question.value = '';
+  useModel.value = false;
   tab.value = 'card';
 }
 </script>
