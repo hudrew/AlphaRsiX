@@ -48,3 +48,20 @@ def test_stdlib_preflight_module_and_old_cli_share_help(tmp_path):
                          cwd=ROOT, capture_output=True, check=True)
     assert old.stdout == new.stdout
     assert b'--expected-manifest-sha256' in new.stdout
+
+
+def test_every_legacy_wrapper_has_its_packaged_source():
+    missing = []
+    for entry in ROOT.glob('*.py'):
+        for node in ast.walk(ast.parse(entry.read_text(encoding='utf-8'))):
+            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                    and node.func.id == '_run_legacy' and len(node.args) == 2
+                    and isinstance(node.args[1], ast.Constant)
+                    and isinstance(node.args[1].value, str)):
+                module = node.args[1].value
+                parts = module.split('.')
+                assert parts[0] == PACKAGE.name
+                target = ROOT.joinpath(*parts).with_suffix('.py')
+                if not target.is_file():
+                    missing.append((entry.name, module))
+    assert not missing
