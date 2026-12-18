@@ -61,6 +61,31 @@ describe('cross asset chart panel', () => {
     w.unmount();
   });
 
+  it('shows sanitized ingress reasons separately from market quote status and clears old diagnostics', async () => {
+    request.mockResolvedValueOnce({
+      ...record([bond]),
+      ingress: { state: 'AVAILABLE', publicationAgeMs: 2500, rejectedRows: 1, quotes: [
+        { id: 'US10Y', state: 'REJECTED', reason: 'IDENTITY_MISMATCH', quoteAgeMs: 800 },
+        { id: 'DXY', state: '/private/provider.csv', reason: '/private/quotes.json', quoteAgeMs: -9 },
+      ] },
+    }).mockRejectedValueOnce(new Error('timeout'));
+    const w = mount(GoldCrossAssetBar, { global: { stubs: { ElButton: true } } });
+    await flushPromises();
+    const panel = w.get('[aria-label="跨资产采集状态"]');
+    expect(panel.text()).toContain('已收到采集发布');
+    expect(panel.text()).toContain('2 秒');
+    expect(panel.text()).toContain('1 项未通过校验');
+    const us10y = w.get('[data-asset="US10Y"]');
+    expect(us10y.get('.quote-status').text()).toBe('实时');
+    expect(us10y.get('.quote-details').text()).toContain('报价来源或合约不一致');
+    expect(w.get('[data-asset="DXY"] .quote-details').text()).toContain('原因未知');
+    expect(w.text()).not.toContain('/private/');
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(panel.text()).toBe('采集：状态未知');
+    expect(us10y.get('.quote-details').text()).toContain('暂不可用');
+    w.unmount();
+  });
+
   it('demotes old snapshot on failed poll and clears it when unauthorized', async () => {
     request.mockResolvedValueOnce(record([bond])).mockRejectedValueOnce(new Error('timeout'))
       .mockRejectedValueOnce(Object.assign(new Error('forbidden'), { status: 403 }));

@@ -4,6 +4,7 @@ import com.quant.alpharsix.server.framework.aop.AuditLog;
 import com.quant.alpharsix.server.framework.web.ApiAuthFilter;
 import com.quant.alpharsix.server.service.NewsService;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -26,7 +27,7 @@ public class NewsController {
     }
 
     @GetMapping("/items")
-    public NewsService.Feed items(HttpServletRequest request,
+    public NewsService.Feed items(HttpServletRequest request, HttpServletResponse response,
                                   @RequestParam(defaultValue = "") String q,
                                   @RequestParam(defaultValue = "") String kind,
                                   @RequestParam(defaultValue = "") String sourceId,
@@ -35,9 +36,11 @@ public class NewsController {
                                   @RequestParam(defaultValue = "") String language,
                                   @RequestParam(defaultValue = "") String after,
                                   @RequestParam(defaultValue = "") String before,
-                                  @RequestParam(defaultValue = "100") int limit) {
+                                  @RequestParam(defaultValue = "100") int limit,
+                                  @RequestParam(defaultValue = "") String cursor) {
+        response.setHeader("Cache-Control", "no-store");
         boolean viewer = Boolean.TRUE.equals(request.getAttribute(ApiAuthFilter.DASHBOARD_VIEWER_ATTRIBUTE));
-        return news.feed(!viewer, q, kind, sourceId.isBlank() ? source : sourceId, category, language, after, before, limit);
+        return news.feed(!viewer, q, kind, sourceId.isBlank() ? source : sourceId, category, language, after, before, limit, cursor);
     }
 
     @GetMapping("/sources")

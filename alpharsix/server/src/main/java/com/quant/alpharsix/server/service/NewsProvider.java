@@ -18,7 +18,11 @@ public interface NewsProvider {
     }
 
     record MarketQuote(Double up, Double down, Instant deadline, Instant updatedAt, String state,
-                       String labelA, String labelB, String quoteType) {
+                       String labelA, String labelB, String quoteType, String quoteState) {
+        public MarketQuote(Double up, Double down, Instant deadline, Instant updatedAt, String state,
+                           String labelA, String labelB, String quoteType) {
+            this(up, down, deadline, updatedAt, state, labelA, labelB, quoteType, null);
+        }
         public MarketQuote(Double up, Double down, Instant deadline, Instant updatedAt, String state) {
             this(up, down, deadline, updatedAt, state, "Up", "Down", "OUTCOME_PRICE");
         }

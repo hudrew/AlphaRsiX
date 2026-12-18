@@ -56,6 +56,7 @@ public class NewsService {
     private static final Pattern SLUG = Pattern.compile("[a-z0-9]+(?:-[a-z0-9]+)*");
     private static final Pattern META = Pattern.compile("[a-zA-Z0-9_-]{1,32}");
     private static final Pattern CONTROL = Pattern.compile("[\\p{Cc}\\p{Cf}]");
+    private static final long MAX_MARKET_QUOTE_AGE_SECONDS = 900;
     private static final Instant FLOOR = Instant.parse("1970-01-01T00:00:00Z");
     private static final Instant CEILING = Instant.parse("9999-01-01T00:00:00Z");
 
@@ -76,7 +77,7 @@ public class NewsService {
     public record Prediction(String id, String sourceId, String sourceName, String kind, String title, String url,
                              Instant publishedAt, Instant receivedAt, NewsProvider.MarketQuote market) {}
     public record FeedStatus(String sourceId, String sourceName, String kind, String status, Instant lastSuccessAt) {}
-    public record Feed(List<Item> items, List<Link> links, List<Prediction> predictions, List<FeedStatus> statuses) {}
+    public record Feed(List<Item> items, List<Link> links, List<Prediction> predictions, List<FeedStatus> statuses, String nextCursor) {}
     public record Outcome(String status, String detail) {}
 
     private record Permit(NewsStore.Source source, NewsProvider provider, String secret, String lease, Outcome denied) {
@@ -165,6 +166,11 @@ public class NewsService {
 
     public Feed feed(boolean admin, String q, String kind, String source, String category, String language,
                      String after, String before, int limit) {
+        return feed(admin, q, kind, source, category, language, after, before, limit, "");
+    }
+
+    public Feed feed(boolean admin, String q, String kind, String source, String category, String language,
+                     String after, String before, int limit, String encodedCursor) {
         NewsStore db = database();
         Instant a = date(after, FLOOR);
         Instant b = date(before, CEILING);
@@ -174,26 +180,44 @@ public class NewsService {
                 .filter(s -> !social || secret(s.config()).isBlank() || s.config().authorizationRef().isBlank()
                         || "AUTH_REQUIRED".equals(s.status()))
                 .map(s -> s.config().id()).collect(java.util.stream.Collectors.toSet());
-        List<Item> items = db.items(admin, social, bounded(q, 160), upper(kind, 32), bounded(source, 48),
-                        upper(category, 32), bounded(language, 32).toLowerCase(Locale.ROOT),
-                        a, b, Math.clamp(limit, 1, 200), false).stream()
-                .filter(i -> !hidden.contains(i.sourceId()))
+        String search = bounded(q, 160);
+        String byKind = upper(kind, 32);
+        String bySource = bounded(source, 48);
+        String byCategory = upper(category, 32);
+        String byLanguage = bounded(language, 32).toLowerCase(Locale.ROOT);
+        int pageSize = Math.clamp(limit, 1, 200);
+        String viewKey = NewsPageCursor.viewKey(admin, social, search, byKind, bySource, byCategory, byLanguage, a, b, pageSize);
+        NewsPageCursor position;
+        try {
+            position = NewsPageCursor.decode(encodedCursor, viewKey);
+            if (position != null && (position.time().isBefore(a) || !position.time().isBefore(b))) {
+                throw new IllegalArgumentException("cursor outside date range");
+            }
+        } catch (IllegalArgumentException ex) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "资讯分页游标无效或已失效，请刷新列表");
+        }
+        List<NewsStore.Item> matching = db.items(admin, social, search, byKind, bySource, byCategory, byLanguage,
+                a, b, pageSize + 1, false, hidden, position);
+        String nextCursor = matching.size() > pageSize
+                ? NewsPageCursor.from(matching.get(pageSize - 1)).encode(viewKey) : null;
+        List<Item> items = matching.stream().limit(pageSize)
                 .map(i -> new Item(i.id(), i.sourceId(), i.sourceName(), i.kind(), i.title(), i.url(),
                         i.publishedAt(), i.receivedAt(), i.category(), i.language()))
                 .toList();
         List<Link> links = known.stream().map(NewsStore.Source::config).filter(c -> LINK.contains(c.kind()))
                 .filter(c -> safeUri(c.endpoint()) != null)
                 .map(c -> new Link(c.id(), c.name(), c.kind(), c.endpoint())).toList();
+        Instant readAt = clock.instant();
         List<Prediction> predictions = db.items(admin, social, "", "", "", "", "", FLOOR, CEILING, 50, true)
                 .stream().filter(i -> i.market() != null)
                 .map(i -> new Prediction(i.id(), i.sourceId(), i.sourceName(), i.kind(), i.title(), i.url(),
-                        i.publishedAt(), i.receivedAt(), guardedMarket(i.market(), clock.instant())))
+                        i.publishedAt(), i.receivedAt(), guardedSourceMarket(i, readAt)))
                 .toList();
         List<FeedStatus> statuses = known.stream().filter(s -> s.config().enabled())
                 .filter(s -> admin || !"TELEGRAM".equals(s.config().kind()))
                 .filter(s -> !LINK.contains(s.config().kind()))
                 .map(this::view).map(s -> new FeedStatus(s.id(), s.name(), s.kind(), s.status(), s.lastSuccessAt())).toList();
-        return new Feed(items, links, predictions, statuses);
+        return new Feed(items, links, predictions, statuses, nextCursor);
     }
 
     public SourceView save(String id, SourceInput input) {
@@ -272,8 +296,13 @@ public class NewsService {
             if (blocked != null) next = blocked;
             if (probe && "TEST_OK".equals(result)) {
                 // Probe success never advances the cursor, populates items, or masquerades as fresh news.
-                db.finish(latest, p.lease(), latest.lastSuccess() == null ? "NOT_CHECKED" : "OK",
-                        now, null, null, null, List.of());
+                // A successful reachability probe cannot republish a prediction invalidated by a failed sync.
+                String prior = PREDICTION.contains(c.kind()) ? latest.status()
+                        : latest.lastSuccess() == null ? "NOT_CHECKED" : "OK";
+                // Reenable scheduler attempts after a successful probe without re-blessing old predictions.
+                if (PREDICTION.contains(c.kind()) && Set.of("AUTH_REQUIRED", "INVALID_SOURCE", "UNSUPPORTED").contains(prior))
+                    prior = "NOT_CHECKED";
+                db.finish(latest, p.lease(), prior, now, null, null, null, List.of());
             } else {
                 boolean synced = !probe && ("OK".equals(result) || "NO_ITEMS".equals(result));
                 db.finish(latest, p.lease(), result, next, blocked,
@@ -371,7 +400,7 @@ public class NewsService {
         else if (SOCIAL.contains(c.kind()) && (!social || !configured)) status = "AUTH_REQUIRED";
         else if (s.leaseUntil() != null && now.isBefore(s.leaseUntil())) status = "IN_PROGRESS";
         else if (("OK".equals(status) || "NO_ITEMS".equals(status)) && s.lastSuccess() != null
-                && now.isAfter(s.lastSuccess().plusSeconds(Math.max(180, c.intervalSeconds() * 3L)))) status = "STALE";
+                && now.isAfter(s.lastSuccess().plusSeconds(syncFreshnessWindow(c.intervalSeconds())))) status = "STALE";
         return new SourceView(c.id(), c.name(), c.kind(), c.endpoint(), c.account(), c.enabled(),
                 c.intervalSeconds(), c.includeKeywords(), c.excludeKeywords(), c.dailyLimit(), c.monthlyLimit(),
                 c.retentionDays(), c.authorizationRef(), c.credentialRef(), configured, status, result(status).detail(),
@@ -382,54 +411,81 @@ public class NewsService {
         if (batch.articles() == null) return List.of();
         List<NewsStore.Article> out = new ArrayList<>();
         Instant cutoff = now.minus(c.retentionDays(), ChronoUnit.DAYS);
-        for (NewsProvider.Article a : batch.articles().stream().limit(100).toList()) {
+        boolean prediction = PREDICTION.contains(c.kind());
+        boolean telegram = "TELEGRAM".equals(c.kind());
+        for (NewsProvider.Article a : batch.articles().stream().limit(prediction ? 1 : 100).toList()) {
             if (a == null || a.title() == null || a.title().isBlank()) continue;
             URI uri = safeUri(a.url());
-            if (uri == null) continue;
+            if (telegram) {
+                if (a.externalId() == null || !a.externalId().matches("[1-9][0-9]{0,19}")) continue;
+                if (uri == null && a.url() != null && !a.url().isBlank()) continue;
+                if (uri != null && (!"t.me".equals(uri.getHost()) || uri.getRawQuery() != null
+                        || !uri.getRawPath().matches("/[A-Za-z0-9_]{4,64}/" + a.externalId()))) continue;
+            } else if (uri == null) {
+                continue;
+            }
             String rawTitle = CONTROL.matcher(a.title()).replaceAll(" ").strip();
             if (rawTitle.isBlank() || !"X".equals(c.kind()) && !PREDICTION.contains(c.kind())
                     && !matches(rawTitle, c.includeKeywords(), c.excludeKeywords()))
                 continue;
             Instant at = a.publishedAt();
-            if (at != null && at.isBefore(cutoff)) continue;
+            if (!prediction && at != null && at.isBefore(cutoff)) continue;
             if ("X".equals(c.kind()) && (at == null || at.isAfter(now.plusSeconds(90)))) continue;
-            if ("TELEGRAM".equals(c.kind()) && (at == null || at.isBefore(since) || at.isAfter(now.plusSeconds(90)))) continue;
+            if (telegram && (at == null || since == null || at.isBefore(since) || at.isAfter(now.plusSeconds(90)))) continue;
             if (at != null && at.isAfter(now.plusSeconds(90))) at = null;
             String title = "X".equals(c.kind()) ? "X 博主新帖" : truncate(rawTitle, 280);
-            boolean prediction = PREDICTION.contains(c.kind());
             if (prediction && (a.market() == null || !validMarketSource(c, uri, a.market()))) continue;
-            String url = uri.toASCIIString();
+            String url = uri == null ? null : uri.toASCIIString();
             String id = a.externalId() == null || a.externalId().isBlank() ? url : a.externalId();
+            String key = hash(id);
+            // A private/username-less chat has no public permalink. Deduplicate by message ID,
+            // not by NULL/empty links, and use the same identity if a public username later changes.
+            String urlKey = telegram ? hash("telegram:url-key:v1:" + key) : hash(url);
             String category = SOCIAL.contains(c.kind()) ? "SOCIAL"
                     : KINDS.contains(c.kind()) && (c.kind().equals("FED_RSS") || c.kind().equals("BLS_RSS") || c.kind().equals("CN_NBS_RSS"))
                     ? "OFFICIAL" : "NEWS";
             String language = a.language() != null && META.matcher(a.language()).matches()
                     ? a.language().toLowerCase(Locale.ROOT) : "unknown";
-            out.add(new NewsStore.Article(hash(id), hash(url), title, url, at,
+            out.add(new NewsStore.Article(key, urlKey, title, url, at,
                     prediction ? "PREDICTION" : category, language, prediction ? guardedMarket(a.market(), now) : null));
         }
         return List.copyOf(out);
     }
 
     static NewsProvider.MarketQuote guardedMarket(NewsProvider.MarketQuote market, Instant now) {
-        String state = Objects.toString(market.state(), "");
         Instant deadline = market.deadline();
         Instant updated = market.updatedAt();
         Double up = market.up(), down = market.down();
+        String state = Objects.toString(market.state(), "");
         if (updated != null && updated.isAfter(now.plusSeconds(90))) updated = null;
-        if ("CLOSED".equals(state) || deadline != null && !now.isBefore(deadline)) {
-            state = "CLOSED";
-        } else if (updated != null && updated.isBefore(now.minusSeconds(900))) {
-            state = "STALE";
-        } else if (!(Set.of("OPEN", "ACTIVE").contains(state) && updated != null && deadline != null && validProbability(up) && validProbability(down)
-                && Math.abs(up + down - 1d) <= 0.04d)) {
-            state = "UNKNOWN";
-        } else {
-            state = "OPEN";
+        if ("CLOSED".equals(state) || deadline != null && !now.isBefore(deadline)) state = "CLOSED";
+        else if (!Set.of("OPEN", "ACTIVE").contains(state)) state = "UNKNOWN";
+        else state = "OPEN";
+        String quoteState = "UNAVAILABLE";
+        if ("OPEN".equals(state) && updated != null && deadline != null) {
+            if (updated.isBefore(now.minusSeconds(MAX_MARKET_QUOTE_AGE_SECONDS))) quoteState = "STALE";
+            else if (validProbability(up) && validProbability(down) && Math.abs(up + down - 1d) <= 0.04d)
+                quoteState = "FRESH";
         }
-        if (!"OPEN".equals(state)) { up = null; down = null; }
+        if (!"FRESH".equals(quoteState)) { up = null; down = null; }
         return new NewsProvider.MarketQuote(up, down, deadline, updated, state,
-                market.labelA(), market.labelB(), market.quoteType());
+                market.labelA(), market.labelB(), market.quoteType(), quoteState);
+    }
+
+    /** The status and quote share one database read snapshot; a stale success cannot overrule a failure. */
+    static NewsProvider.MarketQuote guardedSourceMarket(NewsStore.Item item, Instant now) {
+        var market = guardedMarket(item.market(), now);
+        Instant success = item.sourceLastSuccess();
+        String gate = !"OK".equals(item.sourceStatus()) || success == null || success.isAfter(now.plusSeconds(90))
+                ? "UNAVAILABLE"
+                : success.isBefore(now.minusSeconds(syncFreshnessWindow(item.sourceIntervalSeconds()))) ? "STALE" : null;
+        if (!"OPEN".equals(market.state()) || gate == null) return market;
+        return new NewsProvider.MarketQuote(null, null, market.deadline(), market.updatedAt(), market.state(),
+                market.labelA(), market.labelB(), market.quoteType(), gate);
+    }
+
+    private static long syncFreshnessWindow(int intervalSeconds) {
+        return Math.max(180, intervalSeconds * 3L);
     }
 
     private static boolean validMarketSource(NewsStore.Config config, URI uri, NewsProvider.MarketQuote market) {

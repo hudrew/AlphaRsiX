@@ -18,6 +18,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -42,22 +43,51 @@ class NewsPersistenceTest {
             try (var conn = data.getConnection()) {
                 ScriptUtils.executeSqlScript(conn, new ClassPathResource("db/schema.sql"));
             }
+            Flyway.configure().dataSource(data).defaultSchema(schema).locations("classpath:db/migration")
+                    .baselineOnMigrate(true).baselineVersion("1").target("5").load().migrate();
+            var jdbc = JdbcClient.create(data);
+            jdbc.sql("""
+                    INSERT INTO t_news_source(id,name,kind,interval_seconds,retention_days)
+                    VALUES ('already-public','old Telegram','TELEGRAM',300,1)
+                    """).update();
+            String legacyKey = NewsService.hash("5");
+            jdbc.sql("""
+                    INSERT INTO t_news_item (source_id,external_key,url_key,title,original_url,
+                        published_at,received_at,expires_at,category,language)
+                    VALUES ('already-public',:key,:oldKey,'old article','https://t.me/public_chat/5',
+                        now(),now(),now()+interval '1 day','SOCIAL','en')
+                    """).param("key", legacyKey).param("oldKey", NewsService.hash("https://t.me/public_chat/5")).update();
             var flyway = Flyway.configure().dataSource(data).defaultSchema(schema).locations("classpath:db/migration")
                     .baselineOnMigrate(true).baselineVersion("1").load();
             flyway.migrate();
-            assertEquals("5", flyway.info().current().getVersion().getVersion());
+            assertEquals("6", flyway.info().current().getVersion().getVersion());
+            assertEquals(NewsService.hash("telegram:url-key:v1:" + legacyKey),
+                    jdbc.sql("SELECT url_key FROM t_news_item WHERE source_id='already-public'").query(String.class).single());
+            jdbc.sql("DELETE FROM t_news_source WHERE id='already-public'").update();
             Instant now = Instant.now();
             List<NewsProvider.Request> requests = new ArrayList<>();
+            AtomicReference<String> marketFailure = new AtomicReference<>();
+            AtomicReference<Instant> marketUpdated = new AtomicReference<>(now);
+            AtomicReference<Instant> oldAuthorizedSince = new AtomicReference<>();
             NewsProvider fake = new NewsProvider() {
                 @Override public boolean supports(String kind) { return true; }
                 @Override public Batch fetch(Request request) {
                     requests.add(request);
                     return switch (request.kind()) {
                         case "X" -> throw new Failure("ERROR");
-                        case "TELEGRAM" -> new Batch(List.of(new Article("1", "private", "https://t.me/c/4/2",
-                                request.notBefore().plusSeconds(1), "SOCIAL", "en")), "2");
-                        case "POLYMARKET" -> new Batch(List.of(new Article("4", "Gold Up/Down", "https://polymarket.com/event/gold-up-down",
-                                null, "PREDICTION", "en", new MarketQuote(.42, .58, now.plusSeconds(1200), now, "OPEN"))), "");
+                        case "TELEGRAM" -> {
+                            Instant before = oldAuthorizedSince.updateAndGet(x -> x == null ? request.notBefore() : x);
+                            yield new Batch(List.of(
+                                    new Article("1", "first private", null, before, "SOCIAL", "en"),
+                                    new Article("2", "second private", null, before, "SOCIAL", "en"),
+                                    new Article("3", "prior unauthorized", null, before.minusSeconds(1), "SOCIAL", "en")), "4");
+                        }
+                        case "POLYMARKET" -> {
+                            if (!request.probe() && marketFailure.get() != null) throw new Failure(marketFailure.get());
+                            yield new Batch(List.of(new Article("4", "Gold Up/Down", "https://polymarket.com/event/gold-up-down",
+                                    now.minusSeconds(86_401), "PREDICTION", "en",
+                                    new MarketQuote(.42, .58, now.plusSeconds(3 * 86_400), marketUpdated.get(), "OPEN"))), "");
+                        }
                         default -> new Batch(List.of(new Article("fed-1", "Fed release", "https://federalreserve.gov/new",
                                 now, "OFFICIAL", "en")), "next");
                     };
@@ -92,14 +122,55 @@ class NewsPersistenceTest {
             assertThrows(BizException.class,
                     () -> fourth.save("tg-two", input("TELEGRAM", "-1002", "ALPHARSIX_NEWS_CREDENTIAL_TEST", 0, 0, 0)));
             assertEquals("OK", fourth.run("tg-one", false).status());
-            assertEquals(2, feed(fourth, true).items().size());
+            var privateItems = feed(fourth, true).items().stream().filter(i -> i.kind().equals("TELEGRAM")).toList();
+            assertEquals(2, privateItems.size());
+            assertTrue(privateItems.stream().allMatch(i -> i.url() == null));
+            assertNotEquals(privateItems.getFirst().id(), privateItems.getLast().id());
             assertEquals(1, feed(fourth, false).items().size());
+            var fifth = service(data, fake, now.plusSeconds(80), env);
+            assertEquals("OK", fifth.run("tg-one", false).status());
+            assertEquals("4", requests.getLast().cursor());
+            assertEquals(3, feed(fifth, true).items().size());
+            var changeAuth = new NewsService.SourceInput("Telegram", "TELEGRAM", "", "-1001", true, 60, List.of(), List.of(),
+                    0, 0, 1, "new-review-ref", "ALPHARSIX_NEWS_CREDENTIAL_TEST", 1);
+            fifth.save("tg-one", changeAuth);
+            assertEquals(1, feed(fifth, true).items().size());
+            var later = service(data, fake, now.plusSeconds(100), env);
+            assertEquals("NO_ITEMS", later.run("tg-one", false).status());
+            assertEquals("", requests.getLast().cursor());
+            assertTrue(requests.getLast().notBefore().isAfter(oldAuthorizedSince.get()));
+            assertEquals(1, feed(later, true).items().size());
             fourth.save("market", input("POLYMARKET", "gold-up-down", "", 0, 0, 0));
             assertEquals("OK", fourth.run("market", false).status());
             assertEquals(1, feed(fourth, false).predictions().size());
             assertEquals(.42d, feed(fourth, true).predictions().getFirst().market().up());
-            assertEquals(2, feed(fourth, true).items().size());
-            fourth.remove("tg-one", 1);
+            assertEquals(1, feed(fourth, true).items().size());
+            assertEquals("FRESH", feed(fourth, true).predictions().getFirst().market().quoteState());
+            var stale = service(data, fake, now.plusSeconds(241), env);
+            assertEquals("STALE", feed(stale, false).predictions().getFirst().market().quoteState());
+            assertNull(feed(stale, false).predictions().getFirst().market().up());
+            marketFailure.set("AUTH_REQUIRED");
+            assertEquals("AUTH_REQUIRED", later.run("market", false).status());
+            var failed = feed(later, false).predictions().getFirst().market();
+            assertEquals("OPEN", failed.state());
+            assertEquals("UNAVAILABLE", failed.quoteState());
+            assertNull(failed.up());
+            var probe = service(data, fake, now.plusSeconds(120), env);
+            assertEquals("TEST_OK", probe.run("market", true).status());
+            assertNull(feed(probe, false).predictions().getFirst().market().up());
+            marketFailure.set(null);
+            Instant nextDay = now.plusSeconds(86_500);
+            marketUpdated.set(nextDay);
+            var afterOriginalExpiry = service(data, fake, nextDay, env);
+            assertEquals("OK", afterOriginalExpiry.run("market", false).status());
+            var renewed = feed(afterOriginalExpiry, false).predictions().getFirst();
+            assertEquals("FRESH", renewed.market().quoteState());
+            assertEquals(nextDay.getEpochSecond(), renewed.receivedAt().getEpochSecond());
+            assertEquals(1, jdbc.sql("SELECT count(*) FROM t_news_item WHERE source_id='market'").query(Integer.class).single());
+            var farExpiry = jdbc.sql("SELECT expires_at FROM t_news_item WHERE source_id='market'")
+                    .query((rs, i) -> rs.getObject(1, java.time.OffsetDateTime.class).toInstant()).single();
+            assertEquals(nextDay.plusSeconds(86_400).getEpochSecond(), farExpiry.getEpochSecond());
+            fourth.remove("tg-one", 2);
             assertEquals(1, feed(fourth, true).items().size());
         } finally {
             try (var conn = base.getConnection(); var stmt = conn.createStatement()) {

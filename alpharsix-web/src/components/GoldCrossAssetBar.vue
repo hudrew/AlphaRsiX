@@ -17,6 +17,11 @@
       </div>
     </header>
     <p v-if="notice" class="cross-notice" role="status">{{ notice }}</p>
+    <div class="ingress-summary cross-muted" aria-label="跨资产采集状态">
+      <span>采集：{{ ingressLabel }}</span>
+      <span v-if="diagnostics?.publicationAgeMs != null"> · 最近发布距今 {{ ageLabel(diagnostics.publicationAgeMs) }}</span>
+      <span v-if="diagnostics?.rejectedRows"> · {{ diagnostics.rejectedRows }} 项未通过校验</span>
+    </div>
     <ul class="quote-grid" aria-label="关联品种报价">
       <li v-for="item in rows" :key="item.id" class="quote-tile" :data-asset="item.id">
         <details>
@@ -42,6 +47,10 @@
             <dt>收到时间</dt><dd>{{ utc(item.quote?.receivedAtUtcMs) }}</dd>
             <dt>可用时间</dt><dd>{{ utc(item.quote?.availableAtUtcMs) }}</dd>
             <dt>涨跌基准</dt><dd>{{ item.reference }}</dd>
+            <dt>采集诊断</dt><dd>{{ item.diagnostic }}</dd>
+            <template v-if="item.diagnosticAge != null">
+              <dt>报价距今</dt><dd>{{ ageLabel(item.diagnosticAge) }}</dd>
+            </template>
           </dl>
         </details>
       </li>
@@ -74,7 +83,7 @@
 import { computed, onMounted, onUnmounted, ref, shallowRef } from 'vue';
 import { usePolling } from '@/composables/usePolling';
 import {
-  crossAssetDefinitions, crossHorizons, getCrossSnapshot,
+  crossAssetDefinitions, crossHorizons, getCrossSnapshot, INGRESS_STATES, INGRESS_REASONS,
   type CrossQuote, type CrossShadow, type CrossSnapshot, type CrossWindow, type QuoteState,
 } from '@/api/crossAssets';
 
@@ -113,6 +122,19 @@ const notice = computed(() => error.value || (!snapshot.value ? (running.value ?
   !snapshot.value.asOfUtcMs ? '尚无可信报价源，不判断黄金走势。' :
   !usable.value ? '仅供查阅：这是旧快照或延迟数据，不显示实时状态及预测方向。' : ''));
 
+// A successful read may carry valid diagnostics even when its market payload is absent or old.
+const diagnostics = computed(() => snapshot.value?.ingress && !error.value && visible.value
+  && now.value - receivedOnBrowser.value <= BROWSER_MAX_AGE_MS ? snapshot.value.ingress : null);
+const ingressLabel = computed(() => diagnostics.value ? INGRESS_STATES[diagnostics.value.state] : '状态未知');
+
+function ageLabel(ms: number): string {
+  const seconds = Math.floor((ms + Math.max(0, now.value - receivedOnBrowser.value)) / 1000);
+  if (seconds < 1) return '不足 1 秒';
+  if (seconds < 60) return seconds + ' 秒';
+  if (seconds < 3600) return Math.floor(seconds / 60) + ' 分钟';
+  return Math.floor(seconds / 3600) + ' 小时';
+}
+
 function utc(ms?: number | null): string {
   return ms ? new Date(ms).toISOString().slice(0, 19).replace('T', ' ') + ' UTC' : '未知';
 }
@@ -130,6 +152,7 @@ function originalValue(q?: CrossQuote): string {
 
 const rows = computed(() => crossAssetDefinitions.map(def => {
   const q = snapshot.value?.quotes.find(x => x.id === def.id);
+  const diag = diagnostics.value?.quotes.find(x => x.id === def.id);
   const choice = q && (selectedWindow.value === 'session' ? q : q.windows[selectedWindow.value]);
   const currentState: QuoteState = !q ? 'UNKNOWN' : !usable.value && q.state === 'LIVE' ? 'STALE' : q.state;
   const moveState = choice?.state;
@@ -150,6 +173,8 @@ const rows = computed(() => crossAssetDefinitions.map(def => {
     moveHint: moveState ? STATE_LABELS[moveState] : '计算窗口数据不足',
     tone,
     shortTime: shortUtc(q?.quoteTimeUtcMs),
+    diagnostic: diag ? INGRESS_REASONS[diag.reason] : '暂不可用',
+    diagnosticAge: diag?.quoteAgeMs ?? null,
     reference: !q ? '未知' : selectedWindow.value === 'session' ? REFERENCES[q.reference] || '未确认' :
       selectedWindow.value === '60' ? '近 1 小时' : '近 ' + selectedWindow.value + ' 分钟',
   };
@@ -233,6 +258,7 @@ onUnmounted(() => {
 .cross-heading,.shadow-heading{font-size:13px}
 .cross-muted,.quote-status,.cross-notice{font-size:11px;color:var(--text-tertiary);overflow-wrap:anywhere}
 .cross-notice{color:var(--text-secondary);margin:0 0 8px}
+.ingress-summary{margin:0 0 6px;min-width:0}
 .cross-select{max-width:100%;font-size:12px;color:var(--text-primary);background:var(--bg-card);border:1px solid var(--border-hairline);border-radius:6px;padding:4px 6px}
 .quote-grid,.shadow-grid{list-style:none;padding:0;margin:0;display:grid;gap:6px;min-width:0;grid-template-columns:repeat(5,minmax(0,1fr))}
 .quote-tile,.shadow-row{padding:6px 8px;min-width:0;border:1px solid var(--border-hairline);border-radius:7px;overflow-wrap:anywhere}

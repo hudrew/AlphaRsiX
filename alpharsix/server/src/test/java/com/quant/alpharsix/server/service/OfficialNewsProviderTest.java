@@ -127,14 +127,16 @@ class OfficialNewsProviderTest {
             {"update_id":3,"message":{"message_id":3,"date":1796340000,"chat":{"id":-10099,"type":"private"},"text":"private type"}},
             {"update_id":4,"message":{"message_id":4,"date":1796340000,"chat":{"id":-10099,"type":"supergroup"},"forward_origin":{},"text":"forward"}},
             {"update_id":5,"channel_post":{"message_id":5,"date":1796340000,"chat":{"id":-10099,"type":"channel"},"has_protected_content":true,"text":"protected"}},
-            {"update_id":6,"edited_channel_post":{"message_id":6,"date":1796340000,"chat":{"id":-10099,"type":"channel"},"text":"approved"}}
+            {"update_id":6,"edited_channel_post":{"message_id":6,"date":1796340000,"chat":{"id":-10099,"type":"channel"},"text":"approved"}},
+            {"update_id":7,"message":{"message_id":7,"date":1796340000,"chat":{"id":-10099,"type":"group"},"forward_from_chat":{},"text":"old-format forward"}},
+            {"update_id":8,"message":{"message_id":8,"date":1796340000,"chat":{"id":-10099,"type":"supergroup"},"is_automatic_forward":true,"text":"automatic forward"}}
             ]}
             """);
         var batch = p.fetch(req("TELEGRAM", "", "-10099", "12345:only-fixture-not-a-secret", "1", false));
-        assertEquals("7", batch.cursor());
+        assertEquals("9", batch.cursor());
         assertEquals(1, batch.articles().size());
         assertEquals("approved", batch.articles().getFirst().title());
-        assertEquals("", batch.articles().getFirst().url());
+        assertNull(batch.articles().getFirst().url());
     }
 
     @Test void telegramProbeDoesNotConsumeUpdatesAndRateLimitRetainsDelay() {

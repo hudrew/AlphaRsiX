@@ -77,6 +77,39 @@ class PublisherTest(unittest.TestCase):
         with self.assertRaises(Invalid):
             list(stdin_lines(io.BytesIO(b"x" * 40000)))
 
+    def test_ingress_malformed_out_of_order_and_identity_isolate_only_affected_asset(self):
+        other = {"kind": "SPOT", "source": "authorized-fixture", "contract": "XAGUSD"}
+        pub = Publisher(self.dest, {**self.allow, "XAGUSD": other})
+        self.assertTrue(pub.accept(self.row(), self.now + 10))
+        self.assertFalse(pub.accept(self.row(-1), self.now + 11))
+        self.assertFalse(pub.accept(self.row(source="private-token"), self.now + 12))
+        self.assertFalse(pub.accept(self.row(value=[]), self.now + 13))
+        self.assertTrue(pub.accept(self.row(2, id="XAGUSD", value=27.0, **other), self.now + 14))
+        out = self.read()
+        self.assertEqual(2, len(out["quotes"]))
+        self.assertEqual(3, out["diagnostics"]["rejectedRows"])
+        self.assertEqual([{"id":"US10Y", "reason":"INVALID_ROW"}], out["diagnostics"]["quotes"])
+        self.assertNotIn(b"private-token", self.dest.read_bytes())
+        restored = Publisher(self.dest, {**self.allow, "XAGUSD": other})
+        self.assertTrue(restored.accept(self.row(), self.now + 15))
+        self.assertFalse(self.read()["diagnostics"]["quotes"])
+
+    def test_ingress_skips_invalid_and_oversized_raw_lines_before_valid_row(self):
+        raw = b"broken-json\n" + b"x" * 40_000 + b"\n" + json.dumps(self.row()).encode() + b"\n"
+        for r in stdin_lines(io.BytesIO(raw), self.pub.reject):
+            self.pub.accept(r)
+        self.pub.flush()
+        self.assertEqual(2, self.read()["diagnostics"]["rejectedRows"])
+        self.assertEqual("US10Y", self.read()["quotes"][0]["id"])
+
+    def test_ingress_fails_closed_on_storage_error(self):
+        from unittest.mock import patch
+        with patch("publish_cross_assets.atomic_snapshot", side_effect=PermissionError("fixture")):
+            with self.assertRaises(PermissionError):
+                self.pub.accept(self.row(), self.now + 5)
+            with self.assertRaises(PermissionError):
+                self.pub.accept(self.row(value=[]), self.now + 6)
+
     def test_mt5_quote_path_uses_only_top_of_book_without_claiming_live(self):
         class OnlyQuote:
             def symbol_info_tick(self,symbol):

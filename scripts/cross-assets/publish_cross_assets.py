@@ -30,10 +30,19 @@ TIMES = ("quoteTimeUtcMs", "receivedAtUtcMs", "availableAtUtcMs")
 KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}\Z")
 SESSION = {"OPEN", "CLOSED", "UNKNOWN"}
 LATENCY = {"REALTIME", "DELAYED", "UNKNOWN"}
+REJECT_REASONS = {"INVALID_ROW", "IDENTITY_MISMATCH", "OUT_OF_ORDER"}
+ROW_REASONS = REJECT_REASONS | {"NO_TICK"}
+MAX_REJECTED = 1_000_000_000
 
 
 class Invalid(ValueError):
     pass
+
+
+class RejectedRow(Invalid):
+    def __init__(self, reason):
+        super().__init__(reason)
+        self.reason = reason
 
 
 def utc_ms() -> int:
@@ -90,16 +99,16 @@ def point(d, kind, ceiling):
 
 def quote(d, now):
     require_keys(d, ("id", "value", *META, *TIMES, "session", "latency"), ("reference",))
-    if d["id"] not in KINDS or d["kind"] not in KINDS[d["id"]]:
+    if token(d["id"]) not in KINDS or token(d["kind"]) not in KINDS[d["id"]]:
         _invalid("unsupported canonical asset or instrument kind")
-    if d["session"] not in SESSION or d["latency"] not in LATENCY:
+    if token(d["session"]) not in SESSION or token(d["latency"]) not in LATENCY:
         _invalid("unknown state vocabulary")
     p = point({k: d[k] for k in (*META, "value", *TIMES)}, d["kind"], now)
     out = {"id": d["id"], "session": d["session"], "latency": d["latency"], **p}
     if "reference" in d:
         ref = d["reference"]
         require_keys(ref, ("basis", "sessionId", "point"))
-        if ref["basis"] not in {"PREVIOUS_SESSION_CLOSE", "PREVIOUS_SETTLEMENT"}:
+        if token(ref["basis"]) not in {"PREVIOUS_SESSION_CLOSE", "PREVIOUS_SETTLEMENT"}:
             _invalid("unsupported session reference")
         pp = point(ref["point"], d["kind"], now)
         if (
@@ -183,10 +192,24 @@ class Publisher:
         self.dest, self.archive, self.allowed = destination, archive, allowed
         self.group_readable = group_readable
         self.quotes = {}
+        self.failures = {}
+        self.rejected = 0
+        self.diagnostics_dirty = False
+        self.last_write_at = None
         if private_regular(destination, MAX_SNAPSHOT, absent=True):
             prior = decode(destination.read_bytes())
             if isinstance(prior, dict) and prior.get("schema") == SCHEMA:
                 now = utc_ms()
+                info = prior.get("diagnostics")
+                if isinstance(info, dict):
+                    count = info.get("rejectedRows")
+                    if type(count) is int and 0 <= count <= MAX_REJECTED:
+                        self.rejected = count
+                    diag = info.get("quotes")
+                    for d in diag[:len(KINDS)] if isinstance(diag, list) else ():
+                        if isinstance(d, dict) and isinstance(d.get("id"), str) and d["id"] in self.allowed \
+                                and isinstance(d.get("reason"), str) and d["reason"] in ROW_REASONS:
+                            self.failures[d["id"]] = d["reason"]
                 for q in prior.get("quotes", []):
                     base = quote({k: v for k, v in q.items() if k != "history"}, now)
                     if self.matches(base):
@@ -204,19 +227,22 @@ class Publisher:
 
     def publish(self, raw, now=None):
         now = utc_ms() if now is None else now
-        row = quote(raw, now)
+        try:
+            row = quote(raw, now)
+        except (Invalid, TypeError, OverflowError) as exc:
+            raise RejectedRow("INVALID_ROW") from exc
         if not self.matches(row):
-            _invalid("source/kind/contract does not match deployment allowlist")
+            raise RejectedRow("IDENTITY_MISMATCH")
         i = row["id"]
         old = self.quotes.get(i)
         # Never replace a later quote with an older message or redate the same market event.
         if old and old[TIMES[0]] > row[TIMES[0]]:
-            _invalid("regressing instrument quote")
+            raise RejectedRow("OUT_OF_ORDER")
         if old and old[TIMES[0]] == row[TIMES[0]]:
             if any(row[k] != old[k] for k in (*META, "value")):
-                _invalid("conflicting same-time quote")
+                raise RejectedRow("IDENTITY_MISMATCH")
             # A trusted relay may update session/latency state without a new market quote.
-            if (row["session"], row["latency"]) == (old["session"], old["latency"]):
+            if (row["session"], row["latency"]) == (old["session"], old["latency"]) and i not in self.failures:
                 return False
             for k in TIMES:
                 row[k] = old[k]
@@ -227,6 +253,10 @@ class Publisher:
                 row.pop("reference", None)
             fresh = False
         else:
+            if old and all(row[k] == old[k] for k in META) and (
+                row[TIMES[1]] < old[TIMES[1]] or row[TIMES[2]] < old[TIMES[2]]
+            ):
+                raise RejectedRow("OUT_OF_ORDER")
             fresh = True
             window = {}
             if old and all(row[k] == old[k] for k in META):
@@ -240,11 +270,49 @@ class Publisher:
         if fresh and self.archive is not None:
             # Archive canonical metadata only, never credentials or complete provider responses.
             self._record({k: v for k, v in row.items() if k != "history"})
-        snap = {"schema": SCHEMA, "generation": uuid.uuid4().hex,
-                "asOfUtcMs": now, "quotes": [to_publish[k] for k in sorted(to_publish)]}
-        atomic_snapshot(self.dest, snap, self.group_readable)
-        self.quotes = to_publish
+        self._write(to_publish, {k: v for k, v in self.failures.items() if k != i}, now)
         return True
+
+    def accept(self, raw, now=None):
+        """Quarantine invalid producer rows only; storage/config/publication failures must escape."""
+        try:
+            return self.publish(raw, now)
+        except RejectedRow as exc:
+            asset = raw.get("id") if isinstance(raw, dict) else None
+            self.reject(asset, exc.reason, now)
+            return False
+
+    def reject(self, asset, reason, now=None):
+        if reason not in ROW_REASONS:
+            raise ValueError("unknown rejection status")
+        asset = asset if isinstance(asset, str) and asset in self.allowed else None
+        if reason == "NO_TICK":
+            if asset is None or self.failures.get(asset) == reason:
+                return
+        else:
+            self.rejected = min(MAX_REJECTED, self.rejected + 1)
+        first = asset is not None and self.failures.get(asset) != reason
+        if asset is not None:
+            self.failures[asset] = reason
+        self.diagnostics_dirty = True
+        now = utc_ms() if now is None else now
+        # Isolate an asset promptly but batch repeated faults to bound disk writes.
+        if first or self.last_write_at is None or now - self.last_write_at >= 1_000:
+            self.flush(now)
+
+    def flush(self, now=None):
+        if self.diagnostics_dirty:
+            self._write(self.quotes, self.failures, utc_ms() if now is None else now)
+
+    def _write(self, quotes, failures, now):
+        info = {"rejectedRows": self.rejected, "quotes": [
+            {"id": k, "reason": failures[k]} for k in sorted(failures)]}
+        snap = {"schema": SCHEMA, "generation": uuid.uuid4().hex, "asOfUtcMs": now,
+                "quotes": [quotes[k] for k in sorted(quotes)], "diagnostics": info}
+        atomic_snapshot(self.dest, snap, self.group_readable)
+        self.quotes, self.failures = dict(quotes), dict(failures)
+        self.diagnostics_dirty = False
+        self.last_write_at = now
 
     def _record(self, row):
         day = time.strftime("%Y-%m-%d", time.gmtime(row["availableAtUtcMs"] / 1000))
@@ -279,15 +347,23 @@ def config(path):
     return data
 
 
-def mt5_rows(data, mt5):
+def mt5_rows(data, mt5, on_invalid=None):
     # Optional SDK uses an already configured read-only terminal; no passwords/order functions.
     for i, item in data["assets"].items():
-        tick = mt5.symbol_info_tick(item["symbol"])
+        try:
+            tick = mt5.symbol_info_tick(item["symbol"])
+        except Exception:
+            tick = None
         seen = utc_ms()
-        if tick is None or not (finite(tick.bid) and finite(tick.ask) and tick.ask >= tick.bid > 0):
+        if tick is None or not (finite(getattr(tick, "bid", None)) and finite(getattr(tick, "ask", None))
+                                and tick.ask >= tick.bid > 0):
+            if on_invalid is not None:
+                on_invalid(i, "NO_TICK", seen)
             continue
-        stamp = tick.time_msc
+        stamp = getattr(tick, "time_msc", None)
         if type(stamp) is not int or not 0 < stamp <= seen:
+            if on_invalid is not None:
+                on_invalid(i, "INVALID_ROW", seen)
             continue
         yield {"id": i, **{k: item[k] for k in ("kind", "source", "contract")}, "sessionId": "broker-session-unverified",
                "session": "UNKNOWN", "latency": "UNKNOWN", "value": (tick.bid + tick.ask) / 2 * item.get("scale", 1),
@@ -310,8 +386,9 @@ def run_mt5(args, data, p):
         _invalid("configured read-only terminal could not initialize")
     try:
         while True:
-            for row in mt5_rows(data, mt5):
-                p.publish(row)
+            for row in mt5_rows(data, mt5, p.reject):
+                p.accept(row)
+            p.flush()
             if args.once:
                 break
             time.sleep(args.interval)
@@ -319,12 +396,26 @@ def run_mt5(args, data, p):
         mt5.shutdown()
 
 
-def stdin_lines(stream):
+def stdin_lines(stream, on_invalid=None):
     while line := stream.readline(MAX_INPUT + 1):
         if len(line) > MAX_INPUT:
-            _invalid("oversized JSONL record")
-        if line.strip():
-            yield decode(line)
+            if on_invalid is None:
+                _invalid("oversized JSONL record")
+            # Discard one oversized record without allocating an unbounded line or losing the next.
+            while line and not line.endswith(b"\n"):
+                line = stream.readline(MAX_INPUT + 1)
+            on_invalid(None, "INVALID_ROW")
+            continue
+        if not line.strip():
+            continue
+        try:
+            row = decode(line)
+        except (Invalid, UnicodeError, ValueError, RecursionError):
+            if on_invalid is None:
+                raise
+            on_invalid(None, "INVALID_ROW")
+            continue
+        yield row
 
 
 def main(argv=None):
@@ -347,8 +438,9 @@ def main(argv=None):
             if args.mt5:
                 run_mt5(args, data, pub)
             else:
-                for row in stdin_lines(sys.stdin.buffer):
-                    pub.publish(row)
+                for row in stdin_lines(sys.stdin.buffer, pub.reject):
+                    pub.accept(row)
+                pub.flush()
     except (Invalid, OSError, ValueError, TypeError) as exc:
         # Do not print provider values, credentials or raw JSON.
         print("Cross-assets publication stopped: " + (str(exc) if isinstance(exc, Invalid) else type(exc).__name__),
