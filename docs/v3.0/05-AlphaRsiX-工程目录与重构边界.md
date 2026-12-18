@@ -26,7 +26,17 @@ engine 与 indicator 各自只依赖 common。[因子检查](../../alpharsix-res
 
 ## Python 研究入口与打包
 
-`alpharsix-research/replay_inputs.py` 统一校验 DEV 清单、品种、费用模式、汇率绑定和只读制品摘要，仅依赖 Python 标准库；它不是原始报价来源证明。`research_preflight.py` 只调用该契约，`research.py` 继续负责既有回放对账与 Parquet 产物，`worker.py` 保留原 DEV 入口和相对路径。后续要整理子目录时，先验证隔离打包与旧命令兼容，不合并 TRAIN/HOLDOUT 权限或改变签名域。操作见[研究运行指南](../../alpharsix-research/README.md#核对隔离打包)。
+Python 研究实现按职责放在 `alpharsix-research/alpharsix_research/`。该目录是源码组织边界，不是新的服务、安装流程或物理数据权限边界。
+
+| 层 | 负责什么 |
+|---|---|
+| `data/` | 数据接入、格式和输入契约 |
+| `replay/` | 回放所需的读写、执行及对账 |
+| `evaluation/` | 统计检验、评分与评估 |
+| `factors/` | 因子、候选筛选与组合 |
+| `runtime/` | 任务编排和受控运行入口 |
+
+`research_preflight.py`、`research.py`、`worker.py` 等既有根目录入口仍可由原命令调用；验证及运维脚本保留在 `alpharsix-research/` 根目录。实现分层不改变 CLI 参数、路径、依赖锁或已冻结逻辑。DEV 输入校验仍不能证明原始报价来源，TRAIN/HOLDOUT 权限与签名域保持原样。隔离打包递归收集包内的 `.py` 文件并保留相对路径，其他产物不因此进入包。操作见[研究运行指南](../../alpharsix-research/README.md#核对隔离打包)。
 
 ## 3. 改动从哪里开始
 
@@ -43,5 +53,3 @@ engine 与 indicator 各自只依赖 common。[因子检查](../../alpharsix-res
 ## 4. 验证
 
 从 [工作区指南](../../README.md) 执行构建和隔离验证。检查六模块、SDK、旧接口、页面、基线摘要、研究报告与 PostgreSQL 受管流程。部署步骤需使用目标环境的实际挂载路径，Compose 项目标识为 `market-alpharsix-web`。
-
-

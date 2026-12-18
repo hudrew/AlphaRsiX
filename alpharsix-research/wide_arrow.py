@@ -1,15 +1,4 @@
-"""Columnar projection for admitted, frozen Wide Table labels."""
-from pathlib import Path
+"""Compatibility entry point; implementation is in alpharsix_research.replay.wide_arrow."""
+from alpharsix_research._compat import run_legacy as _run_legacy
 
-import pyarrow.parquet as pq
-
-
-def read_label_index(path: Path, horizons: tuple[str, ...], columns: tuple[str, ...]) -> dict:
-    """Keep predicate pushdown and projection before crossing the Python boundary."""
-    schema = pq.read_schema(path)
-    if schema.names == ['empty']:
-        return {}
-    keys = ('row_id', 'horizon', 'direction')
-    table = pq.read_table(path, columns=[*keys, *columns],
-                          filters=[('horizon', 'in', list(horizons))])
-    return {(row['row_id'], row['horizon'], row['direction']): row for row in table.to_pylist()}
+_run_legacy(__name__, "alpharsix_research.replay.wide_arrow")

@@ -1,5 +1,4 @@
-"""Shared canonical research symbol grammar (safe as a filename stem)."""
+"""Compatibility entry point; implementation is in alpharsix_research.data.research_symbols."""
+from alpharsix_research._compat import run_legacy as _run_legacy
 
-import re
-
-SYMBOL = re.compile(r"[A-Z0-9][A-Z0-9._-]{1,23}")
+_run_legacy(__name__, "alpharsix_research.data.research_symbols")

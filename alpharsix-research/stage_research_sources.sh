@@ -13,6 +13,53 @@ if [[ -e "$stage/alpharsix-research" || -L "$stage/alpharsix-research" ||
   echo 'Research stage already exists; refusing to overwrite it.' >&2
   exit 2
 fi
-mkdir -p "$stage/alpharsix-research" "$stage/alpharsix/test-fixtures/config"
-cp "$r"/*.py "$r"/*.sh "$r"/{pyproject.toml,uv.lock,compose.check.yml,check_sealed_receipts.sql} "$stage/alpharsix-research/"
-cp "$repo"/alpharsix/test-fixtures/config/{xauusd-pilot,instruments,alpharsix-engine-default}.yaml "$stage/alpharsix/test-fixtures/config/"
+
+unsafe() {
+  printf 'Unsafe or missing research stage input: %s\n' "${1#"$repo"/}" >&2
+  exit 2
+}
+
+fixtures=$repo/alpharsix/test-fixtures/config
+for directory in "$r" "$repo/alpharsix" "$repo/alpharsix/test-fixtures" "$fixtures"; do
+  [[ ! -L "$directory" && -d "$directory" ]] || unsafe "$directory"
+done
+
+shopt -s nullglob dotglob
+code=("$r"/*.py "$r"/*.sh "$r"/{pyproject.toml,uv.lock,compose.check.yml,check_sealed_receipts.sql})
+configs=("$fixtures"/{xauusd-pilot,instruments,alpharsix-engine-default}.yaml)
+for file in "${code[@]}" "${configs[@]}"; do
+  [[ ! -L "$file" && -f "$file" ]] || unsafe "$file"
+done
+
+package_files=()
+collect_package() {
+  local dir=$1 entry
+  [[ ! -L "$dir" && -d "$dir" ]] || unsafe "$dir"
+  for entry in "$dir"/*; do
+    [[ ! -L "$entry" ]] || unsafe "$entry"
+    case ${entry##*/} in
+      .*|__pycache__|fixtures|test-fixtures|raw|output) continue ;;
+    esac
+    if [[ -d "$entry" ]]; then
+      collect_package "$entry"
+    elif [[ "$entry" == *.py ]]; then
+      [[ -f "$entry" ]] || unsafe "$entry"
+      package_files+=("$entry")
+    fi
+  done
+}
+
+package=$r/alpharsix_research
+collect_package "$package"
+[[ -f "$package/__init__.py" ]] || unsafe "$package/__init__.py"
+
+# Validation precedes any writes; mkdir without -p rejects a concurrently created root.
+mkdir "$stage/alpharsix-research" "$stage/alpharsix"
+mkdir -p "$stage/alpharsix/test-fixtures/config"
+cp -- "${code[@]}" "$stage/alpharsix-research/"
+cp -- "${configs[@]}" "$stage/alpharsix/test-fixtures/config/"
+for file in "${package_files[@]}"; do
+  relative=${file#"$r"/}
+  mkdir -p -- "$stage/alpharsix-research/${relative%/*}"
+  cp -- "$file" "$stage/alpharsix-research/$relative"
+done
