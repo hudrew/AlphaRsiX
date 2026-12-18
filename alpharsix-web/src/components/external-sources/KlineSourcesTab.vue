@@ -85,7 +85,7 @@
               :loading="store.checkingDataSources"
               @click="runFullHealthCheck"
             >
-              立即全面排查
+              仅检查，不切源
             </el-button>
             <el-button
               size="small"
@@ -576,7 +576,7 @@ async function savePolicy() {
 }
 
 async function runFullHealthCheck() {
-  await store.runDataSourcesHealthCheck(true);
+  await store.runDataSourcesHealthCheck(false);
 }
 
 async function onSwitchSource(sourceId: string) {

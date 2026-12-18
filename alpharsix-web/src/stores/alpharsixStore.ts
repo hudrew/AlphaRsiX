@@ -506,7 +506,7 @@ export const useAlpharsixStore = defineStore('alpharsix', () => {
     }
   }
 
-  async function runDataSourcesHealthCheck(allowAutoSwitch = true) {
+  async function runDataSourcesHealthCheck(allowAutoSwitch = false) {
     if (checkingDataSources.value) return;
     checkingDataSources.value = true;
     try {
@@ -519,7 +519,7 @@ export const useAlpharsixStore = defineStore('alpharsix', () => {
       await refreshSystemStatus();
       if (res?.autoSwitched) {
         ElMessage.warning(
-          `健康排查发现主源异常，已自动切换至 ${res.switchOutcome?.activeSourceName || res.activeSourceId}`
+          `本次健康排查已切换至 ${res.switchOutcome?.activeSourceName || res.activeSourceId}`
         );
       } else {
         ElMessage.success(

@@ -177,6 +177,60 @@ describe('gold news', () => {
       expect(wrapper.text()).toContain('第二页服务器结果');
     } finally { wrapper.unmount(); vi.unstubAllGlobals(); vi.useRealTimers(); }
   });
+  it('checks for new news after loading another page without replacing rows, cursor or detail', async () => {
+    vi.useFakeTimers();
+    const later = { ...initial, id: 'old-2', title: '较早分页条目', receivedAt: now - 1000 };
+    const newItem = { ...initial, id: 'arrived', title: '新入库条目', receivedAt: now + 2000 };
+    const request = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(response({ items: [initial], nextCursor: 'old-page-2' }))
+      .mockResolvedValueOnce(response({ items: [later], nextCursor: 'old-page-3' }))
+      .mockResolvedValueOnce(response({ items: [newItem, initial], nextCursor: 'new-page-2' }))
+      .mockResolvedValueOnce(response({ items: [newItem, initial], nextCursor: 'new-page-2' }));
+    vi.stubGlobal('fetch', request);
+    const { wrapper } = await mountPanel();
+    try {
+      await flushPromises();
+      const button = (title: string) => wrapper.findAll('button').find(el => el.text() === title)!;
+      await button('加载更多').trigger('click');
+      await flushPromises();
+      const oldButton = button('较早分页条目');
+      await oldButton.trigger('click');
+      const checkedUrl = (i: number) => new URL(String(request.mock.calls[i][0]), 'https://example.invalid');
+      await vi.advanceTimersByTimeAsync(30_000);
+      await flushPromises();
+      expect(checkedUrl(1).searchParams.get('cursor')).toBe('old-page-2');
+      expect(checkedUrl(2).searchParams.has('cursor')).toBe(false);
+      expect(wrapper.get('ul[aria-label="黄金资讯列表"]').findAll('li')).toHaveLength(2);
+      expect(button('较早分页条目').element).toBe(oldButton.element);
+      expect(wrapper.get('h3').text()).toBe('较早分页条目');
+      expect(wrapper.text()).not.toContain('新入库条目');
+      expect(button('加载更多')).toBeTruthy();
+      await button('有新资讯，点击更新').trigger('click');
+      await flushPromises();
+      expect(checkedUrl(3).searchParams.has('cursor')).toBe(false);
+      expect(wrapper.text()).toContain('新入库条目');
+      expect(wrapper.text()).not.toContain('较早分页条目');
+      expect(wrapper.text()).not.toContain('有新资讯，点击更新');
+    } finally { wrapper.unmount(); vi.unstubAllGlobals(); vi.useRealTimers(); }
+  });
+  it('fails closed on permission loss discovered by a background check', async () => {
+    vi.useFakeTimers();
+    const privateItem = { ...initial, id: 'private', kind: 'TELEGRAM', sourceId: 'private-tg', title: '授权私聊资讯' };
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(response({ items: [privateItem], nextCursor: 'limited-cursor' }))
+      .mockResolvedValueOnce(response({ error: 'forbidden' }, 403)));
+    const { wrapper } = await mountPanel();
+    try {
+      await flushPromises();
+      await wrapper.findAll('button').find(el => el.text() === '授权私聊资讯')!.trigger('click');
+      expect(wrapper.get('h3').text()).toContain('授权私聊资讯');
+      await vi.advanceTimersByTimeAsync(30_000);
+      await flushPromises();
+      expect(wrapper.text()).not.toContain('授权私聊资讯');
+      expect(wrapper.text()).not.toContain('加载更多');
+      expect(wrapper.text()).toContain('没有资讯读取权限');
+    } finally { wrapper.unmount(); vi.unstubAllGlobals(); vi.useRealTimers(); }
+  });
   it('does not show an empty-success message when querying the server fails', async () => {
     vi.stubGlobal('fetch', vi.fn<typeof fetch>().mockResolvedValue(response({ error: 'unavailable' }, 503)));
     const { wrapper } = await mountPanel();

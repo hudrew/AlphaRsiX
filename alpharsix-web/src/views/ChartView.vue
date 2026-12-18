@@ -18,12 +18,15 @@
         </el-select>
 
         <div class="price-block mono">
-          <span class="big-price" :class="priceChange >= 0 ? 'up' : 'down'">
-            {{ latestBar ? formatP(latestBar.c) : '--' }}
+          <span class="big-price" :class="priceChangeClass">
+            {{ Number.isFinite(latestBar?.c) ? formatP(latestBar.c) : '—' }}
           </span>
-          <span class="pct-pill" :class="priceChange >= 0 ? 'up' : 'down'">
-            {{ priceChange >= 0 ? '+' : '' }}{{ priceChangePct.toFixed(2) }}%
-          </span>
+          <div class="range-move">
+            <span class="pct-pill" :class="priceChangeClass">
+              已加载区间 {{ priceChangePct == null ? '—' : (priceChangePct >= 0 ? '+' : '') + priceChangePct.toFixed(2) + '%' }}
+            </span>
+            <span v-if="loadedRange" class="range-time">{{ loadedRange }}</span>
+          </div>
         </div>
 
         <div class="ticker-stats mono">
@@ -145,8 +148,9 @@
           :key="item.key"
           type="button"
           class="pill-toggle"
-          :class="{ on: overlays[item.key] }"
-          :aria-pressed="overlays[item.key]"
+          :class="{ on: visibleOverlays[item.key] }"
+          :aria-pressed="visibleOverlays[item.key]"
+          :disabled="cleanChart"
           @click="toggleOverlay(item.key)"
         >{{ item.label }}</button>
       </div>
@@ -177,6 +181,8 @@
           class="range-btn"
           @click="selectWindowCount(option.value)"
         >{{ option.label }}</button>
+        <button type="button" class="range-btn" :class="{ active: cleanChart }" :aria-pressed="cleanChart"
+          title="临时隐藏主图指标和标注，不修改默认配置" @click="toggleCleanChart">净图</button>
         <button type="button" class="range-btn reset" title="双击图表也可复位" @click="resetView">复位</button>
         <div class="divider-v" aria-hidden="true" />
         <button
@@ -224,12 +230,16 @@
 
     <MarketFeedBadge :quote="displayMarketFeed" :threshold="displayMarketThreshold" :now-ms="feedClock"
       :candle-utc-ms="latestBar?.ct || latestBar?.t" />
-    <el-alert v-if="chartRefreshWarning" :title="chartRefreshWarning" type="warning" :closable="false" />
+    <div v-if="chartRefreshWarning" class="chart-refresh">
+      <el-alert :title="chartRefreshWarning" type="warning" :closable="false" />
+      <button v-if="publication && store.selectedChartSymbol && (store.selectedChartTf !== 'MICRO' || microSlices.length)"
+        type="button" class="range-btn" @click="loadChartData">重试读取</button>
+    </div>
 
     <!-- 3. DEEP SPACE OLED / OPTIONAL LIGHT CHART CANVAS CONTAINER -->
     <div class="canvas-shell" @dblclick="resetView">
       <!-- DataZoom-Synchronized Higher-Timeframe Top Ribbon -->
-      <div v-if="overlays.ribbon" class="ribbon-strip">
+      <div v-if="visibleOverlays.ribbon" class="ribbon-strip">
         <div class="ribbon-rows">
           <div v-for="htf in ['M15', 'H1', 'H4']" :key="htf" class="ribbon-row">
             <span class="ribbon-tf mono">{{ htf }}</span>
@@ -247,7 +257,7 @@
       </div>
 
       <!-- Fixed Top-Left Live OHLC + Overlay HUD -->
-      <div v-if="displayBar" class="ohlc-hud mono" :style="{ top: overlays.ribbon ? '48px' : '10px' }">
+      <div v-if="displayBar" class="ohlc-hud mono" :style="{ top: visibleOverlays.ribbon ? '48px' : '10px' }">
         <div class="hud-line">
           <span class="hud-time">{{ formatBjt(displayBar.t) }} BJT</span>
           <span>开 <b :class="barDirClass(displayBar)">{{ formatP(displayBar.o) }}</b></span>
@@ -262,28 +272,28 @@
         </div>
 
         <div class="hud-line sub-hud">
-          <template v-if="overlays.ema">
+          <template v-if="visibleOverlays.ema">
             <span :style="{ color: pal.accentGold }">EMA9: {{ formatOpt(displayBar.ema9) }}</span>
             <span :style="{ color: pal.accentPurple }">EMA21: {{ formatOpt(displayBar.ema21) }}</span>
             <span :style="{ color: pal.accentBlue }">EMA55: {{ formatOpt(displayBar.ema55) }}</span>
             <span :style="{ color: pal.accentGray }">EMA200: {{ formatOpt(displayBar.ema200) }}</span>
           </template>
-          <template v-if="overlays.boll">
+          <template v-if="visibleOverlays.boll">
             <span class="hud-sep">|</span>
             <span :style="{ color: pal.accentOrange }">BOLL UP: {{ formatOpt(displayBar.bollUp) }}</span>
             <span :style="{ color: pal.accentGold }">MID: {{ formatOpt(displayBar.bollMid) }}</span>
             <span :style="{ color: pal.accentOrange }">DN: {{ formatOpt(displayBar.bollLow) }}</span>
           </template>
-          <template v-if="overlays.vwap">
+          <template v-if="visibleOverlays.vwap">
             <span class="hud-sep">|</span>
             <span :style="{ color: pal.accentTeal }">VWAP: {{ formatOpt(displayBar.vwap) }}</span>
           </template>
-          <template v-if="overlays.vpvr && vpData">
+          <template v-if="visibleOverlays.vpvr && vpData">
             <span class="hud-sep">|</span>
             <span :style="{ color: pal.accentGold }">POC: {{ formatP(vpData.pocPrice) }}</span>
             <span :style="{ color: pal.accentGray }">VA: [{{ formatP(vpData.valPrice) }}, {{ formatP(vpData.vahPrice) }}]</span>
           </template>
-          <template v-if="overlays.keyLevels && keyLevelsData?.bullBearPivot">
+          <template v-if="visibleOverlays.keyLevels && keyLevelsData?.bullBearPivot">
             <span class="hud-sep">|</span>
             <span :style="{ color: pal.accentPurple }">分水岭: {{ formatP(keyLevelsData.bullBearPivot) }}</span>
           </template>
@@ -535,6 +545,9 @@ async function deleteChartNote(id: string) {
 
 const chartPrefs = useChartIndicatorPrefStore();
 const overlays = reactive({ ...chartPrefs.defaults.overlays });
+const cleanChart = ref(false);
+const hiddenOverlays = Object.fromEntries(OVERLAY_ITEMS.map(item => [item.key, false])) as Record<OverlayKey, boolean>;
+const visibleOverlays = computed(() => cleanChart.value ? hiddenOverlays : overlays);
 const subMode = ref<SubMode>(chartPrefs.defaults.subMode);
 const indicatorDefaultsOpen = ref(false);
 let hasManualIndicatorOverride = false;
@@ -607,14 +620,21 @@ const priceDecimals = computed(() => {
 const latestBar = computed(() => (bars.value.length ? bars.value[bars.value.length - 1] : null));
 const firstBar = computed(() => (bars.value.length ? bars.value[0] : null));
 
-const priceChange = computed(() => {
-  if (!latestBar.value || !firstBar.value) return 0;
-  return latestBar.value.c - firstBar.value.o;
-});
-
 const priceChangePct = computed(() => {
-  if (!latestBar.value || !firstBar.value || !firstBar.value.o) return 0;
-  return ((latestBar.value.c - firstBar.value.o) / firstBar.value.o) * 100;
+  const open = firstBar.value?.o;
+  const close = latestBar.value?.c;
+  if (!Number.isFinite(open) || open <= 0 || !Number.isFinite(close)) return null;
+  const pct = ((close - open) / open) * 100;
+  return Number.isFinite(pct) ? pct : null;
+});
+const priceChangeClass = computed(() => priceChangePct.value == null ? '' : priceChangePct.value >= 0 ? 'up' : 'down');
+const loadedRange = computed(() => {
+  const start = firstBar.value?.t;
+  const end = latestBar.value?.t;
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start <= 0 || end < start) return '';
+  const format = (ms: number) => new Date(ms + 8 * 3600_000).toISOString().replace('T', ' ').slice(0, 16);
+  if (!Number.isFinite(new Date(end + 8 * 3600_000).valueOf())) return '';
+  return start === end ? format(start) + ' BJT' : format(start) + ' 至 ' + format(end) + ' BJT';
 });
 
 const sessionHigh = computed(() => {
@@ -705,6 +725,11 @@ function alignColor(v: number | undefined) {
 function selectTf(tf: string) {
   if (store.selectedChartTf === tf) return;
   store.selectedChartTf = tf;
+}
+
+function toggleCleanChart() {
+  cleanChart.value = !cleanChart.value;
+  renderUnifiedChart();
 }
 
 function toggleOverlay(which: OverlayKey) {
@@ -1001,7 +1026,7 @@ function renderUnifiedChart() {
 
   // Alpharsix background bands
   const markAreas: any[] = [];
-  if (overlays.bands) {
+  if (visibleOverlays.value.bands) {
     let spanStart = 0;
     for (let i = 1; i <= list.length; i++) {
       if (i === list.length || list[i].alpharsix !== list[spanStart].alpharsix) {
@@ -1017,7 +1042,7 @@ function renderUnifiedChart() {
 
   // Transition & AI markers
   const markPoints: any[] = [];
-  if (overlays.signals) {
+  if (visibleOverlays.value.signals) {
     for (let i = 1; i < list.length; i++) {
       if (list[i].alpharsix !== list[i - 1].alpharsix && (list[i].alpharsix === 'HIGH_VOL_TREND' || list[i].alpharsix === 'HIGH_VOL_CHOP')) {
         const isBull = list[i].dir === 'BULLISH';
@@ -1060,7 +1085,7 @@ function renderUnifiedChart() {
   }
 
   // F7: User review notes pinned directly onto K-line bars
-  if (chartNotes.value.length > 0 && list.length > 0) {
+  if (!cleanChart.value && chartNotes.value.length > 0 && list.length > 0) {
     for (const note of chartNotes.value) {
       let bestI = -1;
       let bestDist = Infinity;
@@ -1109,7 +1134,7 @@ function renderUnifiedChart() {
     }
   ];
 
-  if (overlays.vpvr && vpData.value && vpData.value.pocPrice) {
+  if (visibleOverlays.value.vpvr && vpData.value && vpData.value.pocPrice) {
     mainMarkLines.push({
       yAxis: vpData.value.pocPrice,
       lineStyle: { color: p.vpPoc, type: 'dotted', width: 1.2 },
@@ -1128,12 +1153,12 @@ function renderUnifiedChart() {
   }
 
   // Key Levels Confluence Zones, Bull/Bear Pivot & Liquidity Sweep Zones
-  if (overlays.keyLevels && keyLevelsData.value) {
+  if (visibleOverlays.value.keyLevels && keyLevelsData.value) {
     appendKeyLevelsOverlay(keyLevelsData.value, formatP, markAreas, mainMarkLines, isDarkCanvas);
   }
 
   // Economic Calendar vertical markers (NFP / CPI / FOMC / Major Events) within chart range
-  if (overlays.calendar && list.length > 0) {
+  if (visibleOverlays.value.calendar && list.length > 0) {
     calendarMarkers.value.forEach((ev: any) => {
       let bestIdx = 0;
       let bestDist = Infinity;
@@ -1178,7 +1203,7 @@ function renderUnifiedChart() {
       z: 5,
       data: ohlc,
       // Keep bodies separated and preserve individual wicks at any zoom level.
-      barWidth: '64%',
+      barWidth: cleanChart.value ? '54%' : '64%',
       large: false,
       itemStyle: {
         color: p.up,
@@ -1186,7 +1211,7 @@ function renderUnifiedChart() {
         borderColor: p.up,
         borderColor0: p.down,
         borderColorDoji: isDarkCanvas ? '#c7c7cc' : '#515158',
-        borderWidth: 1.25
+        borderWidth: cleanChart.value ? 1 : 1.25
       },
       markArea: { silent: true, data: markAreas },
       markPoint: { data: markPoints },
@@ -1195,7 +1220,7 @@ function renderUnifiedChart() {
   ];
 
   // Right-anchored VPVR Volume Profile horizontal bars
-  if (overlays.vpvr && vpData.value?.bins?.length) {
+  if (visibleOverlays.value.vpvr && vpData.value?.bins?.length) {
     const bins: any[] = vpData.value.bins;
     const maxTot = Math.max(...bins.map((b) => b.total || 0), 1);
     const vpSeriesData = bins.map((b) => [0, b.low, b.high, b.buy, b.sell, b.total]);
@@ -1243,7 +1268,7 @@ function renderUnifiedChart() {
   }
 
   // Main Overlays: EMA 9 / 21 / 55 / 200
-  if (overlays.ema) {
+  if (visibleOverlays.value.ema) {
     series.push(
       { name: 'EMA9', type: 'line', xAxisIndex: 0, yAxisIndex: 0, z: 6, data: list.map((b) => b.ema9 ?? null), showSymbol: false, lineStyle: { width: 1.15, color: p.accentGold }, silent: true },
       { name: 'EMA21', type: 'line', xAxisIndex: 0, yAxisIndex: 0, z: 6, data: list.map((b) => b.ema21 ?? null), showSymbol: false, lineStyle: { width: 1.15, color: p.accentPurple }, silent: true },
@@ -1253,7 +1278,7 @@ function renderUnifiedChart() {
   }
 
   // Main Overlay: BOLL (20, 2)
-  if (overlays.boll) {
+  if (visibleOverlays.value.boll) {
     series.push(
       { name: 'BOLL_UP', type: 'line', xAxisIndex: 0, yAxisIndex: 0, z: 4, data: list.map((b) => b.bollUp ?? null), showSymbol: false, lineStyle: { width: 1, color: p.accentOrange }, silent: true },
       { name: 'BOLL_MID', type: 'line', xAxisIndex: 0, yAxisIndex: 0, z: 4, data: list.map((b) => b.bollMid ?? null), showSymbol: false, lineStyle: { width: 1, color: p.accentGold, type: 'dashed' }, silent: true },
@@ -1262,7 +1287,7 @@ function renderUnifiedChart() {
   }
 
   // Main Overlay: Session VWAP
-  if (overlays.vwap) {
+  if (visibleOverlays.value.vwap) {
     series.push({
       name: 'VWAP',
       type: 'line',
@@ -1277,7 +1302,7 @@ function renderUnifiedChart() {
   }
 
   // Main Overlay: Capital Bomb Bubbles
-  if (overlays.bombs) {
+  if (visibleOverlays.value.bombs) {
     const bombSeries = buildCapitalBombSeries(list, isDarkCanvas);
     if (bombSeries) {
       series.push(bombSeries);
@@ -1526,7 +1551,7 @@ watch(diagnosisScope, () => {
 
 const calendarMarkers = computed(() => {
   const list = bars.value;
-  if (!overlays.calendar || !list.length) return [];
+  if (!visibleOverlays.value.calendar || !list.length) return [];
   const tMin = list[0].t;
   const last = list[list.length - 1];
   return (store.calendarEvents || []).filter((event: any) =>
@@ -1536,7 +1561,7 @@ const calendarMarkers = computed(() => {
 });
 watch(() => JSON.stringify(calendarMarkers.value.map((event: any) =>
   [event.eventId, event.eventUtcMs, event.importance, event.category, event.eventName, event.actual])),
-  () => { if (chart && overlays.calendar) renderUnifiedChart(); });
+  () => { if (chart && visibleOverlays.value.calendar) renderUnifiedChart(); });
 
 watch(() => themeStore.chartCanvasDark, () => {
   renderUnifiedChart();
@@ -1664,7 +1689,13 @@ onUnmounted(() => {
 .ticker-left { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
 .ticker-right { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; min-width: 0; }
 
-.price-block { display: flex; align-items: baseline; gap: 8px; }
+.price-block { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.range-move { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; }
+.range-time { color: var(--ct-muted); font-size: 10.5px; line-height: 1.35; }
+.chart-refresh { display: flex; align-items: center; gap: 8px; }
+.chart-refresh .range-btn { flex-shrink: 0; }
+.pill-toggle:disabled { opacity: .55; cursor: default; }
+.range-btn.active { border-color: var(--ct-accent-border); color: var(--ct-accent); background: var(--ct-accent-bg); }
 .big-price { font-size: 21px; font-weight: 700; letter-spacing: -0.02em; }
 .pct-pill { font-size: 11.5px; font-weight: 600; padding: 2px 7px; border-radius: 6px; }
 .up { color: var(--ct-up); }

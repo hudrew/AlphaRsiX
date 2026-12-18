@@ -73,6 +73,60 @@ describe('对话研究合成演示', () => {
     expect(panel.text()).toContain('1 / 1 / -0.200');
   });
 
+  it('updates the one-line rule and shows threshold and advanced errors beside their controls', async () => {
+    panel = mount(Panel, { global: { components: { ElAlert, ElButton, ElCard, ElTag } } });
+    await flushPromises();
+    expect(panel.get('.rule-summary').text()).toBe('过去 5 秒位移 → 未来 10 秒是否延续');
+    const windows = panel.findAll('select');
+    await windows[0].setValue('10');
+    await windows[1].setValue('30');
+    await windows[2].setValue('SHORT');
+    expect(panel.get('.rule-summary').text()).toBe('过去 10 秒向下位移 → 未来 30 秒是否延续');
+
+    const threshold = panel.findAll('input[type=number]')[0];
+    await threshold.setValue('');
+    expect(threshold.attributes('aria-invalid')).toBe('true');
+    expect(panel.get('#' + threshold.attributes('aria-describedby')).text()).toContain('0.01–100');
+    await panel.get('input[type=checkbox]').setValue(true);
+    expect(button('确认并运行').attributes('disabled')).toBeDefined();
+    await threshold.setValue(.25);
+
+    expect(button('高级设置（报价与成本）').attributes('aria-expanded')).toBe('false');
+    expect(panel.get('#dialogue-advanced-settings').attributes('style')).toContain('display: none');
+    await button('高级设置（报价与成本）').trigger('click');
+    expect(button('收起高级设置').attributes('aria-expanded')).toBe('true');
+    const delay = panel.get('#dialogue-advanced-settings').findAll('input')[1];
+    await delay.setValue(2001);
+    expect(delay.attributes('aria-invalid')).toBe('true');
+    expect(panel.get('#' + delay.attributes('aria-describedby')).text()).toContain('0–2000');
+    await button('收起高级设置').trigger('click');
+    expect(panel.text()).toContain('高级设置有待修正');
+    expect(button('确认并运行').attributes('disabled')).toBeDefined();
+  });
+
+  it('shows a failing data check and an explicit retry by the run action', async () => {
+    api.capabilities
+      .mockRejectedValueOnce(new Error('数据检查不可用'))
+      .mockResolvedValueOnce({
+        dataVersion: 'synthetic-xauusd-v1', classification: 'SYNTHETIC', formalAvailable: false, reason: '仅演示',
+      });
+    panel = mount(Panel, { global: { components: { ElAlert, ElButton, ElCard, ElTag } } });
+    await flushPromises();
+    await panel.get('input[type=checkbox]').setValue(true);
+    const runActions = button('确认并运行').element.parentElement;
+    expect(runActions?.textContent).toContain('数据检查不可用');
+    expect(runActions?.textContent).toContain('重新检查数据');
+    expect(button('确认并运行').attributes('disabled')).toBeDefined();
+
+    await button('重新检查数据').trigger('click');
+    await flushPromises();
+    expect(runActions?.textContent).toContain('合成双边报价已就绪');
+    expect(button('确认并运行').attributes('disabled')).toBeUndefined();
+    expect(api.capabilities).toHaveBeenCalledTimes(2);
+    expect(api.submit).not.toHaveBeenCalled();
+    expect(api.draft).not.toHaveBeenCalled();
+  });
+
   it('keeps the session on refresh and does not resubmit a queued task', async () => {
     api.list.mockResolvedValueOnce([{ ...completed, state: 'QUEUED', result: undefined }]);
     panel = mount(Panel, { global: { components: { ElAlert, ElButton, ElCard, ElTag } } });
