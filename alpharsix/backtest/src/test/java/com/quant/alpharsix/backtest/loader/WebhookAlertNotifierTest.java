@@ -7,6 +7,11 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.Proxy;
+import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -82,6 +87,41 @@ class WebhookAlertNotifierTest {
             }
             assertTrue(result.get(5, TimeUnit.SECONDS).orElseThrow().delivered());
         }
+    }
+
+    @Test
+    void sharedClaimBlocksOtherProcessesThenReleasesFailureAndPersistsSuccess() {
+        Map<String, String> shared = new ConcurrentHashMap<>();
+        var store = (HotStateStore) Proxy.newProxyInstance(HotStateStore.class.getClassLoader(),
+                new Class<?>[] {HotStateStore.class}, (proxy, method, args) -> switch (method.getName()) {
+                    case "isAvailable" -> true;
+                    case "get" -> Optional.ofNullable(shared.get(args[0]));
+                    case "setIfAbsent" -> Optional.of(shared.putIfAbsent((String) args[0], (String) args[1]) == null);
+                    case "set" -> { shared.put((String) args[0], (String) args[1]); yield null; }
+                    case "delete" -> { shared.remove(args[0]); yield null; }
+                    default -> InvocationHandler.invokeDefault(proxy, method, args);
+                });
+        WebhookAlertNotifier.setDedupStore(store);
+        String key = "legacy-default|" + SIGNAL.alertId();
+        String flightKey = "alert:inflight:" + key;
+        String deliveredKey = WebhookAlertNotifier.REDIS_DEDUP_PREFIX + key;
+
+        assertTrue(store.tryLock(flightKey, "other-process", java.time.Duration.ofSeconds(45)));
+        assertTrue(notifier.deliverAlert(SIGNAL, ignored -> fail("shared claim bypassed")).isEmpty());
+        assertEquals("other-process", shared.get(flightKey));
+        store.unlock(flightKey, "other-process");
+
+        assertFalse(notifier.deliverAlert(SIGNAL, ignored -> 503).orElseThrow().delivered());
+        assertFalse(shared.containsKey(flightKey));
+        assertFalse(shared.containsKey(deliveredKey));
+        WebhookAlertNotifier.clearLocalDedupCacheForTest();
+
+        var nextInstance = new WebhookAlertNotifier("https://example.invalid", 0);
+        assertTrue(nextInstance.deliverAlert(SIGNAL, ignored -> 204).orElseThrow().delivered());
+        assertFalse(shared.containsKey(flightKey));
+        assertTrue(shared.containsKey(deliveredKey));
+        WebhookAlertNotifier.clearLocalDedupCacheForTest();
+        assertTrue(notifier.deliverAlert(SIGNAL, ignored -> fail("shared success marker ignored")).isEmpty());
     }
 
     @Test
