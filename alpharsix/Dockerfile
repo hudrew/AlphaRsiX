@@ -42,7 +42,7 @@ RUN --mount=type=cache,target=/root/.m2 --mount=type=secret,id=maven_settings \
     if [ -f /run/secrets/maven_settings ]; then \
       MVN_SETTINGS_ARG="-s /run/secrets/maven_settings"; \
     fi; \
-    mvn -B -ntp -U -Daether.connector.basic.threads=2 -Daether.connector.http.retryHandler.count=5 -Daether.transport.http.connectionMaxTtl=60 $MVN_SETTINGS_ARG clean verify
+    mvn -B -ntp -Daether.connector.basic.threads=2 -Daether.connector.http.retryHandler.count=5 -Daether.transport.http.connectionMaxTtl=60 $MVN_SETTINGS_ARG clean verify
 
 FROM eclipse-temurin:25-jre AS runtime
 WORKDIR /app

@@ -35,6 +35,7 @@ import java.util.Map;
 public class Mt5TradingController {
 
     private final AlpharsixPortalContext ctx;
+    private final Mt5StrategyControlService mt5ControlService;
     private final ObjectMapper jsonMapper = JsonYamlUtils.jsonMapper();
 
     @Operation(summary = "接收本机 MT5 Bridge EA 秒级心跳并下发有效开关（@RawResponse 零破坏协议）")
@@ -48,7 +49,7 @@ public class Mt5TradingController {
         boolean controlV3 = "3".equals(protocol);
         boolean wireProtocol = controlV2 || controlV3;
         if (payload != null && !wireProtocol) payload.setControlAck(null);
-        Map<String, Object> state = ctx.getMt5ControlService().processHeartbeat(payload);
+        Map<String, Object> state = mt5ControlService.processHeartbeat(payload);
         if (!wireProtocol) return state;
 
         Map<?, ?> modes = (Map<?, ?>) state.get("effectiveModes");
@@ -63,7 +64,7 @@ public class Mt5TradingController {
     @Operation(summary = "获取 MT5 策略控制面与实盘盈亏总览")
     @GetMapping("/api/mt5/overview")
     public Map<String, Object> getOverview(@RequestParam(required = false) String accountId) {
-        return ctx.getMt5ControlService().getOverview(accountId);
+        return mt5ControlService.getOverview(accountId);
     }
 
     @Operation(summary = "更新全局总开关与账户级日亏保护设置")
@@ -71,7 +72,7 @@ public class Mt5TradingController {
     @AuditLog(module = "MT5TRADING", action = "putGlobal")
     public Map<String, Object> putGlobal(@RequestBody Map<String, Object> body) throws IOException {
         ctx.snapshotConfigBeforeWrite("mt5_strategies", "global_update");
-        return ctx.getMt5ControlService().updateGlobalSettings(body);
+        return mt5ControlService.updateGlobalSettings(body);
     }
 
     @Operation(summary = "新增 MT5 策略 MagicNumber 映射")
@@ -82,7 +83,7 @@ public class Mt5TradingController {
         ctx.snapshotConfigBeforeWrite("mt5_strategies", "create_strategy");
         Mt5StrategyControlService.StrategyConfig st =
                 jsonMapper.convertValue(body, Mt5StrategyControlService.StrategyConfig.class);
-        return ctx.getMt5ControlService().upsertStrategy(null, st);
+        return mt5ControlService.upsertStrategy(null, st);
     }
 
     @Operation(summary = "切换单策略运行模式（ON / PAUSE_NEW / OFF / AUTO_ALPHARSIX）")
@@ -90,14 +91,14 @@ public class Mt5TradingController {
     @AuditLog(module = "MT5TRADING", action = "putStrategiesMode")
     public Map<String, Object> putStrategiesMode(
             @PathVariable String strategyId,
-            @RequestBody ControlPlaneDtos.Mt5StrategyModeRequest req
+            @Valid @RequestBody ControlPlaneDtos.Mt5StrategyModeRequest req
     ) throws IOException {
         ctx.snapshotConfigBeforeWrite("mt5_strategies", "switch_mode");
         String mode = req.desiredMode() != null && !req.desiredMode().isBlank()
                 ? req.desiredMode()
                 : (req.mode() != null ? req.mode() : "");
         String reason = req.reason() != null ? req.reason() : "";
-        return ctx.getMt5ControlService().updateStrategyMode(strategyId, mode, reason);
+        return mt5ControlService.updateStrategyMode(strategyId, mode, reason);
     }
 
     @Operation(summary = "更新指定 MT5 策略配置")
@@ -110,7 +111,7 @@ public class Mt5TradingController {
         ctx.snapshotConfigBeforeWrite("mt5_strategies", "update_strategy");
         Mt5StrategyControlService.StrategyConfig st =
                 jsonMapper.convertValue(body, Mt5StrategyControlService.StrategyConfig.class);
-        return ctx.getMt5ControlService().upsertStrategy(strategyId, st);
+        return mt5ControlService.upsertStrategy(strategyId, st);
     }
 
     @Operation(summary = "删除指定 MT5 策略映射")
@@ -118,25 +119,25 @@ public class Mt5TradingController {
     @AuditLog(module = "MT5TRADING", action = "deleteStrategies")
     public Map<String, Object> deleteStrategies(@PathVariable String strategyId) throws IOException {
         ctx.snapshotConfigBeforeWrite("mt5_strategies", "delete_strategy");
-        return ctx.getMt5ControlService().deleteStrategy(strategyId);
+        return mt5ControlService.deleteStrategy(strategyId);
     }
 
     @Operation(summary = "启停内置本机 MT5 联调模拟器")
     @PostMapping("/api/mt5/mock")
     @AuditLog(module = "MT5TRADING", action = "postMock")
     public Map<String, Object> postMock(@Valid @RequestBody ControlPlaneDtos.ToggleEnabledRequest req) throws IOException {
-        return ctx.getMt5ControlService().setMockEnabled(Boolean.TRUE.equals(req.enabled()));
+        return mt5ControlService.setMockEnabled(Boolean.TRUE.equals(req.enabled()));
     }
 
     @Operation(summary = "查询策略开关与风控触发审计日志")
     @GetMapping("/api/mt5/audit")
     public Map<String, Object> getAudit() {
-        return Map.of("auditLog", ctx.getMt5ControlService().getAuditLog());
+        return Map.of("auditLog", mt5ControlService.getAuditLog());
     }
 
     @Operation(summary = "获取 MQL5 零 DLL 接入代码片段与指南")
     @GetMapping("/api/mt5/mql5-snippet")
     public Map<String, Object> getMql5Snippet() {
-        return ctx.getMt5ControlService().getMql5IntegrationSnippet();
+        return mt5ControlService.getMql5IntegrationSnippet();
     }
 }

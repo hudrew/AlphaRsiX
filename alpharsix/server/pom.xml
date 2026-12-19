@@ -101,20 +101,6 @@
             <artifactId>resilience4j-spring-boot4</artifactId>
         </dependency>
 
-        <!-- Reusable Enterprise Utility Libraries (lean non-overlapping set) -->
-        <dependency>
-            <groupId>cn.hutool</groupId>
-            <artifactId>hutool-core</artifactId>
-        </dependency>
-        <dependency>
-            <groupId>cn.hutool</groupId>
-            <artifactId>hutool-crypto</artifactId>
-        </dependency>
-        <dependency>
-            <groupId>commons-io</groupId>
-            <artifactId>commons-io</artifactId>
-        </dependency>
-
         <!-- Database Migration & Driver (Optional runtime activation) -->
         <dependency>
             <groupId>org.flywaydb</groupId>

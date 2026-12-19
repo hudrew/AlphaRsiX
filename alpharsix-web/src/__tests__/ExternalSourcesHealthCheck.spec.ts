@@ -65,7 +65,7 @@ describe('external source health check', () => {
   });
 
   it('reports the actual switched domains separately from status refresh', async () => {
-    confirm.mockResolvedValueOnce('confirm');
+    confirm.mockResolvedValueOnce('confirm' as any);
     refreshSystemStatus.mockRejectedValueOnce(new Error('offline'));
     api.mockResolvedValueOnce({}).mockResolvedValueOnce({
       kline: { autoSwitched: true, switchOutcome: { activeSourceName: '备用行情源' } },

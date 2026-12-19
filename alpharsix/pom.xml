@@ -37,8 +37,6 @@
         <jackson2.version>2.18.2</jackson2.version>
 
         <!-- Enterprise Reusable Toolkits & Infrastructure -->
-        <hutool.version>5.8.48</hutool.version>
-        <commons-io.version>2.18.0</commons-io.version>
         <resilience4j.version>2.4.0</resilience4j.version>
         <springdoc.version>3.2.1</springdoc.version>
         <lombok.version>1.18.48</lombok.version>
@@ -134,21 +132,7 @@
                 <scope>import</scope>
             </dependency>
 
-            <!-- Hutool 5.8.48 BOM -->
-            <dependency>
-                <groupId>cn.hutool</groupId>
-                <artifactId>hutool-bom</artifactId>
-                <version>${hutool.version}</version>
-                <type>pom</type>
-                <scope>import</scope>
-            </dependency>
-
             <!-- Enterprise Utility & Resilience Libraries -->
-            <dependency>
-                <groupId>commons-io</groupId>
-                <artifactId>commons-io</artifactId>
-                <version>${commons-io.version}</version>
-            </dependency>
             <dependency>
                 <groupId>io.github.resilience4j</groupId>
                 <artifactId>resilience4j-spring-boot4</artifactId>

@@ -1,7 +1,15 @@
 name: market-alpharsix-web
 
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   alpharsix-lab:
+    logging: *default-logging
+    mem_limit: 1536m
     build:
       context: .
       dockerfile: alpharsix/Dockerfile
@@ -28,6 +36,8 @@ services:
       - ${OUTPUT_DIR:-./output}:/data/output:rw
 
   alpharsix-admin:
+    logging: *default-logging
+    mem_limit: 1536m
     build:
       context: .
       dockerfile: alpharsix/Dockerfile
@@ -91,6 +101,8 @@ services:
       start_period: 20s
 
   alpharsix-dashboard:
+    logging: *default-logging
+    mem_limit: 256m
     build:
       context: ./alpharsix-web
       dockerfile: Dockerfile
@@ -111,6 +123,8 @@ services:
 
   postgres:
     image: postgres:16-alpine
+    logging: *default-logging
+    mem_limit: 1g
     profiles: ["db"]
     restart: unless-stopped
     environment:
@@ -131,6 +145,8 @@ services:
 
   redis:
     image: redis:7-alpine
+    logging: *default-logging
+    mem_limit: 512m
     profiles: ["redis"]
     restart: unless-stopped
     command: >

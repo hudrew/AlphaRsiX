@@ -17,7 +17,10 @@ import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 @Slf4j
 @Component
@@ -27,7 +30,8 @@ public class SseEventGateway {
     private final JsonMapper jsonMapper;
     private final Set<Client> clients = ConcurrentHashMap.newKeySet();
     private final ExecutorService writers = Executors.newVirtualThreadPerTaskExecutor();
-    private long sequence;
+    private final AtomicLong sequence = new AtomicLong();
+    private final AtomicBoolean closed = new AtomicBoolean(false);
 
     public record PortalEvent(String type, Map<String, Object> payload) {}
 
@@ -37,26 +41,36 @@ public class SseEventGateway {
         return clients.size();
     }
 
-    public synchronized SseEmitter registerClient() throws IOException {
-        if (writers.isShutdown()) throw new IOException("SSE gateway is closing");
+    public SseEmitter registerClient() throws IOException {
+        if (closed.get() || writers.isShutdown()) throw new IOException("SSE gateway is closing");
         SseEmitter emitter = new SseEmitter(0L);
         Client client = new Client(emitter);
         emitter.onCompletion(() -> removeClient(client));
         emitter.onTimeout(() -> removeClient(client));
         emitter.onError(error -> removeClient(client));
-        emitter.send(SseEmitter.event().name("CONNECTED").data(jsonMapper.writeValueAsString(Map.of(
+        String connectedJson = jsonMapper.writeValueAsString(Map.of(
                 "type", "CONNECTED",
                 "utcMs", System.currentTimeMillis(),
-                "activeClients", clients.size() + 1)), MediaType.APPLICATION_JSON));
+                "activeClients", clients.size() + 1));
+        client.frames.offer(new Frame(0L, "CONNECTED", connectedJson));
         clients.add(client);
-        writers.submit(() -> writeFrames(client));
+        if (closed.get()) {
+            removeClient(client);
+            throw new IOException("SSE gateway is closing");
+        }
+        try {
+            writers.submit(() -> writeFrames(client));
+        } catch (RejectedExecutionException ex) {
+            removeClient(client);
+            throw new IOException("SSE gateway is closing", ex);
+        }
         return emitter;
     }
 
     @EventListener
-    public synchronized void broadcast(PortalEvent event) {
-        if (clients.isEmpty()) return;
-        long id = ++sequence;
+    public void broadcast(PortalEvent event) {
+        if (closed.get() || clients.isEmpty()) return;
+        long id = sequence.incrementAndGet();
         Frame frame;
         try {
             frame = new Frame(id, event.type(), jsonMapper.writeValueAsString(Map.of(
@@ -68,7 +82,11 @@ public class SseEventGateway {
         for (Client client : clients) {
             if (!client.frames.offer(frame)) {
                 removeClient(client);
-                writers.submit(client.emitter::complete);
+                try {
+                    writers.submit(client.emitter::complete);
+                } catch (RejectedExecutionException ignored) {
+                    client.emitter.complete();
+                }
             }
         }
     }
@@ -80,8 +98,11 @@ public class SseEventGateway {
                 if (!clients.contains(client)) break;
                 if (frame == null) {
                     client.emitter.send(SseEmitter.event().comment("keepalive " + System.currentTimeMillis()));
-                } else {
+                } else if (frame.id() > 0L) {
                     client.emitter.send(SseEmitter.event().id(Long.toString(frame.id())).name(frame.event())
+                            .data(frame.json(), MediaType.APPLICATION_JSON));
+                } else if (!frame.event().isEmpty()) {
+                    client.emitter.send(SseEmitter.event().name(frame.event())
                             .data(frame.json(), MediaType.APPLICATION_JSON));
                 }
             }
@@ -104,7 +125,8 @@ public class SseEventGateway {
 
     @PreDestroy
     @EventListener(ContextClosedEvent.class)
-    synchronized void shutdown() {
+    void shutdown() {
+        if (!closed.compareAndSet(false, true)) return;
         var open = Set.copyOf(clients);
         clients.clear();
         for (Client client : open) {

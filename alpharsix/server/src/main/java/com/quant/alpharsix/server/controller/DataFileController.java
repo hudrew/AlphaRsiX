@@ -2,6 +2,7 @@ package com.quant.alpharsix.server.controller;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.quant.alpharsix.backtest.datasource.Mt5LocalQuoteStore;
 import com.quant.alpharsix.backtest.loader.DataFileInspector;
 import com.quant.alpharsix.backtest.loader.InstrumentRegistry;
 import com.quant.alpharsix.common.api.ErrorCode;
@@ -30,6 +31,7 @@ import org.springframework.web.multipart.MultipartFile;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -43,6 +45,7 @@ import java.util.Map;
 public class DataFileController {
 
     private final AlpharsixPortalContext ctx;
+    private final Mt5LocalQuoteStore mt5LocalQuoteStore;
 
     private final ObjectMapper jsonMapper = JsonYamlUtils.jsonMapper();
 
@@ -98,14 +101,27 @@ public class DataFileController {
         try {
             long bytes;
             try (var output = Files.newOutputStream(temporary)) {
-                bytes = org.apache.commons.io.IOUtils.copyLarge(input, output, 0, MAX_UPLOAD_BYTES);
-                if (input.read() != -1) throw new BizException(ErrorCode.PAYLOAD_TOO_LARGE);
+                bytes = copyBounded(input, output, MAX_UPLOAD_BYTES);
             }
             SafePathUtils.moveAtomic(temporary, target);
             return Map.of("uploaded", true, "kind", warmup ? "warmup" : "tick", "fileName", filename, "sizeBytes", bytes);
         } finally {
             Files.deleteIfExists(temporary);
         }
+    }
+
+    private static long copyBounded(InputStream input, OutputStream output, long maxBytes) throws IOException {
+        byte[] buffer = new byte[8192];
+        long total = 0L;
+        int read;
+        while ((read = input.read(buffer)) != -1) {
+            total += read;
+            if (total > maxBytes) {
+                throw new BizException(ErrorCode.PAYLOAD_TOO_LARGE);
+            }
+            output.write(buffer, 0, read);
+        }
+        return total;
     }
 
     public record UploadRequest(String kind, String filename, String content) {}
@@ -150,12 +166,12 @@ public class DataFileController {
         String body = rawBody;
         Map<String, Object> req = (body != null && !body.isBlank())
                 ? jsonMapper.readValue(body, new TypeReference<>() {}) : Map.of();
-        Map<String, Object> result = ctx.getMt5LocalQuoteStore().ingest(req);
+        Map<String, Object> result = mt5LocalQuoteStore.ingest(req);
         return result;
     }
 
     @GetMapping("/api/kline/mt5-ingest/status")
     public Object getMt5KlineStatus() throws IOException {
-        return ctx.getMt5LocalQuoteStore().getStatus();
+        return mt5LocalQuoteStore.getStatus();
     }
 }

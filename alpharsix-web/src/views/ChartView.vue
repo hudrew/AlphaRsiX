@@ -519,6 +519,18 @@ import { readStudyLevels, type StudyLevelGroup } from '@/components/chart/refere
 import { trendStudyLayers } from '@/components/chart/trendStudyLayers';
 import { activityRatio, anchoredVwap, rangeVolumeProfile, type VolumeBasis, type VwapAnchor } from '@/utils/chartVolumeTools';
 import { evaluateNativeQuoteDiagnostics } from '@/components/chart/nativeQuoteDiagnostics';
+import {
+  barDirectionClass,
+  formatBarAmplitude,
+  formatBarDeltaValue,
+  formatBjtShort,
+  formatDecimal,
+  formatOptionalPrice,
+  formatPrice,
+  resolveAlignColor,
+  resolveRsiColor,
+  type ChartOhlcBar
+} from '@/components/chart/chartViewHelpers';
 import ChartPeriodView from '@/components/chart/ChartPeriodView.vue';
 import ChartIndicatorDefaultsDialog from '@/components/chart/ChartIndicatorDefaultsDialog.vue';
 import { useChartIndicatorPrefStore } from '@/stores/chartIndicatorPrefStore';
@@ -885,51 +897,14 @@ const diagnosisScope = computed(() => chartBatchCurrent.value
 
 const chartHeight = computed(() => (isFullscreen.value ? 'calc(100vh - 188px)' : 'calc(100vh - 245px)'));
 
-function formatP(v: number) {
-  return Number(v).toFixed(priceDecimals.value);
-}
-
-function formatOpt(v: number | null | undefined) {
-  return v == null || Number.isNaN(v) ? '--' : Number(v).toFixed(priceDecimals.value);
-}
-
-function formatDec(v: number | null | undefined, d: number) {
-  return v == null || Number.isNaN(v) ? '--' : Number(v).toFixed(d);
-}
-
-function formatBjtShort(ms: number) {
-  return formatBjt(ms).slice(6, 11);
-}
-
-function barDirClass(b: any) {
-  return b.c >= b.o ? 'up' : 'down';
-}
-
-function rsiColor(v: number | undefined) {
-  if (v == null) return pal.value.axisLabel;
-  if (v >= 70) return pal.value.down;
-  if (v <= 30) return pal.value.up;
-  return pal.value.accentBlue;
-}
-
-function formatBarDelta(b: any) {
-  const diff = b.c - b.o;
-  const pct = b.o ? (diff / b.o) * 100 : 0;
-  const sign = diff >= 0 ? '+' : '';
-  return `${sign}${diff.toFixed(priceDecimals.value)} (${sign}${pct.toFixed(2)}%)`;
-}
-
-function formatBarAmp(b: any) {
-  const amp = b.l ? ((b.h - b.l) / b.l) * 100 : 0;
-  return `${amp.toFixed(2)}%`;
-}
-
-function alignColor(v: number | undefined) {
-  if (v == null) return pal.value.axisLabel;
-  if (v >= 35) return pal.value.up;
-  if (v <= -35) return pal.value.down;
-  return pal.value.axisLabel;
-}
+const formatP = (v: number) => formatPrice(v, priceDecimals.value);
+const formatOpt = (v: number | null | undefined) => formatOptionalPrice(v, priceDecimals.value);
+const formatDec = (v: number | null | undefined, d: number) => formatDecimal(v, d);
+const barDirClass = (b: ChartOhlcBar) => barDirectionClass(b);
+const rsiColor = (v: number | undefined) => resolveRsiColor(v, pal.value);
+const formatBarDelta = (b: ChartOhlcBar) => formatBarDeltaValue(b, priceDecimals.value);
+const formatBarAmp = (b: ChartOhlcBar) => formatBarAmplitude(b);
+const alignColor = (v: number | undefined) => resolveAlignColor(v, pal.value);
 
 function selectTf(tf: string) {
   if (store.selectedChartTf === tf) return;
@@ -1851,9 +1826,19 @@ const calendarMarkers = computed(() => {
     && event.eventUtcMs >= tMin && event.eventUtcMs <= (last.ct ?? last.t)
   ).slice(0, 24);
 });
-watch(() => JSON.stringify(calendarMarkers.value.map((event: any) =>
-  [event.eventId, event.eventUtcMs, event.importance, event.category, event.eventName, event.actual])),
-  () => { if (chart && visibleOverlays.value.calendar) renderUnifiedChart(); });
+const calendarMarkersKey = computed(() => {
+  const list = calendarMarkers.value;
+  if (!list.length) return '';
+  let key = `${list.length}`;
+  for (let i = 0; i < list.length; i++) {
+    const event = list[i] as any;
+    key += `|${event.eventId ?? ''}:${event.eventUtcMs ?? ''}:${event.importance ?? ''}:${event.category ?? ''}:${event.eventName ?? ''}:${event.actual ?? ''}`;
+  }
+  return key;
+});
+watch(calendarMarkersKey, () => {
+  if (chart && visibleOverlays.value.calendar) renderUnifiedChart();
+});
 
 watch(() => themeStore.chartCanvasDark, () => {
   renderUnifiedChart();

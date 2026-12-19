@@ -36,6 +36,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.Supplier;
 
 /**
@@ -51,6 +52,8 @@ final class BacktestTaskService {
     private final Supplier<ExecutorService> executorSupplier;
     private final Supplier<Path> outputDirSupplier;
     private final LinkedHashMap<String, BacktestTaskRecord> tasks = new LinkedHashMap<>();
+    private final ReentrantReadWriteLock stateLock = new ReentrantReadWriteLock();
+    private final Object ioLock = new Object();
 
     BacktestTaskService(
             AlpharsixPortalContext ctx,
@@ -62,8 +65,13 @@ final class BacktestTaskService {
         this.outputDirSupplier = outputDirSupplier;
     }
 
-    synchronized List<BacktestTaskRecord> listTasksNewestFirst() {
-        return List.copyOf(tasks.reversed().values());
+    List<BacktestTaskRecord> listTasksNewestFirst() {
+        stateLock.readLock().lock();
+        try {
+            return List.copyOf(tasks.reversed().values());
+        } finally {
+            stateLock.readLock().unlock();
+        }
     }
 
     BacktestTaskRecord submitBacktestTask(TaskSubmitRequest req) {
@@ -80,31 +88,41 @@ final class BacktestTaskService {
 
         String taskId = "task_" + UUID.randomUUID().toString().substring(0, 8);
         BacktestTaskRecord rec = new BacktestTaskRecord(taskId, symbols, sourceMode, aiMode, demoHours, threads);
-        synchronized (this) {
+        stateLock.writeLock().lock();
+        try {
             tasks.put(taskId, rec);
-            persistTaskHistory();
+        } finally {
+            stateLock.writeLock().unlock();
         }
+        persistTaskHistory();
 
         executorSupplier.get().submit(() -> executeBacktestTask(rec, exportFeatures));
         return rec;
     }
 
-    synchronized void loadTaskHistory() {
+    void loadTaskHistory() {
         Path outputDir = outputDirSupplier.get();
         if (outputDir == null) return;
         Path histFile = outputDir.resolve("tasks_history.json");
         if (!Files.exists(histFile)) return;
         try {
-            List<BacktestTaskRecord> loaded =
-                    JsonYamlUtils.jsonMapper().readValue(histFile.toFile(), new TypeReference<>() {});
-            for (BacktestTaskRecord r : loaded) {
-                if ("RUNNING".equals(r.status) || "QUEUED".equals(r.status)) {
-                    r.status = "INTERRUPTED";
-                    r.appendLog("容器重启导致上次未完成任务中断");
-                }
-                tasks.put(r.taskId, r);
+            List<BacktestTaskRecord> loaded;
+            synchronized (ioLock) {
+                loaded = JsonYamlUtils.jsonMapper().readValue(histFile.toFile(), new TypeReference<>() {});
             }
-            trimInMemoryTasks();
+            stateLock.writeLock().lock();
+            try {
+                for (BacktestTaskRecord r : loaded) {
+                    if ("RUNNING".equals(r.status) || "QUEUED".equals(r.status)) {
+                        r.status = "INTERRUPTED";
+                        r.appendLog("容器重启导致上次未完成任务中断");
+                    }
+                    tasks.put(r.taskId, r);
+                }
+                trimInMemoryTasks();
+            } finally {
+                stateLock.writeLock().unlock();
+            }
         } catch (Exception e) {
             log.warn("Failed to load tasks_history.json: {}", e.getMessage());
         }
@@ -232,16 +250,24 @@ final class BacktestTaskService {
         }
     }
 
-    private synchronized void persistTaskHistory() {
+    private void persistTaskHistory() {
         Path outputDir = outputDirSupplier.get();
         if (outputDir == null) return;
-        try {
-            trimInMemoryTasks();
-            var snapshot = List.copyOf(tasks.values());
-            Path histFile = outputDir.resolve("tasks_history.json");
-            SafePathUtils.writeStringAtomic(histFile, JsonYamlUtils.jsonMapper().writeValueAsString(snapshot));
-        } catch (IOException e) {
-            log.warn("Failed to persist tasks_history.json: {}", e.getMessage());
+        synchronized (ioLock) {
+            List<BacktestTaskRecord> snapshot;
+            stateLock.writeLock().lock();
+            try {
+                trimInMemoryTasks();
+                snapshot = List.copyOf(tasks.values());
+            } finally {
+                stateLock.writeLock().unlock();
+            }
+            try {
+                Path histFile = outputDir.resolve("tasks_history.json");
+                SafePathUtils.writeStringAtomic(histFile, JsonYamlUtils.jsonMapper().writeValueAsString(snapshot));
+            } catch (IOException e) {
+                log.warn("Failed to persist tasks_history.json: {}", e.getMessage());
+            }
         }
     }
 }

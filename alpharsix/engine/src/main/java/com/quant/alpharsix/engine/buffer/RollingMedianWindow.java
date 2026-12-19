@@ -29,9 +29,19 @@ public final class RollingMedianWindow {
         }
         if (size == capacity) {
             double evicted = ring[head];
-            sum -= evicted;
-            removeFromSorted(evicted, size);
-            size--;
+            ring[head] = value;
+            head = (head + 1) % capacity;
+            replaceInSorted(evicted, value);
+            if (head == 0) {
+                double exactSum = 0.0;
+                for (int i = 0; i < capacity; i++) {
+                    exactSum += ring[i];
+                }
+                sum = exactSum;
+            } else {
+                sum += value - evicted;
+            }
+            return;
         }
         ring[head] = value;
         head = (head + 1) % capacity;
@@ -40,21 +50,41 @@ public final class RollingMedianWindow {
         sum += value;
     }
 
-    private void removeFromSorted(double value, int currentSize) {
-        int idx = Arrays.binarySearch(sorted, 0, currentSize, value);
-        if (idx < 0) {
-            // Fallback linear scan in case of NaN/floating edge (should not happen)
-            idx = 0;
-            for (int i = 0; i < currentSize; i++) {
-                if (Double.compare(sorted[i], value) == 0) {
-                    idx = i;
+    private void replaceInSorted(double evicted, double value) {
+        int removeIdx = Arrays.binarySearch(sorted, 0, capacity, evicted);
+        if (removeIdx < 0) {
+            // Fallback linear scan in case of floating edge (should not happen)
+            removeIdx = 0;
+            for (int i = 0; i < capacity; i++) {
+                if (Double.compare(sorted[i], evicted) == 0) {
+                    removeIdx = i;
                     break;
                 }
             }
         }
-        int move = currentSize - idx - 1;
-        if (move > 0) {
-            System.arraycopy(sorted, idx + 1, sorted, idx, move);
+        int cmp = Double.compare(value, evicted);
+        if (cmp == 0) {
+            return;
+        }
+        if (cmp > 0) {
+            int pos = Arrays.binarySearch(sorted, removeIdx + 1, capacity, value);
+            if (pos < 0) {
+                pos = -(pos + 1);
+            }
+            int insertIdx = pos - 1;
+            int move = insertIdx - removeIdx;
+            if (move > 0) {
+                System.arraycopy(sorted, removeIdx + 1, sorted, removeIdx, move);
+            }
+            sorted[insertIdx] = value;
+        } else {
+            int pos = Arrays.binarySearch(sorted, 0, removeIdx, value);
+            int insertIdx = pos < 0 ? -(pos + 1) : pos;
+            int move = removeIdx - insertIdx;
+            if (move > 0) {
+                System.arraycopy(sorted, insertIdx, sorted, insertIdx + 1, move);
+            }
+            sorted[insertIdx] = value;
         }
     }
 

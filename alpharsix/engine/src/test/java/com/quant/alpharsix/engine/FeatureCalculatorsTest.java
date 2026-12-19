@@ -25,6 +25,29 @@ class FeatureCalculatorsTest {
         w.add(100.0);
         assertEquals(6.0, w.median(), 1e-9);
         assertEquals(1.0, w.percentileRank(100.0), 1e-9);
+
+        // Evicts 2.0, inserts 1.0 (value < evicted) -> {1,4,6,8,100}
+        w.add(1.0);
+        assertEquals(6.0, w.median(), 1e-9);
+        assertEquals(0.2, w.percentileRank(1.0), 1e-9);
+
+        // Evicts 8.0, inserts 8.0 (value == evicted) -> unchanged
+        w.add(8.0);
+        assertEquals(6.0, w.median(), 1e-9);
+
+        // Drift resistance across wrap-around with large/small magnitudes
+        RollingMedianWindow driftWin = new RollingMedianWindow(4);
+        for (int i = 0; i < 1000; i++) {
+            driftWin.add(1e9);
+            driftWin.add(0.1);
+            driftWin.add(0.2);
+            driftWin.add(0.3);
+        }
+        for (int i = 0; i < 4; i++) {
+            driftWin.add(0.5);
+        }
+        assertEquals(0.5, driftWin.mean(), 1e-12);
+        assertEquals(0.5, driftWin.median(), 1e-12);
     }
 
     @Test

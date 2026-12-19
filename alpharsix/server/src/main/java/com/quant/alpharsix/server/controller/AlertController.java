@@ -13,6 +13,7 @@ import com.quant.alpharsix.server.dto.ControlPlaneDtos;
 import com.quant.alpharsix.server.framework.aop.AuditLog;
 import com.quant.alpharsix.server.framework.util.JsonYamlUtils;
 import com.quant.alpharsix.server.service.AlpharsixPortalContext;
+import com.quant.alpharsix.server.service.NotificationConfigService;
 import com.quant.alpharsix.server.service.ResilientMarketOpsService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -43,6 +44,8 @@ import java.util.Set;
 public class AlertController {
 
     private final AlpharsixPortalContext ctx;
+    private final CustomAlertService customAlertService;
+    private final NotificationConfigService notificationConfigService;
     private final ResilientMarketOpsService resilientOps;
     private final ObjectMapper jsonMapper = JsonYamlUtils.jsonMapper();
 
@@ -53,7 +56,7 @@ public class AlertController {
         return Map.of(
                 "indicatorEnabled", cfg.isEnabled(),
                 "alerts", cfg.getAlerts(),
-                "persistence", ctx.getNotificationConfigService().describePersistence()
+                "persistence", notificationConfigService.describePersistence()
         );
     }
 
@@ -68,13 +71,13 @@ public class AlertController {
             throw new IllegalArgumentException("Invalid alert config payload");
         }
         ctx.snapshotConfigBeforeWrite("indicators", "alerts_save");
-        IndicatorConfig existing = ctx.getNotificationConfigService().saveAlertConfig(updatedAlerts);
+        IndicatorConfig existing = notificationConfigService.saveAlertConfig(updatedAlerts);
         ctx.publishEvent("CONFIG_CHANGED", Map.of("configKey", "indicators"));
         return Map.of(
                 "saved", true,
                 "indicatorEnabled", existing.isEnabled(),
                 "alerts", existing.getAlerts(),
-                "persistence", ctx.getNotificationConfigService().describePersistence()
+                "persistence", notificationConfigService.describePersistence()
         );
     }
 
@@ -104,8 +107,8 @@ public class AlertController {
             Object idObj = m.get("alertId");
             if (idObj != null) seenIds.add(String.valueOf(idObj));
         }
-        if (ctx.getCustomAlertService() != null) {
-            for (AlertSignal sig : ctx.getCustomAlertService().listRecentTriggered()) {
+        if (customAlertService != null) {
+            for (AlertSignal sig : customAlertService.listRecentTriggered()) {
                 if (sig != null && seenIds.add(sig.alertId())) {
                     Map<String, Object> mapped = jsonMapper.convertValue(sig, new TypeReference<>() {});
                     merged.add(mapped);
@@ -118,7 +121,7 @@ public class AlertController {
             return Long.compare(tb, ta);
         });
         Map<String, CustomAlertService.AlertLifecycleState> states =
-                ctx.getCustomAlertService() != null ? ctx.getCustomAlertService().getAlertStates() : Map.of();
+                customAlertService != null ? customAlertService.getAlertStates() : Map.of();
         long highCount = merged.stream().filter(m -> "HIGH".equals(m.get("severity"))).count();
         data.put("totalCount", merged.size());
         data.put("highCount", highCount);
@@ -156,14 +159,14 @@ public class AlertController {
         }
         String status = req.status() != null && !req.status().isBlank() ? req.status() : "ACKNOWLEDGED";
         Map<String, CustomAlertService.AlertLifecycleState> states =
-                ctx.getCustomAlertService().updateAlertStates(ids, status, req.note());
+                customAlertService.updateAlertStates(ids, status, req.note());
         return Map.of("updated", true, "alertStates", states);
     }
 
     @Operation(summary = "列出全部用户自定义预警规则")
     @GetMapping("/api/alerts/custom")
     public Map<String, Object> getCustomAlerts() {
-        return Map.of("rules", ctx.getCustomAlertService() != null ? ctx.getCustomAlertService().listRules() : List.of());
+        return Map.of("rules", customAlertService != null ? customAlertService.listRules() : List.of());
     }
 
     @Operation(summary = "创建自定义预警规则")
@@ -173,9 +176,9 @@ public class AlertController {
     public Map<String, Object> createCustomAlert(@RequestBody Map<String, Object> body) throws IOException {
         ctx.snapshotConfigBeforeWrite("custom_alerts", "create_rule");
         CustomAlertService.CustomAlertRule rule = jsonMapper.convertValue(body, CustomAlertService.CustomAlertRule.class);
-        CustomAlertService.CustomAlertRule created = ctx.getCustomAlertService().createRule(rule);
-        ctx.getNotificationConfigService().syncCustomAlertsFromService();
-        return Map.of("created", true, "rule", created, "rules", ctx.getCustomAlertService().listRules());
+        CustomAlertService.CustomAlertRule created = customAlertService.createRule(rule);
+        notificationConfigService.syncCustomAlertsFromService();
+        return Map.of("created", true, "rule", created, "rules", customAlertService.listRules());
     }
 
     @Operation(summary = "更新自定义预警规则")
@@ -184,9 +187,9 @@ public class AlertController {
     public Map<String, Object> updateCustomAlert(@PathVariable String ruleId, @RequestBody Map<String, Object> body) throws IOException {
         ctx.snapshotConfigBeforeWrite("custom_alerts", "update_rule");
         CustomAlertService.CustomAlertRule updated = jsonMapper.convertValue(body, CustomAlertService.CustomAlertRule.class);
-        CustomAlertService.CustomAlertRule saved = ctx.getCustomAlertService().updateRule(ruleId, updated);
-        ctx.getNotificationConfigService().syncCustomAlertsFromService();
-        return Map.of("updated", true, "rule", saved, "rules", ctx.getCustomAlertService().listRules());
+        CustomAlertService.CustomAlertRule saved = customAlertService.updateRule(ruleId, updated);
+        notificationConfigService.syncCustomAlertsFromService();
+        return Map.of("updated", true, "rule", saved, "rules", customAlertService.listRules());
     }
 
     @Operation(summary = "删除自定义预警规则")
@@ -194,11 +197,11 @@ public class AlertController {
     @AuditLog(module = "ALERT", action = "deleteCustomAlert")
     public Map<String, Object> deleteCustomAlert(@PathVariable String ruleId) throws IOException {
         ctx.snapshotConfigBeforeWrite("custom_alerts", "delete_rule");
-        boolean removed = ctx.getCustomAlertService().deleteRule(ruleId);
+        boolean removed = customAlertService.deleteRule(ruleId);
         if (removed) {
-            ctx.getNotificationConfigService().syncCustomAlertsFromService();
+            notificationConfigService.syncCustomAlertsFromService();
         }
-        return Map.of("deleted", removed, "rules", ctx.getCustomAlertService().listRules());
+        return Map.of("deleted", removed, "rules", customAlertService.listRules());
     }
 
     @Operation(summary = "测试 Webhook 推送连通性（Resilience4j 自动重试）")

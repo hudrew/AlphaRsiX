@@ -27,7 +27,7 @@ export const ALPHARSIX_CN: Record<string, string> = {
 export async function apiRequest<T = any>(
   path: string,
   method = 'GET',
-  body?: any,
+  body?: unknown,
   extraHeaders?: Record<string, string>,
   signal?: AbortSignal
 ): Promise<T> {

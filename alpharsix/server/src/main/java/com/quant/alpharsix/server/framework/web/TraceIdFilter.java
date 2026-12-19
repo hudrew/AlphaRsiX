@@ -1,6 +1,5 @@
 package com.quant.alpharsix.server.framework.web;
 
-import cn.hutool.core.util.IdUtil;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -12,6 +11,8 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 import java.io.IOException;
+import java.util.HexFormat;
+import java.util.concurrent.ThreadLocalRandom;
 
 /**
  * Assigns or propagates a compact correlation {@code X-Trace-Id} on every HTTP request,
@@ -33,7 +34,7 @@ public class TraceIdFilter extends OncePerRequestFilter {
         String incoming = request.getHeader(TRACE_ID_HEADER);
         String traceId = (incoming != null && incoming.matches("[A-Za-z0-9._-]{1,64}"))
                 ? incoming.trim()
-                : IdUtil.fastSimpleUUID().substring(0, 16);
+                : HexFormat.of().toHexDigits(ThreadLocalRandom.current().nextLong());
         MDC.put(MDC_TRACE_ID_KEY, traceId);
         response.setHeader(TRACE_ID_HEADER, traceId);
         try {

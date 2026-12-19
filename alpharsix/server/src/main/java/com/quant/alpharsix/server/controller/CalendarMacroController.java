@@ -4,6 +4,7 @@ import com.quant.alpharsix.backtest.report.DashboardGeneration;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.quant.alpharsix.backtest.admin.SessionBriefingService;
 import com.quant.alpharsix.backtest.loader.EconomicCalendarService;
+import com.quant.alpharsix.backtest.loader.MacroFactorService;
 import com.quant.alpharsix.engine.config.AlpharsixEngineConfig;
 import com.quant.alpharsix.server.dto.ControlPlaneDtos;
 import com.quant.alpharsix.server.framework.aop.AuditLog;
@@ -38,6 +39,8 @@ import java.util.Map;
 public class CalendarMacroController {
 
     private final AlpharsixPortalContext ctx;
+    private final MacroFactorService macroFactorService;
+    private final SessionBriefingService sessionBriefingService;
     private final ResilientMarketOpsService resilientOps;
     private final ObjectMapper jsonMapper = JsonYamlUtils.jsonMapper();
 
@@ -174,7 +177,7 @@ public class CalendarMacroController {
                 eventId,
                 DashboardGeneration.active(ctx.getOutputDir()),
                 ctx.loadRegistrySafe(),
-                System.currentTimeMillis(), ctx.getMacroFactorService()
+                System.currentTimeMillis(), macroFactorService
         );
     }
 
@@ -196,7 +199,7 @@ public class CalendarMacroController {
     public Map<String, Object> listBriefings() {
         return Map.of(
                 "currentSession", SessionBriefingService.inferCurrentSessionCode(Instant.now()),
-                "briefings", ctx.getSessionBriefingService().listBriefings()
+                "briefings", sessionBriefingService.listBriefings()
         );
     }
 
