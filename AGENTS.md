@@ -6,7 +6,7 @@
 
 - [Phase 1 v2.2 与已生效的研究增量](docs/phase1-requirements-design.md)定义产品范围、算法和红线。[v3.0 导航](docs/v3.0/README.md)是专题入口；其中的提案、设计目标和待验收参数不自动成为生效规格。
 - **规格说明应做什么，代码与测试说明已实现什么，运行证据说明验证到了哪一步。** 三者冲突时先列出差异，不擅自改规格或降低门槛。
-- 当前系统是八周期行情识别、研究回放、MT5 策略开关与只读监控的模块化单体；XAUUSD 是先行验收品种，不是允许在通用内核加特判的例外。不得把具体业务 EA 源码耦合进策略无关的评估实验室；Java 核心保持模块化单体不拆微服务。经批准的独立 Python 离线研究/AI Harness 协处理服务（`alpharsix-rsi-agent`，仅通过本机回环 REST/SSE 与 `alpharsix-server` 通信）作为可选协处理器存在，同样严格遵守本文件全部安全、盲测隔离与零实盘干预红线。
+- 当前系统是八周期行情识别、研究回放、MT5 策略开关与只读监控的模块化单体；XAUUSD 是先行验收品种，不是允许在通用内核加特判的例外。不得把具体业务 EA 源码耦合进策略无关的评估实验室（仓内仅允许公共无业务逻辑的插槽/埋点 SDK 模板，如 `scripts/mql5/AlphaRsi/`；私有实盘 EA 源码、实盘 `.set` 与实盘成交明细严禁入 Git）；Java 核心保持模块化单体不拆微服务。经批准的独立 Python 离线研究/AI Harness 协处理服务（`alpharsix-rsi-agent`，仅通过本机回环 REST/SSE 与 `alpharsix-server` 通信）作为可选协处理器存在，同样严格遵守本文件全部安全、盲测隔离、统计防过拟合与零实盘干预红线。
 
 ## 2. 不可违背的红线
 
@@ -17,14 +17,16 @@
 - Tick 热路径流式读、复用原始类型窗口和增量聚合，不在 `onTick()` 同步调用网络、数据库或大模型。缺报价不补合成平盘；冷启动、断流和换源不得借用未来数据或未经校验的其他源预热数据。长间隔只重置 MICRO 短窗、BOCPD 与未闭合 M1，保留 60 分钟基线和大周期历史；性能验收按 v2.2 的输入规模与资源预算。`HALT` 抢占 MICRO，但不抹掉 M5–D1 的既有状态。
 
 ### 2.2 研究与数据安全
-- 保持 `TRAIN → VALID → 独立 HOLDOUT` 的角色隔离、训练期选择和验证前冻结；保留预热、清洗、因果时间边界、真实成本与可复现证据。禁止用 HOLDOUT 选阈值、校准或喂给模型/RAG。合成 Tick 只验证流程，不证明盈利、真实准确率或可交易阈值。
-- 受管执行器只领 `DEV`。研究完成、发布前按隔离流程核验签名、文件、审批与租约；文件 I/O 在事务外，最终写入短事务重新检查权限与版本。原始报价、盲测数据、密钥和执行器凭据不进 Git、看板、制品挂载、模型或日志。原始 Tick 不入关系库。
+- 保持 `TRAIN → VALID → 独立 HOLDOUT` 的角色隔离、训练期选择和验证前冻结；时间序列切分须保留持仓隔断期（Purge/Embargo），保留预热、清洗、因果时间边界、真实成本与可复现证据。禁止用 HOLDOUT 选阈值、校准或喂给模型/RAG；**HOLDOUT 盲测一次性消耗即废**，不得重复用于同族策略筛选。合成 Tick 只验证流程，不证明盈利、真实准确率或可交易阈值。
+- 自进化循环必须维护**不可擦除的全量试错账本（`trials_log`）**，适应度与晋升审核须计入**累计试验次数 N 惩罚（Deflated Penalty）**；候选须通过最小 OOS 样本量、WFA 衰减、滑点/点差压力测试与参数高原四道硬闸门，禁止只保留优胜记录或事后调低门槛。
+- 受管执行器只领 `DEV`。研究完成、发布前按隔离流程核验签名、文件、审批与租约；文件 I/O 在事务外，最终写入短事务重新检查权限与版本。原始报价、盲测数据、私有实盘 EA 源码/实盘 `.set`/实盘明细、密钥和执行器凭据不进 Git、看板、制品挂载、模型或日志。单笔信号/成交级特征快照（`FeatureSnapshot`）可入关系库，**原始高频 Tick 序列严禁入关系库**。
 - 普通库基线是 `alpharsix/server/src/main/resources/db/schema.sql`，普通增量在 `alpharsix/server/src/main/resources/db/migration/`。版本以 Flyway 和仓库文件为准，不重写历史迁移，不新增根目录 `sql/`。
 
 ### 2.3 AI 与 MT5
-- AI 仅做辅助判断或研究草稿；按已有白名单和脱敏策略提供上下文，保留哈希复现、限时降级及 Mock 测试，**没有权限解除 HALT、调整实盘参数或自动批准策略**。
+- AI 仅做辅助判断或研究草稿；按已有白名单和脱敏策略提供上下文，保留哈希复现、限时降级及 Mock 测试，**没有权限解除 HALT、调整实盘参数、盘中实时自动拟合或自动批准策略**。任何候选策略进入实盘前必须走完 `BACKTEST_PASS → OOS_PASS → DEMO_OBSERVE → 人工签发` 晋升门禁，签发制品须绑定源码、`.set` 与数据版本哈希；在线衰退仅触发告警与离线再进化排队，不自动热改实盘。
 - 网页/Java 后端不得远程下单、改单、强平或接入实盘交易网关。MT5 桥接保留向后兼容的心跳与本机策略开关协议、只读账户监控、审计和原有优先级：全局开关 → MICRO HALT → 日亏熔断 → 单策略/AUTO。首连、失联、无效响应按现有规则只平不开；恢复后在线重授权，不因监控恢复自动开仓。
-- 本机 MT5 Tester 与实盘隔离。保持零 DLL、原始报告与实际 `.set` 的可核验归档。禁止把合成夹具比对或 MetaEditor 编译成功写成实际 Tester 逐事件一致，更不能当作实盘验收。
+- 本机 MT5 Tester 与实盘物理隔离，自动回测强制运行在独立 Portable 实例与**真实 Tick 模式（`Model=4`）**，叠加实盘校准后的佣金、隔夜库存费（Swap）、动态点差与压力滑点；保持零 DLL、原始报告与实际 `.set` 的可核验归档。禁止把合成夹具比对或 MetaEditor 编译成功写成实际 Tester 逐事件一致，更不能当作实盘验收。
+- `α-Rsi` 策略特征与规则必须**无量纲/相对化**（严禁硬编码绝对价位），MQL5 特征与信号严格基于已收盘 K 线（`shift >= 1`）与已到达 Tick，实盘与回测同源输出特征快照。严格执行 **`Core/` 只读（SHA-256 锁定）+ `Slots/` 受控变异**；`Slots/` 内严禁 `OrderSend`、`CTrade`、DLL 或 `WebRequest`/`ShellExecute` 等外部逃逸调用。
 
 ## 3. 按任务找入口
 
@@ -33,7 +35,7 @@
 | Java 内核、回放、控制面 | `alpharsix/pom.xml`、[05 工程目录](docs/v3.0/05-AlphaRsiX-工程目录与重构边界.md)。六模块保持标准 Maven 目录；`extensions` 放 AI，`backtest` 放数据、回放和 MT5 领域，`server` 放 REST/SSE、鉴权和持久化。 |
 | 看板和发布 | `alpharsix-web/`、`DashboardGeneration`、[14 行情链路监控](docs/v3.0/14-AlphaRsiX-行情链路监控.md)。读者锁定同一代；校验完成后原子切换，不能覆盖活跃批次或绕过只读挂载/鉴权。历史回放和平铺 CLI 输出独立。 |
 | 运维监控 | `SystemView.vue`、`SystemStatusService`、[独立探活手册](scripts/monitoring/README.md)。默认不部署探活、不启用通知或公开端口。监控不控制 MT5。 |
-| α-Rsi 策略自进化 | `alpharsix-rsi-agent/`、`AlphaRsiController`、`AlphaRsiView.vue`、[18 总体架构](docs/v3.0/18-AlphaRsiX-AlphaRsi自进化总体架构与Phase1规格说明书.md)。仅离线归因与受控候选产出，物理隔离 `HOLDOUT`，严禁自动改实盘或越权下单。 |
+| α-Rsi 策略自进化 | `alpharsix-rsi-agent/`、`scripts/mql5/AlphaRsi/`、`AlphaRsiController`、`AlphaRsiView.vue`、[18 总体架构](docs/v3.0/18-AlphaRsiX-AlphaRsi自进化总体架构与Phase1规格说明书.md)、[19 Python AI Harness](docs/v3.0/19-AlphaRsiX-Python-AI-Harness工程架构设计说明书.md)。仅离线归因与受控候选产出，物理隔离 `HOLDOUT`，严禁自动改实盘或越权下单。 |
 
 ## 4. 实现与复用
 
@@ -53,11 +55,13 @@
 | 纯文档 | `git diff --check`、仓内相对链接和文件范围检查。未跑的项明确写出，不要求业务全回归。 |
 | 前端、路由或展示 | 相关 Vitest + `npm run typecheck` + `npm run build`；从实际入口验证交互、深浅主题和窄屏。接口或兼容路由变化加相应契约检查。 |
 | Java 核心与控制面 | `mvn -B -ntp -f alpharsix/pom.xml clean verify` 及对应的前缀/时区/HALT/控制面集成测试。 |
+| α-Rsi Python 服务与 MQL5 模板 | `alpharsix-rsi-agent` 下 `uv run pytest`（必含 `test_holdout_guard.py`、`test_mql5_auditor.py`、`test_gates_fitness.py` 反例门禁）、`uv run ruff check` 与 `uv run mypy src`；涉及 Java↔Python 契约变更时联跑 `AlphaRsiController` 集成测试。 |
 | 发布、迁移、隔离边界 | 对应模块测试与集成测试；必须有失败路径和回退证据。MT5、实盘数据或生产验收另走授权流程。 |
 
 ```bash
 mvn -B -ntp -f alpharsix/pom.xml clean verify
 cd alpharsix-web && npm run typecheck && npm test && npm run build
+cd alpharsix-rsi-agent && uv run pytest && uv run ruff check && uv run mypy src
 ```
 
 测试使用隔离配置、夹具和必要的 Stub，不把开发命令当部署指令，不自行开启 GitHub Actions 或调用正式通知通道。
@@ -65,7 +69,7 @@ cd alpharsix-web && npm run typecheck && npm test && npm run build
 ## 6. 前端与监控验收
 
 - 新页面先找同域参考，优先用 `AdminPageHeader`、共享 `card-hdr`、Element Plus 和 `theme.css`／`apple-tokens.css`；不用私建配色、按钮和表格体系。保留离线零 CDN，导航通过 `adminMenu.ts` 和 `query.tab` 复用既有入口。
-- 一次失败不能显示绿色旧状态。区分**报价时间、服务端发布批次、浏览器加载批次、图表实际重绘**。API UP 或 SSE 在线不等于行情正常；旧快照、离线、备用源和未知需各自标明，不用静态 CSV 冒充实时。
+- 一次失败不能显示绿色旧状态。区分**报价时间、服务端发布批次、浏览器加载批次、图表实际重绘**。API UP 或 SSE 在线不等于行情正常；旧快照、离线、备用源和未知需各自标明，不用静态 CSV 冒充实时。策略衰退及实盘-回测滑点/胜率漂移须独立标示，仅触发告警或排队离线重训。
 - 保留回环默认、同源鉴权和角色区分。通知按 `channelId|alertId` 在接收方确认后去重，保留北京时间免打扰与既有通道规则，失败不阻断指标流、可排查且重试有界；不要把业务拒收误作成功。外部监控须在独立主机按手册验收，不自行发测试消息给真实收件人。
 
 ## 7. 完成前

@@ -37,15 +37,9 @@ python3 scripts/cross-assets/publish_cross_assets.py \
 
 **Windows 专用 MT5 验证方式**：只在专用、已登录且获准的只读终端上使用现有 MetaTrader5 SDK。配置 assets 各项的券商实际 symbol，另设 mt5.terminalPath 为终端绝对路径；在用官方时点与报价对账、确认 SDK 返回 UTC Unix 毫秒之前，不得把 mt5.confirmedUtcEpoch 置 true。先加 --mt5 --once 做一轮小样本，再决定是否以 --mt5 --interval 2 持续采集；不提供密码、不复用实盘交易终端、不调用下单。SDK 当前只读买卖中间价，会话与实时资格始终 UNKNOWN，不能开实时标记来抬高显示等级，也不声称本机已完成真实联调。
 
-## 离线 5 / 15 / 60 分钟对照
+## 离线 5 / 15 / 60 分钟对照（历史归档）
 
-完整计划字段、JSONL 行类型与报告限制见 [离线研究输入输出手册](../../alpharsix-research/docs/cross_asset_shadow.md)。
-
-~~~bash
-python3 alpharsix-research/tools/research_cli.py cross-asset-shadow \
-  /srv/private/dev/plan.json /srv/private/dev/quotes.jsonl \
-  /srv/private/dev/shadow-report-new.json
-~~~
+> **现状同步（2026-12-19）**：原离线影子对照命令行入口（`alpharsix-research/tools/research_cli.py cross-asset-shadow` 及说明文档 `alpharsix-research/docs/cross_asset_shadow.md`）已随独立因子研究目录在 `b645107` 中移除。实时只读跨资产快照栏与发布器（`scripts/cross-assets/publish_cross_assets.py`、`GET /api/cross-assets/snapshot`）仍保留并正常运行；下方离线对照口径仅保留作方法论参考。
 
 - plan.json 用 cross-asset-shadow-plan-v1，预先登记按 UTC 毫秒的 train、valid、oos 三组 [start,end) 界线（相邻分段至少间隔 60 分钟），固定 5/15/60 分钟阈值 thresholdBp，设定 coverage、maxAgeMs、stepMinutes；默认使用 dollar、rates、silver，可预先选择 energy、equity。正负阈值以内是 FLAT，超过正阈值为 UP，低于负阈值为 DOWN。开发 OOS 不等于独立 HOLDOUT，工具不得输入任何 BLIND/HOLDOUT 材料。
 - [归档转换器](../../scripts/cross-assets/export_shadow_peers.py)只把已物理切好的单个开发归档投影为同伴资产 JSONL；指定 `--from-utc`、`--to-utc`、`--archive` 和新 `--output`。输入越过开发窗口会中止，排除无法证明交易时段的报价和 ZN/DX 等代理，来源证据最多为 DELAYED/UNKNOWN。不要用它提升数据等级，也不要让它读取保留区。

@@ -1,26 +1,26 @@
 # AlphaRsiX P0 隔离实施与验收记录
 
-> 下文保留当时的验收命令与结果。当前入口见[研究命令迁移手册](../alpharsix-research/docs/local-command-migration.md)，不要直接运行历史旧路径。
+> **历史归档（2026-12-19 已退场）**：下文为原独立盈利因子研究链路（`alpharsix-research/`、`backtest/research/`、`server/src/main/resources/research/` 与 `/research` 页面）的历史验收档案。相关代码与验收证据目录已于提交 `b645107` 移除，下文路径均保留作历史记录，请勿直接运行；当前系统入口见 [v3.0 文档索引](v3.0/README.md) 与 [05 工程目录与重构边界](v3.0/05-AlphaRsiX-工程目录与重构边界.md)。
 
 2026-12-13，Codex 实施及自审。当前目录无 Git 元数据，未产生提交。依据 [实施与验收方案](v3.0/04-AlphaRsiX-项目实施与验收方案.md)。本次允许在隔离环境实现并验证 P0c、P0d。**结论为合成开发链路通过，P0 整体仍未达到发布条件。** 未接入实盘、未外发通知、未更换运行实例及数据库、未公开发布。
 
-[运行指南](../alpharsix-research/README.md) · [合成报告](../alpharsix-research/evidence/demo/report.md) · [结果明细](../alpharsix-research/evidence/demo/summary.json) · [分折记录](../alpharsix-research/evidence/demo/folds.json) · [验收输出](../alpharsix-research/evidence/tests.txt)
+原历史证据路径（已移除）：`alpharsix-research/README.md` · `alpharsix-research/evidence/demo/report.md` · `alpharsix-research/evidence/demo/summary.json` · `alpharsix-research/evidence/demo/folds.json` · `alpharsix-research/evidence/tests.txt`
 
 ## 已验证的范围
 
 | 阶段 | 入口和证据 | 本轮结果 |
 |---|---|---|
 | P0a · B01～B03 | 六个 Maven 模块、旧 8 表、17 个页面、[旧 API 清单](../alpharsix/server/src/test/resources/legacy-api-routes.txt)、[OpenAPI 快照](../alpharsix/contracts/openapi.json)、独立 SDK 样例 | 首次隔离基线 98 项 JUnit 通过。兼容测试保留 150 个方法与路径组合，另精确检查 4 个研究接口。无 Spring、无外网、只用三个核心 JAR 的消费程序运行成功 |
-| P0b · D01～D04 | [研究参数](../alpharsix/test-fixtures/config/alpha-001.yaml)、[原始清单](../alpharsix-research/evidence/manifest.json)、[产物校验值](../alpharsix-research/evidence/demo/checksums.json) | 含新旧日切、规格时段、因子前缀、双向 8.40 金额夹具。独立 JVM 重跑后 Java 输出一致，Python 以原始报价重算各行并核对，报告、Parquet 和校验值全部相同。改动标签一个字节即拒绝，未留下可发布摘要 |
-| P0c · S01～S04 | [Flyway 增量](../alpharsix/server/src/main/resources/research)、[PostgreSQL 场景](../alpharsix-research/tests/integration/postgres/check_pg.py)、[执行器](../alpharsix-research/alpharsix_research/runtime/worker.py) | 空库 V1～V4 启动。100 次并发提交只建 1 个任务，同键异体拒绝。双执行器竞领、过期续租与回写、取消竞态、重复完成及发布、跨空间访问、撤权、两个空间重叠保留区申请均验证。本地投影重复消费无新增记录 |
-| P0d · W01、O01～O03 | [研究中心](../alpharsix-web/src/views/ResearchView.vue)、[隔离联调](../alpharsix-research/tools/_internal/smoke.sh)、[恢复校验](../alpharsix-research/evidence/restore.sha256) | 显式审批的合成数据通过 Nginx、Spring、Python、PostgreSQL 走完提交、领取、复核、批准和读者查看。18 条 SPA 路由返回首页。Edge 无头浏览器以模拟响应检查研究页深浅主题、查看摘要、空态与失权清空。逻辑备份恢复后禁用队列、撤销凭据、废弃在途租约，再逐表比对四类记录摘要 |
+| P0b · D01～D04 | [研究参数](../alpharsix/test-fixtures/config/alpha-001.yaml)、`alpharsix-research/evidence/manifest.json`、`alpharsix-research/evidence/demo/checksums.json`（后两项已移除） | 含新旧日切、规格时段、因子前缀、双向 8.40 金额夹具。独立 JVM 重跑后 Java 输出一致，Python 以原始报价重算各行并核对，报告、Parquet 和校验值全部相同。改动标签一个字节即拒绝，未留下可发布摘要 |
+| P0c · S01～S04 | `server/src/main/resources/research`、`alpharsix-research/tests/integration/postgres/check_pg.py`、`alpharsix-research/alpharsix_research/runtime/worker.py`（均已移除） | 空库 V1～V4 启动。100 次并发提交只建 1 个任务，同键异体拒绝。双执行器竞领、过期续租与回写、取消竞态、重复完成及发布、跨空间访问、撤权、两个空间重叠保留区申请均验证。本地投影重复消费无新增记录 |
+| P0d · W01、O01～O03 | `ResearchView.vue`、`alpharsix-research/tools/_internal/smoke.sh`、`alpharsix-research/evidence/restore.sha256`（均已移除） | 显式审批的合成数据通过 Nginx、Spring、Python、PostgreSQL 走完提交、领取、复核、批准和读者查看。18 条 SPA 路由返回首页。Edge 无头浏览器以模拟响应检查研究页深浅主题、查看摘要、空态与失权清空。逻辑备份恢复后禁用队列、撤销凭据、废弃在途租约，再逐表比对四类记录摘要 |
 | 兼容回归 · S05 | 原 AI、提醒、MT5、Quartz、SSE、CLI 及下载测试 | 隔离 Compose 强制编译运行 104 项 Java 测试、17 项 Vitest，另有 5 项 Pytest。最终同源复跑复用构建缓存。既有测试通过仅证明已覆盖场景，尚未完成旧业务域的数据迁移 |
 
 ### 兼容盘点
 
-原控制面仍通过 AlpharsixPortalContext 和任务历史文件管理旧批次，Quartz 及内存日志保持原入口。原挂载为配置、SQL、Tick、预热与输出，Nginx 数据目录为 dashboard_data。研究执行器只挂载单个独立的开发分区，未把分区放入静态目录。盘点时有 30 个历史批次目录、任务历史 2 条，仅统计规模，未复制历史业务内容。CLI 保留原 BacktestRunner，研究独立使用 AlphaReplay。SDK、CLI 和服务 1.0.0，Web 1.8.0，研究工程 0.1.0，研究文件 schema 1，Bridge 1.20，Tester Agent 1.2.0。参见 [镜像摘要](../alpharsix-research/evidence/images.txt)、[Java 包摘要](../alpharsix-research/evidence/java-packages.tsv)、[Web 依赖](../alpharsix-research/evidence/web-licenses.tsv)、[Python 依赖](../alpharsix-research/evidence/python-packages.tsv)。
+原控制面仍通过 AlpharsixPortalContext 和任务历史文件管理旧批次，Quartz 及内存日志保持原入口。原挂载为配置、SQL、Tick、预热与输出，Nginx 数据目录为 dashboard_data。研究执行器只挂载单个独立的开发分区，未把分区放入静态目录。盘点时有 30 个历史批次目录、任务历史 2 条，仅统计规模，未复制历史业务内容。CLI 保留原 BacktestRunner，研究独立使用 AlphaReplay。SDK、CLI 和服务 1.0.0，Web 1.8.0，研究工程 0.1.0，研究文件 schema 1，Bridge 1.20，Tester Agent 1.2.0。原摘要路径（已移除）：`alpharsix-research/evidence/images.txt`、`java-packages.tsv`、`web-licenses.tsv`、`python-packages.tsv`。
 
-旧演示固定为 72 小时、Mock、单线程、UTC。各品种特征文件均有 6,134 条记录。XAUUSD、EURUSD、USDJPY、GBPJPY 时间线依次为 627、658、634、638 条。对比重构前后的 [8 份 CSV 摘要](../alpharsix-research/evidence/baseline.sha256)，逐字节一致。
+旧演示固定为 72 小时、Mock、单线程、UTC。各品种特征文件均有 6,134 条记录。XAUUSD、EURUSD、USDJPY、GBPJPY 时间线依次为 627、658、634、638 条。对比重构前后的 8 份 CSV 摘要（原 `alpharsix-research/evidence/baseline.sha256`，已移除），逐字节一致。
 
 ### ALPHA-001 开发判断
 
@@ -193,7 +193,7 @@ L3 镜像构建的 `mvn clean verify` 和前端构建步骤复用同源缓存，
 
 - 边界验证：Linux Java 25 定向 13 项通过；本地两项改动合并后的 Python 定向 32 项通过。
 - 隔离 PostgreSQL 16 应用 V2–V9，通过领取、续租、回执、发布与越权拒绝验证。错误的 manifest 摘要被拒绝，未留下登记票据；匹配清单只产生一次成功发布。
-- 真实独立封存服务、线上工作器部署、生产角色、真实训练和回放仍未开启。运行配置与失败恢复边界见 [独立制品验真](../alpharsix-research/docs/independent-artifact-store.md)。
+- 真实独立封存服务、线上工作器部署、生产角色、真实训练和回放仍未开启。原运行配置与失败恢复边界文档（`alpharsix-research/docs/independent-artifact-store.md`）已随旧研究目录移除。
 
 **补测：独立验证程序 → 隔离 PostgreSQL 端到端通过。** Linux 下以已构建的 server 普通 JAR 和锁定依赖直接启动验证主类，使用临时 PostgreSQL 16（V2–V9）、专用低权限验真角色、独立 Ed25519 签名的合成清单和只读封存挂载。程序返回预期任务 ID；数据库核对为 SUCCEEDED、仅一份制品及一次已消费回执。离线缓存缺少 Spring Boot loader 打包依赖，单文件可执行启动包和 PropertiesLauncher 未验证；没有连接生产环境。
 

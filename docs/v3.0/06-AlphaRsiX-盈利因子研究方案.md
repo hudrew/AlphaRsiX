@@ -2,6 +2,8 @@
 
 [文档索引](README.md) · [01 产品需求 §7](01-AlphaRsiX-产品需求规格说明书.md) · [07 预登记与盲测](07-AlphaRsiX-数据准入与实验预登记.md) · [08 验收跟踪](08-AlphaRsiX-P0差距与验收跟踪.md) · [09 受控自进化方案](09-AlphaRsiX-受控自进化研究与自适应策略方案.md) · [10 XAUUSD 先行方案](10-AlphaRsiX-XAUUSD单品种先行与多市场扩展实施方案.md)
 
+> **历史归档（2026-12-19 已退场）**：本方案对应的独立盈利因子研究代码（`alpharsix-research/` 与 `backtest/research/`）已于提交 `b645107` 移除。本文仅保留作方法论与历史决策参考；当前离线策略研究与自进化请见 [18–21 α-Rsi 文档](18-AlphaRsiX-AlphaRsi自进化总体架构与Phase1规格说明书.md)。
+>
 > 2026-12-13 · ALPHA-001 研究设计。范围为离线、策略无关的条件收益验证。新增的对照定义、功效方法和通过标准属于待评审方案，未写入运行配置，未获得真实盲测结果。
 
 ## 1. 本轮要回答的决策
@@ -16,7 +18,7 @@ G1 是主统计检验，G2 是经济准入条件，G3 是稳健性诊断。行�
 
 ### 已有证据和下一步
 
-[上轮开发报告](../../alpharsix-research/evidence/demo/report.md) 来自 72 小时合成行情。下表从 [结果明细](../../alpharsix-research/evidence/demo/summary.json) 复核，分组按固定视界的有效事件统计。
+原开发报告（`alpharsix-research/evidence/demo/report.md`，已随旧研究目录移除）来自 72 小时合成行情。下表曾从原结果明细（`alpharsix-research/evidence/demo/summary.json`）复核，分组按固定视界的有效事件统计。
 
 | 品种 | 全部 A | 同向 B | 逆向 C | 中性 D | UTC 日期块 | 当前结论 |
 |---|---:|---:|---:|---:|---:|---|

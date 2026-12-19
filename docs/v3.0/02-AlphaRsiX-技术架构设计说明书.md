@@ -4,8 +4,11 @@
 
 [产品需求规格说明书](01-AlphaRsiX-产品需求规格说明书.md) · **技术架构设计说明书** · [数据库与表字段设计说明书](03-AlphaRsiX-数据库与表字段设计说明书.md) · [项目实施与验收方案](04-AlphaRsiX-项目实施与验收方案.md)
 
-> v3.0 设计草案 · 2026-12-12 · 基础文档 2 / 4  
+> v3.0 设计草案 · 2026-12-12（2026-12-20 同步现状） · 基础文档 2 / 4
+>
 > 当前实施依据为 [第一阶段 v2.2](../phase1-requirements-design.md) 与 [工程约束](../../AGENTS.md)。以下目标按阶段评审、实施和验收，提出的接口、表和性能预算均需以对应验收记录为准。
+>
+> **现状同步**：原独立盈利因子研究目录（`alpharsix-research/`）与控制面受管研究执行器已于 `b645107` 退场移除；Python 离线协处理能力现由可选本机服务 `alpharsix-rsi-agent`（FastAPI，`127.0.0.1:8095`，Compose `rsi` profile）承接，详见 [05 工程目录](05-AlphaRsiX-工程目录与重构边界.md) 与 [18–19 α-Rsi 架构文档](18-AlphaRsiX-AlphaRsi自进化总体架构与Phase1规格说明书.md)。
 
 ## 1. 架构决策
 
@@ -79,7 +82,7 @@ flowchart TD
 | application、server | 任务、审计、权限、配置、REST/SSE 和定时触发 | application 经接口调用内核和适配器，Spring 在外层装配。Quartz 作业只提交任务 |
 | extensions | AI、通知、MT5 桥接、测试器与归档 | 经 SPI 和受控服务调用，外部 IO 使用独立执行器。原 v2.2 类位置变更经兼容评审 |
 | alpharsix-web | Vue 3、TypeScript、Pinia、ECharts、Vitest | 只用发布的 API、事件和报告 Schema，离线静态资源，按路由与日期切片 |
-| alpharsix-research | Python、uv 锁文件、Polars、DuckDB、NumPy、SciPy、Statsmodels、Pytest | 以发布的契约和样例读数据。Notebook 只探索，正式实验通过固定入口运行 |
+| alpharsix-rsi-agent | Python 3.12+、FastAPI、确定性归因统计、AI Harness 门禁、Pytest | 可选本机离线协处理器（仅回环 REST/SSE 通信），物理隔离 `HOLDOUT`，无实盘权限（替代已退场的 `alpharsix-research`） |
 
 [主工程契约目录](../../alpharsix/contracts) 已收录 OpenAPI 快照、合成清单和跨语言样例，JSON Schema、Parquet 字段表及正式发布仍待完成。语义版本小版本只加可选字段，大版本通过双读和能力协商升级。发布清单记录三仓提交、镜像摘要、契约版本及数据库迁移版本。GitHub 组织和制品坐标须在实际取得命名空间后启用。
 

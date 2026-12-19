@@ -2,6 +2,8 @@
 
 [文档索引](README.md) · [06 研究方案](06-AlphaRsiX-盈利因子研究方案.md) · [03 研究文件契约 §4](03-AlphaRsiX-数据库与表字段设计说明书.md#ah-files) · [04 实验记录 §4.3](04-AlphaRsiX-项目实施与验收方案.md)
 
+> **历史归档（2026-12-19 已退场）**：本文对应的 `alpharsix-research/`、`backtest/research/` 与 `resources/research/` 代码已于 `b645107` 移除，仅保留作数据准入与盲测隔离方法论参考；`TRAIN → VALID → 独立 HOLDOUT` 红线仍由 [AGENTS.md](../../AGENTS.md) 与 [18–19 α-Rsi 文档](18-AlphaRsiX-AlphaRsi自进化总体架构与Phase1规格说明书.md) 强制执行。
+>
 > ALPHA-001 · 草案，未冻结，未批准真实揭盲。适用 R03～R05、R08、R10～R11。下列登记表供复制，每个实验版本单独留档。所有“待填”均表示缺少证据，不自动继承开发参数。
 
 ## 1. 输入准入
@@ -18,7 +20,7 @@
 
 ### 一份原件对应一份证明
 
-现有 [ResearchPartition](../../alpharsix/backtest/src/main/java/com/quant/alpharsix/backtest/research/ResearchPartition.java) 与 [AlphaReplay](../../alpharsix/backtest/src/main/java/com/quant/alpharsix/backtest/research/AlphaReplay.java) 的输入为 `SYMBOL.csv` 与 `SYMBOL.json`。下表区分当前字段和补充证据。时间均为 UTC 毫秒，区间左闭右开。
+原 `ResearchPartition.java` 与 `AlphaReplay.java`（已于 `b645107` 移除）的输入为 `SYMBOL.csv` 与 `SYMBOL.json`。下表区分原字段和补充证据。时间均为 UTC 毫秒，区间左闭右开。
 
 | 字段或附件 | 填写方式与反例 |
 |---|---|
@@ -47,7 +49,7 @@
 | 时间 | 合成区间 [2026-01-05, 2026-01-08) UTC | 训练、各验证折、末两个月保留区的实际起止时间、预热范围、隔离带和日历版本 |
 | 结算 | 固定 3 根 M5 与 ±1.5 ATR，1 手，250 ms 延迟、5,000 ms 报价等待，USD | 目标名义额、数量步长、费用有效期、税费、隔夜、滑点、汇率时点、成交限制与舍入规则 |
 | 推断 | UTC 日块，种子 1729，2,000 次，B、C 各 30 条、20 块为演示下限；配置覆盖率 0.1 | δ、功效目标与估算表、有效块定义及下限、各组最低数、覆盖率、有效抽样比例、块长、次数、种子、检验方向与 Holm 家族 |
-| 冻结 | 见 [开发清单](../../alpharsix-research/evidence/manifest.json) 和 [配置](../../alpharsix/test-fixtures/config/alpha-001.yaml) | 代码、镜像、契约、参数、候选因子与数据摘要组成的冻结计划，签署人和 UTC 时间 |
+| 冻结 | 原开发清单 `alpharsix-research/evidence/manifest.json`（已移除）与 [配置](../../alpharsix/test-fixtures/config/alpha-001.yaml) | 代码、镜像、契约、参数、候选因子与数据摘要组成的冻结计划，签署人和 UTC 时间 |
 | 批准与消耗 | 仅合成验证，当前无真实授权 | 审批编号、身份范围、祖先区间冲突检查、任务及尝试号、读取凭证、实际读取分区、撤权与恢复记录 |
 
 正式状态初始为草案。冻结前任何变更写入修订记录，冻结后改假设、时间、数据、费用或代码均生成新版本。新版本仍继承原始数据家族与既有消耗。计划摘要只覆盖定义与输入，避免将事后结果写入预登记。
@@ -56,13 +58,13 @@
 
 1. 数据管理员隔离训练和保留分区。普通用户、开发执行器、前端静态路径、日志、缓存和 AI 检索均不得获得保留内容。先用合成标记检查跨空间、跨角色、下载和挂载拒绝行为。
 2. 验证员复核冻结摘要和时间范围，分别留存批准和首次访问凭证。对所有祖先家族的重叠区间并发申请，只能产生一份有效消耗。改实验号、另建空间或复制文件不能重置历史。
-3. 当前 [V3 任务函数](../../alpharsix/server/src/main/resources/research/V3__research_tasks.sql) 在 BLIND 领取事务内提前登记消耗，[worker.py](../../alpharsix-research/alpharsix_research/runtime/worker.py) 仅允许开发输入。不要向它发放真实验证凭据。正式版需证明凭证与首次可读权限原子关联，明确领取后未读、断链和回执丢失的处理。未能证明未读时保守保留消耗。
+3. 原 `resources/research/V3__research_tasks.sql` 与 `alpharsix-research/alpharsix_research/runtime/worker.py`（均已移除）在 BLIND 领取事务内提前登记消耗且仅允许开发输入。正式版需证明凭证与首次可读权限原子关联，明确领取后未读、断链和回执丢失的处理。未能证明未读时保守保留消耗。
 4. 失联或恢复时关闭领取，失效旧租约和凭据。用独立追加归档核对消耗与审计，不能靠恢复旧快照获得第二次盲测。无法证明完整时继续禁用。已看过结果的区间转为开发历史。
 5. 执行器只交付受限产物，服务端核摘要、行数、类型、输入归属与租约，人工复核后只向相应空间发布脱敏统计。发布、生产部署、交易开仓三项权限互相独立。
 
 ## 4. 结果交接单
 
-每个实验版本均保存下列内容，失败和证据不足也要留档。当前样例可参照 [报告](../../alpharsix-research/evidence/demo/report.md)、[分折记录](../../alpharsix-research/evidence/demo/folds.json) 和 [制品摘要](../../alpharsix-research/evidence/demo/checksums.json)。
+每个实验版本均保存下列内容，失败和证据不足也要留档。历史样例曾存放于 `alpharsix-research/evidence/demo/`（`report.md`、`folds.json`、`checksums.json`，已随旧研究目录移除）。
 
 | 交付物 | 复核重点 | 本次填写 |
 |---|---|---|

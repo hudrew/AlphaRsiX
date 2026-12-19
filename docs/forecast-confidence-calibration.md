@@ -1,5 +1,7 @@
 # 预测置信度离线校准（仅供审阅）
 
+> **现状同步（2026-12-19）**：原离线拟合脚本（`alpharsix-research/tools/research_cli.py fit-forecast-confidence`）已随独立因子研究目录在 `b645107` 中移除；本文保留作校准口径与审核 YAML 结构参考。
+
 没有经过独立复核的真实样本外（OOS）数据时，不应生成校准表。该工具不读取 MT5 账户、不读取封存 HOLDOUT、不修改 FSM 或生产配置，也不接受在线统计结果直接作为校准证据。生成的 YAML 固定为 `active: false`，没有生产自动加载路径。
 
 ```bash

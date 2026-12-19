@@ -4,8 +4,11 @@
 
 [产品需求规格说明书](01-AlphaRsiX-产品需求规格说明书.md) · [技术架构设计说明书](02-AlphaRsiX-技术架构设计说明书.md) · **数据库与表字段设计说明书** · [项目实施与验收方案](04-AlphaRsiX-项目实施与验收方案.md)
 
-> v3.0 设计草案 · 2026-12-12 · 基础文档 3 / 4  
+> v3.0 设计草案 · 2026-12-12（2026-12-20 同步现状） · 基础文档 3 / 4
+>
 > 当前实施依据为 [第一阶段 v2.2](../phase1-requirements-design.md) 与 [工程约束](../../AGENTS.md)。以下目标按阶段评审、实施和验收，提出的接口、表和性能预算均需以对应验收记录为准。
+>
+> **现状同步**：原隔离因子研究迁移目录（`server/src/main/resources/research/` V2～V10）已随旧因子研究链路于 `b645107` 移除。当前普通库迁移统一位于 `alpharsix/server/src/main/resources/db/migration/`（V2～V7），其中 V7（`V7__alpha_rsi_evolution.sql`）用于 α-Rsi 离线策略自进化，详见 [21 α-Rsi 数据库补充设计](21-AlphaRsiX-AlphaRsi数据库表与字段补充设计说明书.md)。
 
 [现有八表](#ah-legacy) · [目标模型](#ah-target) · [公共规则](#ah-rules) · [文件契约](#ah-files) · [事务与锁](#ah-sql) · [迁移与恢复](#ah-migration)
 
@@ -13,7 +16,7 @@
 
 ## 1. 存储决策与阅读方式
 
-本文件第 2 节记录普通库基线和已实现的归档迁移，第 3 节给出 v3.0 目标结构，第 4 节定义大文件契约，第 5～6 节说明事务和迁移。隔离研究库以 `resources/research/` 下的 Flyway 脚本为实施依据。
+本文件第 2 节记录普通库 V1 八表基线和归档迁移，第 3 节保留 v3.0 目标模型参考，第 4 节定义大文件契约，第 5～6 节说明事务和迁移。当前已落地的普通库增量迁移位于 `alpharsix/server/src/main/resources/db/migration/`（V2～V7，其中 α-Rsi 表见 [21 补充设计](21-AlphaRsiX-AlphaRsi数据库表与字段补充设计说明书.md)）；原隔离研究迁移 `resources/research/` 已退场。
 
 | 数据 | 权威存储 | 不可混淆的边界 |
 |---|---|---|

@@ -1,5 +1,7 @@
 # DEV-only InstrumentProfile walk-forward review
 
+> **Archived (2026-12-19)**: The `alpharsix-research/tools/research_cli.py calibrate-profiles` CLI was retired in commit `b645107` along with the standalone `alpharsix-research/` directory. Retained for historical methodology and receipt schema reference only.
+
 This is an offline comparison tool, not a data exporter, parameter publisher, or
 production approval. Run it per instrument (XAUUSD first; EURUSD, USDJPY,
 GBPJPY, and EURGBP use their own evidence; EURGBP covers MEAN_REVERTING_CROSS).

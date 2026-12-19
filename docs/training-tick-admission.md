@@ -1,5 +1,7 @@
 # 真实训练 Tick 准入
 
+> **历史归档（2026-12-19）**：本文涉及的 Python 命令行工具（`alpharsix-research/tools/research_cli.py` 下的 `export-mt5-train`、`ingest-ticks`、`fetch-ticks`、`prepare-train-partition`）及 Java `AlphaReplay`/`BaseTableExporter` 入口已随旧盈利因子研究链路于 `b645107` 移除。本文保留作 MT5 原始数据导出、时钟核验与物理隔离规范的历史参考。
+
 ## Bybit XAUUSD.s 只读导出
 
 在 `Bybit-Live-2` 的 MT5 终端中运行 [AlpharsixExportTrain.mq5](../scripts/mql5/AlpharsixExportTrain.mq5)。脚本只调用历史行情及历史成交读取接口，将文件写入 `MQL5/Files/AlphaRsiXTrain/<RunId>/`。`XAUUSD.s` 应已在市场报价窗口选中。每次使用新 RunId。仅在 `export.tsv` 存在时继续准备登记；它记录实际行数、空行情块和终端合约规格。

@@ -204,25 +204,25 @@ AlphaRsiX 工作区包含三个并列工程，项目级文档和脚本集中在�
 
 ```text
 AlphaRsiX/
-├── alpharsix/               Java 25 主工程
+├── alpharsix/               Java 25 主工程（含主工程 pom.xml）
 │   ├── common/              公共模型和 SPI
 │   ├── engine/              行情识别
 │   ├── indicator/           技术指标和提醒
-│   ├── backtest/            市场规则、数据适配、因子、结算、CLI 和集成
+│   ├── backtest/            数据适配、离线回测 CLI、MT5 领域与通知
 │   ├── server/              应用服务、REST/SSE 和数据库资源
 │   ├── extensions/          AI 扩展
-│   ├── contracts/           接口契约和合成样例
-│   └── test-fixtures/       隔离验证的固定配置
+│   ├── contracts/           接口契约和样例
+│   └── test-fixtures/       隔离测试的固定配置
 ├── alpharsix-web/           Vue 和 Nginx
-├── alpharsix-research/      Python 研究及验收
+├── alpharsix-rsi-agent/     可选本机 Python α-Rsi 离线协处理器
 ├── docs/                    Phase 1 与 v3.0 设计文档
-├── scripts/                 Windows、WSL 与 MT5 工具
+├── scripts/                 Windows、WSL、监控与 MT5 工具
 ├── config/                  运行配置
-├── data/ · output/           本机行情和运行产物
-└── pom.xml · docker-compose.yml · README.md · AGENTS.md
+├── data/ · output/          本机行情和运行产物
+└── docker-compose.yml · README.md · AGENTS.md
 ```
 
-根 POM 聚合主工程。Java 使用六个标准 Maven 模块。独立采样检查仅用三个核心 JAR 编译因子。运行配置与隔离测试配置分别存放于 `config/` 和 `alpharsix/test-fixtures/config/`。
+主工程 POM 位于 `alpharsix/pom.xml`，聚合六个标准 Maven 模块。运行配置与隔离测试配置分别存放于 `config/` 和 `alpharsix/test-fixtures/config/`。完整目录与边界说明见 [05 工程目录与重构边界](v3.0/05-AlphaRsiX-工程目录与重构边界.md)。
 
 <details>
 <summary>迁移前的 v2.2 目录及职责说明（仅供历史对照）</summary>
@@ -924,9 +924,11 @@ global defaults（全局默认阈值）
 
 <a id="alpha-p0"></a>
 
-## 11. AlphaRsiX 研究增量与兼容范围
+## 11. AlphaRsiX 研究增量与兼容范围（2026-12-19 已精简归档）
 
-2026-12-13 按 [v3.0 实施方案](v3.0/04-AlphaRsiX-项目实施与验收方案.md) 开展 P0 隔离实施。本文原有评分、在线行情、通知、AI、MT5 协议和交易权限不变。研究入口位于同一 Java 单体内，独立于评分实验室，原路由保留，新增 `/research` 和 `/api/research`。既有脚本及默认启动不要求 Python、研究数据库或外网。
+> **现状同步（2026-12-19 / 2026-12-20）**：本节原记录的独立盈利因子研究链路（`alpharsix-research/`、`backtest/research/` 下的 `AlphaSampler`/结算器、控制面 `/research` 与 `/api/research` 路由及 `resources/research/` 迁移）已于 `b645107` 退场移除。当前离线策略研究与归因由 `/alpha-rsi` 工作台及可选本机 `alpharsix-rsi-agent` 协处理器承接（见 [18–21 α-Rsi 规格文档](v3.0/18-AlphaRsiX-AlphaRsi自进化总体架构与Phase1规格说明书.md)），原有评分、在线行情、通知、AI、MT5 协议与零自动交易红线不变。以下段落仅作历史记录保留。
+
+2026-12-13 曾按 [v3.0 实施方案](v3.0/04-AlphaRsiX-项目实施与验收方案.md) 开展 P0 隔离实施。本文原有评分、在线行情、通知、AI、MT5 协议和交易权限不变。既有脚本及默认启动不要求 Python、研究数据库或外网。
 
 * 研究回放采用 `TradingSession.NY_17_V2`，以美国纽约当地 17 点为日切，已收盘 Bar 按收盘前最后一毫秒归属。旧指标构造器保留 `LEGACY_INDICATOR_V1`。旧 D1 聚合器仍按原配置运行。研究专用输入以场所、来源、代码、类型、合约和规格生效区间确定版本。
 * `AlphaSampler` 仅在同一 Tick 各周期提交后生成特征，记录实际可见时刻与判定序号。独立结算器读取固定样本，按 [研究文件契约](v3.0/03-AlphaRsiX-数据库与表字段设计说明书.md#ah-files) 分离特征、标签和金额。研究使用 USD、线性产品及逐笔双边报价。缺证明、不可交易或证据不足时禁止宣称通过。

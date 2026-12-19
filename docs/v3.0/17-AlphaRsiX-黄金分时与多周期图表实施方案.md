@@ -106,12 +106,12 @@
 | 指标计算 | `alpharsix/indicator/src/main/java/com/quant/alpharsix/indicator/calc/` 下的 `KeyLevelCalculator.java`、`TimeframeIndicatorTracker.java`、`OrderFlowTracker.java` | 展示指标增量实现；不改市场状态分类、不改历史冻结样本 |
 | 快照发布 | `alpharsix/backtest/src/main/java/com/quant/alpharsix/backtest/report/DashboardDataExporter.java` | 可选字段，时钟/来源/可用时间明确；延续已发布批次一致性与失败回退 |
 | 前端 | `alpharsix-web/src/views/ChartView.vue`、`src/config/chartIndicators.ts`、`src/components/chart/keyLevelsOverlay.ts`、图表偏好 store／设置弹窗 | 用小组件和纯函数，勿继续把渲染和校验全塞进 ChartView；新增字段缺失不影响旧发布物；遵守现有主题、键盘和移动端交互 |
-| 离线研究（另行接入） | `alpharsix-research/alpharsix_research/` 与 `tools/research_cli.py` | 不新增 Python 依赖，不恢复根目录旧脚本；不改签名或受管隔离 |
+| 离线研究（另行接入） | `alpharsix-rsi-agent/`（可选本机 α-Rsi 协处理器；原 `alpharsix-research/` 已退场） | 不污染核心引擎，保持 `HOLDOUT` 物理隔离 |
 
 - [ ] 建议顺序：**A+B（关键价位与 ATR）→ D（独立分时）→ C（原生报价诊断）→ P1 长周期扩展**。C 可与 A/B 并行做离线证明，不阻塞分时或长周期的常规 OHLC 能力；上生产实时数据另需授权与验收。每批独立 PR 和回退点。
 - [ ] Java 定向单测：换日、换周、换月、夏令时、跨时段 bar、ATR 暖机与缺口、高周期晚到、不完整周/月聚合、重复时间戳和旧快照读者。
 - [ ] 前端运行 `cd alpharsix-web && npm run test && npm run build`；覆盖新增图层开关、净图恢复、旧默认偏好、缺数据时的「—」、迟到请求和跨批次拒绝。桌面 1280px 和手机 390px 浅/深色至少各走一条完整流程，核对图例不盖主区、图层不致横向溢出。
-- [ ] 如改动 Python 研究工具，再按需要运行 `UV_OFFLINE=1 bash alpharsix-research/tools/verify.sh l1`；Java 定向测试按工作区工具链运行。无 Docker 或真实行情时单独写明未验证，不能用模拟验证替代真实报价验收。
+- [ ] Java 定向测试通过 `mvn -B -ntp -f alpharsix/pom.xml test` 运行；如改动 `alpharsix-rsi-agent/`，另行运行其 `pytest` 回归。无 Docker 或真实行情时单独写明未验证，不能用模拟验证替代真实报价验收。
 - [ ] 回退优先关闭新增图层或撤回新预设；不得清空已有偏好，不关闭现有保护。提交说明列已通过测试、未验证场景和是否部署。**本方案不授权合并、部署、修改计划任务或启用实盘。**
 
 ## 稳定性补充：刷新、闭市日历和 ATR

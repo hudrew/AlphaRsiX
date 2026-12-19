@@ -1,6 +1,8 @@
 # AlphaRsiX 对话式因子研究：演示与正式 DEV
 
-入口：**量化评估与数据 → Alpha 隔离研究 → 对话研究**。用管理账号打开，输入「黄金过去 5 秒，未来 30 秒是否顺势？」生成可核对的研究卡；也可以直接编辑。确认研究卡和模拟成本后运行，在结果页看阈值 × 15 分钟价格区间分组，在版本页重新打开、比较规则指纹，或处理取消和重试。
+> **历史归档（2026-12-19 已退场）**：本手册对应的前端页面（`/research` / `ResearchView.vue`）、对话研究接口（`DialogueResearchController`、`DialogueDevController`）及相关服务端实现已于 `b645107` 全部移除。本文仅保留作历史记录；当前离线策略归因与 AI 交互请使用 `/alpha-rsi` 工作台（见 [18–21 α-Rsi 文档](18-AlphaRsiX-AlphaRsi自进化总体架构与Phase1规格说明书.md)）。
+
+原历史入口：**量化评估与数据 → Alpha 隔离研究 → 对话研究**（已移除）。用管理账号打开，输入「黄金过去 5 秒，未来 30 秒是否顺势？」生成可核对的研究卡；也可以直接编辑。确认研究卡和模拟成本后运行，在结果页看阈值 × 15 分钟价格区间分组，在版本页重新打开、比较规则指纹，或处理取消和重试。
 
 ## 网页、正式研究和 Tester 的区别
 
@@ -68,7 +70,7 @@ timeout 280s java -Dloader.main=com.quant.alpharsix.server.service.DialogueDevWo
 
 1. **预登记。** 把研究卡及计算计划写入 `plan.json`。顶层是 `card`、`plan`；后者包含 `train`、`validation`、`holdout`（UTC 日边界、半开区间：`fromUtcMs`、`toUtcMs`）、`candidates`（`band`、`thresholdUsd`）、`ordinaryThresholdUsd`、`signalMaxAgeMs`、`minDays`、`minOpportunities`、`minAccepted`、`costsVerified`。阈值须落到同一张冻结研究卡的网格。DEV 用 TRAIN 选择、用独立 VALID 判断是否值得送审，两者不读取 HOLDOUT。
 2. **独立材料。** 常规评审机得到只读 DEV 材料；另一处独立机只在获批时得到 HOLDOUT 材料。每个目录固定有 `review.json` 和 64 字节 `review.sig`，Ed25519 签名覆盖域前缀 `ALPHARSIX_DIALOGUE_REVIEW_V1` 加一个 LF，再加清单的准确字节。清单写入同名 `schema`，`stage`、`venue`、`brokerSymbol`、`dataKind: ORIGINAL_BID_ASK`、`costsVerified`、`sourceProofSha256`、`costProfileSha256`、`baselineSha256`，以及 `files` 的文件 SHA-256 和 `quoteSlices` 的 `file/fromUtcMs/toUtcMs`。每个 `ticks-NNN.csv` 的列为 `utcMs,bid,ask`，毫秒非降序、含足量因果预热；不跨区、每片最多 10 万报价。 `expected.json` 是冻结 EA 的入场清单（`id,entryUtcMs,direction`）；`opportunities.json` 同序且增加 `closeUtcMs,netUsd`。所有输入哈希都在读入前校验，拒绝符号链接和未签名材料。
-3. **只读运行。** 使用仓库已有的 [PropertiesLauncher 启动方式](../../alpharsix-research/docs/independent-artifact-store.md)，主类换成 `com.quant.alpharsix.server.service.DialogueReviewCli`。参数：`DEV 材料目录 独立公钥DER 公钥SHA256 新报告.json`。HOLDOUT 的参数在末尾额外加独立审计目录，并要求签入 `frozen.json`（`devResultSha256,planSha256,costProfileSha256,baselineSha256,candidate`）；只有评审者确认 DEV 有支持证据后才签。盲测以同一来源摘要为单位只消费一次。按下文恢复流程区分占用前失败、占用后中断和报告发布失败。材料与审计目录不要挂到 Web 进程。
+3. **只读运行。** 原使用 `PropertiesLauncher` 启动方式（原 `alpharsix-research/docs/independent-artifact-store.md`，已移除），主类换成 `com.quant.alpharsix.server.service.DialogueReviewCli`（已移除）。参数：`DEV 材料目录 独立公钥DER 公钥SHA256 新报告.json`。HOLDOUT 的参数在末尾额外加独立审计目录，并要求签入 `frozen.json`（`devResultSha256,planSha256,costProfileSha256,baselineSha256,candidate`）；只有评审者确认 DEV 有支持证据后才签。盲测以同一来源摘要为单位只消费一次。按下文恢复流程区分占用前失败、占用后中断和报告发布失败。材料与审计目录不要挂到 Web 进程。
 4. **解释结果。** 同一批基准 EA 机会计算原策略、普通动量过滤、价位阈值过滤。过滤掉的机会计零，不以减少交易次数抬高结果；比较 UTC 日的增量，缺样本、成本证据或保守下界不支持都不升级。按 UTC 日计算的下界是诊断，不是跨试验校正后的统计置信区间，不能替代研究登记和人工审批。评审输出只供复核，不自动发布。
 5. **MT5 交付。** [模板、仅 Tester 使用的校验壳及逐事件比对](../../scripts/mql5/dialogue-factor/)均不发单。独立评审者必须核对冻结配置、干净编译记录，以及对同一报价输入的实际 Tester 事件一致性。签署独立的 `ALPHARSIX_DIALOGUE_EXPORT_V1` 批准后，`alpharsix-research/alpharsix_research/evaluation/export_dialogue_mql5.py` 才能打包 Tester 源码和冻结配置；只产出新的 ZIP，不包含原始行情，不改终端。批准文件 `approval.json` 的签名域是 `ALPHARSIX_DIALOGUE_EXPORT_V1` 加一个 LF，再加原始 JSON 字节。清单必须签入 `testerRunVerified: true`、`compileVerified: true`，绑定 `holdout-report.json`、`parity-report.json`、`metaeditor.log` 及两份 MQL5 源码摘要。参数见脚本 `--help`。带合成夹具的通过只证明实现可运行，不是正式验收。
 

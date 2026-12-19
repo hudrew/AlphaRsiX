@@ -2,8 +2,9 @@
 
 [文档索引](README.md) · [06 盈利因子研究方案](06-AlphaRsiX-盈利因子研究方案.md) · [07 数据准入与实验预登记](07-AlphaRsiX-数据准入与实验预登记.md) · [08 P0 差距跟踪](08-AlphaRsiX-P0差距与验收跟踪.md) · [09 受控自进化方案](09-AlphaRsiX-受控自进化研究与自适应策略方案.md) · [10 XAUUSD 先行方案](10-AlphaRsiX-XAUUSD单品种先行与多市场扩展实施方案.md)
 
-> 2026-12-16 · 盈利导向短线/超短线原生策略挖掘架构规范（适用于本机 MT5 真实 `XAUUSD` 双边 Tick，并天然兼容多品种配置驱动扩展）。
-> 本方案严格遵守 [生效规格 v2.2](../phase1-requirements-design.md) 与 [AGENTS.md](../../AGENTS.md) 全部工程红线：零未来函数、编译期内核隔离、物理保留区隔离、严禁远程下单与严禁解除 `HALT`。
+> **历史归档（2026-12-19 已退场）**：本方案对应的微结构事件采样器（`MicroEventSampler`/`MicroTableExporter`）与四元组挖掘脚本（`alpharsix-research/` 下的 `strategy_miner.py`、`slippage_calibrator.py`、`sweep_validation.py`）已于 `b645107` 移除。本文保留作短线/超短线原生策略研究的方法论参考；当前离线策略归因与自进化请见 [18–21 α-Rsi 文档](18-AlphaRsiX-AlphaRsi自进化总体架构与Phase1规格说明书.md)。
+>
+> 2026-12-16 · 盈利导向短线/超短线原生策略挖掘架构规范（历史参考）。本方案严格遵守 [生效规格 v2.2](../phase1-requirements-design.md) 与 [AGENTS.md](../../AGENTS.md) 全部工程红线：零未来函数、编译期内核隔离、物理保留区隔离、严禁远程下单与严禁解除 `HALT`。
 
 ---
 
