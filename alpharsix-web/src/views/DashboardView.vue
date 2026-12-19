@@ -178,7 +178,7 @@
               {{ latestBrief.executiveSummary || latestBrief.summary || latestBrief.riskNote || '点击右侧查看完整关键点位、情景推演与风控提示。' }}
             </div>
           </div>
-          <el-empty v-else :image-size="48" description="尚未生成盘前瞻简报，前往盘前瞻与宏观情报一键生成" />
+          <el-empty v-else :image-size="48" description="尚未生成盘前简报，前往「盘前与宏观」一键生成" />
         </el-card>
 
         <el-card shadow="never">

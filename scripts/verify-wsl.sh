@@ -3,7 +3,7 @@ set -euo pipefail
 
 REPO_ROOT="/mnt/d/workspace/github_project/AlphaRsiX"
 
-echo "==> 1/3 Checking Java 25, Maven, and Python 3.12"
+echo "==> 1/2 Checking Java 25 and Maven"
 if ! command -v java >/dev/null 2>&1 || ! java -version 2>&1 | grep -q 'version "25\.'; then
   sudo apt-get update
   sudo apt-get install -y curl wget gpg ca-certificates maven python3.12 python3.12-venv openssl
@@ -20,11 +20,8 @@ fi
 java -version
 mvn -version
 
-echo "==> 2/3 Running Java 25 full Maven verification"
+echo "==> 2/2 Running Java 25 full Maven verification"
 cd "$REPO_ROOT"
 mvn -B -ntp -f alpharsix/pom.xml verify
 
-echo "==> 3/3 Running Python research contract check"
-python3 alpharsix-research/tests/contracts/check_contracts.py
-
-echo "==> All WSL2 backend & contract checks passed!"
+echo "==> All WSL2 backend checks passed!"

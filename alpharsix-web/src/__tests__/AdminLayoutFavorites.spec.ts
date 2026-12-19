@@ -66,15 +66,15 @@ it('opens the favorites dialog without navigating or toggling the favorites sect
   }
 }, 15_000); // Full Element Plus mount in a cold, parallel container build.
 
-it('gives the research workspace the narrow viewport and still lets the user open navigation', async () => {
+it('gives the chart workspace the narrow viewport and still lets the user open navigation', async () => {
   localStorage.clear();
   const media = { matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() };
   vi.stubGlobal('matchMedia', (query: string) => ({ ...media, matches: query === '(max-width: 700px)' }));
   const router = createRouter({
     history: createMemoryHistory(),
-    routes: [{ path: '/research', component: { template: '<div>Research</div>' } }],
+    routes: [{ path: '/chart', component: { template: '<div>Chart</div>' } }],
   });
-  await router.push('/research?tab=dialogue');
+  await router.push('/chart');
   const wrapper = mount(AdminLayout, {
     global: { plugins: [createPinia(), router, ElementPlus], components: { Expand, Fold, Setting, Star },
       stubs: { FavoriteMenuDialog: true, CommandPalette: true } },
@@ -86,7 +86,7 @@ it('gives the research workspace the narrow viewport and still lets the user ope
     expect((aside.element as HTMLElement).style.display).toBe("none");
     await wrapper.get('button[aria-controls="workspace-navigation"]').trigger('click');
     expect((aside.element as HTMLElement).style.display).not.toBe("none");
-    expect(router.currentRoute.value.fullPath).toBe('/research?tab=dialogue');
+    expect(router.currentRoute.value.fullPath).toBe('/chart');
   } finally {
     wrapper.unmount();
     vi.unstubAllGlobals();

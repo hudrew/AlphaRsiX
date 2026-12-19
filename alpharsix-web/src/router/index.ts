@@ -19,7 +19,6 @@ const router = createRouter({
         { path: 'calendar', name: 'calendar', component: () => import('@/views/CalendarView.vue'), meta: { group: '行情监控', title: '财经日历' } },
         { path: 'alerts', name: 'alerts', component: () => import('@/views/AlertsView.vue'), meta: { group: '预警中心', title: '预警中心' } },
         { path: 'scorecard', name: 'scorecard', component: () => import('@/views/ScorecardView.vue'), meta: { group: '量化研究', title: '评估与红线' } },
-        { path: 'research', name: 'research', component: () => import('@/views/ResearchView.vue'), meta: { group: '量化研究', title: 'Alpha 研究' } },
         { path: 'runs/:runId/replay', name: 'run-replay', component: () => import('@/views/RunReplayView.vue'), meta: { group: '量化研究', title: '历史批次回放' } },
         { path: 'tasks', name: 'tasks', component: () => import('@/views/TasksView.vue'), meta: { group: '量化研究', title: '任务与批次' } },
         { path: 'datasources', redirect: '/external-sources' },

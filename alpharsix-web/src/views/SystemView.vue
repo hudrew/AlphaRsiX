@@ -47,13 +47,13 @@
     </div>
 
     <SystemMonitoringPanel :status="store.sysStatus" :current="statusCurrent" :manifest="store.manifest"
-      :dataset-refresh-failed="store.liveDatasetRefreshFailed" :research-leases="researchLeases" />
+      :dataset-refresh-failed="store.liveDatasetRefreshFailed" />
 
     <!-- MAIN OPS TABS -->
     <el-card shadow="never">
       <el-tabs v-model="activeTab">
         <!-- TAB 1: RUNTIME ENV, POSTGRESQL 8-TABLE PROBE & DDL -->
-        <el-tab-pane label="运行环境 &amp; PostgreSQL 状态" name="env">
+        <el-tab-pane label="运行与数据库" name="env">
           <div class="grid-2">
             <el-card shadow="never" class="sub-card">
               <template #header>
@@ -72,10 +72,6 @@
                 <el-descriptions-item label="K 线数据源配置"><code class="mono">{{ store.sysStatus.paths.dataSourceConfig }}</code></el-descriptions-item>
                 <el-descriptions-item label="外部接口配置"><code class="mono">{{ store.sysStatus.paths.externalSourcesConfig }}</code></el-descriptions-item>
                 <el-descriptions-item label="品种规格文件"><code class="mono">{{ store.sysStatus.paths.instruments }}</code></el-descriptions-item>
-                <el-descriptions-item label="研究试点计划">
-                  <code class="mono">{{ store.sysStatus.paths.researchPlan }}</code>
-                  <el-button link type="primary" size="small" style="margin-left: 8px" @click="$router.push({ path: '/research', query: { tab: 'plan' } })">前往配置</el-button>
-                </el-descriptions-item>
                 <el-descriptions-item label="AI 顾问配置"><code class="mono">{{ store.sysStatus.paths.aiConfig }}</code></el-descriptions-item>
                 <el-descriptions-item label="Tick / Warmup / Output">
                   <code class="mono">{{ store.sysStatus.paths.tickDir }} | {{ store.sysStatus.paths.warmupDir }} | {{ store.sysStatus.paths.outputDir }}</code>
@@ -131,7 +127,7 @@
         </el-tab-pane>
 
         <!-- TAB 2: CONFIG SNAPSHOT HISTORY & ONE-CLICK ROLLBACK -->
-        <el-tab-pane label="YAML 配置版本快照与一键回滚" name="history">
+        <el-tab-pane label="配置快照" name="history">
           <div class="ops-bar">
             <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap">
               <span class="lbl">筛选配置文件:</span>
@@ -171,7 +167,7 @@
         </el-tab-pane>
 
         <!-- TAB 3: LIVE IN-MEMORY LOG STREAM -->
-        <el-tab-pane :label="`近期系统日志 (${logCounts.TOTAL || 0})`" name="logs">
+        <el-tab-pane :label="`系统日志 (${logCounts.TOTAL || 0})`" name="logs">
           <div class="ops-bar">
             <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap">
               <el-select v-model="logLevel" size="small" style="width: 135px" @change="loadLogs">
@@ -251,7 +247,6 @@ import { apiRequest, formatBjt, formatBytes } from '@/api/client';
 import { useUrlTab } from '@/composables/useUrlTab';
 import { usePolling } from '@/composables/usePolling';
 import SystemMonitoringPanel from '@/components/SystemMonitoringPanel.vue';
-import { researchLeaseStatus } from '@/utils/researchLeaseStatus';
 
 const store = useAlpharsixStore();
 const { activeTab } = useUrlTab(['env', 'history', 'logs'] as const, 'env', (tab) => onTabChange(tab));
@@ -278,8 +273,6 @@ const logsCheckedAt = ref<number | null>(null);
 let logRequest = 0;
 let sysLogAbort: AbortController | undefined;
 const now = ref(Date.now());
-const researchLeases = ref<ReturnType<typeof researchLeaseStatus>>(null);
-let researchInFlight = false;
 let monitorMounted = false;
 const statusCurrent = computed(() => store.systemStatusState === 'REACHABLE' &&
   store.systemStatusCheckedAt != null && now.value - store.systemStatusCheckedAt <= 45000);
@@ -393,37 +386,17 @@ function onTabChange(name: any) {
   if (name === 'logs') loadLogs();
 }
 
-async function refreshResearchLeases() {
-  if (!monitorMounted || researchInFlight) return;
-  if (!statusCurrent.value || typeof store.sysStatus?.utcNowMs !== 'number') {
-    researchLeases.value = null;
-    return;
-  }
-  researchInFlight = true;
-  try {
-    const res = await apiRequest('/research', 'GET', undefined, undefined, AbortSignal.timeout(3500));
-    if (monitorMounted && statusCurrent.value) {
-      const elapsed = Math.max(0, Date.now() - (store.systemStatusCheckedAt ?? Date.now()));
-      researchLeases.value = researchLeaseStatus(res, store.sysStatus.utcNowMs + elapsed);
-    }
-  } catch {
-    if (monitorMounted) researchLeases.value = null;
-  } finally {
-    researchInFlight = false;
-  }
-}
 async function refreshVisibleMonitoring() {
   if (document.visibilityState === 'hidden') return;
   now.value = Date.now();
   await Promise.all([store.refreshSystemStatus(), activeTab.value === 'logs' && !loadingLogs.value ? loadLogs() : undefined]);
   now.value = Date.now();
-  await refreshResearchLeases();
 }
 const onVisibility = () => { void refreshVisibleMonitoring(); };
 onMounted(() => {
   monitorMounted = true;
   document.addEventListener('visibilitychange', onVisibility);
-  void refreshEnv().then(refreshResearchLeases);
+  void refreshEnv();
   onTabChange(activeTab.value);
 });
 usePolling(refreshVisibleMonitoring, 15000, { immediate: false });

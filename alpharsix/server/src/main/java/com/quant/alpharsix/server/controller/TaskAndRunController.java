@@ -18,6 +18,7 @@ import com.quant.alpharsix.server.framework.aop.AuditLog;
 import com.quant.alpharsix.server.framework.util.JsonYamlUtils;
 import com.quant.alpharsix.server.framework.util.SafePathUtils;
 import com.quant.alpharsix.server.service.AlpharsixPortalContext;
+import com.quant.alpharsix.server.service.BacktestTaskRecord;
 import com.quant.alpharsix.server.service.HistoricalReplayChart;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -201,7 +202,7 @@ public class TaskAndRunController {
     @PostMapping("/api/tasks")
     @ResponseStatus(HttpStatus.ACCEPTED)
     @AuditLog(module = "TASKANDRUN", action = "submitTask")
-    public AlpharsixPortalContext.BacktestTaskRecord submitTask(@Valid @RequestBody AlpharsixPortalContext.TaskSubmitRequest request) {
+    public BacktestTaskRecord submitTask(@Valid @RequestBody ControlPlaneDtos.TaskSubmitRequest request) {
         return ctx.submitBacktestTask(request);
     }
 

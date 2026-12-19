@@ -120,7 +120,7 @@
               class="arch-chk"
               :checked="selectedCompareIds.includes(row.archiveId)"
               :disabled="!selectedCompareIds.includes(row.archiveId) && selectedCompareIds.length >= 4"
-              title="勾选参与多版本 A/B 对比（最多 4 份）"
+              title="勾选参与版本对比（最多 4 份）"
               @click.stop
               @change="$emit('toggle-compare', row.archiveId)"
             />

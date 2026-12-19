@@ -46,9 +46,9 @@
     <!-- LEVEL-3 SUB-VIEW TABS (REPLACES 1275-LINE WATERFALL & DEDUPLICATES BRIEFING/NEWS) -->
     <div class="subview-switcher">
       <el-radio-group v-model="activeTab" size="small">
-        <el-radio-button value="models">模型档案与场景路由</el-radio-button>
-        <el-radio-button value="guardrails">缓存与安全护栏</el-radio-button>
-        <el-radio-button value="audit">研判审计与灰区归因 ({{ auditRows.length }})</el-radio-button>
+        <el-radio-button value="models">模型与路由</el-radio-button>
+        <el-radio-button value="guardrails">缓存与护栏</el-radio-button>
+        <el-radio-button value="audit">研判审计 ({{ auditRows.length }})</el-radio-button>
       </el-radio-group>
     </div>
 

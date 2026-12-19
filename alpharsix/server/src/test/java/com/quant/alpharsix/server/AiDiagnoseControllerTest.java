@@ -15,7 +15,6 @@ import com.quant.alpharsix.server.framework.util.JsonYamlUtils;
 import com.quant.alpharsix.server.framework.web.GlobalExceptionHandler;
 import com.quant.alpharsix.server.service.AlpharsixPortalContext;
 import com.quant.alpharsix.server.service.ResilientMarketOpsService;
-import com.quant.alpharsix.server.service.ResearchTaskService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -49,7 +48,7 @@ class AiDiagnoseControllerTest {
         when(portal.loadAiConfigSafe()).thenReturn(new AiAdvisorConfig());
         dashboard = Files.createDirectories(output.resolve("dashboard_data/XAUUSD")).getParent();
         write(dashboard.resolve("manifest.json"), object().put("runId", "R"));
-        mvc = MockMvcBuilders.standaloneSetup(new AiController(portal, ai, mock(ResearchTaskService.class)))
+        mvc = MockMvcBuilders.standaloneSetup(new AiController(portal, ai))
                 .setControllerAdvice(new GlobalExceptionHandler()).build();
     }
 

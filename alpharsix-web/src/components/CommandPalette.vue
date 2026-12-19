@@ -102,7 +102,7 @@ const allItems = computed<CommandItem[]>(() => {
   for (const sym of store.activeSymbols) {
     items.push({
       id: `sym:${sym}`,
-      title: `${sym} 全周期 K 线复盘`,
+      title: `${sym} K 线复盘`,
       subtitle: '跳转到 K 线终端并定位该品种',
       icon: 'TrendCharts',
       kind: '品种',

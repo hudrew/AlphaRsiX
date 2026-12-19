@@ -36,8 +36,7 @@ public class ApiAuthFilter extends OncePerRequestFilter {
     public static final String DASHBOARD_VIEWER_ATTRIBUTE = "alpharsix.dashboard.viewer";
 
     private static final String DASHBOARD_AUTH = "/internal/dashboard-auth";
-    private static final Set<String> VIEWER_PATHS = Set.of(DASHBOARD_AUTH, "/api/research", "/api/research/plan",
-            "/api/research/offline", "/api/stream/events",
+    private static final Set<String> VIEWER_PATHS = Set.of(DASHBOARD_AUTH, "/api/stream/events",
             "/api/system/status", "/api/mt5/overview", "/api/mt5/backtest/overview",
             "/api/instruments", "/api/alerts", "/api/alerts/quality", "/api/runs",
             "/api/analytics/cross-symbol", "/api/calendar/events", "/api/calendar/outlook",
@@ -46,8 +45,6 @@ public class ApiAuthFilter extends OncePerRequestFilter {
     private static final java.util.regex.Pattern VIEWER_REPLAY_PATH =
             java.util.regex.Pattern.compile("/api/runs/[a-zA-Z0-9._-]+/replay");
 
-    @org.springframework.beans.factory.annotation.Value("${alpharsix.research.enabled:false}")
-    private boolean researchEnabled;
     private final AlpharsixServerProperties properties;
     private final JsonMapper jsonMapper;
     private final Mt5StrategyControlService mt5Control;
@@ -96,19 +93,6 @@ public class ApiAuthFilter extends OncePerRequestFilter {
             return;
         }
 
-        // Only the dedicated handler accepts machine credentials. Never use a dashboard or bridge token.
-        if (researchEnabled && "POST".equals(method) && "/api/research/worker".equals(request.getRequestURI())
-                && path.equals(request.getRequestURI())) {
-            String key = request.getHeader("X-Research-Key");
-            if (key == null || key.length() < 32 || key.length() > 256 || equalToken(key, admin)
-                    || equalToken(key, viewer) || isBridgeCredential(key)) {
-                deny(response, 403, "Research credential required");
-                return;
-            }
-            request.setAttribute("research.key", key);
-            filterChain.doFilter(request, response);
-            return;
-        }
         if (properties.isAuthEnabled()) {
             String auth = request.getHeader("Authorization");
             String basic = decodeBasic(auth);
@@ -118,14 +102,11 @@ public class ApiAuthFilter extends OncePerRequestFilter {
                     deny(response, 401, "Unauthorized: missing or invalid credentials");
                     return;
                 }
-                request.setAttribute("research.key", viewer);
                 request.setAttribute(DASHBOARD_VIEWER_ATTRIBUTE, Boolean.TRUE);
                 if (!read || !(VIEWER_PATHS.contains(path) || VIEWER_REPLAY_PATH.matcher(path).matches())) {
                     deny(response, 403, "Administrator credentials required");
                     return;
                 }
-            } else {
-                request.setAttribute("research.key", admin);
             }
         }
 

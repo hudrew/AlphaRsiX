@@ -13,8 +13,6 @@ import java.util.Locale;
  */
 public class MarketFeatureTools {
 
-    public enum ResearchClassification { SYNTHETIC, TRAIN, HOLDOUT }
-
     public record Mt5BacktestFacts(int trades, Double winRate, Double profitFactor, Double drawdownPct) {
         public Mt5BacktestFacts {
             if (trades < 0 || !bounded(winRate, 0, 1) || !bounded(profitFactor, 0, 1e6)
@@ -29,28 +27,10 @@ public class MarketFeatureTools {
         }
     }
 
-    public record ResearchTrialFacts(ResearchClassification classification, int trades,
-                                     Double deltaBps, Double coverage, Double rankIc) {
-        public ResearchTrialFacts {
-            if (classification != ResearchClassification.TRAIN && classification != ResearchClassification.SYNTHETIC) {
-                throw new IllegalArgumentException("Only development research summaries may be queried");
-            }
-            if (trades < 0 || !bounded(deltaBps, -1e6, 1e6) || !bounded(coverage, 0, 1) || !bounded(rankIc, -1, 1)) {
-                throw new IllegalArgumentException("Invalid research trial aggregates");
-            }
-        }
-
-        String maskedSummary() {
-            return classification.name() + "; trades: " + trades + "; incremental net bps: " + metric(deltaBps)
-                    + "; coverage: " + metric(coverage) + "; rank IC: " + metric(rankIc);
-        }
-    }
-
-    public record CopilotFacts(Mt5BacktestFacts mt5Backtest, ResearchTrialFacts researchTrial) {
+    public record CopilotFacts(Mt5BacktestFacts mt5Backtest) {
         String maskedPromptSuffix() {
             String backtest = mt5Backtest == null ? "" : "Archived MT5 diagnostics: " + mt5Backtest.maskedSummary() + "\n";
-            String trial = researchTrial == null ? "" : "Development trial: " + researchTrial.maskedSummary() + "\n";
-            return "\n[Read-only aggregate context; human review only]\n" + backtest + trial;
+            return "\n[Read-only aggregate context; human review only]\n" + backtest;
         }
     }
 
@@ -137,11 +117,5 @@ public class MarketFeatureTools {
     public String getMt5BacktestDiagnostics() {
         CopilotFacts facts = currentContext.get().features().copilotFacts();
         return facts == null || facts.mt5Backtest() == null ? "Unavailable" : facts.mt5Backtest().maskedSummary();
-    }
-
-    @Tool("Read masked aggregate diagnostics for the selected development research trial; no identifiers")
-    public String getResearchTrialSummary() {
-        CopilotFacts facts = currentContext.get().features().copilotFacts();
-        return facts == null || facts.researchTrial() == null ? "Unavailable" : facts.researchTrial().maskedSummary();
     }
 }

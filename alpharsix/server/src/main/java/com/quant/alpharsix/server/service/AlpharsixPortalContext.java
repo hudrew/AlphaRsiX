@@ -1,7 +1,5 @@
 package com.quant.alpharsix.server.service;
 
-import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
-
 import com.quant.alpharsix.ai.config.AiAdvisorConfig;
 import com.quant.alpharsix.backtest.SymbolBacktestPipeline;
 import com.quant.alpharsix.backtest.admin.AdminEventBus;
@@ -29,12 +27,12 @@ import com.quant.alpharsix.common.model.EngineRunMeta;
 import com.quant.alpharsix.common.spi.HotStateStore;
 import com.quant.alpharsix.engine.config.AlpharsixEngineConfig;
 import com.quant.alpharsix.indicator.config.IndicatorConfig;
+import com.quant.alpharsix.server.dto.ControlPlaneDtos.TaskSubmitRequest;
 import com.quant.alpharsix.server.framework.config.AlpharsixServerProperties;
 import com.quant.alpharsix.server.framework.web.SseEventGateway;
 import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
-import jakarta.validation.constraints.NotBlank;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 import org.quartz.Scheduler;
@@ -46,7 +44,6 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -74,7 +71,6 @@ public class AlpharsixPortalContext {
     @Getter private Path customAlertsConfigPath;
     @Getter private Path mt5StrategiesConfigPath;
     @Getter private Path mt5BacktestConfigPath;
-    @Getter private Path researchPlanPath;
     @Getter private Path uiPreferencesPath;
     @Getter private Path instrumentsPath;
     @Getter private Path aiConfigPath;
@@ -162,7 +158,6 @@ public class AlpharsixPortalContext {
         this.customAlertsConfigPath = properties.resolveSiblingConfig("custom-alerts.yaml");
         this.mt5StrategiesConfigPath = properties.resolveSiblingConfig("mt5-strategies.yaml");
         this.mt5BacktestConfigPath = properties.resolveSiblingConfig("mt5-backtest.yaml");
-        this.researchPlanPath = properties.resolveSiblingConfig("xauusd-pilot-real.yaml");
         this.uiPreferencesPath = properties.resolveSiblingConfig("ui-preferences.yaml");
         this.instrumentsPath = properties.resolveInstrumentsPath();
         this.aiConfigPath = properties.resolveAiConfigPath();
@@ -170,7 +165,10 @@ public class AlpharsixPortalContext {
         this.warmupDir = properties.resolveWarmupDir();
         this.outputDir = properties.resolveOutputDir();
         this.sqlSchemaPath = properties.resolveSqlSchemaPath();
-        this.jobExecutor = Executors.newFixedThreadPool(Math.max(1, properties.getJobPoolSize()));
+        this.jobExecutor = Executors.newFixedThreadPool(
+                Math.max(1, properties.getJobPoolSize()),
+                Thread.ofPlatform().name("backtest-job-", 1).factory()
+        );
 
         Files.createDirectories(outputDir);
         this.forecastRuntime = new ForecastRuntimeService(outputDir);
@@ -454,78 +452,5 @@ public class AlpharsixPortalContext {
 
     public static String inferSymbol(String name) {
         return RunArchiveService.inferSymbol(name);
-    }
-
-    public record TaskSubmitRequest(
-            List<@NotBlank String> symbols,
-            String sourceMode,
-            String aiMode,
-            int demoHours,
-            int threads,
-            boolean exportFeatures
-    ) {}
-
-    @JsonIgnoreProperties(ignoreUnknown = true)
-    public record DiagnoseRequest(
-            @NotBlank(message = "symbol 不能为空") String symbol,
-            @NotBlank(message = "timeframe 不能为空") String timeframe,
-            Long utcTimestampMs,
-            CopilotPageContext pageContext
-    ) {
-        public DiagnoseRequest(String symbol, String timeframe, Long utcTimestampMs) {
-            this(symbol, timeframe, utcTimestampMs, null);
-        }
-    }
-
-    @JsonIgnoreProperties(ignoreUnknown = true)
-    public record CopilotPageContext(String page, String intent, String jobId, String trialId) {}
-
-    public record NewsImpactRequest(
-            @NotBlank(message = "symbol 不能为空") String symbol,
-            String currency,
-            String country,
-            String importance,
-            @NotBlank(message = "eventName 不能为空") String eventName,
-            long eventUtcMs,
-            String actual,
-            String forecast,
-            String previous
-    ) {}
-
-    public static final class BacktestTaskRecord {
-        public String taskId;
-        public List<String> symbols = List.of();
-        public String sourceMode;
-        public String aiMode;
-        public int demoHours;
-        public int threads;
-        public long createdAtUtcMs = System.currentTimeMillis();
-        public volatile String status = "QUEUED";
-        public volatile String runId;
-        public volatile String configHash;
-        public volatile String inputFingerprint;
-        public volatile long startedAtUtcMs;
-        public volatile long finishedAtUtcMs;
-        public volatile String errorMessage;
-        public List<String> logs = new CopyOnWriteArrayList<>();
-
-        public BacktestTaskRecord() {}
-
-        public BacktestTaskRecord(String taskId, List<String> symbols, String sourceMode, String aiMode, int demoHours, int threads) {
-            this.taskId = taskId;
-            this.symbols = symbols;
-            this.sourceMode = sourceMode;
-            this.aiMode = aiMode;
-            this.demoHours = demoHours;
-            this.threads = threads;
-        }
-
-        boolean isTerminal() {
-            return "COMPLETED".equals(status) || "FAILED".equals(status) || "INTERRUPTED".equals(status);
-        }
-
-        public void appendLog(String msg) {
-            logs.add("[" + Instant.now().toString().substring(11, 19) + " UTC] " + msg);
-        }
     }
 }

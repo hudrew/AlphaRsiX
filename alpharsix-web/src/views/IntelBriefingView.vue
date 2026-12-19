@@ -1,7 +1,7 @@
 <template>
   <div class="page-section">
     <AdminPageHeader
-      :title="activeTab === 'schedule' ? '定时调度配置 (Quartz Cron)' : '盘前瞻与宏观情报'"
+      :title="activeTab === 'schedule' ? '定时调度 (Quartz Cron)' : '盘前与宏观'"
       :subtitle="activeTab === 'schedule' ? '配置亚盘 / 欧盘 / 美盘三盘前瞻自动生成时间与 Webhook 推送' : '跨资产宏观风向、三盘前瞻作战计划与全品种关键点位共振矩阵'"
       :icon="activeTab === 'schedule' ? 'Timer' : 'Compass'"
     >
@@ -25,7 +25,7 @@
           plain
           @click="setTab('briefing')"
         >
-          返回盘前瞻情报
+          返回盘前与宏观
         </el-button>
       </template>
     </AdminPageHeader>

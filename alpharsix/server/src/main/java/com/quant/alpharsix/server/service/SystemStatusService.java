@@ -124,14 +124,13 @@ final class SystemStatusService {
         paths.put("dataSourceConfig", ctx.getDataSourceConfigPath().toString());
         paths.put("externalSourcesConfig", ctx.getExternalSourcesConfigPath().toString());
         paths.put("instruments", ctx.getInstrumentsPath().toString());
-        paths.put("researchPlan", ctx.getResearchPlanPath().toString());
         paths.put("aiConfig", ctx.getAiConfigPath().toString());
         paths.put("tickDir", ctx.getTickDir().toString());
         paths.put("warmupDir", ctx.getWarmupDir().toString());
         paths.put("outputDir", ctx.getOutputDir().toString());
         return paths;
     }
-    private static Map<String, Object> summarizeBacktestQueue(List<AlpharsixPortalContext.BacktestTaskRecord> tasks) {
+    private static Map<String, Object> summarizeBacktestQueue(List<BacktestTaskRecord> tasks) {
         long queued = 0;
         long oldestQueued = Long.MAX_VALUE;
         long oldestRunning = Long.MAX_VALUE;

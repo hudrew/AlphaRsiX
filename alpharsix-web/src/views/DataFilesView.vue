@@ -1,14 +1,14 @@
 <template>
   <div class="page-section">
     <AdminPageHeader
-      :title="activeTab === 'warmup' ? '历史预热 Bar 种子目录' : 'Tick CSV 与质量体检'"
+      :title="activeTab === 'warmup' ? '预热 Bar' : 'Tick 数据'"
       :subtitle="activeTab === 'warmup' ? '管理 H1 / H4 / D1 历史预热 Bar CSV，供引擎启动时无前视预热使用' : '扫描 MT5 Tick CSV 数据目录并执行格式、断档与点差质量体检'"
       :icon="activeTab === 'warmup' ? 'Files' : 'FolderOpened'"
     >
       <template #actions>
         <el-radio-group v-model="activeTab" size="small">
-          <el-radio-button value="tick">Tick CSV ({{ tickFiles.length }})</el-radio-button>
-          <el-radio-button value="warmup">历史预热 Bar ({{ warmupFiles.length }})</el-radio-button>
+          <el-radio-button value="tick">Tick 数据 ({{ tickFiles.length }})</el-radio-button>
+          <el-radio-button value="warmup">预热 Bar ({{ warmupFiles.length }})</el-radio-button>
         </el-radio-group>
         <el-button size="small" @click="loadFiles">重新扫描</el-button>
         <el-button size="small" type="primary" @click="openUpload(activeTab)">

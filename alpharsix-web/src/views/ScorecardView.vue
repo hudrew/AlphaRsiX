@@ -16,8 +16,8 @@
         </div>
         <el-button size="small" @click="store.openReport('active', store.selectedScoreSymbol)">查看该品种 Markdown 报告</el-button>
         <el-radio-group v-model="activeTab" size="small">
-          <el-radio-button value="overview">三维评估与红线中心</el-radio-button>
-          <el-radio-button value="walkforward">滚动 Walk-Forward 验证</el-radio-button>
+          <el-radio-button value="overview">评估与红线</el-radio-button>
+          <el-radio-button value="walkforward">滚动验证</el-radio-button>
         </el-radio-group>
         <el-tag
           v-if="m"

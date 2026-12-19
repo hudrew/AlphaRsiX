@@ -1,7 +1,7 @@
 <template>
   <div class="page-section">
     <AdminPageHeader
-      :title="activeTab === 'config' ? '技术指标计算参数配置 (YAML)' : '技术指标扫描雷达'"
+      :title="activeTab === 'config' ? '指标参数 (YAML)' : '指标雷达'"
       :subtitle="activeTab === 'config' ? '外置管理 EMA / MACD / BOLL / RSI / KDJ / VPVR / 关键位 / 订单流流式计算参数' : '全品种 × 8 周期多维度流式技术指标共振与超买超卖扫描'"
       :icon="activeTab === 'config' ? 'SetUp' : 'DataLine'"
     >

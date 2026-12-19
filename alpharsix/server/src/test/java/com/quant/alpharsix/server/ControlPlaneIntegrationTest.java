@@ -38,9 +38,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
         "alpharsix.server.live-sync-scheduler-enabled=false",
-        "alpharsix.server.api-token=integration-admin",
-        "alpharsix.dialogue.dev-enabled=false",
-        "ALPHARSIX_DIALOGUE_OLLAMA_MODEL="
+        "alpharsix.server.api-token=integration-admin"
 })
 @DirtiesContext
 class ControlPlaneIntegrationTest {
@@ -101,92 +99,6 @@ class ControlPlaneIntegrationTest {
 
     private JsonNode json(HttpResponse<String> response) {
         return mapper.readTree(response.body());
-    }
-
-    @Test
-    void formalDialogueIsClosedByDefaultAndHasNoWorkerOrRawInputRoute() throws Exception {
-        String api = "/api/research/dialogue/dev";
-        var status = http.send(request(api + "/readiness").GET().build(), HttpResponse.BodyHandlers.ofString());
-        assertEquals(200, status.statusCode(), status.body());
-        assertFalse(json(status).at("/data/available").asBoolean(true));
-        assertEquals("DEV_DISABLED", json(status).at("/data/reasonCode").asText());
-        assertEquals(0, json(status).at("/data/inputs").size());
-        var unauthorized = http.send(HttpRequest.newBuilder(uri(api + "/readiness")).GET().build(),
-                HttpResponse.BodyHandlers.ofString());
-        assertEquals(401, unauthorized.statusCode());
-        String approvedShape = "{\"inputId\":\"" + java.util.UUID.randomUUID()
-                + "\",\"confirmation\":true,\"idempotencyKey\":\"fixture-only\"}";
-        assertEquals(503, postDialogue(api + "/runs", approvedShape).statusCode());
-        // Path-like inputs are refused at the browser boundary even while the feature is disabled.
-        assertEquals(400, postDialogue(api + "/runs",
-                approvedShape.replace("\"confirmation\"", "\"path\":\"fixture-only\",\"confirmation\"")).statusCode());
-    }
-
-    @Test
-    void dialogueResearchRequiresConfirmationAndCompletesOnlySyntheticScopedRun() throws Exception {
-        String api = "/api/research/dialogue";
-        String session = java.util.UUID.randomUUID().toString();
-        String other = java.util.UUID.randomUUID().toString();
-        var info = http.send(request(api + "/capabilities").GET().build(), HttpResponse.BodyHandlers.ofString());
-        assertEquals(200, info.statusCode(), info.body());
-        assertEquals("SYNTHETIC", json(info).at("/data/classification").asText());
-        assertFalse(json(info).at("/data/formalAvailable").asBoolean(true));
-        assertFalse(json(info).at("/data/modelAvailable").asBoolean(true));
-        var modelOff = postDialogue(api + "/draft",
-                "{\"question\":\"黄金过去五秒是否顺势？\",\"useModel\":true}");
-        assertEquals(200, modelOff.statusCode(), modelOff.body());
-        assertEquals("LOCAL_TEMPLATE", json(modelOff).at("/data/source").asText());
-        assertTrue(json(modelOff).at("/data/needsReview").toString().contains("本机模型未配置"));
-
-
-        var noAuth = http.send(HttpRequest.newBuilder(uri(api + "/capabilities")).GET().build(),
-                HttpResponse.BodyHandlers.ofString());
-        assertEquals(401, noAuth.statusCode());
-
-        var draft = postDialogue(api + "/draft", "{\"question\":\"黄金过去 5 秒或 10 秒，未来 30 秒是否顺势？\"}");
-        assertEquals(200, draft.statusCode(), draft.body());
-        assertEquals("LOCAL_TEMPLATE", json(draft).at("/data/source").asText());
-        var card = json(draft).at("/data/card");
-        assertEquals(5, card.path("observationSeconds").asInt());
-        assertEquals(30, card.path("outcomeSeconds").asInt());
-        String payload = """
-                {"sessionId":"%s","card":%s,"dataVersion":"synthetic-xauusd-v1","confirmed":true}
-                """.formatted(session, card);
-        assertEquals(400, postDialogue(api + "/runs", payload.replace(":true", ":false")).statusCode());
-        assertEquals(400, postDialogue(api + "/runs", payload.replace("synthetic-xauusd-v1", "HOLDOUT")).statusCode());
-        assertEquals(400, postDialogue(api + "/runs", payload.replace("\"XAUUSD.s\"", "\"EURUSD\"")).statusCode());
-        var first = postDialogue(api + "/runs", payload);
-        assertEquals(200, first.statusCode(), first.body());
-        String id = json(first).at("/data/id").asText();
-        assertFalse(id.isEmpty());
-        assertEquals(id, json(postDialogue(api + "/runs", payload)).at("/data/id").asText());
-
-        var forbidden = http.send(request(api + "/runs/" + id + "?sessionId=" + other).GET().build(),
-                HttpResponse.BodyHandlers.ofString());
-        assertEquals(404, forbidden.statusCode());
-        assertEquals(404, postDialogue(api + "/runs/" + id + "/cancel",
-                "{\"sessionId\":\"" + other + "\"}").statusCode());
-
-        JsonNode done = json(first).path("data");
-        long until = System.nanoTime() + Duration.ofSeconds(8).toNanos();
-        while (("QUEUED".equals(done.path("state").asText()) || "RUNNING".equals(done.path("state").asText()))
-                && System.nanoTime() < until) {
-            Thread.sleep(30);
-            done = json(http.send(request(api + "/runs/" + id + "?sessionId=" + session)
-                    .GET().build(), HttpResponse.BodyHandlers.ofString())).path("data");
-        }
-        assertEquals("COMPLETED", done.path("state").asText(), done.toString());
-        assertEquals("INSUFFICIENT_EVIDENCE", done.at("/result/disposition").asText());
-        assertFalse(done.at("/result/cells").isEmpty());
-        assertTrue(done.path("cardHash").asText().matches("[0-9a-f]{64}"));
-        assertTrue(done.at("/result/recommendedThreshold").isMissingNode());
-        assertEquals("COMPLETED", json(postDialogue(api + "/runs/" + id + "/cancel",
-                "{\"sessionId\":\"" + session + "\"}")).at("/data/state").asText());
-    }
-
-    private HttpResponse<String> postDialogue(String endpoint, String payload) throws Exception {
-        return http.send(request(endpoint).header("Content-Type", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofString(payload)).build(), HttpResponse.BodyHandlers.ofString());
     }
 
     @Test
@@ -293,22 +205,10 @@ class ControlPlaneIntegrationTest {
             assertNotNull(input);
             try (var lines = new BufferedReader(new InputStreamReader(input, StandardCharsets.UTF_8))) {
                 Set<String> expected = lines.lines().collect(Collectors.toCollection(TreeSet::new));
-                expected.addAll(Set.of("GET /api/research", "POST /api/research/tasks",
-                        "POST /api/research/tasks/{id}/{action:cancel|publish}", "POST /api/research/worker",
-                        "GET /api/runs/{runId}/replay", "GET /api/research/offline",
-                        "GET /api/research/plan", "PUT /api/research/plan",
+                expected.addAll(Set.of(
+                        "GET /api/runs/{runId}/replay",
                         "GET /api/ui/preferences", "PUT /api/ui/preferences", "GET /api/forecast/accuracy",
-                        "GET /api/research/factor-train", "POST /api/research/factor-train",
-                        "GET /api/research/factor-train/{experiment}/readiness",
-                        "POST /api/research/factor-train/tasks/{id}/retry",
                         "POST /api/mt5/backtest/jobs/{jobId}/what-if", "POST /api/mt5/backtest/portfolio-analysis",
-                        "GET /api/research/dialogue/capabilities", "POST /api/research/dialogue/draft",
-                        "GET /api/research/dialogue/runs", "POST /api/research/dialogue/runs",
-                        "GET /api/research/dialogue/runs/{id}", "POST /api/research/dialogue/runs/{id}/cancel",
-                        "POST /api/research/dialogue/runs/{id}/retry",
-                        "GET /api/research/dialogue/dev/readiness", "GET /api/research/dialogue/dev/runs",
-                        "POST /api/research/dialogue/dev/runs", "GET /api/research/dialogue/dev/runs/{id}",
-                        "POST /api/research/dialogue/dev/runs/{id}/cancel", "POST /api/research/dialogue/dev/runs/{id}/retry",
                         "GET /api/news/items", "GET /api/news/sources", "PUT /api/news/sources/{id}",
                         "DELETE /api/news/sources/{id}", "POST /api/news/sources/{id}/test",
                         "POST /api/news/sources/{id}/sync", "GET /api/cross-assets/snapshot"));
@@ -329,26 +229,6 @@ class ControlPlaneIntegrationTest {
                     .POST(HttpRequest.BodyPublishers.ofString("{}")).build(), HttpResponse.BodyHandlers.ofString());
             assertEquals(400, invalid.statusCode(), invalid.body());
         }
-    }
-
-    @Test
-    void copilotUnapprovedResearchCannotExposeAnythingBeyondUnavailable() throws Exception {
-        String requestJson = """
-                {"symbol":"XAUUSD","timeframe":"M5","pageContext":{
-                   "page":"research","intent":"SUGGEST_FACTORS",
-                   "trialId":"32f836df-b7fa-4d6e-96c9-c9d2f0db472f","classification":"HOLDOUT",
-                   "rawPartition":"/private/never-return-this"
-                }}
-                """;
-        var req = request("/api/ai/diagnose").header("Content-Type", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofString(requestJson)).build();
-        var response = http.send(req, HttpResponse.BodyHandlers.ofString());
-        assertEquals(200, response.statusCode(), response.body());
-        var payload = json(response).path("data");
-        assertEquals("EVIDENCE_UNAVAILABLE", payload.path("status").asText(), response.body());
-        assertEquals("HUMAN_REVIEW_ONLY", payload.path("disposition").asText());
-        assertFalse(response.body().contains("never-return-this") || response.body().contains("32f836df"));
-        assertFalse(payload.has("facts") || payload.has("assessment"));
     }
 
     @Test
@@ -419,107 +299,6 @@ class ControlPlaneIntegrationTest {
         assertTrue(json(historical).path("data").path("sync").path("symbols").path("XAUUSD")
                 .path("localReuse").asBoolean(), historical.body());
         assertEquals(tick, Files.readString(brokerTick));
-    }
-
-    @Test
-    void researchDefaultsClosed() throws Exception {
-        var state = http.send(request("/api/research").GET().build(), HttpResponse.BodyHandlers.ofString());
-        assertEquals(200, state.statusCode());
-        assertTrue(json(state).path("disabled").asBoolean());
-        var claim = http.send(HttpRequest.newBuilder(uri("/api/research/worker"))
-                .header("X-Research-Key","x".repeat(32))
-                .POST(HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.ofString());
-        assertEquals(401, claim.statusCode());
-    }
-
-    @Test
-    void researchPlanConfigRoundTripAndValidation() throws Exception {
-        var getResp = http.send(request("/api/research/plan").GET().build(), HttpResponse.BodyHandlers.ofString());
-        assertEquals(200, getResp.statusCode());
-        JsonNode initial = json(getResp).path("data");
-        assertEquals("XAUUSD", initial.path("config").path("symbols").get(0).asText());
-        assertEquals("US_DST_EET", initial.path("config").path("clock").asText());
-        assertFalse(initial.path("config").path("requireExplicitFinancingOnRollover").asBoolean());
-
-        String updateBody = """
-                {
-                  "config": {
-                    "symbols": ["XAUUSD"],
-                    "version": "alpha-001-xauusd-web-v1",
-                    "hours": 72,
-                    "delayMs": 250,
-                    "maxAgeMs": 5000,
-                    "gapMs": 300000,
-                    "quantity": 1,
-                    "barrierAtr": 1.5,
-                    "accountCurrency": "USD",
-                    "feeModel": "PER_LOT",
-                    "feeBps": 0,
-                    "clock": "UTC",
-                    "calendar": "NY_17_V2",
-                    "instrumentType": "SPOT",
-                    "seed": 1729,
-                    "draws": 2000,
-                    "minimumBlocks": 60,
-                    "minimumGroup": 50,
-                    "minimumCoverage": 0.1,
-                    "taxBps": 0,
-                    "financingLongPerLotPerDayUsd": -28.5,
-                    "financingShortPerLotPerDayUsd": 12.0,
-                    "financingTripleDay": "WEDNESDAY",
-                    "requireExplicitFinancingOnRollover": true,
-                    "minEconomicDeltaBp": 2.5,
-                    "staticSessionUtcHours": [7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
-                    "alphaLevel": 0.05,
-                    "minValidBootstrapRatio": 0.95,
-                    "marketClosures": [
-                      {"startMs": 1767225600000, "endMs": 1767308400000, "reason": "2026 New Year"}
-                    ]
-                  }
-                }
-                """;
-        var putResp = http.send(request("/api/research/plan")
-                .header("Content-Type", "application/json")
-                .PUT(HttpRequest.BodyPublishers.ofString(updateBody)).build(), HttpResponse.BodyHandlers.ofString());
-        assertEquals(200, putResp.statusCode(), putResp.body());
-        JsonNode saved = json(putResp).path("data");
-        assertTrue(saved.path("saved").asBoolean());
-        assertEquals("UTC", saved.path("config").path("clock").asText());
-        assertEquals(-28.5, saved.path("config").path("financingLongPerLotPerDayUsd").asDouble(), 1e-6);
-        assertTrue(Files.isRegularFile(ROOT.resolve("xauusd-pilot-real.yaml")));
-
-        var badResp = http.send(request("/api/research/plan")
-                .header("Content-Type", "application/json")
-                .PUT(HttpRequest.BodyPublishers.ofString("""
-                        {"config":{"symbols":["XAUUSD"],"version":"v1","hours":72,"delayMs":250,"maxAgeMs":5000,"gapMs":300000,"quantity":1,"barrierAtr":1.5,"seed":1,"draws":200,"minimumBlocks":2,"minimumGroup":2,"minimumCoverage":0.1,"clock":"BAD_CLOCK"}}
-                        """)).build(), HttpResponse.BodyHandlers.ofString());
-        assertEquals(400, badResp.statusCode());
-
-        // Verify specSha256 on /api/instruments and researchPlan path on /api/system/status
-        var instResp = http.send(request("/api/instruments").GET().build(), HttpResponse.BodyHandlers.ofString());
-        assertEquals(200, instResp.statusCode());
-        assertEquals(64, json(instResp).path("data").path("specSha256").asText().length());
-
-        var sysResp = http.send(request("/api/system/status").GET().build(), HttpResponse.BodyHandlers.ofString());
-        assertEquals(200, sysResp.statusCode());
-        assertTrue(json(sysResp).path("data").path("paths").path("researchPlan").asText().endsWith("xauusd-pilot-real.yaml"));
-
-        // Verify /api/research/offline exposes TRAIN runs while strictly filtering out HOLDOUT
-        Path trainRun = ROOT.resolve("output/research_pilot/pilot_train_demo/report");
-        Path holdoutRun = ROOT.resolve("output/research_pilot/pilot_holdout_leak/report");
-        Files.createDirectories(trainRun);
-        Files.createDirectories(holdoutRun);
-        Files.writeString(trainRun.resolve("summary.json"),
-                "{\"classification\":\"TRAIN\",\"universe_scope\":\"SINGLE_INSTRUMENT_PILOT\",\"symbols\":[\"XAUUSD\"],\"samples\":12,\"verified\":true,\"results\":{}}");
-        Files.writeString(holdoutRun.resolve("summary.json"),
-                "{\"classification\":\"HOLDOUT\",\"universe_scope\":\"SINGLE_INSTRUMENT_PILOT\",\"symbols\":[\"XAUUSD\"],\"samples\":99,\"verified\":true,\"results\":{}}");
-
-        var offlineResp = http.send(request("/api/research/offline").GET().build(), HttpResponse.BodyHandlers.ofString());
-        assertEquals(200, offlineResp.statusCode());
-        JsonNode offlineRuns = json(offlineResp).path("data").path("runs");
-        assertEquals(1, offlineRuns.size());
-        assertEquals("pilot_train_demo", offlineRuns.get(0).path("runId").asText());
-        assertEquals("TRAIN", offlineRuns.get(0).path("classification").asText());
     }
 
     @Test

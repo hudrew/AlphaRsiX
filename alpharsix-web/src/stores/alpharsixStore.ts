@@ -1,57 +1,40 @@
 import { defineStore } from 'pinia';
-import { ref, computed, watch } from 'vue';
+import { ref, computed } from 'vue';
 import { ElMessage, ElNotification } from 'element-plus';
 import { apiRequest, fetchDataJson } from '@/api/client';
 import { dashboardAsset } from '@/utils/dashboardPublication';
 import { useChartIndicatorPrefStore } from '@/stores/chartIndicatorPrefStore';
 import { useFavoriteMenuStore } from '@/stores/favoriteMenuStore';
-
-function readBoolPref(key: string, fallback: boolean): boolean {
-  try {
-    const raw = window.localStorage.getItem(key);
-    if (raw === null) return fallback;
-    return raw === 'true';
-  } catch {
-    return fallback;
-  }
-}
-
-function writeBoolPref(key: string, value: boolean) {
-  try {
-    window.localStorage.setItem(key, value ? 'true' : 'false');
-  } catch {}
-}
-
-function severityRank(sev?: string): number {
-  const s = String(sev || 'INFO').toUpperCase();
-  if (s === 'HIGH') return 2;
-  if (s === 'MEDIUM') return 1;
-  return 0;
-}
+import { createAlertModule } from '@/stores/modules/useAlertModule';
+import { createMt5Module } from '@/stores/modules/useMt5Module';
+import { createMacroCalendarModule } from '@/stores/modules/useMacroCalendarModule';
+import type {
+  BacktestTask,
+  DashboardManifest,
+  DataSourcesState,
+  InstrumentSpec,
+  MatrixData,
+  RunSummary,
+  SystemStatus,
+  SystemStatusState
+} from '@/types/alpharsix';
 
 export const useAlpharsixStore = defineStore('alpharsix', () => {
   const apiOnline = ref(false);
-  const sysStatus = ref<any>(null);
-  const systemStatusState = ref<'UNCHECKED' | 'REACHABLE' | 'UNREACHABLE' | 'UNAUTHORIZED'>('UNCHECKED');
+  const sysStatus = ref<SystemStatus | null>(null);
+  const systemStatusState = ref<SystemStatusState>('UNCHECKED');
   const systemStatusCheckedAt = ref<number | null>(null);
   let systemStatusInFlight: Promise<void> | undefined;
-  const manifest = ref<any>(null);
-  const matrixData = ref<any>(null);
-  const indicatorRadar = ref<any>(null);
-  const liveAlerts = ref<any[]>([]);
-  const alertStates = ref<Record<string, any>>({});
-  const alertQuality = ref<any>(null);
-  const crossAnalytics = ref<any>(null);
-  const customAlertRules = ref<any[]>([]);
-  const alertConfig = ref<any>(null);
-  const alertPersistence = ref<any>(null);
-  const indicatorEngineEnabled = ref(true);
-  const runs = ref<any[]>([]);
-  const tasks = ref<any[]>([]);
-  const instruments = ref<any[]>([]);
-  const calendarEvents = ref<any[]>([]);
-  const calendarMeta = ref<any>(null);
-  const allAiAssessments = ref<Record<string, any[]>>({});
+
+  const manifest = ref<DashboardManifest | null>(null);
+  const matrixData = ref<MatrixData | null>(null);
+  const indicatorRadar = ref<Record<string, any> | null>(null);
+  const crossAnalytics = ref<Record<string, any> | null>(null);
+
+  const runs = ref<RunSummary[]>([]);
+  const tasks = ref<BacktestTask[]>([]);
+  const instruments = ref<InstrumentSpec[]>([]);
+  const allAiAssessments = ref<Record<string, Array<Record<string, any>>>>({});
   const metricsCache = ref<Record<string, any>>({});
 
   // Live monitoring & auto-refresh state
@@ -67,37 +50,14 @@ export const useAlpharsixStore = defineStore('alpharsix', () => {
   let sseSource: EventSource | null = null;
 
   // K-line data source management & real-time failover state
-  const dataSourcesState = ref<any>(null);
+  const dataSourcesState = ref<DataSourcesState | null>(null);
   const switchingDataSource = ref(false);
   const checkingDataSources = ref(false);
 
-  // MT5 strategy switch control & live PnL monitoring state
-  const mt5Overview = ref<any>(null);
-  const mt5SelectedAccountId = ref<string>('');
-  const mt5Loading = ref(false);
-  let mt5RefreshInFlight = false;
-
-  // MT5 backtest & archive live SSE counters
-  const mt5BtRunningCount = ref(0);
-  const mt5BtVersion = ref(0);
-
-  // Shared macro context & latest briefing summary cache (prevents redundant cross-view fetches)
-  const macroContext = ref<any>(null);
-  const macroLoading = ref(false);
-  const macroRefreshFailed = ref(false);
-  let macroFetchedAtMs = 0;
-  const latestBriefing = ref<any>(null);
-
-  // Real-time alert drawer & notification preferences (persisted in localStorage)
-  const alertDrawerOpen = ref(false);
-  const unreadAlertCount = ref(0);
-  const alertPopupEnabled = ref(readBoolPref('mr_alert_popup', true));
-  const alertSoundEnabled = ref(readBoolPref('mr_alert_sound', true));
-  const desktopNotifyEnabled = ref(readBoolPref('mr_alert_desktop', false));
-
-  watch(alertPopupEnabled, (v) => writeBoolPref('mr_alert_popup', v));
-  watch(alertSoundEnabled, (v) => writeBoolPref('mr_alert_sound', v));
-  watch(desktopNotifyEnabled, (v) => writeBoolPref('mr_alert_desktop', v));
+  // Domain sub-modules
+  const alertModule = createAlertModule(apiOnline);
+  const mt5Module = createMt5Module(apiOnline);
+  const macroCalendarModule = createMacroCalendarModule(apiOnline);
 
   // Cross-view selection & global modals
   const selectedChartSymbol = ref('XAUUSD');
@@ -113,24 +73,11 @@ export const useAlpharsixStore = defineStore('alpharsix', () => {
 
   let pollTimer: number | null = null;
   let liveTimer: number | null = null;
-  let sharedAudioCtx: AudioContext | null = null;
   let hadRunningTasks = false;
   let lastManifestStamp = '';
-  let alertsBootstrapped = false;
-  const MAX_SEEN_ALERTS = 500;
-  const seenAlertIds = new Set<string>();
-
-  function rememberAlertId(id: string) {
-    if (!id) return;
-    if (seenAlertIds.size >= MAX_SEEN_ALERTS) {
-      const oldest = seenAlertIds.values().next().value;
-      if (oldest !== undefined) seenAlertIds.delete(oldest);
-    }
-    seenAlertIds.add(id);
-  }
 
   const activeSymbols = computed<string[]>(() =>
-    (manifest.value?.symbols || []).map((s: any) => s.symbol)
+    (manifest.value?.symbols || []).map((s) => s.symbol)
   );
 
   const totalAiCount = computed(() =>
@@ -140,195 +87,6 @@ export const useAlpharsixStore = defineStore('alpharsix', () => {
   const runningTaskCount = computed(() =>
     tasks.value.filter((t) => t.status === 'RUNNING' || t.status === 'QUEUED').length
   );
-
-  const mt5ActiveAccount = computed(() => mt5Overview.value?.activeAccount || null);
-  const mt5Online = computed(() => Boolean(mt5ActiveAccount.value?.online));
-  const mt5OpenPositionsCount = computed(() => Number(mt5ActiveAccount.value?.openPositionsCount || 0));
-  const mt5FloatingPnl = computed(() => Number(mt5ActiveAccount.value?.floatingPnl || 0));
-
-  const imminent24hGoldCount = computed(() => {
-    const now = Date.now();
-    return calendarEvents.value.filter(
-      (e) =>
-        Array.isArray(e.affectedSymbols) &&
-        e.affectedSymbols.includes('XAUUSD') &&
-        String(e.importance).toUpperCase() === 'HIGH' &&
-        e.eventUtcMs >= now - 1800_000 &&
-        e.eventUtcMs <= now + 86_400_000
-    ).length;
-  });
-
-  const upcomingGoldEvents = computed(() => {
-    const now = Date.now();
-    return calendarEvents.value
-      .filter(
-        (e) =>
-          Array.isArray(e.affectedSymbols) &&
-          e.affectedSymbols.includes('XAUUSD') &&
-          e.eventUtcMs >= now - 3600_000
-      )
-      .sort((a, b) => a.eventUtcMs - b.eventUtcMs);
-  });
-
-  const nextMajorGoldEvent = computed(() => {
-    const high = upcomingGoldEvents.value.find((e) => String(e.importance).toUpperCase() === 'HIGH');
-    return high || upcomingGoldEvents.value[0] || null;
-  });
-
-  function isSymbolAlertEnabled(symbol: string): boolean {
-    const cfg = alertConfig.value;
-    if (!cfg) return true;
-    if (cfg.enabled === false) return false;
-    const list: string[] = Array.isArray(cfg.monitoredSymbols) ? cfg.monitoredSymbols : [];
-    if (list.length === 0) return true;
-    return list.includes(String(symbol || '').toUpperCase());
-  }
-
-  function isAlertMatchedByConfig(sig: any): boolean {
-    if (sig?.category === 'CUSTOM_ALERT') return true;
-    const cfg = alertConfig.value;
-    if (!cfg) return true;
-    if (cfg.enabled === false) return false;
-    if (!isSymbolAlertEnabled(sig?.symbol)) return false;
-    const tfs: string[] = Array.isArray(cfg.monitoredTimeframes) ? cfg.monitoredTimeframes : [];
-    if (tfs.length > 0 && !tfs.includes(String(sig?.timeframe || '').toUpperCase())) return false;
-    if (severityRank(sig?.severity) < severityRank(cfg.minSeverity)) return false;
-    return true;
-  }
-
-  const activeLiveAlerts = computed(() =>
-    liveAlerts.value.filter((a) => isAlertMatchedByConfig(a))
-  );
-
-  function playAlertChime(force = false) {
-    if (!force && !alertSoundEnabled.value) return;
-    try {
-      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
-      if (!AudioCtx) return;
-      if (!sharedAudioCtx || sharedAudioCtx.state === 'closed') {
-        sharedAudioCtx = new AudioCtx();
-      }
-      const ctx = sharedAudioCtx;
-      if (ctx.state === 'suspended') {
-        void ctx.resume().catch(() => {});
-      }
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(880, ctx.currentTime);
-      osc.frequency.exponentialRampToValueAtTime(1320, ctx.currentTime + 0.12);
-      gain.gain.setValueAtTime(0.08, ctx.currentTime);
-      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.28);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start();
-      osc.stop(ctx.currentTime + 0.3);
-    } catch {}
-  }
-
-  async function toggleDesktopNotify(enable: boolean) {
-    if (!enable) {
-      desktopNotifyEnabled.value = false;
-      return;
-    }
-    if (!('Notification' in window)) {
-      ElMessage.warning('当前浏览器不支持系统桌面通知');
-      desktopNotifyEnabled.value = false;
-      return;
-    }
-    if (Notification.permission === 'granted') {
-      desktopNotifyEnabled.value = true;
-      return;
-    }
-    const perm = await Notification.requestPermission();
-    desktopNotifyEnabled.value = perm === 'granted';
-    if (perm !== 'granted') {
-      ElMessage.warning('浏览器桌面通知权限未授予，已保留站内弹窗与声音提醒');
-    }
-  }
-
-  function processIncomingAlerts(alerts: any[]) {
-    liveAlerts.value = alerts;
-    const matched = alerts.filter((a) => isAlertMatchedByConfig(a));
-    if (!alertsBootstrapped) {
-      alerts.forEach((a) => rememberAlertId(a.alertId));
-      unreadAlertCount.value = Math.min(matched.length, 99);
-      alertsBootstrapped = true;
-      return;
-    }
-    const fresh: any[] = [];
-    for (const a of alerts) {
-      if (a?.alertId && !seenAlertIds.has(a.alertId)) {
-        rememberAlertId(a.alertId);
-        if (isAlertMatchedByConfig(a)) {
-          fresh.push(a);
-        }
-      }
-    }
-    if (fresh.length > 0) {
-      unreadAlertCount.value = Math.min(99, unreadAlertCount.value + fresh.length);
-      playAlertChime();
-      if (alertPopupEnabled.value || desktopNotifyEnabled.value) {
-        fresh.slice(0, 3).forEach((sig) => {
-          if (alertPopupEnabled.value) {
-            ElNotification({
-              title: sig.title || `${sig.symbol} 指标信号`,
-              message: sig.message,
-              type: sig.severity === 'HIGH' ? 'warning' : 'info',
-              duration: 5000
-            });
-          }
-          if (desktopNotifyEnabled.value && 'Notification' in window && Notification.permission === 'granted') {
-            try {
-              new Notification(sig.title, { body: sig.message });
-            } catch {}
-          }
-        });
-      }
-    }
-  }
-
-  async function refreshAlertConfig() {
-    if (!apiOnline.value) return;
-    try {
-      const res = await apiRequest('/alerts/config');
-      indicatorEngineEnabled.value = res.indicatorEnabled !== false;
-      alertConfig.value = res.alerts || null;
-      alertPersistence.value = res.persistence || null;
-      if (alertsBootstrapped && unreadAlertCount.value > activeLiveAlerts.value.length) {
-        unreadAlertCount.value = Math.min(activeLiveAlerts.value.length, 99);
-      }
-    } catch {}
-  }
-
-  async function saveAlertConfig(nextAlerts: any) {
-    const res = await apiRequest('/alerts/config', 'PUT', { alerts: nextAlerts });
-    indicatorEngineEnabled.value = res.indicatorEnabled !== false;
-    alertConfig.value = res.alerts || nextAlerts;
-    if (res.persistence) alertPersistence.value = res.persistence;
-    unreadAlertCount.value = Math.min(unreadAlertCount.value, activeLiveAlerts.value.length);
-    return res;
-  }
-
-  async function refreshCustomAlerts() {
-    if (!apiOnline.value) return;
-    try {
-      const res = await apiRequest('/alerts/custom');
-      customAlertRules.value = Array.isArray(res?.rules) ? res.rules : [];
-    } catch {}
-  }
-
-  async function ackAlerts(alertIds: string[], status: 'ACTIVE' | 'ACKNOWLEDGED' | 'DISMISSED', note?: string) {
-    const res = await apiRequest('/alerts/ack', 'POST', { alertIds, status, note });
-    if (res?.alertStates) {
-      alertStates.value = res.alertStates;
-    }
-    return res;
-  }
-
-  function markAlertsRead() {
-    unreadAlertCount.value = 0;
-  }
 
   function refreshSystemStatus(): Promise<void> {
     if (systemStatusInFlight) return systemStatusInFlight;
@@ -366,18 +124,18 @@ export const useAlpharsixStore = defineStore('alpharsix', () => {
   async function refreshActiveDataset(onlyIfChanged = false) {
     const request = ++liveDatasetRequest;
     try {
-      const m = await fetchDataJson<any>('manifest.json');
+      const m = await fetchDataJson<DashboardManifest>('manifest.json');
       if (request !== liveDatasetRequest) return false;
       const publishedMs = m?.updatedAtUtcMs ?? m?.createdAtUtcMs;
       if (typeof m?.runId !== 'string' || !m.runId || !Array.isArray(m.symbols)
           || !Number.isFinite(publishedMs) || publishedMs <= 0 || publishedMs < lastLiveSyncUtcMs.value) {
         throw new Error('Invalid or older LIVE manifest');
       }
-      const stamp = `${m.runId}_${publishedMs}_${m.generation ?? ""}`;
+      const stamp = `${m.runId}_${publishedMs}_${m.generation ?? ''}`;
       if (onlyIfChanged && stamp === lastManifestStamp && !liveDatasetRefreshFailed.value) return false;
 
       const asset = <T = any>(file: string) => fetchDataJson<T>(dashboardAsset(m, file));
-      const matrix = await asset('matrix_snapshots.json');
+      const matrix = await asset<MatrixData>('matrix_snapshots.json');
       if (request !== liveDatasetRequest) return false;
       if (matrix?.runId !== m.runId || !Array.isArray(matrix.frames)
           || !matrix.latestBySymbol || typeof matrix.latestBySymbol !== 'object' || Array.isArray(matrix.latestBySymbol)) {
@@ -392,7 +150,7 @@ export const useAlpharsixStore = defineStore('alpharsix', () => {
       liveDatasetRefreshFailed.value = false;
       metricsCache.value = {};
       indicatorRadar.value = null;
-      alertQuality.value = null;
+      alertModule.alertQuality.value = null;
       crossAnalytics.value = null;
       allAiAssessments.value = {};
 
@@ -407,7 +165,7 @@ export const useAlpharsixStore = defineStore('alpharsix', () => {
       const panel = (file: string, api?: string) => {
         const pinned = () => asset(file).catch(() => null);
         if (!api || !apiOnline.value) return pinned();
-        return apiRequest(api).then(doc => doc?.runId === m.runId ? doc : pinned(), pinned);
+        return apiRequest(api).then((doc) => (doc?.runId === m.runId ? doc : pinned()), pinned);
       };
       const [radarRes, alertRes, qualityRes, crossRes, aiEntries] = await Promise.all([
         panel('indicators_radar.json'),
@@ -423,11 +181,15 @@ export const useAlpharsixStore = defineStore('alpharsix', () => {
       // successful newer publication supersedes this core snapshot.
       if (request === latestDatasetCommit) {
         indicatorRadar.value = radarRes?.runId === m.runId ? radarRes : null;
-        alertQuality.value = qualityRes?.runId === m.runId ? qualityRes.report ?? null : null;
+        alertModule.alertQuality.value = qualityRes?.runId === m.runId ? qualityRes.report ?? null : null;
         crossAnalytics.value = crossRes?.runId === m.runId ? crossRes.analytics ?? null : null;
         if (alertRes?.runId === m.runId) {
-          if (alertRes.alertStates && typeof alertRes.alertStates === 'object') alertStates.value = alertRes.alertStates;
-          if (Array.isArray(alertRes.alerts)) processIncomingAlerts(alertRes.alerts);
+          if (alertRes.alertStates && typeof alertRes.alertStates === 'object') {
+            alertModule.alertStates.value = alertRes.alertStates;
+          }
+          if (Array.isArray(alertRes.alerts)) {
+            alertModule.processIncomingAlerts(alertRes.alerts);
+          }
         }
         allAiAssessments.value = Object.fromEntries(aiEntries);
       }
@@ -605,24 +367,6 @@ export const useAlpharsixStore = defineStore('alpharsix', () => {
     } catch {}
   }
 
-  let calendarRead = 0;
-  async function refreshCalendarEvents() {
-    if (!apiOnline.value) return;
-    const request = ++calendarRead;
-    try {
-      const res = await apiRequest('/calendar/events');
-      if (request !== calendarRead) return;
-      calendarEvents.value = res.events || [];
-      calendarMeta.value = {
-        csvPath: res.csvPath,
-        blackoutBeforeSec: res.blackoutBeforeSec,
-        blackoutAfterSec: res.blackoutAfterSec,
-        upcomingHighGoldCount: res.upcomingHighGoldCount,
-        imminent24hGoldCount: res.imminent24hGoldCount
-      };
-    } catch {}
-  }
-
   async function openReport(runId: string, target: string) {
     try {
       const res = await apiRequest(`/runs/${encodeURIComponent(runId)}/report/${encodeURIComponent(target)}`);
@@ -644,70 +388,6 @@ export const useAlpharsixStore = defineStore('alpharsix', () => {
       metricsCache.value[symbol] = metrics;
     }
     return metricsCache.value[symbol];
-  }
-
-  async function refreshMt5Overview(accountId?: string, silent = true) {
-    if (!apiOnline.value || mt5RefreshInFlight) return mt5Overview.value;
-    if (accountId !== undefined) {
-      mt5SelectedAccountId.value = accountId;
-    }
-    mt5RefreshInFlight = true;
-    if (!silent) mt5Loading.value = true;
-    try {
-      const q = mt5SelectedAccountId.value
-        ? `?accountId=${encodeURIComponent(mt5SelectedAccountId.value)}`
-        : '';
-      const res = await apiRequest(`/mt5/overview${q}`);
-      mt5Overview.value = res;
-      if (!mt5SelectedAccountId.value && res?.activeAccount?.accountId) {
-        mt5SelectedAccountId.value = res.activeAccount.accountId;
-      }
-      return res;
-    } catch {
-      return mt5Overview.value;
-    } finally {
-      mt5RefreshInFlight = false;
-      if (!silent) mt5Loading.value = false;
-    }
-  }
-
-  async function setMt5StrategyMode(strategyId: string, desiredMode: string, reason?: string) {
-    const res = await apiRequest(
-      `/mt5/strategies/${encodeURIComponent(strategyId)}/mode`,
-      'PUT',
-      { desiredMode, reason: reason || '控制台切换策略开关' }
-    );
-    mt5Overview.value = res;
-    return res;
-  }
-
-  async function updateMt5GlobalSettings(patch: Record<string, any>) {
-    const res = await apiRequest('/mt5/global', 'PUT', patch);
-    mt5Overview.value = res;
-    return res;
-  }
-
-  async function saveMt5Strategy(strategy: Record<string, any>, editingId?: string) {
-    const res = editingId
-      ? await apiRequest(`/mt5/strategies/${encodeURIComponent(editingId)}`, 'PUT', strategy)
-      : await apiRequest('/mt5/strategies', 'POST', strategy);
-    mt5Overview.value = res;
-    return res;
-  }
-
-  async function deleteMt5Strategy(strategyId: string) {
-    const res = await apiRequest(`/mt5/strategies/${encodeURIComponent(strategyId)}`, 'DELETE');
-    mt5Overview.value = res;
-    return res;
-  }
-
-  async function toggleMt5Mock(enabled: boolean) {
-    const res = await apiRequest('/mt5/mock', 'POST', { enabled });
-    mt5Overview.value = res;
-    if (!enabled) {
-      mt5SelectedAccountId.value = res?.activeAccount?.accountId || '';
-    }
-    return res;
   }
 
   function connectSseStream() {
@@ -764,13 +444,13 @@ export const useAlpharsixStore = defineStore('alpharsix', () => {
           }
         } catch {}
         await refreshSystemStatus();
-        await refreshAlertConfig();
+        await alertModule.refreshAlertConfig();
       });
       es.addEventListener('MT5_PNL_UPDATE', async () => {
-        await refreshMt5Overview(undefined, true);
+        await mt5Module.refreshMt5Overview(undefined, true);
       });
       es.addEventListener('MT5_SWITCH_SYNCED', async () => {
-        await refreshMt5Overview(undefined, true);
+        await mt5Module.refreshMt5Overview(undefined, true);
       });
       es.addEventListener('MT5_ALERT', async (ev: MessageEvent) => {
         try {
@@ -783,15 +463,15 @@ export const useAlpharsixStore = defineStore('alpharsix', () => {
             duration: 7000
           });
         } catch {}
-        await refreshMt5Overview(undefined, true);
+        await mt5Module.refreshMt5Overview(undefined, true);
       });
       es.addEventListener('MT5_BT_STATUS', async () => {
-        mt5BtVersion.value++;
-        await refreshMt5BtBadge();
+        mt5Module.mt5BtVersion.value++;
+        await mt5Module.refreshMt5BtBadge();
       });
       es.addEventListener('MT5_BT_ARCHIVED', async (ev: MessageEvent) => {
-        mt5BtVersion.value++;
-        await refreshMt5BtBadge();
+        mt5Module.mt5BtVersion.value++;
+        await mt5Module.refreshMt5BtBadge();
         try {
           const parsed = JSON.parse(ev.data || '{}');
           const p = parsed?.payload || {};
@@ -806,7 +486,7 @@ export const useAlpharsixStore = defineStore('alpharsix', () => {
         } catch {}
       });
       es.addEventListener('MT5_BT_AI_DONE', async () => {
-        mt5BtVersion.value++;
+        mt5Module.mt5BtVersion.value++;
       });
       es.onerror = () => {
         sseConnected.value = false;
@@ -816,18 +496,12 @@ export const useAlpharsixStore = defineStore('alpharsix', () => {
     }
   }
 
-  async function refreshMt5BtBadge() {
-    if (!apiOnline.value) return;
-    try {
-      const ov = await apiRequest('/mt5/backtest/overview');
-      mt5BtRunningCount.value = Number(ov?.runningJobCount || 0);
-    } catch {}
-  }
-
   let visibilityListenerBound = false;
+  let tasksPollInFlight = false;
 
   async function pollTasksOnce() {
-    if (!apiOnline.value) return;
+    if (!apiOnline.value || tasksPollInFlight) return;
+    tasksPollInFlight = true;
     try {
       const res = await apiRequest('/tasks');
       tasks.value = res.tasks || [];
@@ -839,7 +513,10 @@ export const useAlpharsixStore = defineStore('alpharsix', () => {
         await refreshSystemStatus();
       }
       hadRunningTasks = isRunning;
-    } catch {}
+    } catch {
+    } finally {
+      tasksPollInFlight = false;
+    }
   }
 
   function onDocumentVisibilityChange() {
@@ -852,15 +529,15 @@ export const useAlpharsixStore = defineStore('alpharsix', () => {
 
   async function bootstrap() {
     await refreshSystemStatus();
-    await refreshAlertConfig();
+    await alertModule.refreshAlertConfig();
     await Promise.all([
       refreshActiveDataset(),
       refreshRunsAndTasks(),
       refreshInstruments(),
-      refreshCalendarEvents(),
+      macroCalendarModule.refreshCalendarEvents(),
       refreshDataSources(),
-      refreshMt5Overview(undefined, true),
-      refreshMt5BtBadge()
+      mt5Module.refreshMt5Overview(undefined, true),
+      mt5Module.refreshMt5BtBadge()
     ]);
 
     connectSseStream();
@@ -904,37 +581,7 @@ export const useAlpharsixStore = defineStore('alpharsix', () => {
       sseSource = null;
       sseConnected.value = false;
     }
-    if (sharedAudioCtx && sharedAudioCtx.state !== 'closed') {
-      void sharedAudioCtx.close().catch(() => {});
-      sharedAudioCtx = null;
-    }
-  }
-
-  async function refreshMacroContext(force = false) {
-    if (macroLoading.value || (!force && macroContext.value && Date.now() - macroFetchedAtMs < 60_000)) {
-      return macroContext.value;
-    }
-    macroLoading.value = true;
-    try {
-      macroContext.value = await apiRequest(force ? '/macro/refresh' : '/macro/context', force ? 'POST' : 'GET');
-      macroFetchedAtMs = Date.now();
-      macroRefreshFailed.value = false;
-    } catch {
-      macroRefreshFailed.value = true;
-    } finally {
-      macroLoading.value = false;
-    }
-    return macroContext.value;
-  }
-
-  async function refreshLatestBriefing() {
-    try {
-      const res = await apiRequest('/briefings');
-      const list = Array.isArray(res?.briefings) ? res.briefings : [];
-      latestBriefing.value = list[0] || null;
-    } catch {
-      // Non-blocking
-    }
+    alertModule.disposeAlertAudio();
   }
 
   return {
@@ -945,23 +592,10 @@ export const useAlpharsixStore = defineStore('alpharsix', () => {
     manifest,
     matrixData,
     indicatorRadar,
-    liveAlerts,
-    alertStates,
-    alertQuality,
     crossAnalytics,
-    customAlertRules,
-    activeLiveAlerts,
-    alertConfig,
-    alertPersistence,
-    indicatorEngineEnabled,
     runs,
     tasks,
     instruments,
-    calendarEvents,
-    calendarMeta,
-    imminent24hGoldCount,
-    upcomingGoldEvents,
-    nextMajorGoldEvent,
     allAiAssessments,
     activeSymbols,
     totalAiCount,
@@ -975,27 +609,6 @@ export const useAlpharsixStore = defineStore('alpharsix', () => {
     dataSourcesState,
     switchingDataSource,
     checkingDataSources,
-    mt5Overview,
-    mt5SelectedAccountId,
-    mt5Loading,
-    mt5ActiveAccount,
-    mt5Online,
-    mt5OpenPositionsCount,
-    mt5FloatingPnl,
-    mt5BtRunningCount,
-    mt5BtVersion,
-    macroContext,
-    macroLoading,
-    macroRefreshFailed,
-    latestBriefing,
-    refreshMacroContext,
-    refreshLatestBriefing,
-    refreshMt5BtBadge,
-    alertDrawerOpen,
-    unreadAlertCount,
-    alertPopupEnabled,
-    alertSoundEnabled,
-    desktopNotifyEnabled,
     selectedChartSymbol,
     selectedChartTf,
     selectedScoreSymbol,
@@ -1005,33 +618,71 @@ export const useAlpharsixStore = defineStore('alpharsix', () => {
     reportDialogOpen,
     reportTitle,
     reportMarkdown,
+    // Alert domain module
+    liveAlerts: alertModule.liveAlerts,
+    alertStates: alertModule.alertStates,
+    alertQuality: alertModule.alertQuality,
+    customAlertRules: alertModule.customAlertRules,
+    activeLiveAlerts: alertModule.activeLiveAlerts,
+    alertConfig: alertModule.alertConfig,
+    alertPersistence: alertModule.alertPersistence,
+    indicatorEngineEnabled: alertModule.indicatorEngineEnabled,
+    alertDrawerOpen: alertModule.alertDrawerOpen,
+    unreadAlertCount: alertModule.unreadAlertCount,
+    alertPopupEnabled: alertModule.alertPopupEnabled,
+    alertSoundEnabled: alertModule.alertSoundEnabled,
+    desktopNotifyEnabled: alertModule.desktopNotifyEnabled,
+    refreshAlertConfig: alertModule.refreshAlertConfig,
+    saveAlertConfig: alertModule.saveAlertConfig,
+    refreshCustomAlerts: alertModule.refreshCustomAlerts,
+    ackAlerts: alertModule.ackAlerts,
+    isSymbolAlertEnabled: alertModule.isSymbolAlertEnabled,
+    isAlertMatchedByConfig: alertModule.isAlertMatchedByConfig,
+    toggleDesktopNotify: alertModule.toggleDesktopNotify,
+    markAlertsRead: alertModule.markAlertsRead,
+    playAlertChime: alertModule.playAlertChime,
+    // MT5 domain module
+    mt5Overview: mt5Module.mt5Overview,
+    mt5SelectedAccountId: mt5Module.mt5SelectedAccountId,
+    mt5Loading: mt5Module.mt5Loading,
+    mt5ActiveAccount: mt5Module.mt5ActiveAccount,
+    mt5Online: mt5Module.mt5Online,
+    mt5OpenPositionsCount: mt5Module.mt5OpenPositionsCount,
+    mt5FloatingPnl: mt5Module.mt5FloatingPnl,
+    mt5BtRunningCount: mt5Module.mt5BtRunningCount,
+    mt5BtVersion: mt5Module.mt5BtVersion,
+    refreshMt5Overview: mt5Module.refreshMt5Overview,
+    setMt5StrategyMode: mt5Module.setMt5StrategyMode,
+    updateMt5GlobalSettings: mt5Module.updateMt5GlobalSettings,
+    saveMt5Strategy: mt5Module.saveMt5Strategy,
+    deleteMt5Strategy: mt5Module.deleteMt5Strategy,
+    toggleMt5Mock: mt5Module.toggleMt5Mock,
+    refreshMt5BtBadge: mt5Module.refreshMt5BtBadge,
+    // Macro & Calendar domain module
+    calendarEvents: macroCalendarModule.calendarEvents,
+    calendarMeta: macroCalendarModule.calendarMeta,
+    imminent24hGoldCount: macroCalendarModule.imminent24hGoldCount,
+    upcomingGoldEvents: macroCalendarModule.upcomingGoldEvents,
+    nextMajorGoldEvent: macroCalendarModule.nextMajorGoldEvent,
+    macroContext: macroCalendarModule.macroContext,
+    macroLoading: macroCalendarModule.macroLoading,
+    macroRefreshFailed: macroCalendarModule.macroRefreshFailed,
+    latestBriefing: macroCalendarModule.latestBriefing,
+    refreshCalendarEvents: macroCalendarModule.refreshCalendarEvents,
+    refreshMacroContext: macroCalendarModule.refreshMacroContext,
+    refreshLatestBriefing: macroCalendarModule.refreshLatestBriefing,
+    // Core control plane actions
     bootstrap,
     refreshSystemStatus,
     refreshActiveDataset,
-    refreshAlertConfig,
-    saveAlertConfig,
-    refreshCustomAlerts,
-    ackAlerts,
-    isSymbolAlertEnabled,
-    isAlertMatchedByConfig,
     refreshRunsAndTasks,
     refreshInstruments,
-    refreshCalendarEvents,
     setLivePollSec,
     syncFreeApiNow,
     refreshDataSources,
     toggleAutoSwitch,
     switchDataSource,
     runDataSourcesHealthCheck,
-    refreshMt5Overview,
-    setMt5StrategyMode,
-    updateMt5GlobalSettings,
-    saveMt5Strategy,
-    deleteMt5Strategy,
-    toggleMt5Mock,
-    toggleDesktopNotify,
-    markAlertsRead,
-    playAlertChime,
     openReport,
     getSymbolMetrics,
     markTasksSubmitted,

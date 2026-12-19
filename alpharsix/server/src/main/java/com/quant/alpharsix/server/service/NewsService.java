@@ -98,9 +98,8 @@ public class NewsService {
     public NewsService(ObjectProvider<JdbcClient> jdbc, ObjectProvider<TransactionOperations> tx,
                        List<NewsProvider> providers,
                        @Value("${alpharsix.news.sync-enabled:${ALPHARSIX_NEWS_SYNC_ENABLED:false}}") boolean automatic,
-                       @Value("${alpharsix.news.social-enabled:${ALPHARSIX_NEWS_SOCIAL_ENABLED:false}}") boolean social,
-                       @Value("${alpharsix.research.enabled:false}") boolean research) {
-        this(store(research, jdbc, tx), providers, automatic, social, Clock.systemUTC(), System::getenv);
+                       @Value("${alpharsix.news.social-enabled:${ALPHARSIX_NEWS_SOCIAL_ENABLED:false}}") boolean social) {
+        this(store(jdbc, tx), providers, automatic, social, Clock.systemUTC(), System::getenv);
     }
 
     NewsService(NewsStore store, List<NewsProvider> providers, boolean automatic, boolean social,
@@ -113,8 +112,7 @@ public class NewsService {
         this.environment = environment;
     }
 
-    private static NewsStore store(boolean research, ObjectProvider<JdbcClient> jdbc, ObjectProvider<TransactionOperations> tx) {
-        if (research) return null;
+    private static NewsStore store(ObjectProvider<JdbcClient> jdbc, ObjectProvider<TransactionOperations> tx) {
         JdbcClient j = jdbc.getIfAvailable();
         TransactionOperations t = tx.getIfAvailable();
         return j == null || t == null ? null : new NewsStore(j, t);

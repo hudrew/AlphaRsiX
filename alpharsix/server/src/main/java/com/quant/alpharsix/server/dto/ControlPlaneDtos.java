@@ -1,5 +1,6 @@
 package com.quant.alpharsix.server.dto;
 
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
@@ -235,5 +236,45 @@ public final class ControlPlaneDtos {
     @Schema(description = "MT5 本机回测代理拉取任务请求")
     public record Mt5AgentPollRequest(
             String agentId
+    ) {}
+
+    @Schema(description = "提交异步多品种全周期回测任务请求")
+    public record TaskSubmitRequest(
+            List<@NotBlank String> symbols,
+            String sourceMode,
+            String aiMode,
+            int demoHours,
+            int threads,
+            boolean exportFeatures
+    ) {}
+
+    @Schema(description = "页面 Copilot 上下文")
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record CopilotPageContext(String page, String intent, String jobId) {}
+
+    @Schema(description = "按需 AI 认知诊断请求")
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record DiagnoseRequest(
+            @NotBlank(message = "symbol 不能为空") String symbol,
+            @NotBlank(message = "timeframe 不能为空") String timeframe,
+            Long utcTimestampMs,
+            CopilotPageContext pageContext
+    ) {
+        public DiagnoseRequest(String symbol, String timeframe, Long utcTimestampMs) {
+            this(symbol, timeframe, utcTimestampMs, null);
+        }
+    }
+
+    @Schema(description = "宏观财经新闻语义冲击评估请求")
+    public record NewsImpactRequest(
+            @NotBlank(message = "symbol 不能为空") String symbol,
+            String currency,
+            String country,
+            String importance,
+            @NotBlank(message = "eventName 不能为空") String eventName,
+            long eventUtcMs,
+            String actual,
+            String forecast,
+            String previous
     ) {}
 }

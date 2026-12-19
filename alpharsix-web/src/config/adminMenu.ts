@@ -319,45 +319,6 @@ export const ADMIN_MENU_TREE: MenuDomain[] = [
     icon: 'DataAnalysis',
     branches: [
       {
-        key: 'branch-lab-research',
-        label: 'Alpha 研究',
-        icon: 'Collection',
-        children: [
-          {
-            key: '/research?tab=plan',
-            path: '/research',
-            tab: 'plan',
-            label: '研究计划',
-            icon: 'Reading',
-            keywords: ['research', '计划', '研究计划与离线报告', '离线报告', '试点']
-          },
-          {
-            key: '/research?tab=factors',
-            path: '/research',
-            tab: 'factors',
-            label: '因子训练',
-            icon: 'DataAnalysis',
-            keywords: ['factor', '因子', '内置因子训练计算', 'MTF', 'REV', '训练']
-          },
-          {
-            key: '/research?tab=dialogue',
-            path: '/research',
-            tab: 'dialogue',
-            label: '对话式研究',
-            icon: 'DataAnalysis',
-            keywords: ['dialogue', '对话研究', '因子', '秒级', '合成演示']
-          },
-          {
-            key: '/research?tab=tasks',
-            path: '/research',
-            tab: 'tasks',
-            label: '任务与发布',
-            icon: 'Checked',
-            keywords: ['research', 'alpha', '研究任务与审批发布', '盲测', '审批']
-          }
-        ]
-      },
-      {
         key: 'branch-lab-eval',
         label: '引擎评估',
         icon: 'DataAnalysis',

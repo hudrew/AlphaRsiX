@@ -246,9 +246,9 @@ describe('stores/alpharsixStore', () => {
     const now = Date.now();
 
     store.tasks = [
-      { id: 't1', status: 'RUNNING' },
-      { id: 't2', status: 'QUEUED' },
-      { id: 't3', status: 'COMPLETED' }
+      { taskId: 't1', status: 'RUNNING' },
+      { taskId: 't2', status: 'QUEUED' },
+      { taskId: 't3', status: 'COMPLETED' }
     ];
     expect(store.runningTaskCount).toBe(2);
 

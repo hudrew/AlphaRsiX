@@ -608,13 +608,13 @@ const store = useAlpharsixStore();
 const themeStore = useThemeStore();
 const favoriteStore = useFavoriteMenuStore();
 
-// Keep chart, research, and news workspaces usable on narrow screens.
+// Keep chart and news workspaces usable on narrow screens.
 const desktopCollapsed = ref(false);
 const mobileWorkspaceCollapsed = ref(true);
 const mobileMedia = typeof window.matchMedia === 'function' ? window.matchMedia('(max-width: 700px)') : undefined;
 const narrowViewport = ref(mobileMedia?.matches ?? false);
 const compactWorkspace = computed(() => narrowViewport.value
-  && (route.path === '/chart' || route.path === '/research' || ((route.path === '/calendar' || route.path === '/external-sources') && route.query.tab === 'news')));
+  && (route.path === '/chart' || ((route.path === '/calendar' || route.path === '/external-sources') && route.query.tab === 'news')));
 const collapsed = computed({
   get: () => compactWorkspace.value ? mobileWorkspaceCollapsed.value : desktopCollapsed.value,
   set: (value: boolean) => {

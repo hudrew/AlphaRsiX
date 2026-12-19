@@ -108,7 +108,7 @@
           <GoldNewsPanel v-if="activeTab === 'news'" />
         </el-tab-pane>
         <!-- TAB 1: INDICATOR x CALENDAR LINKAGE & PRE-EVENT OUTLOOK -->
-        <el-tab-pane label="事件前指标联动预判" name="outlook">
+        <el-tab-pane label="事件预判" name="outlook">
           <div class="outlook-toolbar">
             <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap">
               <span class="lbl">联动品种：</span>
@@ -338,7 +338,7 @@
         </el-tab-pane>
 
         <!-- TAB 2: FULL ECONOMIC CALENDAR & MAJOR EVENTS TABLE -->
-        <el-tab-pane :label="`财经事件日历 (${filteredEvents.length})`" name="calendar">
+        <el-tab-pane :label="`财经日历 (${filteredEvents.length})`" name="calendar">
           <div class="filter-bar">
             <div class="filter-left">
               <el-switch v-model="goldOnlyFilter" active-text="仅看影响当前默认品种 (XAUUSD)" />
@@ -466,7 +466,7 @@
         </el-tab-pane>
 
         <!-- TAB 3: MACRO PLAYBOOK & QUICK PRESETS -->
-        <el-tab-pane label="冲击规律与事件模板" name="guide">
+        <el-tab-pane label="冲击模板" name="guide">
           <div class="guide-grid">
             <div v-for="p in PRESETS" :key="p.key" class="guide-card">
               <div class="guide-top">

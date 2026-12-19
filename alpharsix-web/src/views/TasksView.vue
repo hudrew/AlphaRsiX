@@ -1,14 +1,14 @@
 <template>
   <div class="page-section">
     <AdminPageHeader
-      :title="activeTab === 'lab' ? '参数高原与双批次对比实验室' : '引擎任务与历史批次'"
+      :title="activeTab === 'lab' ? '参数对比' : '任务与批次'"
       :subtitle="activeTab === 'lab' ? 'F4 双批次 A/B 指标/配置 Diff 与 2D 参数敏感性高原扫描' : '管理多品种全 8 周期 Java 引擎异步评估任务与历史批次归档回放'"
       :icon="activeTab === 'lab' ? 'Compass' : 'VideoPlay'"
     >
       <template #actions>
         <el-radio-group v-model="activeTab" size="small">
-          <el-radio-button value="queue">引擎任务与历史批次</el-radio-button>
-          <el-radio-button value="lab">参数高原与双批次对比</el-radio-button>
+          <el-radio-button value="queue">任务与批次</el-radio-button>
+          <el-radio-button value="lab">参数对比</el-radio-button>
         </el-radio-group>
         <el-button size="small" type="primary" @click="store.newTaskDialogOpen = true">
           + 新建引擎回测

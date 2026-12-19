@@ -27,8 +27,6 @@ import com.quant.alpharsix.server.framework.aop.AuditLog;
 import com.quant.alpharsix.server.framework.util.JsonYamlUtils;
 import com.quant.alpharsix.server.service.AlpharsixPortalContext;
 import com.quant.alpharsix.server.service.ResilientMarketOpsService;
-import com.quant.alpharsix.server.service.ResearchTaskService;
-import jakarta.servlet.http.HttpServletRequest;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
@@ -57,7 +55,6 @@ public class AiController {
 
     private final AlpharsixPortalContext ctx;
     private final ResilientMarketOpsService resilientOps;
-    private final ResearchTaskService researchTasks;
     private final ObjectMapper jsonMapper = JsonYamlUtils.jsonMapper();
 
     @Operation(summary = "激活主模型、降级模型或任务专属模型路由")
@@ -246,16 +243,14 @@ public class AiController {
     @Operation(summary = "按需对指定周期 K 线快照执行 AI 认知诊断（Resilience4j 熔断保护）")
     @PostMapping("/api/ai/diagnose")
     @AuditLog(module = "AI", action = "onDemandAiDiagnose")
-    public Object onDemandAiDiagnose(@Valid @RequestBody AlpharsixPortalContext.DiagnoseRequest req,
-                                     HttpServletRequest request) throws IOException {
+    public Object onDemandAiDiagnose(@Valid @RequestBody ControlPlaneDtos.DiagnoseRequest req) throws IOException {
         String sym = req.symbol().trim().toUpperCase(Locale.ROOT);
         Timeframe targetTf = Timeframe.valueOf(req.timeframe().trim().toUpperCase(Locale.ROOT));
         long now = System.currentTimeMillis();
         long ts = req.utcTimestampMs() != null && req.utcTimestampMs() > 0 ? req.utcTimestampMs() : now;
         if (ts > now) throw new IllegalArgumentException("Diagnosis timestamp cannot be in the future");
         if (req.pageContext() != null) {
-            return contextualDiagnosis(req.pageContext(), sym, targetTf, ts,
-                    (String) request.getAttribute("research.key"));
+            return contextualDiagnosis(req.pageContext(), sym, targetTf, ts);
         }
         var market = new PublishedDiagnosisContext(ctx, jsonMapper).load(sym, targetTf, ts);
 
@@ -263,10 +258,10 @@ public class AiController {
                 market.bars(), market.features());
     }
 
-    private Map<String, Object> contextualDiagnosis(AlpharsixPortalContext.CopilotPageContext request,
-                                                    String symbol, Timeframe tf, long timestamp, String actor) throws IOException {
+    private Map<String, Object> contextualDiagnosis(ControlPlaneDtos.CopilotPageContext request,
+                                                    String symbol, Timeframe tf, long timestamp) throws IOException {
         var page = CopilotEvidence.validate(request);
-        var evidence = CopilotEvidence.load(page, symbol, tf.name(), actor, ctx.getMt5BacktestService(), researchTasks);
+        var evidence = CopilotEvidence.load(page, symbol, tf.name(), ctx.getMt5BacktestService());
         Map<String, Object> response = new LinkedHashMap<>();
         response.put("disposition", "HUMAN_REVIEW_ONLY");
         response.put("hints", evidence.hints());
@@ -278,7 +273,7 @@ public class AiController {
         try {
             var market = new PublishedDiagnosisContext(ctx, jsonMapper).load(symbol, tf, timestamp);
             var facts = evidence.facts() == null
-                    ? new com.quant.alpharsix.ai.service.MarketFeatureTools.CopilotFacts(null, null) : evidence.facts();
+                    ? new com.quant.alpharsix.ai.service.MarketFeatureTools.CopilotFacts(null) : evidence.facts();
             var assessment = resilientOps.assessAlpharsixResilient(diagnosisConfig(), market.snapshot(), tf,
                     market.bars(), market.features().withCopilotFacts(facts));
             // Old endpoint retains its exact response. Copilot does not return execution fields or act on them.
@@ -301,7 +296,7 @@ public class AiController {
     @Operation(summary = "评估宏观财经新闻语义冲击等级（Resilience4j 熔断保护）")
     @PostMapping("/api/ai/news-impact")
     @AuditLog(module = "AI", action = "aiNewsImpact")
-    public Object aiNewsImpact(@Valid @RequestBody AlpharsixPortalContext.NewsImpactRequest req) {
+    public Object aiNewsImpact(@Valid @RequestBody ControlPlaneDtos.NewsImpactRequest req) {
         InstrumentSpec spec = ctx.loadRegistrySafe().require(req.symbol());
         long eventMs = req.eventUtcMs() > 0 ? req.eventUtcMs() : System.currentTimeMillis();
         CalendarEvent event = new CalendarEvent(

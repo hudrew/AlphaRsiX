@@ -22,8 +22,7 @@ import com.quant.alpharsix.engine.config.AlpharsixEngineConfig;
 import com.quant.alpharsix.indicator.config.IndicatorConfig;
 import com.quant.alpharsix.server.framework.util.JsonYamlUtils;
 import com.quant.alpharsix.server.framework.util.SafePathUtils;
-import com.quant.alpharsix.server.service.AlpharsixPortalContext.BacktestTaskRecord;
-import com.quant.alpharsix.server.service.AlpharsixPortalContext.TaskSubmitRequest;
+import com.quant.alpharsix.server.dto.ControlPlaneDtos.TaskSubmitRequest;
 import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;

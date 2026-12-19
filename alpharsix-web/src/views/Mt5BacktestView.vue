@@ -91,7 +91,7 @@
                 :class="{ active: centerMode === 'compare' }"
                 @click="setCenterMode('compare')"
               >
-                多版本 A/B 对比
+                版本对比
               </button>
               <button
                 type="button"

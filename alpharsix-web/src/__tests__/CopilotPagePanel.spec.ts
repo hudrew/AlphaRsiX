@@ -2,35 +2,26 @@ import { mount, flushPromises } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import Panel from '@/components/CopilotPagePanel.vue';
-import { useCopilotContextStore, approvedTrainId } from '@/stores/copilotContextStore';
+import { useCopilotContextStore } from '@/stores/copilotContextStore';
 import { apiRequest } from '@/api/client';
 
 vi.mock('@/api/client', () => ({apiRequest:vi.fn()}));
 beforeEach(() => vi.resetAllMocks());
 
 describe('current page AI scope', () => {
-  it('only selects completed approved development TRAIN IDs', () => {
-    const t={id:'84e69e5e-21fa-4ca1-852f-5aee9f8b11b9',queue_code:'DEV',state:'COMPLETED',summary:{classification:'TRAIN'}};
-    expect(approvedTrainId(t)).toBe('84e69e5e-21fa-4ca1-852f-5aee9f8b11b9');
-    for (const bad of [{...t,queue_code:'BLIND'},{...t,summary:{classification:'HOLDOUT'}},
-      {...t,state:'RUNNING'},{...t,summary:{classification:'SYNTHETIC'}},{...t,id:'../../raw'}]) {
-      expect(approvedTrainId(bad)).toBeUndefined();
-    }
-  });
-
   it('sends only the allowlisted reference and displays human-review guidance', async () => {
     const pinia=createPinia();setActivePinia(pinia);
     const store=useCopilotContextStore();
     const owner=Symbol();
-    const raw={page:'research' as const,symbol:'XAUUSD',timeframe:'M5',trialId:'84e69e5e-21fa-4ca1-852f-5aee9f8b11b9',
+    const raw={page:'mt5-backtest' as const,symbol:'XAUUSD',timeframe:'M5',
       jobId:'j_999', rawPath:'/raw/do-not-send'};
     store.publish(owner,raw);
-    const panel=mount(Panel,{props:{routeName:'research'},global:{plugins:[pinia]}});
+    const panel=mount(Panel,{props:{routeName:'mt5-backtest'},global:{plugins:[pinia]}});
     vi.mocked(apiRequest).mockResolvedValue({disposition:'HUMAN_REVIEW_ONLY',status:'EVIDENCE_ONLY',hints:['多看价格上下文']});
     await panel.get('button').trigger('click');
     await flushPromises();
     expect(apiRequest).toHaveBeenCalledWith('/ai/diagnose','POST',{
-      symbol:'XAUUSD',timeframe:'M5',pageContext:{page:'research',intent:'SUGGEST_FACTORS',trialId:'84e69e5e-21fa-4ca1-852f-5aee9f8b11b9'}});
+      symbol:'XAUUSD',timeframe:'M5',pageContext:{page:'mt5-backtest',intent:'DIAGNOSE_DRAWDOWN',jobId:'j_999'}});
     expect(panel.text()).toContain('完整分析暂不可用');
     expect(panel.text()).toContain('多看价格上下文');
   });

@@ -4,7 +4,7 @@
     <el-card shadow="never" class="hub-banner">
       <div class="hub-banner-top">
         <div>
-          <div class="hub-title">外部接口与数据源统一控制中心</div>
+          <div class="hub-title">数据与通道中心</div>
           <div class="hub-sub">
             集中管理 K 线行情、跨资产宏观、财经日历、AI 大模型、多通道 Webhook 及全局出网代理 ·
             敏感密钥物理隔离存储于 <code class="mono">external-secrets.local.yaml</code>
@@ -25,7 +25,7 @@
         <div class="domain-card" :class="{ active: activeTab === 'kline' }" @click="activeTab = 'kline'">
           <div class="dc-hdr">
             <span class="dc-dot" :class="dotClass(overview?.kline?.activeSource?.status)" />
-            <span class="dc-name">K 线实时行情源</span>
+            <span class="dc-name">K 线数据源</span>
             <el-tag v-if="overview?.kline?.autoSwitchEnabled" size="small" type="primary" effect="plain">自动切</el-tag>
           </div>
           <div class="dc-val">{{ overview?.kline?.activeSource?.name || '--' }}</div>
@@ -38,7 +38,7 @@
         <div class="domain-card" :class="{ active: activeTab === 'macro-cal' }" @click="activeTab = 'macro-cal'">
           <div class="dc-hdr">
             <span class="dc-dot" :class="dotClass(activeMacroSource?.health?.status)" />
-            <span class="dc-name">宏观与财经日历源</span>
+            <span class="dc-name">宏观与日历源</span>
             <el-tag v-if="overview?.macro?.autoSwitchEnabled || overview?.calendar?.autoSwitchEnabled" size="small" type="primary" effect="plain">自动切</el-tag>
           </div>
           <div class="dc-val">{{ activeMacroSource?.name || activeCalendarSource?.name || '--' }}</div>
@@ -64,7 +64,7 @@
         <div class="domain-card" :class="{ active: activeTab === 'webhooks' }" @click="activeTab = 'webhooks'">
           <div class="dc-hdr">
             <span class="dc-dot" :class="enabledWebhookCount > 0 ? 'dot-HEALTHY' : 'dot-UNKNOWN'" />
-            <span class="dc-name">Webhook 推送通道</span>
+            <span class="dc-name">Webhook 通道</span>
             <el-tag size="small" effect="plain" type="info">{{ enabledWebhookCount }}/{{ webhookChannels.length }}</el-tag>
           </div>
           <div class="dc-val">{{ enabledWebhookCount }} 个通道已启用</div>
@@ -74,7 +74,7 @@
         <div class="domain-card" :class="{ active: activeTab === 'proxy' }" @click="activeTab = 'proxy'">
           <div class="dc-hdr">
             <span class="dc-dot dot-HEALTHY" />
-            <span class="dc-name">全局出网代理</span>
+            <span class="dc-name">出网代理</span>
             <el-tag size="small" effect="plain" type="info">{{ overview?.proxy?.mode || 'ENV' }}</el-tag>
           </div>
           <div class="dc-val">{{ overview?.proxy?.effectiveProxyUrl || 'DIRECT 直连' }}</div>
@@ -95,16 +95,16 @@
 
     <!-- 4-DOMAIN UNIFIED TABS (AI MODELS SINGLE SOURCE OF TRUTH LIVES IN /ai-center) -->
     <el-tabs v-model="activeTab" type="border-card" class="hub-tabs">
-      <el-tab-pane label="新闻源" name="news" lazy>
+      <el-tab-pane label="新闻资讯源" name="news" lazy>
         <NewsSourcesTab v-if="activeTab === 'news'" />
       </el-tab-pane>
       <!-- TAB 1: K-LINE DATA SOURCES -->
-      <el-tab-pane label="K 线行情数据源" name="kline">
+      <el-tab-pane label="K 线数据源" name="kline">
         <KlineSourcesTab />
       </el-tab-pane>
 
       <!-- TAB 2: MACRO & ECONOMIC CALENDAR SOURCES -->
-      <el-tab-pane label="宏观与日历数据源" name="macro-cal">
+      <el-tab-pane label="宏观与日历源" name="macro-cal">
         <div class="tab-body">
           <div class="section-sub-hdr">跨资产宏观风向源</div>
           <div class="toolbar-row">
@@ -256,7 +256,7 @@
       </el-tab-pane>
 
       <!-- TAB 3: MULTI-CHANNEL WEBHOOKS -->
-      <el-tab-pane label="Webhook 推送通道" name="webhooks">
+      <el-tab-pane label="Webhook 通道" name="webhooks">
         <div class="tab-body">
           <el-alert
             v-if="overview?.notificationPersistence?.healthStatus === 'DEGRADED' && overview?.notificationPersistence?.warnings?.length"
@@ -347,7 +347,7 @@
       </el-tab-pane>
 
       <!-- TAB 6: GLOBAL OUTBOUND PROXY & NETWORK -->
-      <el-tab-pane label="全局出网代理与网络" name="proxy">
+      <el-tab-pane label="出网代理" name="proxy">
         <div class="tab-body">
           <div class="proxy-grid">
             <el-form label-position="top" size="small" style="max-width: 680px">

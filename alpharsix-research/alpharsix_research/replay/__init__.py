@@ -1,1 +1,0 @@
-"""AlphaRsiX offline research modules."""

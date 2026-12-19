@@ -110,7 +110,7 @@
 
       <el-tabs v-model="activeTab">
         <!-- TAB 1: MONITROED SYMBOLS SCOPE -->
-        <el-tab-pane :label="`监控品种范围 (${enabledSymbolCount}/${allInstrumentRows.length})`" name="symbols">
+        <el-tab-pane :label="`监控品种 (${enabledSymbolCount}/${allInstrumentRows.length})`" name="symbols">
           <div class="scope-bar">
             <div class="scope-left">
               <span class="scope-lbl">提醒范围模式：</span>
@@ -259,7 +259,7 @@
         </el-tab-pane>
 
         <!-- TAB 2: ALERT RULES, TIMEFRAMES & QUIET HOURS -->
-        <el-tab-pane label="触发规则与免打扰" name="rules">
+        <el-tab-pane label="规则与免打扰" name="rules">
           <div class="rules-grid">
             <el-card shadow="never" class="sub-card">
               <template #header><span>浏览器端实时提醒偏好（即时生效并自动记住）</span></template>
@@ -361,7 +361,7 @@
           <el-card shadow="never" class="sub-card" style="margin-top: 12px">
             <template #header>
               <div class="card-hdr">
-                <span>外部 Webhook 推送通道（单一真源：外部数据源与通道中心）</span>
+                <span>外部 Webhook 通道（单一真源：数据与通道）</span>
                 <el-button
                   size="small"
                   type="primary"
@@ -388,13 +388,13 @@
               <span v-if="webhookChannels.length === 0" class="hint-text">尚未在外部接入中心配置多渠道 Webhook</span>
             </div>
             <div class="hint-text">
-              所有外部推送均统一由「系统配置与运维 → 外部数据源与通道 → Webhook 推送通道」维护，并自动遵循监控品种、冷却去重、BJT 免打扰与 HALT 熔断静默红线。
+              所有外部推送均统一由「系统设置 → 数据与通道 → Webhook 通道」维护，并自动遵循监控品种、冷却去重、BJT 免打扰与 HALT 熔断静默红线。
             </div>
           </el-card>
         </el-tab-pane>
 
         <!-- TAB 3: ALERT MESSAGE LOG -->
-        <el-tab-pane :label="`实时提醒消息流 (${filteredAlertLog.length})`" name="history">
+        <el-tab-pane :label="`实时消息流 (${filteredAlertLog.length})`" name="history">
           <div class="filter-bar">
             <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center">
               <el-select v-model="logSym" size="small" style="width: 120px">
@@ -510,7 +510,7 @@
         </el-tab-pane>
 
         <!-- TAB 4: CUSTOM USER PRICE / CONDITION ALERTS -->
-        <el-tab-pane :label="`自定义价位/条件预警 (${store.customAlertRules.length})`" name="custom">
+        <el-tab-pane :label="`条件预警 (${store.customAlertRules.length})`" name="custom">
           <div class="filter-bar">
             <span class="hint-text">
               支持价格突破/跌破、8 周期共振分达标、进入特定状态或解除 HALT 熔断预警（也可在 K 线图顶部点击「设置价位预警」一键落点）
@@ -562,7 +562,7 @@
         </el-tab-pane>
 
         <!-- TAB 5: ALERT RULE HISTORICAL QUALITY LEADERBOARD -->
-        <el-tab-pane label="规则历史胜率榜" name="quality">
+        <el-tab-pane label="规则胜率榜" name="quality">
           <div v-if="!qualityReport || qualityReport.totalAlertsEvaluated === 0">
             <el-empty description="当前活跃批次尚无已评估的历史提醒统计，请执行一次回测或行情同步后刷新" />
           </div>

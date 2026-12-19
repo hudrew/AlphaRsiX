@@ -1,14 +1,14 @@
 <template>
   <div class="page-section">
     <AdminPageHeader
-      :title="activeTab === 'radar' ? '跨品种机会与相关性雷达' : '全景状态矩阵'"
+      :title="activeTab === 'radar' ? '跨品种雷达' : '状态矩阵'"
       :subtitle="activeTab === 'radar' ? '全市场多品种强弱对比、机会清晰度评分与相关性过滤' : '多品种 × 全 8 周期实时行情状态与批次时间轴回放'"
       :icon="activeTab === 'radar' ? 'Aim' : 'Grid'"
     >
       <template #actions>
         <el-radio-group v-model="activeTab" size="small">
-          <el-radio-button value="matrix">全景状态矩阵</el-radio-button>
-          <el-radio-button value="radar">跨品种机会与相关性</el-radio-button>
+          <el-radio-button value="matrix">状态矩阵</el-radio-button>
+          <el-radio-button value="radar">跨品种雷达</el-radio-button>
         </el-radio-group>
       </template>
     </AdminPageHeader>

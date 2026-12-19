@@ -41,12 +41,11 @@ class PostgresConfig {
     }
 
     @Bean(initMethod = "migrate")
-    Flyway flyway(HikariDataSource dataSource,
-            @org.springframework.beans.factory.annotation.Value("${alpharsix.research.enabled:false}") boolean research) {
+    Flyway flyway(HikariDataSource dataSource) {
         return Flyway.configure()
                 .dataSource(dataSource)
-                .locations(research ? "classpath:research" : "classpath:db/migration")
-                .baselineOnMigrate(!research)
+                .locations("classpath:db/migration")
+                .baselineOnMigrate(true)
                 .baselineVersion(MigrationVersion.fromVersion("0"))
                 .javaMigrations(new V1__CoreSchema())
                 .load();

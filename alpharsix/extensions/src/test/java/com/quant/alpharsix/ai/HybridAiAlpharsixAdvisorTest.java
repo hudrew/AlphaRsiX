@@ -190,23 +190,16 @@ class HybridAiAlpharsixAdvisorTest {
     @Test
     void copilotFactsAreScopedAndVaryTheCache() throws Exception {
         var tools = new MarketFeatureTools();
-        assertThrows(IllegalArgumentException.class, () -> new MarketFeatureTools.ResearchTrialFacts(
-                MarketFeatureTools.ResearchClassification.HOLDOUT, 9, 1.0, 0.5, 0.25));
         var common = new PublishedFeatures("PUBLISHED", "RSI=+30", "+1 ATR", "BEARISH", "None");
-        var trial = new MarketFeatureTools.ResearchTrialFacts(
-                MarketFeatureTools.ResearchClassification.TRAIN, 9, 1.0, 0.5, 0.25);
         var ctx = common.withCopilotFacts(new MarketFeatureTools.CopilotFacts(
-                new MarketFeatureTools.Mt5BacktestFacts(42, 0.5, 1.2, 5.0), trial));
+                new MarketFeatureTools.Mt5BacktestFacts(42, 0.5, 1.2, 5.0)));
         tools.setThreadContext(Map.of(), null, ctx);
         try (var executor = java.util.concurrent.Executors.newSingleThreadExecutor()) {
-            assertEquals("Unavailable", executor.submit(tools::getResearchTrialSummary).get());
             assertEquals("Unavailable", executor.submit(tools::getMt5BacktestDiagnostics).get());
-            assertTrue(tools.getResearchTrialSummary().startsWith("TRAIN; trades: 9;"));
             assertTrue(tools.getMt5BacktestDiagnostics().startsWith("Trades: 42;"));
         } finally {
             tools.clearThreadContext();
         }
-        assertEquals("Unavailable", tools.getResearchTrialSummary());
         assertEquals("Unavailable", tools.getMt5BacktestDiagnostics());
 
         var cfg = AiAdvisorConfig.defaults();
@@ -252,7 +245,7 @@ class HybridAiAlpharsixAdvisorTest {
         try (var advisor = new HybridAiAlpharsixAdvisor(cfg, slow)) {
             var ctx = new PublishedFeatures("PUBLISHED", "Unavailable", "Unavailable", "Unavailable", "None",
                     new MarketFeatureTools.CopilotFacts(
-                            new MarketFeatureTools.Mt5BacktestFacts(42, 0.5, 1.2, 5.0), null));
+                            new MarketFeatureTools.Mt5BacktestFacts(42, 0.5, 1.2, 5.0)));
             var snap = buildSnapshot(MarketAlpharsix.HALT, 1.0, 50);
             var out = assertTimeout(java.time.Duration.ofSeconds(5),
                     () -> advisor.assessAlpharsix(snap, Timeframe.MICRO, List.of(), ctx));

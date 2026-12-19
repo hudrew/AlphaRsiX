@@ -50,8 +50,7 @@ public class NotificationConfigService {
             ExternalDataSourceHub externalDataSourceHub,
             CustomAlertService customAlertService,
             ObjectProvider<JdbcClient> jdbcClientProvider,
-            ObjectProvider<TransactionOperations> txProvider,
-            @Value("${alpharsix.research.enabled:false}") boolean researchEnabled
+            ObjectProvider<TransactionOperations> txProvider
     ) {
         this.properties = properties;
         this.configLoaderService = configLoaderService;
@@ -59,7 +58,7 @@ public class NotificationConfigService {
         this.customAlertService = customAlertService;
         this.secretCipher = new NotificationSecretCipher(properties.getConfigSecretKey(), properties.resolveConfigDir());
 
-        JdbcClient db = researchEnabled ? null : jdbcClientProvider.getIfAvailable();
+        JdbcClient db = jdbcClientProvider.getIfAvailable();
         if (db != null) {
             this.primaryStore = new PostgresNotificationConfigStore(db, txProvider.getIfAvailable(), secretCipher);
         } else {

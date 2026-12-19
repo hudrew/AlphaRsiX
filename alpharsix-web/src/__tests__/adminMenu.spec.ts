@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { ADMIN_MENU_TREE, buildMenuTarget, flattenMenuLeaves, resolveActiveMenu } from '@/config/adminMenu';
 
 describe('config/adminMenu.ts', () => {
-  it('defines 6 business domains covering all 18 primary route paths with unique keys', () => {
+  it('defines 6 business domains covering all 17 primary route paths with unique keys', () => {
     expect(ADMIN_MENU_TREE).toHaveLength(6);
     const leaves = flattenMenuLeaves();
     const keys = leaves.map((l) => l.key);
@@ -11,7 +11,7 @@ describe('config/adminMenu.ts', () => {
     const expectedPaths = [
       '/dashboard', '/matrix', '/intel', '/chart', '/indicators', '/calendar',
       '/mt5-trading', '/mt5-backtest', '/alerts', '/scorecard', '/tasks',
-      '/research', '/data', '/instruments', '/engine-config', '/external-sources',
+      '/data', '/instruments', '/engine-config', '/external-sources',
       '/ai-center', '/system'
     ];
     const coveredPaths = new Set(leaves.map((l) => l.path));

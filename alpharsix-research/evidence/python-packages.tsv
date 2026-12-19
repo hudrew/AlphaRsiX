@@ -1,7 +1,0 @@
-package	version	license
-Pygments	2.21.0	BSD-2-Clause
-iniconfig	2.3.1	MIT
-packaging	26.4	Apache-2.0 OR BSD-2-Clause
-pluggy	1.7.0	MIT
-pyarrow	20.0.0	Apache Software License
-pytest	8.4.2	MIT

@@ -2,8 +2,7 @@ package com.quant.alpharsix.server.service;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.quant.alpharsix.server.framework.util.JsonYamlUtils;
-import com.quant.alpharsix.server.service.AlpharsixPortalContext.BacktestTaskRecord;
-import com.quant.alpharsix.server.service.AlpharsixPortalContext.TaskSubmitRequest;
+import com.quant.alpharsix.server.dto.ControlPlaneDtos.TaskSubmitRequest;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
