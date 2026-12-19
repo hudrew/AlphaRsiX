@@ -149,9 +149,14 @@ MQL5/Experts/AlphaRsi/
 | `mfe_atr` | double | 持仓期间最大有利波动（ATR 倍数） |
 | `mae_atr` | double | 持仓期间最大不利波动（ATR 倍数） |
 | `hold_duration_sec` | long | 持仓时长（秒） |
+| `mins_to_high_impact_event` | int | 距下一次高影响宏观事件（CPI/NFP/FOMC 等）分钟数（入库时由财经日历自动关联） |
+| `mins_since_high_impact_event` | int | 距上一次高影响宏观事件分钟数（入库时由财经日历自动关联） |
+| `shadow_r_multiple` | double | 反事实影子 R 倍数（针对 `FILTERED_BY_SLOT` 信号按历史 Tick/M1 与标准屏障自动回填） |
+| `shadow_mfe_atr` | double | 反事实影子 MFE（ATR 倍数，仅被过滤信号回填） |
+| `shadow_mae_atr` | double | 反事实影子 MAE（ATR 倍数，仅被过滤信号回填） |
 | `extra_features_json` | json | 策略自定义扩展因子（键值对，供后续演进） |
 
-> **关键设计说明**：记录 `FILTERED_BY_SLOT`（被过滤器拦截的信号）与 `mfe_atr / mae_atr`，能帮助 AI Agent 判断“是入场过滤器杀错了好机会，还是止盈/止损出场参数不合理”。
+> **关键设计说明**：记录 `FILTERED_BY_SLOT` 并自动回填 `shadow_r_multiple / shadow_mfe_atr / shadow_mae_atr`，结合成交单的 `mfe_atr / mae_atr` 与高影响事件距离，能直接量化“过滤器净救回收益（Filter Value-Add）”、最优止损/止盈效率及宏观事件冷却窗收益。
 
 ---
 
@@ -166,6 +171,8 @@ MQL5/Experts/AlphaRsi/
 | `POST /api/mt5/alpha-rsi/snapshots/import` | 导入 MT5 实盘或回测特征快照 CSV/JSONL（支持与既有 `archiveId` 绑定） | `runMode`, `sourceRefId`, `file` → 返回入库条数、校验告警、关联率 |
 | `GET /api/mt5/alpha-rsi/attribution/summary` | 获取归因总览 KPI（净期望、PF、胜率、R 倍数、实盘 vs 回测滑点偏差） | `symbol`, `magicNumber`, `runMode`, `fromUtcMs`, `toUtcMs` |
 | `POST /api/mt5/alpha-rsi/attribution/heatmap` | 多维因子分桶热力图（如 `hour_utc × atr_pct_rank_60m`、`move_5s_atr_ratio × spread_atr_ratio`） | `xFactor`, `yFactor`, `bins`, `metric(expectancy/pf/winRate/count)` |
+| `POST /api/mt5/alpha-rsi/attribution/exit-diagnostics` | MFE/MAE 出场效率诊断、过滤器影子净增价值及高影响事件窗口盈亏分布 | `datasetQuery` → 返回 MAE/MFE 分位曲线、事件冷却窗收益与 Filter Value-Add |
+| `POST /api/mt5/alpha-rsi/attribution/reconcile` | 实盘 vs 回测逐单时间窗对齐（`±5s` 同方向匹配） | `liveSourceRefId`, `backtestSourceRefId` → 返回信号对齐率、漏单/幽灵单及入出场滑点分位 |
 | `POST /api/mt5/alpha-rsi/attribution/ai-diagnose` | 触发 Python Quant Analyst Agent 对当前筛选数据集生成结构化归因结论与改进假设草案（只读，不改代码） | `datasetQuery` → 返回 `diagnosisId` + SSE 进度流 |
 
 ### 5.2 Phase 2–4 核心接口（自进化战役与策略晋升）
@@ -184,10 +191,10 @@ MQL5/Experts/AlphaRsi/
 
 | 阶段 | 目标与范围 | 关键交付物 | 退出验收门槛（Exit Gate） |
 | :--- | :--- | :--- | :--- |
-| **Phase 1：数据底座与归因实验室** | 跑通“自有 EA 埋点 → 快照入库 → 多维热力图 → AI 只读归因诊断” | `V7` 数据库迁移；EA `FeatureSnapshotLogger.mqh`；Java 归因 API；Python 统计分析服务 + Analyst Agent；Vue 3 `α-Rsi` 菜单与归因页 | 导入真实实盘 + 回测快照；能准确生成时段/ATR/5s波动热力图；AI 归因结论数字 100% 来自确定性工具输出 |
-| **Phase 2：MT5 Headless Harness + L1 参数自进化** | 跑通自动回测、WFA/滑点压力测试/参数高原裁判门与 Optuna 参数寻优 | Windows MT5 Worker 静默编译与回测扩展；Harness Layer 3 裁判引擎；进化竞技场页面 | 单轮回测全自动闭环；恶意注入未来函数/样本不足/参数孤峰 100% 被裁判门拦截 |
-| **Phase 3：LangGraph 多 Agent + L2 插槽模板自进化** | 跑通“归因 → 假设单 → DSL/插槽规则生成 → 编译自愈 → 进化记忆沉淀”完整 RSI 闭环 | LangGraph 状态机（Analyst / Strategist / Critic / Memory）；MQL5 静态审计器；策略基因库与 Diff 视图 | 连续跑 20 代进化无死循环；编译失败自动修复成功率达标；进化记忆有效避免重复无效假设 |
-| **Phase 4：L3 受限源码进化 + 模拟盘晋升闭环** | 放开受限 `.mq5` 插槽函数生成，接入 Demo 模拟盘实况对比与衰退告警 | 受限代码生成与 AST 审计；Demo 账户追踪看板；人工审批签发包导出 | 全链路零自动实盘改动；从候选生成到 Demo 跟踪全流程哈希可复现 |
+| **Phase 1：数据底座与归因实验室** | 跑通“自有 EA 埋点 → 快照入库（含财经日历关联与被过滤信号影子回填）→ 多维热力图 & MFE/MAE 诊断 → AI 只读归因诊断” | `V7`/`V8` 增量迁移（含 `embargo_sec` 与 `t_rsi_holdout_slot`）；EA `FeatureSnapshotLogger.mqh`；Java 归因 API；Python 统计分析服务 + Analyst Agent；Vue 3 `α-Rsi` 菜单与归因页 | 导入真实实盘 + 回测快照；准确生成时段/ATR/5s波动热力图、MFE/MAE 出场效率图与 Filter Value-Add；AI 归因结论数字 100% 来自确定性工具输出 |
+| **Phase 2：MT5 Headless Harness + L1 参数自进化** | 跑通自动回测、漏斗式分层裁判门（含去极值期望门、跨战役累计 N 惩罚与 Top-K 参数高原）、逐单实盘-回测对齐与蒙特卡洛 DD95/DD99 体检 | Windows MT5 Worker 静默编译与真实 Tick 回测扩展；Harness Layer 3 漏斗裁判与蒙特卡洛引擎；进化竞技场页面 | 单轮回测全自动闭环；恶意注入未来函数/样本不足/黑天鹅离群单/参数孤峰 100% 被裁判门拦截 |
+| **Phase 3：LangGraph 多 Agent + L2 插槽模板自进化** | 跑通“归因 → 假设单 → 分五态/事件冷却 DSL 规则生成 → 多行 AST 审计 + 动态因果扰动自检 → 编译自愈 → 进化记忆沉淀”完整 RSI 闭环 | LangGraph 状态机（Analyst / Strategist / Critic / Memory）；多行词法/AST 审计器（拦截 `shift=0`）；策略去相关惩罚与策略基因库 Diff 视图 | 连续跑 20 代进化无死循环；编译失败自动修复成功率达标；分五态子策略与现役策略相关性受控且无因果泄露 |
+| **Phase 4：L3 受限源码进化 + 模拟盘晋升与漂移雷达闭环** | 放开受限 `.mq5` 插槽函数生成，接入 Demo/实盘在线漂移雷达（PSI + CUSUM）与衰退告警 | 受限代码生成与 AST/动态因果审计；Demo/实盘漂移雷达看板；人工审批签发包导出（含一次性 HOLDOUT 锁核验） | 全链路零自动实盘改动；衰退告警仅触发离线重训排队；从候选生成到 Demo 跟踪全流程哈希可复现 |
 
 ---
 

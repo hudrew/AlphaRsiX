@@ -37,6 +37,11 @@ class FeatureSnapshot(BaseModel):
     mfe_atr: float | None = None
     mae_atr: float | None = None
     hold_duration_sec: int | None = Field(default=None, ge=0)
+    mins_to_high_impact_event: int | None = None
+    mins_since_high_impact_event: int | None = None
+    shadow_r_multiple: float | None = None
+    shadow_mfe_atr: float | None = None
+    shadow_mae_atr: float | None = None
     extra_features_json: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -161,6 +166,10 @@ class HarnessPolicy(BaseModel):
     min_plateau_retention: float = 0.70
     max_mutated_params: int = 3
     deflated_trial_alpha: float = 0.15
+    max_correlation_existing: float = 0.70
+    trim_top_fraction: float = 0.02
+    trim_min_count: int = 3
+    min_embargo_sec: int = 3600
 
 
 class GateCheckResult(BaseModel):

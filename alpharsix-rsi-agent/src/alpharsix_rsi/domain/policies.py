@@ -10,6 +10,10 @@ DEFAULT_MIN_STRESS_PF: float = 1.15
 DEFAULT_MIN_PLATEAU_RETENTION: float = 0.70
 DEFAULT_MAX_MUTATED_PARAMS_PER_TRIAL: int = 3
 DEFAULT_DEFLATED_TRIAL_ALPHA: float = 0.15
+DEFAULT_MAX_CORRELATION_EXISTING: float = 0.70
+DEFAULT_TRIM_TOP_FRACTION: float = 0.02
+DEFAULT_TRIM_MIN_COUNT: int = 3
+DEFAULT_EMBARGO_SEC: int = 3600
 DEFAULT_MAX_GENERATIONS: int = 20
 DEFAULT_EARLY_STOP_PATIENCE: int = 5
 DEFAULT_MAX_GUARDRAIL_RETRIES: int = 3
@@ -31,5 +35,7 @@ ALLOWED_FACTOR_KEYS: frozenset[str] = frozenset(
         "tick_rate_zscore_30s",
         "regime_state",
         "hold_duration_sec",
+        "mins_to_high_impact_event",
+        "mins_since_high_impact_event",
     }
 )

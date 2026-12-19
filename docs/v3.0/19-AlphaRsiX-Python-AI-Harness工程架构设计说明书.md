@@ -184,25 +184,29 @@ class EvolutionGraphState(TypedDict):
 
 ## 5. 四层 Harness 核心算法与硬性规则规范
 
-### 5.1 Layer 2：MQL5 静态审计器（`mql5_auditor.py`）红线清单
-在任何 `.mqh` / `.mq5` 代码送往 `metaeditor64.exe` 之前，必须 100% 通过以下静态规则检查：
+### 5.1 Layer 2：MQL5 静态审计与动态因果校验（`mql5_auditor.py`）红线清单
+在任何 `.mqh` / `.mq5` 代码送往 `metaeditor64.exe` 之前，必须先**去注释并基于多行词法/AST（如 `tree-sitter-cpp`）**执行全量扫描（禁止仅靠单行正则，防止换行或 `#define` 宏拼接绕过），100% 通过以下检查：
 - **禁止 DLL 与外部逃逸**：拦截 `#import "*.dll"`、`WebRequest`、`ShellExecute`、`FileDelete` 等危险调用。
 - **禁止下单函数越权**：`Slots/` 目录下严禁出现 `OrderSend`、`CTrade::Buy/Sell/PositionClose`（下单执行权完全锁死在只读 `Core/`）。
-- **未来函数（Lookahead Bias）静态拦截**：拦截 `iClose/iHigh/iLow/iOpen/CopyBuffer` 中负数偏移或非法引用未闭合当前 Bar 的高危模式；同时拦截在指标循环中读取未来索引的写法。
-- **非平稳绝对价位硬编码拦截**：AST/正则检测在条件判断中将 `Bid / Ask / Close` 与具体绝对价格常量（如 `> 3500`、`== 3600`）做比较的规则，直接打回并提示改用 ATR 归一化特征。
+- **未来函数与未闭合 Bar（`shift = 0`）拦截**：除拦截 `iClose/iHigh/iLow/iOpen/CopyBuffer` 负数偏移外，**严禁在入场/出场规则中读取 `shift = 0` 的未闭合当前 Bar 价格/指标，以及 `iHighest`/`iLowest` 包含 `start = 0`**；同时拦截指标循环中读取未来索引的写法。
+- **非平稳绝对价位硬编码拦截**：AST 检测在条件判断中将 `Bid / Ask / Close` 与具体绝对价格常量（如 `> 3500`、`== 3600`）做比较的规则，直接打回并提示改用 ATR 归一化特征。
 - **Core 完整性校验**：校验 `Core/` 目录下所有文件 SHA-256 与战役启动时快照完全一致。
+- **动态因果扰动自检（Causal Perturbation Check，L2/L3 必跑）**：在验证集尾部截断点 $T$ 之后注入极端异常 Tick 重跑策略，断言 $t \le T$ 的全部历史信号与特征快照逐笔一致，任何偏差立即淘汰。
 
-### 5.2 Layer 3：硬性裁判门（`gates.py`）与复合适应度函数（`fitness.py`）
+### 5.2 Layer 3：漏斗式硬性裁判门（`gates.py`）与复合适应度函数（`fitness.py`）
 
-候选策略必须**全部通过**以下四道硬闸门，否则 `verdict = REJECTED` 并记录具体 `reject_code`：
-1. **样本显著性门（`GATE_MIN_TRADES`）**：验证区（VALID / WFA OOS）有效成交笔数 $\ge 100$（可按品种/周期配置，默认下限 100）。
-2. **WFA 样本外衰减门（`GATE_WFA_DECAY`）**：所有 WFA 滚动验证折中，盈利折占比 $\ge 60\%$，且 `OOS_Expectancy / IS_Expectancy >= 0.50`（防止严重过拟合）。
-3. **滑点与点差压力门（`GATE_STRESS_COST`）**：叠加实盘校准的压力滑点/点差扰动后，OOS 净期望仍 $> 0$ 且 `Profit Factor >= 1.15`。
-4. **参数高原门（`GATE_PLATEAU`）**：对本代修改的核心数值参数分别做 $\pm 10\%$ 邻域微调回测，邻域平均 Fitness 不得低于中心点 Fitness 的 `70%`，且不得出现单侧悬崖亏损。
+为兼顾真实 Tick（`Model=4`）回测吞吐与防过拟合精度，Layer 3 采用**三阶段漏斗式分层评测（Cascaded Funnel）**：先跑单次 IS/VALID 粗筛（未过样本量与正期望直接淘汰），通过后再跑 WFA + 滑点压力测试，**仅对刷新 `best_fitness_score` 或进入 Top-K 的候选**触发参数高原邻域回测与蒙特卡洛体检。候选策略必须**全部通过**以下硬闸门，否则 `verdict = REJECTED` 并记录具体 `reject_code`：
+1. **样本显著性与去极值期望门（`GATE_MIN_TRADES` / `GATE_TRIMMED_EXPECTANCY`）**：验证区（VALID / WFA OOS）有效成交笔数 $\ge 100$（可按品种/周期配置）；且**剔除盈利最大的前 2%（或 Top 3）离群单后，OOS 净期望仍须 $> 0$**（杜绝靠单次黑天鹅行情撑起指标的伪冠军）。
+2. **WFA 样本外衰减门（`GATE_WFA_DECAY`）**：WFA 各折与 IS/VALID 切分须保留持仓隔断期（`embargo_sec`），所有 WFA 滚动验证折中盈利折占比 $\ge 60\%$，且 `OOS_Expectancy / IS_Expectancy >= 0.50`。
+3. **滑点与点差压力门（`GATE_STRESS_COST`）**：叠加实盘校准的佣金、隔夜库存费（Swap）及压力滑点/点差扰动后，OOS 净期望仍 $> 0$ 且 `Profit Factor >= 1.15`。
+4. **参数高原门（`GATE_PLATEAU`，Top-K 触发）**：对本代修改的核心数值参数做 $\pm 10\%$ 邻域扰动回测（多参数时采用 4–6 点拉丁超立方/随机方向抽样控制耗时），邻域平均 Fitness 不得低于中心点 Fitness 的 `70%`，且不得出现单侧悬崖亏损。
+5. **策略去相关与蒙特卡洛体检（Phase 2–3 晋升必检）**：
+   - **收益去相关惩罚**：与同一品种现役已上线策略的小时/日收益序列相关系数 $\rho > 0.70$ 时施加惩罚或拒收，鼓励分五态互补策略矩阵；
+   - **蒙特卡洛路径重排**：对冠军候选 OOS 交易序列执行 1,000 次块状 Bootstrap 顺序重排 + 5% 随机漏单注入，输出 **DD95 / DD99 最大回撤、触及日亏熔断概率与推荐单笔风险仓位上限**。
 
 **复合适应度评分（Fitness Score）参考公式**：
-$$\text{Fitness} = \text{Calmar}_{\text{OOS}} \times \min(\text{PF}_{\text{OOS}}, 3.0) \times \text{Stability}_{\text{WFA}} \times \text{Penalty}_{\text{DD}} \times \text{Penalty}_{\text{Trials}}(N)$$
-其中 $\text{Penalty}_{\text{Trials}}(N) = \frac{1}{1 + \alpha \cdot \ln(\max(1, N))}$ 随累计试错次数 $N$ 动态抬高门槛，抑制多重检验假阳性。
+$$\text{Fitness} = \text{RiskAdj}_{\text{OOS}} \times \min(\text{PF}_{\text{OOS}}, 3.0) \times \text{Stability}_{\text{WFA}} \times \text{Penalty}_{\text{DD}} \times \text{Penalty}_{\text{Corr}} \times \text{Penalty}_{\text{Trials}}(N_{\text{cum}})$$
+其中 $\text{RiskAdj}_{\text{OOS}}$ 结合 $\text{Calmar}_{\text{OOS}}$ 与净值路径平滑度（Ulcer Index / $R^2$ / CVaR95）；$\text{Penalty}_{\text{Trials}}(N_{\text{cum}}) = \frac{1}{1 + \alpha \cdot \ln(\max(1, N_{\text{cum}}))}$ 使用**同一 EA 跨战役累计试错总数 $N_{\text{cum}}$**（`profile_cumulative_trials_n`），防止跨战役归零刷奖。
 
 ### 5.3 Layer 4：进化记忆与防死循环机制
 - **语义去重**：新生成的 `HypothesisSpec` 计算特征指纹与向量相似度，若与历史已失败假设高度重复（且未改变前提条件），直接由 Critic 驳回并要求换方向探索。

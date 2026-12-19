@@ -10,6 +10,33 @@ def compute_deflated_penalty(total_trials_n: int, alpha: float = 0.15) -> float:
     return round(1.0 / (1.0 + alpha * math.log(n)), 6)
 
 
+def compute_trimmed_expectancy(
+    oos_trade_returns: list[float],
+    trim_fraction: float = 0.02,
+    min_trim_count: int = 3,
+) -> float:
+    """Drop the largest positive outlier trades and return mean expectancy of remaining trades."""
+    if not oos_trade_returns:
+        return 0.0
+    trim_k = max(min_trim_count, math.ceil(len(oos_trade_returns) * trim_fraction))
+    if trim_k >= len(oos_trade_returns):
+        return 0.0
+    sorted_asc = sorted(oos_trade_returns)
+    trimmed = sorted_asc[:-trim_k]
+    return round(sum(trimmed) / len(trimmed), 6)
+
+
+def compute_correlation_penalty(
+    max_corr_existing: float | None,
+    max_allowed_corr: float = 0.70,
+) -> float:
+    if max_corr_existing is None or max_corr_existing <= max_allowed_corr:
+        return 1.0
+    if max_corr_existing >= 1.0 or max_allowed_corr >= 1.0:
+        return 0.0
+    return round(max(0.0, 1.0 - (max_corr_existing - max_allowed_corr) / (1.0 - max_allowed_corr)), 6)
+
+
 def compute_fitness_score(
     *,
     oos_calmar: float,
@@ -18,9 +45,20 @@ def compute_fitness_score(
     dd_penalty: float,
     total_trials_n: int,
     alpha: float = 0.15,
+    path_smoothness: float = 1.0,
+    max_corr_existing: float | None = None,
+    max_allowed_corr: float = 0.70,
 ) -> tuple[float, float]:
     deflated = compute_deflated_penalty(total_trials_n, alpha)
-    raw = max(0.0, oos_calmar) * min(max(0.0, oos_pf), 3.0) * max(0.0, wfa_stability) * max(0.0, dd_penalty)
+    corr_penalty = compute_correlation_penalty(max_corr_existing, max_allowed_corr)
+    raw = (
+        max(0.0, oos_calmar)
+        * min(max(0.0, oos_pf), 3.0)
+        * max(0.0, wfa_stability)
+        * max(0.0, dd_penalty)
+        * max(0.0, path_smoothness)
+        * corr_penalty
+    )
     return round(raw * deflated, 6), deflated
 
 
@@ -40,6 +78,11 @@ def evaluate_four_gates(
     dd_penalty: float,
     total_trials_n: int,
     policy: HarnessPolicy | None = None,
+    oos_trade_returns: list[float] | None = None,
+    profile_cumulative_trials_n: int | None = None,
+    max_corr_existing: float | None = None,
+    path_smoothness: float = 1.0,
+    skip_plateau: bool = False,
 ) -> GatesVerdict:
     p = policy or HarnessPolicy()
     checks: list[GateCheckResult] = []
@@ -60,6 +103,27 @@ def evaluate_four_gates(
     if not g1_ok and reject_code is None:
         reject_code = "GATE_MIN_TRADES"
         reject_detail = f"Insufficient OOS trades: {oos_trades} < {p.min_oos_trades}"
+
+    # Gate 1b: Outlier-trimmed expectancy (when trade-level OOS returns are provided)
+    if oos_trade_returns is not None:
+        trimmed_exp = compute_trimmed_expectancy(
+            oos_trade_returns,
+            trim_fraction=p.trim_top_fraction,
+            min_trim_count=p.trim_min_count,
+        )
+        g_trim_ok = trimmed_exp > 0.0
+        checks.append(
+            GateCheckResult(
+                gate="GATE_TRIMMED_EXPECTANCY",
+                passed=g_trim_ok,
+                actual=trimmed_exp,
+                threshold=0.0,
+                detail=f"Trimmed OOS expectancy={trimmed_exp:.4f} (must be > 0)",
+            )
+        )
+        if not g_trim_ok and reject_code is None:
+            reject_code = "GATE_TRIMMED_EXPECTANCY"
+            reject_detail = f"Outlier-dependent OOS returns: trimmed expectancy={trimmed_exp:.4f} <= 0"
 
     # Gate 2: WFA decay
     decay_ratio = (oos_expectancy / is_expectancy) if is_expectancy > 1e-9 else 0.0
@@ -97,29 +161,55 @@ def evaluate_four_gates(
         reject_code = "GATE_STRESS_COST"
         reject_detail = f"Stress test failed (expectancy={stress_expectancy:.4f}, PF={stress_pf:.2f})"
 
-    # Gate 4: Parameter plateau
-    retention = (plateau_neighbor_avg_fitness / center_fitness) if center_fitness > 1e-9 else 0.0
-    g4_ok = (not plateau_has_cliff_loss) and retention >= p.min_plateau_retention
-    checks.append(
-        GateCheckResult(
-            gate="GATE_PLATEAU",
-            passed=g4_ok,
-            actual=round(retention, 4),
-            threshold=p.min_plateau_retention,
-            detail=f"Plateau retention={retention:.2%}, cliff_loss={plateau_has_cliff_loss}",
+    # Gate 4: Parameter plateau (can be deferred in Stage 0/1 of cascaded funnel)
+    if not skip_plateau:
+        retention = (plateau_neighbor_avg_fitness / center_fitness) if center_fitness > 1e-9 else 0.0
+        g4_ok = (not plateau_has_cliff_loss) and retention >= p.min_plateau_retention
+        checks.append(
+            GateCheckResult(
+                gate="GATE_PLATEAU",
+                passed=g4_ok,
+                actual=round(retention, 4),
+                threshold=p.min_plateau_retention,
+                detail=f"Plateau retention={retention:.2%}, cliff_loss={plateau_has_cliff_loss}",
+            )
         )
-    )
-    if not g4_ok and reject_code is None:
-        reject_code = "GATE_PLATEAU"
-        reject_detail = f"Parameter cliff/peak detected (retention={retention:.2%}, cliff={plateau_has_cliff_loss})"
+        if not g4_ok and reject_code is None:
+            reject_code = "GATE_PLATEAU"
+            reject_detail = (
+                f"Parameter cliff/peak detected (retention={retention:.2%}, cliff={plateau_has_cliff_loss})"
+            )
 
+    # Gate 5: Correlation with existing live/active strategies (optional)
+    if max_corr_existing is not None:
+        g5_ok = max_corr_existing <= p.max_correlation_existing
+        checks.append(
+            GateCheckResult(
+                gate="GATE_CORRELATION",
+                passed=g5_ok,
+                actual=round(max_corr_existing, 4),
+                threshold=p.max_correlation_existing,
+                detail=f"Max corr vs existing={max_corr_existing:.2f} (max {p.max_correlation_existing:.2f})",
+            )
+        )
+        if not g5_ok and reject_code is None:
+            reject_code = "GATE_CORRELATION"
+            reject_detail = (
+                f"Excessive correlation with active strategies: "
+                f"{max_corr_existing:.2f} > {p.max_correlation_existing:.2f}"
+            )
+
+    effective_trials_n = max(total_trials_n, profile_cumulative_trials_n or 0)
     fitness, deflated = compute_fitness_score(
         oos_calmar=oos_calmar,
         oos_pf=oos_pf,
         wfa_stability=wfa_profitable_fold_ratio,
         dd_penalty=dd_penalty,
-        total_trials_n=total_trials_n,
+        total_trials_n=effective_trials_n,
         alpha=p.deflated_trial_alpha,
+        path_smoothness=path_smoothness,
+        max_corr_existing=max_corr_existing,
+        max_allowed_corr=p.max_correlation_existing,
     )
 
     return GatesVerdict(

@@ -292,6 +292,24 @@ CREATE TABLE t_rsi_candidate_promotion (
 CREATE INDEX idx_rsi_promotion_stage ON t_rsi_candidate_promotion (stage, updated_at_utc_ms DESC);
 ```
 
+### 3.8 增量量化加固迁移规划（`V8__alpha_rsi_quant_hardening.sql`）
+
+遵循 `AGENTS.md` §2.2“不重写历史迁移”红线，已有 `V7__alpha_rsi_evolution.sql` 保持只读不变，以下量化防过拟合与漂移监测字段/表统一通过增量迁移 `V8__alpha_rsi_quant_hardening.sql` 引入：
+
+1. **`t_rsi_ea_profile` 增量字段（跨战役多重检验计数）**：
+   - `cumulative_trials_n INTEGER NOT NULL DEFAULT 0 CHECK (cumulative_trials_n >= 0)`：同一 EA 跨战役累计试错总数，供 Deflated Penalty 计算，防止跨战役归零刷奖。
+2. **`t_rsi_feature_snapshot` 增量字段（宏观事件距离与反事实影子收益）**：
+   - `mins_to_high_impact_event INTEGER`、`mins_since_high_impact_event INTEGER`（入库时关联财经日历自动补齐）；
+   - `shadow_r_multiple DOUBLE PRECISION`、`shadow_mfe_atr DOUBLE PRECISION`、`shadow_mae_atr DOUBLE PRECISION`（针对 `FILTERED_BY_SLOT` 信号回填）。
+3. **`t_rsi_campaign` 增量字段（Purge/Embargo 隔断、数据指纹与五态专项）**：
+   - `embargo_sec INTEGER NOT NULL DEFAULT 3600 CHECK (embargo_sec >= 0)`，并升级时间边界约束为 `CHECK (valid_start_utc_ms >= train_end_utc_ms + embargo_sec * 1000)`；
+   - `dataset_version_sha256 TEXT CHECK (dataset_version_sha256 IS NULL OR dataset_version_sha256 ~ '^[0-9a-f]{64}$')`；
+   - `regime_filter VARCHAR(32)`（可选，指定分行情五态专项进化，如 `HIGH_VOL_TREND`）。
+4. **新增表 `t_rsi_holdout_slot`（HOLDOUT 盲测分区一次性消耗锁）**：
+   - 主键 `holdout_slot_id`，字段含 `symbol`、`window_start_utc_ms`、`window_end_utc_ms`、`dataset_sha256`、`status ('AVAILABLE' | 'CONSUMED')`、`consumed_by_promotion_id`（关联 `t_rsi_candidate_promotion`）、`consumed_at_utc_ms`，通过唯一约束物理杜绝同族策略重复消耗同一盲测区间。
+5. **新增表 `t_rsi_drift_snapshot`（模拟盘/实盘在线漂移雷达）**：
+   - 主键 `drift_id`，字段含 `promotion_id`、`account_id`、`run_mode ('DEMO' | 'LIVE')`、`window_trades`、`psi_score`、`cusum_stat`、`live_expectancy_r`、`oos_baseline_expectancy_r`、`slippage_overrun_ratio`、`drift_state ('HEALTHY' | 'WARN' | 'RETIRE_SUGGESTED')`、`evaluated_at_utc_ms`。
+
 ---
 
 ## 4. 索引、容量与演进考量

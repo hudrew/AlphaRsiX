@@ -1,4 +1,8 @@
-from alpharsix_rsi.harness.verification.gates import compute_deflated_penalty, evaluate_four_gates
+from alpharsix_rsi.harness.verification.gates import (
+    compute_deflated_penalty,
+    compute_trimmed_expectancy,
+    evaluate_four_gates,
+)
 
 
 def test_four_gates_pass_and_deflated_penalty_decreases() -> None:
@@ -60,3 +64,91 @@ def test_four_gates_reject_low_sample_and_cliff() -> None:
     )
     assert cliff.passed is False
     assert cliff.reject_code == "GATE_PLATEAU"
+
+
+def test_trimmed_expectancy_rejects_outlier_dependent_strategy() -> None:
+    # 97 small losing trades (-0.1R) + 3 huge black-swan winners (+15.0R)
+    returns = [-0.1] * 97 + [15.0, 15.0, 15.0]
+    assert compute_trimmed_expectancy(returns) < 0.0
+
+    verdict = evaluate_four_gates(
+        oos_trades=100,
+        is_expectancy=0.40,
+        oos_expectancy=0.35,
+        wfa_profitable_fold_ratio=0.75,
+        stress_expectancy=0.20,
+        stress_pf=1.50,
+        center_fitness=2.0,
+        plateau_neighbor_avg_fitness=1.7,
+        plateau_has_cliff_loss=False,
+        oos_calmar=1.8,
+        oos_pf=1.6,
+        dd_penalty=0.95,
+        total_trials_n=3,
+        oos_trade_returns=returns,
+    )
+    assert verdict.passed is False
+    assert verdict.reject_code == "GATE_TRIMMED_EXPECTANCY"
+    assert verdict.fitness_score == 0.0
+
+
+def test_cross_campaign_trials_correlation_and_funnel_skip_plateau() -> None:
+    base = evaluate_four_gates(
+        oos_trades=120,
+        is_expectancy=0.25,
+        oos_expectancy=0.20,
+        wfa_profitable_fold_ratio=0.75,
+        stress_expectancy=0.10,
+        stress_pf=1.30,
+        center_fitness=2.0,
+        plateau_neighbor_avg_fitness=0.0,
+        plateau_has_cliff_loss=True,
+        oos_calmar=1.5,
+        oos_pf=1.5,
+        dd_penalty=1.0,
+        total_trials_n=2,
+        profile_cumulative_trials_n=2,
+        max_corr_existing=0.40,
+        skip_plateau=True,
+    )
+    assert base.passed is True
+
+    penalized = evaluate_four_gates(
+        oos_trades=120,
+        is_expectancy=0.25,
+        oos_expectancy=0.20,
+        wfa_profitable_fold_ratio=0.75,
+        stress_expectancy=0.10,
+        stress_pf=1.30,
+        center_fitness=2.0,
+        plateau_neighbor_avg_fitness=0.0,
+        plateau_has_cliff_loss=True,
+        oos_calmar=1.5,
+        oos_pf=1.5,
+        dd_penalty=1.0,
+        total_trials_n=2,
+        profile_cumulative_trials_n=80,
+        max_corr_existing=0.40,
+        skip_plateau=True,
+    )
+    assert penalized.passed is True
+    assert penalized.fitness_score < base.fitness_score
+
+    high_corr = evaluate_four_gates(
+        oos_trades=120,
+        is_expectancy=0.25,
+        oos_expectancy=0.20,
+        wfa_profitable_fold_ratio=0.75,
+        stress_expectancy=0.10,
+        stress_pf=1.30,
+        center_fitness=2.0,
+        plateau_neighbor_avg_fitness=1.8,
+        plateau_has_cliff_loss=False,
+        oos_calmar=1.5,
+        oos_pf=1.5,
+        dd_penalty=1.0,
+        total_trials_n=2,
+        max_corr_existing=0.85,
+    )
+    assert high_corr.passed is False
+    assert high_corr.reject_code == "GATE_CORRELATION"
