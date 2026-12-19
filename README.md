@@ -8,6 +8,7 @@ AlphaRsiX 将行情研判、隔离因子研究、MT5 工作台和运维监控放
 | 看板和研究页 | [前端构建](alpharsix-web/package.json) · [路由](alpharsix-web/src/router/index.ts) |
 | 研究和验证 | [研究运行指南](alpharsix-research/README.md) · [对话式研究](docs/v3.0/13-AlphaRsiX-对话式因子研究.md) · [正式数据准入](docs/training-tick-admission.md) |
 | 行情与运维 | [行情时效与数据边界](docs/live-input-isolation.md) · [行情链路排障](docs/v3.0/14-AlphaRsiX-行情链路监控.md) · [独立探活](scripts/monitoring/README.md) |
+| Windows 开发辅助 | [Gemini Local Master Hub / gemini-pc-mcp 使用教程](docs/gemini-windows-mcp.md) |
 | 验收与上线 | [实施与验收方案](docs/v3.0/04-AlphaRsiX-项目实施与验收方案.md) · [验收进度与缺口](docs/v3.0/08-AlphaRsiX-P0差距与验收跟踪.md) |
 
 ## 本地验证
