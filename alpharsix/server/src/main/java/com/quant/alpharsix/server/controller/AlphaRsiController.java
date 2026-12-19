@@ -1,0 +1,105 @@
+package com.quant.alpharsix.server.controller;
+
+import com.quant.alpharsix.server.dto.AlphaRsiDtos;
+import com.quant.alpharsix.server.framework.aop.AuditLog;
+import com.quant.alpharsix.server.service.AlphaRsiService;
+import io.swagger.v3.oas.annotations.tags.Tag;
+import lombok.RequiredArgsConstructor;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+
+import java.util.List;
+import java.util.Map;
+
+@Tag(name = "Alpha-Rsi Self-Evolution", description = "α-Rsi 特征快照归因实验室、受控进化战役与 Harness 门禁配置")
+@RestController
+@RequestMapping("/api/mt5/alpha-rsi")
+@RequiredArgsConstructor
+public class AlphaRsiController {
+
+    private final AlphaRsiService service;
+
+    @GetMapping("/health")
+    public AlphaRsiDtos.AlphaRsiHealth health() {
+        return service.getHealth();
+    }
+
+    @PostMapping("/snapshots/import")
+    @AuditLog(module = "ALPHA_RSI", action = "importSnapshots")
+    public AlphaRsiDtos.ImportSnapshotsResult importSnapshots(
+            @RequestBody AlphaRsiDtos.ImportSnapshotsRequest req) {
+        return service.importSnapshots(req);
+    }
+
+    @PostMapping("/snapshots/import-sample")
+    @AuditLog(module = "ALPHA_RSI", action = "importSyntheticFixture")
+    public AlphaRsiDtos.ImportSnapshotsResult importSample() {
+        return service.importSyntheticFixture();
+    }
+
+    @GetMapping("/attribution/summary")
+    public AlphaRsiDtos.AttributionSummary summary(
+            @RequestParam(required = false) String symbol,
+            @RequestParam(required = false) String runMode,
+            @RequestParam(required = false) Long magicNumber,
+            @RequestParam(required = false) String signalAction,
+            @RequestParam(required = false) Long fromUtcMs,
+            @RequestParam(required = false) Long toUtcMs) {
+        return service.getSummary(symbol, runMode, magicNumber, signalAction, fromUtcMs, toUtcMs);
+    }
+
+    @PostMapping("/attribution/heatmap")
+    public AlphaRsiDtos.HeatmapResponse heatmap(@RequestBody AlphaRsiDtos.HeatmapRequest req) {
+        return service.computeHeatmap(req);
+    }
+
+    @PostMapping("/attribution/ai-diagnose")
+    @AuditLog(module = "ALPHA_RSI", action = "aiDiagnose")
+    public AlphaRsiDtos.DiagnosisRecord aiDiagnose(@RequestBody AlphaRsiDtos.AiDiagnoseRequest req) {
+        return service.runAiDiagnosis(req, "admin");
+    }
+
+    @GetMapping("/diagnoses")
+    public List<AlphaRsiDtos.DiagnosisRecord> diagnoses(
+            @RequestParam(required = false) String symbol,
+            @RequestParam(defaultValue = "20") int limit) {
+        return service.listDiagnoses(symbol, limit);
+    }
+
+    @GetMapping("/profiles")
+    public List<AlphaRsiDtos.EaProfileRecord> listProfiles() {
+        return service.listProfiles();
+    }
+
+    @PostMapping("/profiles")
+    @AuditLog(module = "ALPHA_RSI", action = "saveProfile")
+    public AlphaRsiDtos.EaProfileRecord saveProfile(@RequestBody AlphaRsiDtos.EaProfileRequest req) {
+        return service.saveProfile(req);
+    }
+
+    @GetMapping("/harness-config")
+    public AlphaRsiDtos.HarnessConfig getHarnessConfig() {
+        return service.getHarnessConfig();
+    }
+
+    @PutMapping("/harness-config")
+    @AuditLog(module = "ALPHA_RSI", action = "updateHarnessConfig")
+    public AlphaRsiDtos.HarnessConfig updateHarnessConfig(@RequestBody AlphaRsiDtos.HarnessConfig cfg) {
+        return service.updateHarnessConfig(cfg);
+    }
+
+    @GetMapping("/campaigns")
+    public List<Map<String, Object>> listCampaigns() {
+        return List.of();
+    }
+
+    @GetMapping("/candidates")
+    public List<Map<String, Object>> listCandidates() {
+        return List.of();
+    }
+}

@@ -12,6 +12,7 @@ const router = createRouter({
         { path: 'dashboard', name: 'dashboard', component: () => import('@/views/DashboardView.vue'), meta: { group: '工作总览', title: '工作台总览' } },
         { path: 'mt5-trading', name: 'mt5-trading', component: () => import('@/views/Mt5TradingView.vue'), meta: { group: 'MT5 交易', title: '实盘终端' } },
         { path: 'mt5-backtest', name: 'mt5-backtest', component: () => import('@/views/Mt5BacktestView.vue'), meta: { group: 'MT5 交易', title: '策略回测' } },
+        { path: 'alpha-rsi', name: 'alpha-rsi', component: () => import('@/views/AlphaRsiView.vue'), meta: { group: 'α-Rsi 自进化', title: 'α-Rsi 策略自进化工作台' } },
         { path: 'intel', name: 'intel', component: () => import('@/views/IntelBriefingView.vue'), meta: { group: '行情监控', title: '盘前与宏观' } },
         { path: 'matrix', name: 'matrix', component: () => import('@/views/MatrixView.vue'), meta: { group: '行情监控', title: '状态矩阵' } },
         { path: 'chart', name: 'chart', component: () => import('@/views/ChartView.vue'), meta: { group: '行情监控', title: 'K 线复盘' } },

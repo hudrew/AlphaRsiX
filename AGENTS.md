@@ -6,7 +6,7 @@
 
 - [Phase 1 v2.2 与已生效的研究增量](docs/phase1-requirements-design.md)定义产品范围、算法和红线。[v3.0 导航](docs/v3.0/README.md)是专题入口；其中的提案、设计目标和待验收参数不自动成为生效规格。
 - **规格说明应做什么，代码与测试说明已实现什么，运行证据说明验证到了哪一步。** 三者冲突时先列出差异，不擅自改规格或降低门槛。
-- 当前系统是八周期行情识别、研究回放、MT5 策略开关与只读监控的模块化单体；XAUUSD 是先行验收品种，不是允许在通用内核加特判的例外。不得把具体业务 EA 源码耦合进策略无关的评估实验室，也不拆微服务。
+- 当前系统是八周期行情识别、研究回放、MT5 策略开关与只读监控的模块化单体；XAUUSD 是先行验收品种，不是允许在通用内核加特判的例外。不得把具体业务 EA 源码耦合进策略无关的评估实验室；Java 核心保持模块化单体不拆微服务。经批准的独立 Python 离线研究/AI Harness 协处理服务（`alpharsix-rsi-agent`，仅通过本机回环 REST/SSE 与 `alpharsix-server` 通信）作为可选协处理器存在，同样严格遵守本文件全部安全、盲测隔离与零实盘干预红线。
 
 ## 2. 不可违背的红线
 
@@ -33,6 +33,7 @@
 | Java 内核、回放、控制面 | `alpharsix/pom.xml`、[05 工程目录](docs/v3.0/05-AlphaRsiX-工程目录与重构边界.md)。六模块保持标准 Maven 目录；`extensions` 放 AI，`backtest` 放数据、回放和 MT5 领域，`server` 放 REST/SSE、鉴权和持久化。 |
 | 看板和发布 | `alpharsix-web/`、`DashboardGeneration`、[14 行情链路监控](docs/v3.0/14-AlphaRsiX-行情链路监控.md)。读者锁定同一代；校验完成后原子切换，不能覆盖活跃批次或绕过只读挂载/鉴权。历史回放和平铺 CLI 输出独立。 |
 | 运维监控 | `SystemView.vue`、`SystemStatusService`、[独立探活手册](scripts/monitoring/README.md)。默认不部署探活、不启用通知或公开端口。监控不控制 MT5。 |
+| α-Rsi 策略自进化 | `alpharsix-rsi-agent/`、`AlphaRsiController`、`AlphaRsiView.vue`、[18 总体架构](docs/v3.0/18-AlphaRsiX-AlphaRsi自进化总体架构与Phase1规格说明书.md)。仅离线归因与受控候选产出，物理隔离 `HOLDOUT`，严禁自动改实盘或越权下单。 |
 
 ## 4. 实现与复用
 

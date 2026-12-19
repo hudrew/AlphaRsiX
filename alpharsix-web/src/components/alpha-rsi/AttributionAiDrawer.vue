@@ -1,0 +1,135 @@
+<template>
+  <el-drawer
+    :model-value="visible"
+    title="AI 只读归因诊断报告"
+    size="520px"
+    @close="$emit('update:visible', false)"
+  >
+    <div v-if="!diagnosis" class="empty-tip">暂无诊断记录。</div>
+    <div v-else class="diag-body">
+      <div class="diag-meta">
+        <el-tag size="small" type="primary" effect="plain">{{ diagnosis.symbol }}</el-tag>
+        <el-tag size="small" type="info" effect="plain">
+          {{ diagnosis.provider }} / {{ diagnosis.model }}
+        </el-tag>
+        <el-tag size="small" effect="plain">n={{ diagnosis.sampleCount }}</el-tag>
+        <el-tag size="small" effect="plain">{{ diagnosis.latencyMs }} ms</el-tag>
+      </div>
+
+      <div class="hash-line mono">
+        输入统计摘要 SHA-256: {{ diagnosis.inputStatsSha256.slice(0, 20) }}...
+      </div>
+
+      <el-card shadow="never" class="diag-section">
+        <template #header><div class="card-hdr">Top 盈利优势区间</div></template>
+        <ul class="diag-list">
+          <li v-for="(item, idx) in diagnosis.findings.top_edge_zones || []" :key="idx">{{ item }}</li>
+        </ul>
+      </el-card>
+
+      <el-card shadow="never" class="diag-section">
+        <template #header><div class="card-hdr">Top 失血黑洞区间</div></template>
+        <ul class="diag-list">
+          <li v-for="(item, idx) in diagnosis.findings.top_bleed_zones || []" :key="idx">{{ item }}</li>
+        </ul>
+      </el-card>
+
+      <el-card shadow="never" class="diag-section">
+        <template #header><div class="card-hdr">实盘 vs 回测滑点偏差</div></template>
+        <p class="diag-text">{{ diagnosis.findings.live_backtest_drift || '--' }}</p>
+      </el-card>
+
+      <el-card shadow="never" class="diag-section">
+        <template #header><div class="card-hdr">可证伪改进假设草案（只读，不自动改代码）</div></template>
+        <div v-if="!diagnosis.hypotheses?.length" class="diag-text">暂无满足显著性门槛的假设建议。</div>
+        <div v-for="(hyp, idx) in diagnosis.hypotheses" :key="idx" class="hyp-card">
+          <div class="hyp-title">
+            <span>{{ hyp.title }}</span>
+            <el-tag size="small" type="warning" effect="plain">{{ hyp.target_slot }}</el-tag>
+          </div>
+          <div class="hyp-row"><b>依据：</b>{{ hyp.evidence_summary }}</div>
+          <div class="hyp-row"><b>建议：</b>{{ hyp.proposed_change }}</div>
+          <div class="hyp-row"><b>证伪标准：</b>{{ hyp.falsification_criteria }}</div>
+        </div>
+      </el-card>
+
+      <el-alert
+        v-for="(c, idx) in diagnosis.findings.cautions || []"
+        :key="idx"
+        :title="c"
+        type="info"
+        :closable="false"
+        show-icon
+        style="margin-top: 8px;"
+      />
+    </div>
+  </el-drawer>
+</template>
+
+<script setup lang="ts">
+import type { DiagnosisRecord } from '@/types/alphaRsi';
+
+defineProps<{
+  visible: boolean;
+  diagnosis: DiagnosisRecord | null;
+}>();
+
+defineEmits<{
+  (e: 'update:visible', value: boolean): void;
+}>();
+</script>
+
+<style scoped>
+.diag-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.diag-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.hash-line {
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+.diag-section :deep(.el-card__body) {
+  padding: 12px 14px;
+}
+.diag-list {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 13px;
+  line-height: 1.6;
+}
+.diag-text {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.6;
+}
+.hyp-card {
+  border: 1px solid var(--border-hairline);
+  border-radius: 8px;
+  padding: 10px 12px;
+  margin-bottom: 8px;
+}
+.hyp-title {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-weight: 600;
+  font-size: 13px;
+  margin-bottom: 6px;
+}
+.hyp-row {
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+.empty-tip {
+  color: var(--text-tertiary);
+  padding: 24px 0;
+  text-align: center;
+}
+</style>

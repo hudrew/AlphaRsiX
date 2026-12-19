@@ -50,6 +50,8 @@ alpharsix:
     remote-access: ${ALPHARSIX_REMOTE_ACCESS:false}
     live-sync-scheduler-enabled: ${LIVE_SYNC_SCHEDULER_ENABLED:}
     job-pool-size: 2
+    rsi-agent-url: ${ALPHARSIX_RSI_AGENT_URL:http://127.0.0.1:8095}
+    rsi-internal-token: ${ALPHARSIX_RSI_INTERNAL_TOKEN:}
     database:
       enabled: ${ALPHARSIX_DB_ENABLED:false}
       url: ${ALPHARSIX_DB_URL:}

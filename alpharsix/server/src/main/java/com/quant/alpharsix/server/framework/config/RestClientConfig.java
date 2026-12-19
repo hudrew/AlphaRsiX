@@ -7,11 +7,24 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.web.client.RestClient;
 
+import java.net.http.HttpClient;
 import java.time.Duration;
 
 @Slf4j
 @Configuration(proxyBeanMethods = false)
 class RestClientConfig {
+
+    @Bean
+    RestClient alphaRsiLoopbackClient(RestClient.Builder builder) {
+        var client = HttpClient.newBuilder()
+                .proxy(HttpClient.Builder.NO_PROXY)
+                .followRedirects(HttpClient.Redirect.NEVER)
+                .connectTimeout(Duration.ofSeconds(2))
+                .build();
+        var factory = new JdkClientHttpRequestFactory(client);
+        factory.setReadTimeout(Duration.ofSeconds(20));
+        return builder.requestFactory(factory).build();
+    }
 
     @Bean
     RestClient defaultRestClient(RestClient.Builder builder, ExternalDataSourceHub sources) {

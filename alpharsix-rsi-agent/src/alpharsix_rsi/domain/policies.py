@@ -1,0 +1,35 @@
+from __future__ import annotations
+
+# Immutable safety & statistical redline constants (aligned with Docs 18 & 19)
+FORBIDDEN_DATASET_ROLES: frozenset[str] = frozenset({"HOLDOUT", "BLIND", "TEST_HOLDOUT"})
+LOW_SAMPLE_CELL_THRESHOLD: int = 15
+DEFAULT_MIN_OOS_TRADES: int = 100
+DEFAULT_MIN_WFA_PROFITABLE_FOLD_RATIO: float = 0.60
+DEFAULT_MIN_OOS_IS_EXPECTANCY_RATIO: float = 0.50
+DEFAULT_MIN_STRESS_PF: float = 1.15
+DEFAULT_MIN_PLATEAU_RETENTION: float = 0.70
+DEFAULT_MAX_MUTATED_PARAMS_PER_TRIAL: int = 3
+DEFAULT_DEFLATED_TRIAL_ALPHA: float = 0.15
+DEFAULT_MAX_GENERATIONS: int = 20
+DEFAULT_EARLY_STOP_PATIENCE: int = 5
+DEFAULT_MAX_GUARDRAIL_RETRIES: int = 3
+DEFAULT_MAX_COMPILE_RETRIES: int = 3
+
+ALLOWED_FACTOR_KEYS: frozenset[str] = frozenset(
+    {
+        "session_bucket",
+        "hour_utc",
+        "weekday_utc",
+        "atr_pct_rank_60m",
+        "atr_m1_pips",
+        "atr_m5_pips",
+        "move_5s_atr_ratio",
+        "move_30s_atr_ratio",
+        "spread_atr_ratio",
+        "spread_pips",
+        "dist_ema20_atr",
+        "tick_rate_zscore_30s",
+        "regime_state",
+        "hold_duration_sec",
+    }
+)

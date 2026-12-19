@@ -740,6 +740,8 @@ function getBadge(key?: MenuBadgeKey): number {
   switch (key) {
     case 'mt5Positions': return store.mt5OpenPositionsCount;
     case 'mt5BtRunning': return store.mt5BtRunningCount;
+    case 'rsiRunning': return 0;
+    case 'rsiPendingApprove': return 0;
     case 'imminentGold': return store.imminent24hGoldCount;
     case 'unreadAlerts': return store.unreadAlertCount;
     case 'runningTasks': return store.runningTaskCount;

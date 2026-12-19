@@ -74,6 +74,8 @@ services:
       VIEWER_API_TOKEN: "${VIEWER_API_TOKEN:-}"
       ALPHARSIX_REMOTE_ACCESS: "${ALPHARSIX_REMOTE_ACCESS:-false}"
       MT5_BRIDGE_TOKEN: "${MT5_BRIDGE_TOKEN:-}"
+      ALPHARSIX_RSI_AGENT_URL: "${ALPHARSIX_RSI_AGENT_URL:-http://127.0.0.1:8095}"
+      ALPHARSIX_RSI_INTERNAL_TOKEN: "${ALPHARSIX_RSI_INTERNAL_TOKEN:-}"
       TZ: UTC
       JAVA_OPTS: "-Xms256m -Xmx1g -XX:+UseZGC -Dfile.encoding=UTF-8 -Duser.timezone=UTC"
       HTTP_PROXY: "${HTTP_PROXY:-}"
@@ -166,6 +168,39 @@ services:
       retries: 5
     volumes:
       - redis_data:/data
+
+  alpharsix-rsi-agent:
+    logging: *default-logging
+    mem_limit: 1536m
+    build:
+      context: ./alpharsix-rsi-agent
+      dockerfile: Dockerfile
+      network: host
+      args:
+        HTTP_PROXY: "${HTTP_PROXY:-}"
+        HTTPS_PROXY: "${HTTPS_PROXY:-}"
+    image: market-alpharsix-rsi-agent:1.0.0
+    profiles: ["rsi"]
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      TZ: UTC
+      RSI_HOST: "127.0.0.1"
+      RSI_PORT: "${ALPHARSIX_RSI_PORT:-8095}"
+      RSI_INTERNAL_TOKEN: "${ALPHARSIX_RSI_INTERNAL_TOKEN:-}"
+      DASHSCOPE_API_KEY: "${DASHSCOPE_API_KEY:-}"
+      DEEPSEEK_API_KEY: "${DEEPSEEK_API_KEY:-}"
+      OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
+      OPENROUTER_API_KEY: "${OPENROUTER_API_KEY:-}"
+      OLLAMA_BASE_URL: "${OLLAMA_BASE_URL:-http://127.0.0.1:11434}"
+      HTTP_PROXY: "${HTTP_PROXY:-}"
+      HTTPS_PROXY: "${HTTPS_PROXY:-}"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os, urllib.request; urllib.request.urlopen('http://127.0.0.1:' + os.environ['RSI_PORT'] + '/internal/rsi/health', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
 
 volumes:
   pg_data:

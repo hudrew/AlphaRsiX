@@ -1,0 +1,387 @@
+<template>
+  <div class="rsi-attribution-pane">
+    <!-- Filter & Action Bar -->
+    <el-card shadow="never" class="filter-bar-card">
+      <div class="filter-row">
+        <el-select v-model="filters.runMode" size="small" style="width: 130px" @change="refreshAll">
+          <el-option label="全部模式" value="ALL" />
+          <el-option label="实盘 (LIVE)" value="LIVE" />
+          <el-option label="模拟 (DEMO)" value="DEMO" />
+          <el-option label="回测 (BACKTEST)" value="BACKTEST" />
+        </el-select>
+
+        <el-input v-model="filters.symbol" size="small" style="width: 110px" placeholder="品种" @change="refreshAll" />
+
+        <el-select v-model="filters.signalAction" size="small" style="width: 130px" @change="refreshAll">
+          <el-option label="已成交 (EXECUTED)" value="EXECUTED" />
+          <el-option label="被过滤 (FILTERED)" value="FILTERED_BY_SLOT" />
+          <el-option label="全部信号" value="ALL" />
+        </el-select>
+
+        <el-select v-model="heatmapParams.xFactor" size="small" style="width: 155px" @change="loadHeatmap">
+          <el-option v-for="f in factorOptions" :key="f.value" :label="`X: ${f.label}`" :value="f.value" />
+        </el-select>
+
+        <el-select v-model="heatmapParams.yFactor" size="small" style="width: 155px" @change="loadHeatmap">
+          <el-option v-for="f in factorOptions" :key="f.value" :label="`Y: ${f.label}`" :value="f.value" />
+        </el-select>
+
+        <el-select v-model="heatmapParams.metric" size="small" style="width: 130px" @change="loadHeatmap">
+          <el-option label="净期望 (R)" value="expectancy_r" />
+          <el-option label="净期望 ($)" value="expectancy_usd" />
+          <el-option label="Profit Factor" value="profit_factor" />
+          <el-option label="胜率 (%)" value="win_rate" />
+          <el-option label="样本量 (n)" value="count" />
+        </el-select>
+
+        <div class="filter-spacer" />
+
+        <el-button size="small" :loading="loadingSample" @click="loadSyntheticFixture">
+          加载测试夹具
+        </el-button>
+        <el-button size="small" @click="importDialogVisible = true">导入 CSV/JSONL</el-button>
+        <el-button size="small" type="primary" :loading="diagnosing" @click="runDiagnosis">
+          AI 归因分析
+        </el-button>
+      </div>
+    </el-card>
+
+    <!-- 6 KPI Cards -->
+    <div class="kpi-grid">
+      <div class="kpi-card">
+        <div class="kpi-label">有效成交笔数 (n)</div>
+        <div class="kpi-value mono">{{ summary?.executedCount ?? 0 }}</div>
+        <div class="kpi-sub">总信号 {{ summary?.sampleCount ?? 0 }} · 过滤 {{ summary?.filteredCount ?? 0 }}</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">净期望 (R / USD)</div>
+        <div class="kpi-value mono" :class="valueTone(summary?.expectancyR)">
+          {{ formatSigned(summary?.expectancyR, 3) }}R
+        </div>
+        <div class="kpi-sub">每笔 ${{ (summary?.expectancyUsd ?? 0).toFixed(2) }}</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Profit Factor</div>
+        <div class="kpi-value mono">{{ (summary?.profitFactor ?? 0).toFixed(2) }}</div>
+        <div class="kpi-sub">净盈亏 ${{ (summary?.netProfitUsd ?? 0).toFixed(2) }}</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">胜率 &amp; 盈亏比</div>
+        <div class="kpi-value mono">{{ ((summary?.winRate ?? 0) * 100).toFixed(1) }}%</div>
+        <div class="kpi-sub">盈亏比 {{ (summary?.payoffRatio ?? 0).toFixed(2) }}</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">最大回撤</div>
+        <div class="kpi-value mono neg">${{ (summary?.maxDrawdownUsd ?? 0).toFixed(2) }}</div>
+        <div class="kpi-sub">按开仓时间序列计算</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">实盘滑点损耗</div>
+        <div class="kpi-value mono">
+          {{ summary?.avgSlippagePips != null ? `${summary.avgSlippagePips.toFixed(2)} pips` : '--' }}
+        </div>
+        <div class="kpi-sub">
+          实盘-回测差:
+          {{ summary?.liveVsBacktestSlippageDeltaPips != null
+            ? `${formatSigned(summary.liveVsBacktestSlippageDeltaPips, 2)} pips`
+            : '无双模对照' }}
+        </div>
+      </div>
+    </div>
+
+    <!-- 2D Heatmap + 1D Bucket Bar Chart -->
+    <FactorHeatmapCard :heatmap="heatmap" />
+
+    <!-- Recent AI Diagnosis History -->
+    <el-card v-if="diagnoses.length > 0" shadow="never">
+      <template #header>
+        <div class="card-hdr">
+          <span>历史 AI 归因诊断记录（只读审计）</span>
+          <el-tag size="small" type="info" effect="plain">{{ diagnoses.length }} 条</el-tag>
+        </div>
+      </template>
+      <el-table :data="diagnoses" size="small" stripe>
+        <el-table-column prop="symbol" label="品种" width="90" />
+        <el-table-column prop="sampleCount" label="样本 n" width="85" />
+        <el-table-column prop="provider" label="引擎/模型" min-width="180">
+          <template #default="{ row }">{{ row.provider }} / {{ row.model }}</template>
+        </el-table-column>
+        <el-table-column label="摘要哈希" width="150">
+          <template #default="{ row }">
+            <span class="mono">{{ row.inputStatsSha256.slice(0, 12) }}...</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="100" align="right">
+          <template #default="{ row }">
+            <el-button link type="primary" size="small" @click="openDiagnosis(row)">查看详情</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+    </el-card>
+
+    <!-- Import Dialog -->
+    <el-dialog v-model="importDialogVisible" title="导入特征快照 (CSV / JSONL)" width="620px">
+      <el-form label-width="100px" size="small">
+        <el-form-item label="运行模式">
+          <el-radio-group v-model="importForm.runMode">
+            <el-radio-button value="BACKTEST">回测 (BACKTEST)</el-radio-button>
+            <el-radio-button value="LIVE">实盘 (LIVE)</el-radio-button>
+            <el-radio-button value="DEMO">模拟 (DEMO)</el-radio-button>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item label="数据角色">
+          <el-select v-model="importForm.datasetRole" style="width: 220px">
+            <el-option label="TRAIN (训练区)" value="TRAIN" />
+            <el-option label="VALID (验证区)" value="VALID" />
+            <el-option label="LIVE_OBS (实盘观察)" value="LIVE_OBS" />
+            <el-option label="UNASSIGNED (未分配)" value="UNASSIGNED" />
+          </el-select>
+          <span class="role-hint">物理禁止导入 HOLDOUT 盲测集</span>
+        </el-form-item>
+        <el-form-item label="来源标识">
+          <el-input v-model="importForm.sourceRefId" placeholder="例如 account_12345 或 archive_id" />
+        </el-form-item>
+        <el-form-item label="快照内容">
+          <el-input
+            v-model="importForm.content"
+            type="textarea"
+            :rows="8"
+            placeholder="粘贴 FeatureSnapshotLogger.mqh 导出的 CSV 或 JSONL 内容..."
+          />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button size="small" @click="importDialogVisible = false">取消</el-button>
+        <el-button size="small" type="primary" :loading="importing" @click="submitImport">确认导入</el-button>
+      </template>
+    </el-dialog>
+
+    <AttributionAiDrawer v-model:visible="drawerVisible" :diagnosis="activeDiagnosis" />
+  </div>
+</template>
+
+<script setup lang="ts">
+import { onMounted, reactive, ref } from 'vue';
+import { ElMessage } from 'element-plus';
+import {
+  fetchAttributionHeatmap,
+  fetchAttributionSummary,
+  fetchDiagnoses,
+  importAlphaRsiSample,
+  importAlphaRsiSnapshots,
+  triggerAiDiagnosis
+} from '@/api/alphaRsi';
+import type { AttributionSummary, DiagnosisRecord, HeatmapResponse } from '@/types/alphaRsi';
+import FactorHeatmapCard from './FactorHeatmapCard.vue';
+import AttributionAiDrawer from './AttributionAiDrawer.vue';
+
+const emit = defineEmits<{ (e: 'data-changed'): void }>();
+
+const factorOptions = [
+  { label: '交易盘口时段', value: 'session_bucket' },
+  { label: 'UTC 小时', value: 'hour_utc' },
+  { label: '60m ATR 分位', value: 'atr_pct_rank_60m' },
+  { label: '5s 波动/ATR', value: 'move_5s_atr_ratio' },
+  { label: '点差/ATR 比', value: 'spread_atr_ratio' },
+  { label: '偏离 EMA20 (ATR)', value: 'dist_ema20_atr' },
+  { label: '行情五态', value: 'regime_state' }
+];
+
+const filters = reactive({
+  symbol: 'XAUUSD',
+  runMode: 'ALL',
+  signalAction: 'EXECUTED'
+});
+
+const heatmapParams = reactive({
+  xFactor: 'session_bucket',
+  yFactor: 'atr_pct_rank_60m',
+  bins: 5,
+  metric: 'expectancy_r'
+});
+
+const summary = ref<AttributionSummary | null>(null);
+const heatmap = ref<HeatmapResponse | null>(null);
+const diagnoses = ref<DiagnosisRecord[]>([]);
+const activeDiagnosis = ref<DiagnosisRecord | null>(null);
+const drawerVisible = ref(false);
+
+const loadingSample = ref(false);
+const diagnosing = ref(false);
+const importing = ref(false);
+const importDialogVisible = ref(false);
+
+const importForm = reactive({
+  runMode: 'BACKTEST' as 'LIVE' | 'DEMO' | 'BACKTEST',
+  datasetRole: 'TRAIN' as 'UNASSIGNED' | 'TRAIN' | 'VALID' | 'LIVE_OBS',
+  sourceRefId: 'manual_import',
+  content: ''
+});
+
+function formatSigned(v: number | null | undefined, digits: number): string {
+  if (v == null || Number.isNaN(v)) return '--';
+  return `${v >= 0 ? '+' : ''}${v.toFixed(digits)}`;
+}
+
+function valueTone(v: number | null | undefined): string {
+  if (v == null || v === 0) return '';
+  return v > 0 ? 'pos' : 'neg';
+}
+
+async function loadSummary(): Promise<void> {
+  summary.value = await fetchAttributionSummary({
+    symbol: filters.symbol,
+    runMode: filters.runMode,
+    signalAction: filters.signalAction
+  });
+}
+
+async function loadHeatmap(): Promise<void> {
+  heatmap.value = await fetchAttributionHeatmap({
+    symbol: filters.symbol,
+    runMode: filters.runMode,
+    signalAction: filters.signalAction,
+    xFactor: heatmapParams.xFactor,
+    yFactor: heatmapParams.yFactor,
+    bins: heatmapParams.bins,
+    metric: heatmapParams.metric
+  });
+}
+
+async function loadDiagnoses(): Promise<void> {
+  diagnoses.value = await fetchDiagnoses(filters.symbol, 15);
+}
+
+async function refreshAll(): Promise<void> {
+  try {
+    await Promise.all([loadSummary(), loadHeatmap(), loadDiagnoses()]);
+  } catch (err: unknown) {
+    ElMessage.error(err instanceof Error ? err.message : '加载归因数据失败');
+  }
+}
+
+async function loadSyntheticFixture(): Promise<void> {
+  loadingSample.value = true;
+  try {
+    const res = await importAlphaRsiSample();
+    ElMessage.success(`已导入 ${res.inserted} 条合成测试夹具（跳过重复 ${res.skippedDuplicates}）`);
+    await refreshAll();
+    emit('data-changed');
+  } catch (err: unknown) {
+    ElMessage.error(err instanceof Error ? err.message : '导入夹具失败');
+  } finally {
+    loadingSample.value = false;
+  }
+}
+
+async function submitImport(): Promise<void> {
+  if (!importForm.content.trim()) {
+    ElMessage.warning('请粘贴 CSV 或 JSONL 内容');
+    return;
+  }
+  importing.value = true;
+  try {
+    const res = await importAlphaRsiSnapshots({
+      runMode: importForm.runMode,
+      datasetRole: importForm.datasetRole,
+      sourceRefId: importForm.sourceRefId || 'manual_import',
+      content: importForm.content
+    });
+    ElMessage.success(`导入完成：新增 ${res.inserted} 条，跳过重复 ${res.skippedDuplicates} 条`);
+    importDialogVisible.value = false;
+    importForm.content = '';
+    await refreshAll();
+    emit('data-changed');
+  } catch (err: unknown) {
+    ElMessage.error(err instanceof Error ? err.message : '导入失败');
+  } finally {
+    importing.value = false;
+  }
+}
+
+async function runDiagnosis(): Promise<void> {
+  diagnosing.value = true;
+  try {
+    const rec = await triggerAiDiagnosis({
+      symbol: filters.symbol,
+      runMode: filters.runMode,
+      signalAction: filters.signalAction,
+      xFactor: heatmapParams.xFactor,
+      yFactor: heatmapParams.yFactor
+    });
+    activeDiagnosis.value = rec;
+    drawerVisible.value = true;
+    await loadDiagnoses();
+  } catch (err: unknown) {
+    ElMessage.error(err instanceof Error ? err.message : 'AI 归因分析失败');
+  } finally {
+    diagnosing.value = false;
+  }
+}
+
+function openDiagnosis(rec: DiagnosisRecord): void {
+  activeDiagnosis.value = rec;
+  drawerVisible.value = true;
+}
+
+onMounted(() => {
+  void refreshAll();
+});
+</script>
+
+<style scoped>
+.rsi-attribution-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.filter-bar-card :deep(.el-card__body) {
+  padding: 10px 14px;
+}
+.filter-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.filter-spacer {
+  flex: 1;
+}
+.kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 10px;
+}
+@media (max-width: 1280px) {
+  .kpi-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+.kpi-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-card);
+  padding: 12px 14px;
+}
+.kpi-label {
+  font-size: 12px;
+  color: var(--text-tertiary);
+}
+.kpi-value {
+  font-size: 20px;
+  font-weight: 700;
+  margin: 4px 0 2px;
+  color: var(--text-primary);
+}
+.kpi-value.pos { color: #10b981; }
+.kpi-value.neg { color: #ef4444; }
+.kpi-sub {
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+.role-hint {
+  margin-left: 10px;
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+</style>
