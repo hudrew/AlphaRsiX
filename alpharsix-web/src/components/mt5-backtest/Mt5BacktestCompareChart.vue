@@ -15,6 +15,8 @@ const props = defineProps<{
 const themeStore = useThemeStore();
 const chartEl = ref<HTMLElement | null>(null);
 let chart: echarts.ECharts | null = null;
+let resizeObserver: ResizeObserver | null = null;
+let resizeRafId: number | null = null;
 
 function render() {
   if (!chartEl.value) return;
@@ -63,19 +65,38 @@ function render() {
   }, true);
 }
 
-function onResize() {
-  chart?.resize();
+function scheduleResize() {
+  if (resizeRafId !== null) return;
+  resizeRafId = window.requestAnimationFrame(() => {
+    resizeRafId = null;
+    chart?.resize();
+  });
 }
 
-watch(() => [props.curves, themeStore.theme], () => nextTick(render), { deep: true });
+watch(
+  () => [props.curves, props.curves?.length, themeStore.theme],
+  () => nextTick(render)
+);
 
 onMounted(() => {
-  nextTick(render);
-  window.addEventListener('resize', onResize);
+  nextTick(() => {
+    render();
+    if (chartEl.value && typeof ResizeObserver !== 'undefined') {
+      resizeObserver = new ResizeObserver(scheduleResize);
+      resizeObserver.observe(chartEl.value);
+    }
+  });
+  window.addEventListener('resize', scheduleResize);
 });
 
 onUnmounted(() => {
-  window.removeEventListener('resize', onResize);
+  window.removeEventListener('resize', scheduleResize);
+  if (resizeRafId !== null) {
+    window.cancelAnimationFrame(resizeRafId);
+    resizeRafId = null;
+  }
+  resizeObserver?.disconnect();
+  resizeObserver = null;
   chart?.dispose();
 });
 </script>

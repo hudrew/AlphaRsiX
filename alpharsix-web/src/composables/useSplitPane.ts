@@ -136,6 +136,16 @@ export function useSplitPane(options: SplitPaneOptions) {
     bottomMaximized.value = !bottomMaximized.value;
   }
 
+  function resetLeftWidth() {
+    leftWidth.value = Math.min(maxLeft, Math.max(minLeft, options.defaultLeftWidth ?? 280));
+    writeVal(`${options.storageKey}:leftW`, String(leftWidth.value));
+  }
+
+  function resetBottomHeight() {
+    bottomHeight.value = Math.min(maxBottom, Math.max(minBottom, options.defaultBottomHeight ?? 290));
+    writeVal(`${options.storageKey}:bottomH`, String(bottomHeight.value));
+  }
+
   onUnmounted(() => {
     stopDrag();
   });
@@ -152,5 +162,7 @@ export function useSplitPane(options: SplitPaneOptions) {
     toggleLeftCollapsed,
     toggleBottomCollapsed,
     toggleBottomMaximized,
+    resetLeftWidth,
+    resetBottomHeight,
   };
 }

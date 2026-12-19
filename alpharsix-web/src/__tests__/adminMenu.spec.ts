@@ -22,16 +22,16 @@ describe('config/adminMenu.ts', () => {
 
   it('resolves exact 3-level leaves, default fallbacks, and legacy tab aliases', () => {
     const radar = resolveActiveMenu('/matrix', 'radar');
-    expect(radar?.domain.label).toBe('实时监控与行情');
+    expect(radar?.domain.label).toBe('行情监控');
     expect(radar?.branch?.label).toBe('行情态势');
-    expect(radar?.leaf.label).toBe('跨品种机会与相关性');
+    expect(radar?.leaf.label).toBe('跨品种雷达');
 
     const schedule = resolveActiveMenu('/intel', 'schedule');
-    expect(schedule?.domain.label).toBe('系统配置与运维');
+    expect(schedule?.domain.label).toBe('系统设置');
     expect(schedule?.leaf.key).toBe('/intel?tab=schedule');
 
     const indCfg = resolveActiveMenu('/indicators', 'config');
-    expect(indCfg?.domain.label).toBe('系统配置与运维');
+    expect(indCfg?.domain.label).toBe('系统设置');
     expect(indCfg?.leaf.key).toBe('/indicators?tab=config');
 
     const aliasMacro = resolveActiveMenu('/datasources', 'macro');
@@ -39,6 +39,14 @@ describe('config/adminMenu.ts', () => {
 
     const aliasReport = resolveActiveMenu('/mt5-backtest', 'report');
     expect(aliasReport?.leaf.key).toBe('/mt5-backtest?tab=archives');
+
+    const whatIf = resolveActiveMenu('/mt5-backtest', 'what-if');
+    expect(whatIf?.domain.label).toBe('MT5 交易');
+    expect(whatIf?.leaf.label).toBe('What-If 归因');
+
+    const portfolio = resolveActiveMenu('/mt5-backtest', 'portfolio');
+    expect(portfolio?.domain.label).toBe('MT5 交易');
+    expect(portfolio?.leaf.label).toBe('组合相关性');
 
     expect(buildMenuTarget({ path: '/alerts', tab: 'history' })).toEqual({
       path: '/alerts',

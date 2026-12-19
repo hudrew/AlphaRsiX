@@ -61,6 +61,8 @@ const optChartEl = ref<HTMLElement | null>(null);
 let equityChart: echarts.ECharts | null = null;
 let distChart: echarts.ECharts | null = null;
 let optChart: echarts.ECharts | null = null;
+let resizeObserver: ResizeObserver | null = null;
+let resizeRafId: number | null = null;
 
 function palette() {
   return themeStore.theme === 'light' ? LIGHT_CHART_PALETTE : DARK_CHART_PALETTE;
@@ -256,21 +258,55 @@ function renderAll() {
   });
 }
 
-function onResize() {
-  equityChart?.resize();
-  distChart?.resize();
-  optChart?.resize();
+function scheduleResize() {
+  if (resizeRafId !== null) return;
+  resizeRafId = window.requestAnimationFrame(() => {
+    resizeRafId = null;
+    equityChart?.resize();
+    distChart?.resize();
+    optChart?.resize();
+  });
 }
 
-watch(() => [props.equityCurve, props.diagnostics, props.optimizationPasses, distMode.value, themeStore.theme], renderAll, { deep: true });
+function observeCharts() {
+  if (typeof ResizeObserver === 'undefined') return;
+  resizeObserver?.disconnect();
+  resizeObserver = new ResizeObserver(scheduleResize);
+  if (equityChartEl.value) resizeObserver.observe(equityChartEl.value);
+  if (distChartEl.value) resizeObserver.observe(distChartEl.value);
+  if (optChartEl.value) resizeObserver.observe(optChartEl.value);
+}
+
+watch(
+  () => [
+    props.equityCurve,
+    props.equityCurve?.length,
+    props.diagnostics,
+    props.optimizationPasses,
+    props.optimizationPasses?.length,
+    distMode.value,
+    themeStore.theme,
+  ],
+  () => {
+    renderAll();
+    nextTick(observeCharts);
+  }
+);
 
 onMounted(() => {
   renderAll();
-  window.addEventListener('resize', onResize);
+  nextTick(observeCharts);
+  window.addEventListener('resize', scheduleResize);
 });
 
 onUnmounted(() => {
-  window.removeEventListener('resize', onResize);
+  window.removeEventListener('resize', scheduleResize);
+  if (resizeRafId !== null) {
+    window.cancelAnimationFrame(resizeRafId);
+    resizeRafId = null;
+  }
+  resizeObserver?.disconnect();
+  resizeObserver = null;
   equityChart?.dispose();
   distChart?.dispose();
   optChart?.dispose();

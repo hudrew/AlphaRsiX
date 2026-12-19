@@ -543,6 +543,7 @@ export const useAlpharsixStore = defineStore('alpharsix', () => {
     }
     if (sec > 0) {
       liveTimer = window.setInterval(() => {
+        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
         checkLiveUpdatesSilently();
       }, sec * 1000);
     }
@@ -823,6 +824,32 @@ export const useAlpharsixStore = defineStore('alpharsix', () => {
     } catch {}
   }
 
+  let visibilityListenerBound = false;
+
+  async function pollTasksOnce() {
+    if (!apiOnline.value) return;
+    try {
+      const res = await apiRequest('/tasks');
+      tasks.value = res.tasks || [];
+      const isRunning = runningTaskCount.value > 0;
+      if (hadRunningTasks && !isRunning) {
+        ElMessage.success('后台回测任务已结束，请在任务页查看结果。');
+        await refreshActiveDataset();
+        await refreshRunsAndTasks();
+        await refreshSystemStatus();
+      }
+      hadRunningTasks = isRunning;
+    } catch {}
+  }
+
+  function onDocumentVisibilityChange() {
+    if (typeof document === 'undefined' || document.visibilityState !== 'visible') return;
+    if (apiOnline.value) {
+      void pollTasksOnce();
+      void checkLiveUpdatesSilently();
+    }
+  }
+
   async function bootstrap() {
     await refreshSystemStatus();
     await refreshAlertConfig();
@@ -839,21 +866,18 @@ export const useAlpharsixStore = defineStore('alpharsix', () => {
     connectSseStream();
     setLivePollSec(livePollSec.value);
 
+    if (typeof document !== 'undefined' && !visibilityListenerBound) {
+      document.addEventListener('visibilitychange', onDocumentVisibilityChange);
+      visibilityListenerBound = true;
+    }
+
     if (pollTimer === null) {
       pollTimer = window.setInterval(async () => {
         if (!apiOnline.value) return;
-        try {
-          const res = await apiRequest('/tasks');
-          tasks.value = res.tasks || [];
-          const isRunning = runningTaskCount.value > 0;
-          if (hadRunningTasks && !isRunning) {
-            ElMessage.success('后台回测任务已结束，请在任务页查看结果。');
-            await refreshActiveDataset();
-            await refreshRunsAndTasks();
-            await refreshSystemStatus();
-          }
-          hadRunningTasks = isRunning;
-        } catch {}
+        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+        // Skip idle polling while SSE is healthy and no tasks are in flight
+        if (sseConnected.value && !hadRunningTasks && runningTaskCount.value === 0) return;
+        await pollTasksOnce();
       }, 3000);
     }
   }
@@ -863,6 +887,10 @@ export const useAlpharsixStore = defineStore('alpharsix', () => {
   }
 
   function dispose() {
+    if (typeof document !== 'undefined' && visibilityListenerBound) {
+      document.removeEventListener('visibilitychange', onDocumentVisibilityChange);
+      visibilityListenerBound = false;
+    }
     if (pollTimer !== null) {
       window.clearInterval(pollTimer);
       pollTimer = null;

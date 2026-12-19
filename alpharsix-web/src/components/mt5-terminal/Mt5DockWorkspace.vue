@@ -14,7 +14,7 @@
           type="button"
           class="dock-icon-btn"
           :class="{ active: !leftCollapsed }"
-          :title="leftCollapsed ? '展开左侧停靠栏' : '收起左侧停靠栏'"
+          :title="leftCollapsed ? '展开左侧停靠栏 (Alt+M)' : '收起左侧停靠栏 (Alt+M)'"
           @click="toggleLeftCollapsed"
         >
           <span class="dock-glyph">◧</span>
@@ -23,7 +23,7 @@
           type="button"
           class="dock-icon-btn"
           :class="{ active: !bottomCollapsed }"
-          :title="bottomCollapsed ? '展开底部工作台' : '收起底部工作台'"
+          :title="bottomCollapsed ? '展开底部工作台 (Alt+T)' : '收起底部工作台 (Alt+T)'"
           @click="toggleBottomCollapsed"
         >
           <span class="dock-glyph">⬓</span>
@@ -56,8 +56,9 @@
       <div
         v-show="!leftCollapsed && !bottomMaximized"
         class="dock-splitter-v"
-        title="拖拽调整左侧宽度"
+        title="拖拽调整左侧宽度，双击复位默认宽度"
         @mousedown="startLeftResize"
+        @dblclick="resetLeftWidth"
       />
 
       <!-- RIGHT COLUMN: CENTER VIEWPORT + BOTTOM WORKBENCH -->
@@ -71,8 +72,9 @@
         <div
           v-show="!bottomCollapsed && !bottomMaximized"
           class="dock-splitter-h"
-          title="拖拽调整底部面板高度"
+          title="拖拽调整底部面板高度，双击复位默认高度"
           @mousedown="startBottomResize"
+          @dblclick="resetBottomHeight"
         />
 
         <!-- BOTTOM MULTI-TAB WORKBENCH (TOOLBOX / TESTER) -->
@@ -126,6 +128,7 @@
 </template>
 
 <script setup lang="ts">
+import { onMounted, onUnmounted } from 'vue';
 import { useSplitPane } from '@/composables/useSplitPane';
 
 const props = withDefaults(
@@ -160,7 +163,31 @@ const {
   toggleLeftCollapsed,
   toggleBottomCollapsed,
   toggleBottomMaximized,
+  resetLeftWidth,
+  resetBottomHeight,
 } = useSplitPane(props);
+
+function onKeydown(ev: KeyboardEvent) {
+  if (!ev.altKey || ev.ctrlKey || ev.metaKey) return;
+  const tag = (ev.target as HTMLElement | null)?.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+  const key = ev.key.toLowerCase();
+  if (key === 'm') {
+    ev.preventDefault();
+    toggleLeftCollapsed();
+  } else if (key === 't') {
+    ev.preventDefault();
+    toggleBottomCollapsed();
+  }
+}
+
+onMounted(() => {
+  window.addEventListener('keydown', onKeydown);
+});
+
+onUnmounted(() => {
+  window.removeEventListener('keydown', onKeydown);
+});
 
 defineExpose({
   leftCollapsed,
@@ -169,6 +196,8 @@ defineExpose({
   toggleLeftCollapsed,
   toggleBottomCollapsed,
   toggleBottomMaximized,
+  resetLeftWidth,
+  resetBottomHeight,
 });
 </script>
 

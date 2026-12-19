@@ -41,22 +41,44 @@ export interface ResolvedMenu {
 export const ADMIN_MENU_TREE: MenuDomain[] = [
   {
     key: 'domain-overview',
-    label: '指挥总览',
+    label: '工作总览',
     icon: 'Odometer',
     leaf: {
       key: '/dashboard',
       path: '/dashboard',
       label: '工作台总览',
       icon: 'Odometer',
-      keywords: ['首页', '总览', 'dashboard', 'home', 'kpi'],
+      keywords: ['首页', '总览', '指挥总览', 'dashboard', 'home', 'kpi'],
       pinned: true
     }
   },
   {
     key: 'domain-market',
-    label: '实时监控与行情',
+    label: '行情监控',
     icon: 'Monitor',
     branches: [
+      {
+        key: 'branch-market-chart',
+        label: '盘面图表',
+        icon: 'TrendCharts',
+        children: [
+          {
+            key: '/chart',
+            path: '/chart',
+            label: 'K 线复盘',
+            icon: 'TrendCharts',
+            keywords: ['chart', 'k线', '全周期 K 线复盘', 'vpvr', '订单流', '资金炸弹']
+          },
+          {
+            key: '/indicators?tab=radar',
+            path: '/indicators',
+            tab: 'radar',
+            label: '指标雷达',
+            icon: 'DataLine',
+            keywords: ['indicators', '指标', '技术指标扫描雷达', 'rsi', 'ema', 'macd', 'boll']
+          }
+        ]
+      },
       {
         key: 'branch-market-state',
         label: '行情态势',
@@ -66,80 +88,42 @@ export const ADMIN_MENU_TREE: MenuDomain[] = [
             key: '/matrix?tab=matrix',
             path: '/matrix',
             tab: 'matrix',
-            label: '全景状态矩阵',
+            label: '状态矩阵',
             icon: 'Grid',
-            keywords: ['matrix', '矩阵', '八周期', '8周期', '状态']
+            keywords: ['matrix', '矩阵', '全景状态矩阵', '八周期', '8周期', '状态']
           },
           {
             key: '/matrix?tab=radar',
             path: '/matrix',
             tab: 'radar',
-            label: '跨品种机会与相关性',
+            label: '跨品种雷达',
             icon: 'Aim',
-            keywords: ['radar', '机会', '货币强弱', '相关性', 'cross']
+            keywords: ['radar', '机会', '跨品种机会与相关性', '货币强弱', '相关性', 'cross']
           },
           {
             key: '/intel?tab=briefing',
             path: '/intel',
             tab: 'briefing',
-            label: '盘前瞻与宏观情报',
+            label: '盘前与宏观',
             icon: 'Compass',
-            keywords: ['intel', '三盘', '前瞻', '宏观', 'dxy', '关键位']
-          }
-        ]
-      },
-      {
-        key: 'branch-market-chart',
-        label: '图表与指标',
-        icon: 'TrendCharts',
-        children: [
-          {
-            key: '/chart',
-            path: '/chart',
-            label: '全周期 K 线复盘',
-            icon: 'TrendCharts',
-            keywords: ['chart', 'k线', 'vpvr', '订单流', '资金炸弹']
-          },
-          {
-            key: '/indicators?tab=radar',
-            path: '/indicators',
-            tab: 'radar',
-            label: '技术指标扫描雷达',
-            icon: 'DataLine',
-            keywords: ['indicators', '指标', 'rsi', 'ema', 'macd', 'boll']
+            keywords: ['intel', '三盘', '前瞻', '盘前瞻与宏观情报', '宏观', 'dxy', '关键位']
           }
         ]
       },
       {
         key: 'branch-market-calendar',
-        label: '财经日历',
+        label: '日历资讯',
         icon: 'Calendar',
         children: [
           {
             key: '/calendar?tab=calendar',
             path: '/calendar',
             tab: 'calendar',
-            label: '财经事件日历',
+            label: '财经日历',
             icon: 'Calendar',
-            keywords: ['calendar', '日历', '非农', 'nfp', 'cpi', 'fomc'],
+            keywords: ['calendar', '日历', '财经事件日历', '非农', 'nfp', 'cpi', 'fomc'],
             badgeKey: 'imminentGold',
             badgeTone: 'danger'
-          },
-          {
-            key: '/calendar?tab=outlook',
-            path: '/calendar',
-            tab: 'outlook',
-            label: '事件前指标联动预判',
-            icon: 'MagicStick',
-            keywords: ['outlook', '预判', '情景推演', '冲击']
-          },
-          {
-            key: '/calendar?tab=guide',
-            path: '/calendar',
-            tab: 'guide',
-            label: '冲击规律与事件模板',
-            icon: 'Document',
-            keywords: ['guide', '模板', '规律']
           },
           {
             key: '/calendar?tab=news',
@@ -148,6 +132,22 @@ export const ADMIN_MENU_TREE: MenuDomain[] = [
             label: '黄金资讯',
             icon: 'Document',
             keywords: ['news', '黄金', 'XAUUSD', '金十', '快讯', '新闻']
+          },
+          {
+            key: '/calendar?tab=outlook',
+            path: '/calendar',
+            tab: 'outlook',
+            label: '事件预判',
+            icon: 'MagicStick',
+            keywords: ['outlook', '预判', '事件前指标联动预判', '情景推演', '冲击']
+          },
+          {
+            key: '/calendar?tab=guide',
+            path: '/calendar',
+            tab: 'guide',
+            label: '冲击模板',
+            icon: 'Document',
+            keywords: ['guide', '模板', '冲击规律与事件模板', '规律']
           }
         ]
       }
@@ -155,21 +155,21 @@ export const ADMIN_MENU_TREE: MenuDomain[] = [
   },
   {
     key: 'domain-mt5',
-    label: 'MT5 实盘与回测',
+    label: 'MT5 交易',
     icon: 'SwitchButton',
     branches: [
       {
         key: 'branch-mt5-live',
-        label: '实盘开关与盈亏',
+        label: '实盘终端',
         icon: 'SwitchButton',
         children: [
           {
             key: '/mt5-trading?tab=control',
             path: '/mt5-trading',
             tab: 'control',
-            label: '策略开关与实时持仓',
+            label: '策略与持仓',
             icon: 'SwitchButton',
-            keywords: ['mt5', '实盘', '开关', '持仓', 'magic'],
+            keywords: ['mt5', '实盘', '开关', '策略开关与实时持仓', '持仓', 'magic'],
             badgeKey: 'mt5Positions',
             badgeTone: 'primary'
           },
@@ -177,32 +177,32 @@ export const ADMIN_MENU_TREE: MenuDomain[] = [
             key: '/mt5-trading?tab=deals',
             path: '/mt5-trading',
             tab: 'deals',
-            label: '日内净值与平仓记录',
+            label: '净值与平仓',
             icon: 'TrendCharts',
-            keywords: ['mt5', '净值', '盈亏曲线', '平仓', 'deals']
+            keywords: ['mt5', '净值', '盈亏曲线', '日内净值与平仓记录', '平仓', 'deals']
           },
           {
             key: '/mt5-trading?tab=audit',
             path: '/mt5-trading',
             tab: 'audit',
-            label: '开关与风控审计日志',
+            label: '风控审计',
             icon: 'Tickets',
-            keywords: ['mt5', '审计', '风控', 'audit']
+            keywords: ['mt5', '审计', '风控', '开关与风控审计日志', 'audit']
           }
         ]
       },
       {
         key: 'branch-mt5-backtest',
-        label: 'MT5 策略回测',
+        label: '策略回测',
         icon: 'Cpu',
         children: [
           {
             key: '/mt5-backtest?tab=runner',
             path: '/mt5-backtest',
             tab: 'runner',
-            label: '回测任务控制台',
+            label: '回测控制台',
             icon: 'VideoPlay',
-            keywords: ['mt5', '回测', 'tester', 'ea', 'set'],
+            keywords: ['mt5', '回测', '回测任务控制台', 'tester', 'ea', 'set'],
             badgeKey: 'mt5BtRunning',
             badgeTone: 'primary'
           },
@@ -218,17 +218,33 @@ export const ADMIN_MENU_TREE: MenuDomain[] = [
             key: '/mt5-backtest?tab=compare',
             path: '/mt5-backtest',
             tab: 'compare',
-            label: '多版本 A/B 对比',
+            label: '版本对比',
             icon: 'ScaleToOriginal',
-            keywords: ['mt5', '对比', 'compare', 'ab']
+            keywords: ['mt5', '对比', '多版本 A/B 对比', 'compare', 'ab']
+          },
+          {
+            key: '/mt5-backtest?tab=what-if',
+            path: '/mt5-backtest',
+            tab: 'what-if',
+            label: 'What-If 归因',
+            icon: 'Histogram',
+            keywords: ['mt5', 'what-if', '归因', '模拟', '滑点', '日止损']
+          },
+          {
+            key: '/mt5-backtest?tab=portfolio',
+            path: '/mt5-backtest',
+            tab: 'portfolio',
+            label: '组合相关性',
+            icon: 'Grid',
+            keywords: ['mt5', 'portfolio', '组合', '相关性', '风险乘数', '权重']
           },
           {
             key: '/mt5-backtest?tab=settings',
             path: '/mt5-backtest',
             tab: 'settings',
-            label: 'Agent 与自动存档配置',
+            label: 'Agent 配置',
             icon: 'Tools',
-            keywords: ['mt5', 'agent', '自动存档', '时区']
+            keywords: ['mt5', 'agent', 'Agent 与自动存档配置', '自动存档', '时区']
           }
         ]
       }
@@ -236,21 +252,21 @@ export const ADMIN_MENU_TREE: MenuDomain[] = [
   },
   {
     key: 'domain-alerts',
-    label: '提醒与预警中心',
+    label: '预警中心',
     icon: 'Bell',
     branches: [
       {
         key: 'branch-alerts-ops',
-        label: '告警处置与分析',
+        label: '预警处置',
         icon: 'Bell',
         children: [
           {
             key: '/alerts?tab=history',
             path: '/alerts',
             tab: 'history',
-            label: '实时提醒消息流',
+            label: '实时消息流',
             icon: 'Bell',
-            keywords: ['alerts', '提醒', '消息', '告警'],
+            keywords: ['alerts', '提醒', '实时提醒消息流', '消息', '告警'],
             badgeKey: 'unreadAlerts',
             badgeTone: 'danger'
           },
@@ -258,40 +274,40 @@ export const ADMIN_MENU_TREE: MenuDomain[] = [
             key: '/alerts?tab=custom',
             path: '/alerts',
             tab: 'custom',
-            label: '自定义价位/条件预警',
+            label: '条件预警',
             icon: 'AlarmClock',
-            keywords: ['custom', '价位预警', '条件']
+            keywords: ['custom', '自定义价位/条件预警', '价位预警', '条件']
           },
           {
             key: '/alerts?tab=quality',
             path: '/alerts',
             tab: 'quality',
-            label: '规则历史胜率榜',
+            label: '规则胜率榜',
             icon: 'Trophy',
-            keywords: ['quality', '胜率', '排行']
+            keywords: ['quality', '规则历史胜率榜', '胜率', '排行']
           }
         ]
       },
       {
         key: 'branch-alerts-cfg',
-        label: '提醒策略配置',
+        label: '预警配置',
         icon: 'Operation',
         children: [
           {
             key: '/alerts?tab=symbols',
             path: '/alerts',
             tab: 'symbols',
-            label: '监控品种范围',
+            label: '监控品种',
             icon: 'Coin',
-            keywords: ['alerts', '品种', '监控范围']
+            keywords: ['alerts', '品种', '监控品种范围', '监控范围']
           },
           {
             key: '/alerts?tab=rules',
             path: '/alerts',
             tab: 'rules',
-            label: '触发规则与免打扰',
+            label: '规则与免打扰',
             icon: 'Setting',
-            keywords: ['alerts', '规则', '免打扰', '冷却']
+            keywords: ['alerts', '规则', '触发规则与免打扰', '免打扰', '冷却']
           }
         ]
       }
@@ -299,37 +315,76 @@ export const ADMIN_MENU_TREE: MenuDomain[] = [
   },
   {
     key: 'domain-lab',
-    label: '量化评估与数据',
+    label: '量化研究',
     icon: 'DataAnalysis',
     branches: [
       {
+        key: 'branch-lab-research',
+        label: 'Alpha 研究',
+        icon: 'Collection',
+        children: [
+          {
+            key: '/research?tab=plan',
+            path: '/research',
+            tab: 'plan',
+            label: '研究计划',
+            icon: 'Reading',
+            keywords: ['research', '计划', '研究计划与离线报告', '离线报告', '试点']
+          },
+          {
+            key: '/research?tab=factors',
+            path: '/research',
+            tab: 'factors',
+            label: '因子训练',
+            icon: 'DataAnalysis',
+            keywords: ['factor', '因子', '内置因子训练计算', 'MTF', 'REV', '训练']
+          },
+          {
+            key: '/research?tab=dialogue',
+            path: '/research',
+            tab: 'dialogue',
+            label: '对话式研究',
+            icon: 'DataAnalysis',
+            keywords: ['dialogue', '对话研究', '因子', '秒级', '合成演示']
+          },
+          {
+            key: '/research?tab=tasks',
+            path: '/research',
+            tab: 'tasks',
+            label: '任务与发布',
+            icon: 'Checked',
+            keywords: ['research', 'alpha', '研究任务与审批发布', '盲测', '审批']
+          }
+        ]
+      },
+      {
         key: 'branch-lab-eval',
-        label: '引擎评估与调优',
+        label: '引擎评估',
         icon: 'DataAnalysis',
         children: [
           {
             key: '/scorecard?tab=overview',
             path: '/scorecard',
             tab: 'overview',
-            label: '三维评估与红线中心',
+            label: '评估与红线',
             icon: 'DataAnalysis',
-            keywords: ['scorecard', '红线', '混淆矩阵', '分离度', 'oos']
+            keywords: ['scorecard', '红线', '三维评估与红线中心', '混淆矩阵', '分离度', 'oos']
           },
           {
             key: '/scorecard?tab=walkforward',
             path: '/scorecard',
             tab: 'walkforward',
-            label: '滚动 Walk-Forward 验证',
+            label: '滚动验证',
             icon: 'Histogram',
-            keywords: ['walk-forward', '时间一致性', '滚动验证']
+            keywords: ['walk-forward', '滚动 Walk-Forward 验证', '时间一致性', '滚动验证']
           },
           {
             key: '/tasks?tab=queue',
             path: '/tasks',
             tab: 'queue',
-            label: '引擎任务与历史批次',
+            label: '任务与批次',
             icon: 'VideoPlay',
-            keywords: ['tasks', 'runs', '批次', '回放', '任务'],
+            keywords: ['tasks', 'runs', '引擎任务与历史批次', '批次', '回放', '任务'],
             badgeKey: 'runningTasks',
             badgeTone: 'primary'
           },
@@ -337,71 +392,32 @@ export const ADMIN_MENU_TREE: MenuDomain[] = [
             key: '/tasks?tab=lab',
             path: '/tasks',
             tab: 'lab',
-            label: '参数高原与双批次对比',
+            label: '参数对比',
             icon: 'Compass',
-            keywords: ['grid', '参数扫描', 'ab对比', 'diff', '高原']
-          }
-        ]
-      },
-      {
-        key: 'branch-lab-research',
-        label: 'Alpha 隔离研究',
-        icon: 'Collection',
-        children: [
-          {
-            key: '/research?tab=tasks',
-            path: '/research',
-            tab: 'tasks',
-            label: '研究任务与审批发布',
-            icon: 'Checked',
-            keywords: ['research', 'alpha', '盲测', '审批']
-          },
-          {
-            key: '/research?tab=factors',
-            path: '/research',
-            tab: 'factors',
-            label: '内置因子训练计算',
-            icon: 'DataAnalysis',
-            keywords: ['factor', '因子', 'MTF', 'REV', '训练']
-          },
-          {
-            key: '/research?tab=dialogue',
-            path: '/research',
-            tab: 'dialogue',
-            label: '对话研究',
-            icon: 'DataAnalysis',
-            keywords: ['dialogue', '因子', '秒级', '合成演示']
-          },
-          {
-            key: '/research?tab=plan',
-            path: '/research',
-            tab: 'plan',
-            label: '研究计划与离线报告',
-            icon: 'Reading',
-            keywords: ['research', '计划', '离线报告', '试点']
+            keywords: ['grid', '参数扫描', '参数高原与双批次对比', 'ab对比', 'diff', '高原']
           }
         ]
       },
       {
         key: 'branch-lab-data',
-        label: '行情数据管理',
+        label: '数据管理',
         icon: 'FolderOpened',
         children: [
           {
             key: '/data?tab=tick',
             path: '/data',
             tab: 'tick',
-            label: 'Tick CSV 与质量体检',
+            label: 'Tick 数据',
             icon: 'FolderOpened',
-            keywords: ['data', 'tick', 'csv', '体检', '上传']
+            keywords: ['data', 'tick', 'csv', 'Tick CSV 与质量体检', '体检', '上传']
           },
           {
             key: '/data?tab=warmup',
             path: '/data',
             tab: 'warmup',
-            label: '历史预热 Bar 种子',
+            label: '预热 Bar',
             icon: 'Files',
-            keywords: ['warmup', '预热', 'bar', '种子']
+            keywords: ['warmup', '预热', '历史预热 Bar 种子', 'bar', '种子']
           }
         ]
       }
@@ -409,152 +425,152 @@ export const ADMIN_MENU_TREE: MenuDomain[] = [
   },
   {
     key: 'domain-settings',
-    label: '系统配置与运维',
+    label: '系统设置',
     icon: 'Setting',
     branches: [
       {
         key: 'branch-cfg-core',
-        label: '核心策略与调度',
+        label: '引擎配置',
         icon: 'Setting',
         children: [
           {
             key: '/instruments',
             path: '/instruments',
-            label: '品种规格管理',
+            label: '品种规格',
             icon: 'Coin',
-            keywords: ['instruments', '品种', 'pipsize', '滑点', '手续费']
+            keywords: ['instruments', '品种', '品种规格管理', 'pipsize', '滑点', '手续费']
           },
           {
             key: '/engine-config',
             path: '/engine-config',
-            label: '引擎三层参数配置',
+            label: '引擎参数',
             icon: 'Setting',
-            keywords: ['engine', 'yaml', '三层参数', 'profile', '阈值']
+            keywords: ['engine', 'yaml', '引擎三层参数配置', '三层参数', 'profile', '阈值']
           },
           {
             key: '/indicators?tab=config',
             path: '/indicators',
             tab: 'config',
-            label: '技术指标计算参数',
+            label: '指标参数',
             icon: 'SetUp',
-            keywords: ['indicators', 'yaml', '指标参数', 'vpvr', '订单流']
+            keywords: ['indicators', 'yaml', '技术指标计算参数', '指标参数', 'vpvr', '订单流']
           },
           {
             key: '/intel?tab=schedule',
             path: '/intel',
             tab: 'schedule',
-            label: '定时调度配置 (Quartz)',
+            label: '定时调度',
             icon: 'Timer',
-            keywords: ['quartz', 'cron', '定时', '调度', '三盘']
+            keywords: ['quartz', 'cron', '定时', '定时调度配置 (Quartz)', '调度', '三盘']
           }
         ]
       },
       {
         key: 'branch-cfg-external',
-        label: '外部数据源与通道',
+        label: '数据与通道',
         icon: 'Connection',
         children: [
           {
             key: '/external-sources?tab=kline',
             path: '/external-sources',
             tab: 'kline',
-            label: 'K 线行情数据源',
+            label: 'K 线数据源',
             icon: 'Connection',
-            keywords: ['kline', '数据源', 'yahoo', 'twelvedata', '切换']
+            keywords: ['kline', '数据源', 'K 线行情数据源', 'yahoo', 'twelvedata', '切换']
           },
           {
             key: '/external-sources?tab=macro-cal',
             path: '/external-sources',
             tab: 'macro-cal',
-            label: '宏观与日历数据源',
+            label: '宏观与日历源',
             icon: 'Link',
-            keywords: ['macro', 'calendar', '宏观源', '日历源']
-          },
-          {
-            key: '/external-sources?tab=webhooks',
-            path: '/external-sources',
-            tab: 'webhooks',
-            label: 'Webhook 推送通道',
-            icon: 'Promotion',
-            keywords: ['webhook', '钉钉', '飞书', 'telegram', '推送']
-          },
-          {
-            key: '/external-sources?tab=proxy',
-            path: '/external-sources',
-            tab: 'proxy',
-            label: '全局出网代理',
-            icon: 'Switch',
-            keywords: ['proxy', '代理', '网络']
+            keywords: ['macro', 'calendar', '宏观与日历数据源', '宏观源', '日历源']
           },
           {
             key: '/external-sources?tab=news',
             path: '/external-sources',
             tab: 'news',
-            label: '新闻源',
+            label: '新闻资讯源',
             icon: 'Document',
             keywords: ['news', '资讯', '新闻源', 'RSS', 'X', 'telegram']
+          },
+          {
+            key: '/external-sources?tab=webhooks',
+            path: '/external-sources',
+            tab: 'webhooks',
+            label: 'Webhook 通道',
+            icon: 'Promotion',
+            keywords: ['webhook', 'Webhook 推送通道', '钉钉', '飞书', 'telegram', '推送']
+          },
+          {
+            key: '/external-sources?tab=proxy',
+            path: '/external-sources',
+            tab: 'proxy',
+            label: '出网代理',
+            icon: 'Switch',
+            keywords: ['proxy', '代理', '全局出网代理', '网络']
           }
         ]
       },
       {
         key: 'branch-cfg-ai',
-        label: 'AI 认知中心',
+        label: 'AI 中心',
         icon: 'MagicStick',
         children: [
           {
             key: '/ai-center?tab=models',
             path: '/ai-center',
             tab: 'models',
-            label: '模型档案与场景路由',
+            label: '模型与路由',
             icon: 'MagicStick',
-            keywords: ['ai', 'llm', '模型', 'deepseek', 'qwen', '路由']
+            keywords: ['ai', 'llm', '模型', '模型档案与场景路由', 'deepseek', 'qwen', '路由']
           },
           {
             key: '/ai-center?tab=guardrails',
             path: '/ai-center',
             tab: 'guardrails',
-            label: '缓存与安全护栏',
+            label: '缓存与护栏',
             icon: 'Lock',
-            keywords: ['ai', '缓存', 'yaml', '护栏', '密钥']
+            keywords: ['ai', '缓存', '缓存与安全护栏', 'yaml', '护栏', '密钥']
           },
           {
             key: '/ai-center?tab=audit',
             path: '/ai-center',
             tab: 'audit',
-            label: '研判审计与灰区归因',
+            label: '研判审计',
             icon: 'DocumentChecked',
-            keywords: ['ai', '审计', 'rag', '否决', '归因']
+            keywords: ['ai', '审计', '研判审计与灰区归因', 'rag', '否决', '归因']
           }
         ]
       },
       {
         key: 'branch-cfg-ops',
-        label: '系统运维监控',
+        label: '运维监控',
         icon: 'Monitor',
         children: [
           {
             key: '/system?tab=env',
             path: '/system',
             tab: 'env',
-            label: '运行环境与数据库探活',
+            label: '运行与数据库',
             icon: 'Monitor',
-            keywords: ['system', 'jvm', 'postgres', '数据库', 'schema']
+            keywords: ['system', 'jvm', 'postgres', '运行环境与数据库探活', '数据库', 'schema']
           },
           {
             key: '/system?tab=history',
             path: '/system',
             tab: 'history',
-            label: '配置快照与一键回滚',
+            label: '配置快照',
             icon: 'RefreshLeft',
-            keywords: ['history', '快照', '回滚', 'diff', 'yaml']
+            keywords: ['history', '快照', '配置快照与一键回滚', '回滚', 'diff', 'yaml']
           },
           {
             key: '/system?tab=logs',
             path: '/system',
             tab: 'logs',
-            label: '实时系统日志流',
+            label: '系统日志',
             icon: 'Tickets',
-            keywords: ['logs', '日志', 'logback', 'error']
+            keywords: ['logs', '日志', '实时系统日志流', 'logback', 'error']
           }
         ]
       }

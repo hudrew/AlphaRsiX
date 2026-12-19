@@ -30,10 +30,10 @@ describe('stores/favoriteMenuStore', () => {
     expect(store.favoriteKeys).toEqual([...DEFAULT_FAVORITE_MENU_KEYS]);
     expect(store.favoriteLeaves).toHaveLength(5);
     expect(store.favoriteLeaves.map((l) => l.label)).toEqual([
-      '全周期 K 线复盘',
-      '全景状态矩阵',
-      '策略开关与实时持仓',
-      '实时提醒消息流',
+      'K 线复盘',
+      '状态矩阵',
+      '策略与持仓',
+      '实时消息流',
       '回测存档库',
     ]);
   });

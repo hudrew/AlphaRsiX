@@ -675,7 +675,7 @@ watch([resolvedLeafKey, () => favoriteStore.favoriteKeys], () => {
 
 const breadcrumbs = computed<string[]>(() => {
   if (route.name === 'run-replay') {
-    return ['量化评估与数据', '引擎评估与调优', `历史回放 (${String(route.params.runId || '')})`];
+    return ['量化研究', '引擎评估', `历史回放 (${String(route.params.runId || '')})`];
   }
   const m = resolvedMenu.value;
   if (!m) return [String(route.meta.group || '工作台'), String(route.meta.title || '总览')];

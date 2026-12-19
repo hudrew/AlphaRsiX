@@ -694,7 +694,7 @@
 
         <!-- TESTER TAB 5: PORTFOLIO -->
         <div v-else-if="testerTab === 'portfolio'" class="tester-scroll-pad">
-          <Mt5PortfolioCorrelationPanel :archives="archives" />
+          <Mt5PortfolioCorrelationPanel :archives="archives" :suggested-ids="selectedCompareIds" />
         </div>
 
         <!-- TESTER TAB 6: AGENTS & AUTO ARCHIVE SETTINGS -->
