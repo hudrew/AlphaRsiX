@@ -1,122 +1,461 @@
 <template>
-  <div class="page-section mt5-bt-page">
-    <!-- TOP STATUS & QUICK ACTION BAR -->
-    <div class="bt-toolbar">
-      <div class="bt-toolbar-left">
+  <div class="mt5-tester-page">
+    <Mt5DockWorkspace
+      storage-key="alpharsix:mt5-backtest-dock"
+      :default-left-width="300"
+      :default-bottom-height="315"
+    >
+      <!-- TOP STANDARD TOOLBAR -->
+      <template #toolbar-left>
         <div class="agent-pill" :class="overview?.agentOnline ? 'online' : 'offline'">
           <span class="dot" :class="{ pulsing: overview?.agentOnline }" />
-          <span>{{ overview?.agentOnline ? 'Windows MT5 Agent 在线' : 'MT5 Agent 未连接（支持手动上传 / 模拟回测）' }}</span>
+          <span>{{ overview?.agentOnline ? 'MT5 Agent 在线' : 'Agent 未连接（支持上传/模拟）' }}</span>
         </div>
 
         <el-tag size="small" :type="overview?.config?.autoArchiveEnabled ? 'success' : 'info'" effect="plain">
-          自动存档: {{ overview?.config?.autoArchiveEnabled ? '已开启' : '已关闭' }}
+          自动存档: {{ overview?.config?.autoArchiveEnabled ? '开' : '关' }}
         </el-tag>
 
         <span class="stats-inline mono">
           存档 <b>{{ overview?.totalArchives || 0 }}</b>
-          (自动 {{ overview?.autoArchives || 0 }} · 手动 {{ overview?.manualArchives || 0 }}
+          (自 {{ overview?.autoArchives || 0 }} · 手 {{ overview?.manualArchives || 0 }}
           <span v-if="(overview?.stagingArchives || 0) > 0"> · 草稿 {{ overview.stagingArchives }}</span>)
-          · 已 AI 诊断 <b>{{ overview?.aiReviewedArchives || 0 }}</b>
+          · AI <b>{{ overview?.aiReviewedArchives || 0 }}</b>
         </span>
-      </div>
+      </template>
 
-      <div class="bt-toolbar-right">
-        <el-button size="small" type="primary" @click="openImportDialog">手动上传存档</el-button>
-        <el-button size="small" plain type="primary" @click="agentGuideVisible = true">Windows Agent 指南</el-button>
-        <el-button size="small" @click="$router.push({ path: '/mt5-trading', query: { tab: 'control' } })">实盘开关控制</el-button>
+      <template #toolbar-right>
+        <el-button
+          v-if="selectedCompareIds.length >= 2"
+          size="small"
+          type="warning"
+          plain
+          @click="goCompareSelected"
+        >
+          A/B 对比 ({{ selectedCompareIds.length }})
+        </el-button>
+        <el-button size="small" type="primary" @click="openImportDialog">+ 手动建档</el-button>
+        <el-button size="small" plain type="primary" @click="agentGuideVisible = true">Agent 指南</el-button>
+        <el-button size="small" @click="$router.push({ path: '/mt5-trading', query: { tab: 'control' } })">实盘开关</el-button>
         <el-button size="small" :loading="loadingAll" @click="refreshAll">刷新</el-button>
-      </div>
-    </div>
+      </template>
 
-    <!-- MAIN 4-LEVEL-3 WORKSPACE TABS -->
-    <el-tabs v-model="activeTab" class="bt-main-tabs">
-      <!-- ==================== TAB 1: MT5 STRATEGY TESTER RUNNER ==================== -->
-      <el-tab-pane label="回测任务控制台" name="runner">
-        <div class="runner-grid">
-          <el-card shadow="never">
-            <template #header>
-              <div class="card-hdr">
-                <span class="card-hdr-title">新建 MT5 Strategy Tester 回测 / 优化任务</span>
-                <div class="hdr-actions">
-                  <el-tag v-if="jobForm.parentArchiveId" size="small" type="warning" closable @close="jobForm.parentArchiveId = ''">
-                    基于父存档复跑: {{ jobForm.parentArchiveId }}
-                  </el-tag>
-                  <el-switch
-                    v-model="jobForm.mockRun"
-                    size="small"
-                    active-text="本地模拟演示"
-                    inactive-text="本机真机 MT5"
-                  />
+      <!-- LEFT SIDEBAR: JOBS & ARCHIVES TREE -->
+      <template #sidebar>
+        <Mt5ArchiveTreePane
+          :jobs="jobs"
+          :selected-job-id="selectedJobId"
+          :job-status-labels="jobStatusLabels"
+          :archives="archives"
+          :active-archive-id="currentDetail?.summary?.archiveId || ''"
+          :selected-compare-ids="selectedCompareIds"
+          :archive-filter="archiveFilter"
+          :symbol-choices="symbolChoices"
+          @refresh-jobs="loadJobs"
+          @select-job="onSelectJobFromTree"
+          @open-job-curve="onOpenJobCurveInline"
+          @cancel-job="cancelJob"
+          @reload-archives="loadArchives"
+          @select-archive="onSelectArchiveFromTree"
+          @toggle-compare="toggleCompareId"
+          @go-compare="goCompareSelected"
+          @toggle-star="toggleStar"
+          @open-ai="openArchiveAi"
+        />
+      </template>
+
+      <!-- CENTER MAIN VIEWPORT: CHARTS / LIVE CURVE / COMPARE / ARCHIVES TABLE -->
+      <template #main>
+        <div class="main-pane">
+          <div class="main-tab-strip">
+            <div class="main-tab-group">
+              <button
+                type="button"
+                class="mt5-view-tab"
+                :class="{ active: centerMode === 'chart' }"
+                @click="centerMode = 'chart'"
+              >
+                图表与绩效
+              </button>
+              <button
+                type="button"
+                class="mt5-view-tab"
+                :class="{ active: centerMode === 'live-curve' }"
+                @click="centerMode = 'live-curve'"
+              >
+                实时净值曲线
+              </button>
+              <button
+                type="button"
+                class="mt5-view-tab"
+                :class="{ active: centerMode === 'compare' }"
+                @click="setCenterMode('compare')"
+              >
+                多版本 A/B 对比
+              </button>
+              <button
+                type="button"
+                class="mt5-view-tab"
+                :class="{ active: centerMode === 'archives' }"
+                @click="setCenterMode('archives')"
+              >
+                存档全表 ({{ archives.length }})
+              </button>
+            </div>
+
+            <div v-if="centerMode === 'chart' && currentDetail?.summary" class="main-tab-actions">
+              <el-button size="small" type="success" plain @click="openArchiveAi(currentDetail.summary.archiveId)">
+                AI 诊断
+              </el-button>
+              <el-button size="small" plain @click="openArchiveReport(currentDetail.summary.archiveId)">
+                完整报告抽屉
+              </el-button>
+              <el-button size="small" plain @click="cloneArchiveToRunner">复用参数</el-button>
+              <el-button size="small" plain @click="exportArchiveZip(currentDetail.summary.archiveId)">ZIP</el-button>
+            </div>
+          </div>
+
+          <!-- CENTER VIEW 1: SELECTED ARCHIVE CHARTS & KPI STRIP -->
+          <div v-if="centerMode === 'chart'" class="main-scroll-body">
+            <div v-if="!currentDetail?.summary" class="center-empty">
+              <el-empty description="在左侧选择一份回测存档，或在底部「设置」面板点击开始运行一次回测" :image-size="72" />
+            </div>
+            <template v-else>
+              <div class="arch-kpi-strip mono">
+                <div class="kpi-item title-item">
+                  <span class="kpi-lbl">{{ currentDetail.summary.eaName }}</span>
+                  <b class="kpi-name">{{ currentDetail.summary.name }}</b>
+                </div>
+                <div class="kpi-item">
+                  <span class="kpi-lbl">净利润</span>
+                  <b :class="(currentDetail.summary.metrics?.netProfit || 0) >= 0 ? 'pos' : 'neg'">
+                    {{ fmtUsd(currentDetail.summary.metrics?.netProfit) }}
+                  </b>
+                </div>
+                <div class="kpi-item">
+                  <span class="kpi-lbl">盈利因子 PF</span>
+                  <b>{{ (currentDetail.summary.metrics?.profitFactor || 0).toFixed(2) }}</b>
+                </div>
+                <div class="kpi-item">
+                  <span class="kpi-lbl">最大回撤</span>
+                  <b class="neg">{{ (currentDetail.summary.metrics?.maxEquityDrawdownPct || 0).toFixed(1) }}%</b>
+                </div>
+                <div class="kpi-item">
+                  <span class="kpi-lbl">夏普 / 恢复</span>
+                  <b>
+                    {{ (currentDetail.summary.metrics?.sharpeRatio || 0).toFixed(2) }} /
+                    {{ (currentDetail.summary.metrics?.recoveryFactor || 0).toFixed(2) }}
+                  </b>
+                </div>
+                <div class="kpi-item">
+                  <span class="kpi-lbl">交易数 / 胜率</span>
+                  <b>
+                    {{ currentDetail.summary.metrics?.totalTrades || 0 }} /
+                    {{ (currentDetail.summary.metrics?.winRatePct || 0).toFixed(0) }}%
+                  </b>
                 </div>
               </div>
-            </template>
 
-            <el-form :model="jobForm" label-position="top" size="small" class="tester-form">
-              <div class="form-grid-3">
-                <el-form-item label="EA 程序 (.ex5 路径或名称)">
-                  <el-select
-                    v-model="jobForm.eaPath"
-                    filterable
-                    allow-create
-                    default-first-option
-                    placeholder="选择 Agent 扫描的 .ex5 或手工输入"
-                    style="width: 100%"
-                  >
-                    <el-option
-                      v-for="ex in discoveredExperts"
-                      :key="ex"
-                      :label="ex"
-                      :value="ex"
-                    />
-                  </el-select>
-                </el-form-item>
-
-                <el-form-item label="关联实盘策略（可选，用于一键同步护盾）">
-                  <el-select v-model="jobForm.strategyId" clearable placeholder="不绑定" style="width: 100%">
-                    <el-option
-                      v-for="s in mt5LiveStrategies"
-                      :key="s.strategyId"
-                      :label="`${s.name} (Magic ${s.magicNumber} · ${s.symbol})`"
-                      :value="s.strategyId"
-                    />
-                  </el-select>
-                </el-form-item>
-
-                <el-form-item label="任务 / 存档名称（留空自动命名）">
-                  <el-input v-model="jobForm.name" placeholder="例如：黄金突破 v3.2 止损优化" />
-                </el-form-item>
+              <div class="charts-pad">
+                <Mt5BacktestReportCharts
+                  :initial-deposit="currentDetail.summary.initialDeposit || 10000"
+                  :equity-curve="currentDetail.equityCurve || []"
+                  :diagnostics="currentDetail.diagnostics || {}"
+                  :optimization-passes="currentDetail.optimizationPasses || []"
+                />
               </div>
+            </template>
+          </div>
 
-              <div class="form-grid-3">
-                <el-form-item label="交易品种（支持多选批量排队）">
+          <!-- CENTER VIEW 2: LIVE JOB CURVE -->
+          <div v-else-if="centerMode === 'live-curve'" class="main-scroll-body charts-pad">
+            <div v-if="!selectedJob" class="center-empty">
+              <el-empty description="在左侧「测试任务队列」中点击支持实时曲线的任务查看进度" :image-size="72" />
+            </div>
+            <template v-else>
+              <div class="live-job-hdr">
+                <span class="mono">
+                  <b>{{ selectedJob.name }}</b> · {{ selectedJob.symbol }} {{ selectedJob.timeframe }}
+                  · {{ jobStatusLabels[selectedJob.status] || selectedJob.status }}
+                </span>
+                <div class="hdr-actions">
+                  <el-button size="small" plain @click="openJobDrawer(selectedJob, 'files')">原始文件</el-button>
+                  <el-button
+                    v-if="selectedJob.archiveId"
+                    size="small"
+                    type="primary"
+                    plain
+                    @click="onSelectArchiveFromTree(selectedJob.archiveId)"
+                  >
+                    查看归档报告
+                  </el-button>
+                </div>
+              </div>
+              <Mt5BacktestLiveCurve
+                v-if="selectedJob.liveCurve"
+                :key="selectedJob.jobId"
+                :job-id="selectedJob.jobId"
+              />
+              <el-empty v-else description="该任务未启用实时净值采样，可点击右上角查看原始文件或归档报告" :image-size="64" />
+            </template>
+          </div>
+
+          <!-- CENTER VIEW 3: MULTI-ARCHIVE A/B COMPARE -->
+          <div v-else-if="centerMode === 'compare'" class="main-scroll-body charts-pad">
+            <div class="cmp-bar">
+              <el-select
+                v-model="selectedCompareIds"
+                multiple
+                :multiple-limit="4"
+                filterable
+                size="small"
+                placeholder="选择 2~4 份存档进行对比"
+                style="flex: 1; max-width: 520px"
+              >
+                <el-option
+                  v-for="a in archives"
+                  :key="a.archiveId"
+                  :value="a.archiveId"
+                  :label="`${a.name} (${a.symbol} ${a.timeframe} · PF ${(a.metrics?.profitFactor || 0).toFixed(2)})`"
+                />
+              </el-select>
+              <el-button size="small" type="primary" :disabled="selectedCompareIds.length < 2" :loading="comparing" @click="runCompare">
+                执行对比
+              </el-button>
+              <el-button size="small" type="success" :disabled="selectedCompareIds.length < 2" :loading="comparingAi" @click="runCompareAi">
+                AI 评审
+              </el-button>
+            </div>
+
+            <div v-if="compareData" class="detail-stack" style="margin-top: 10px">
+              <el-card shadow="never" v-if="compareAiResult">
+                <template #header>
+                  <div class="card-hdr">
+                    <span class="card-hdr-title">AI 多版本迭代对比裁决</span>
+                    <span class="mono muted">{{ compareAiResult.provider }} / {{ compareAiResult.model }}</span>
+                  </div>
+                </template>
+                <p class="exec-summary">{{ compareAiResult.comparison.verdictCn }}</p>
+                <p class="muted"><b>过拟合核查：</b>{{ compareAiResult.comparison.overfittingCheckCn }}</p>
+                <div class="two-col" style="margin-top: 8px">
+                  <div class="list-box good">
+                    <div class="list-title">主要改进</div>
+                    <ul><li v-for="(x, i) in compareAiResult.comparison.keyImprovements" :key="i">{{ x }}</li></ul>
+                  </div>
+                  <div class="list-box warn">
+                    <div class="list-title">退化 / 风险提示</div>
+                    <ul><li v-for="(x, i) in compareAiResult.comparison.keyRegressions" :key="i">{{ x }}</li></ul>
+                  </div>
+                </div>
+                <p class="next-plan" style="margin-top: 8px"><b>下一步建议：</b>{{ compareAiResult.comparison.nextStepRecommendationCn }}</p>
+              </el-card>
+
+              <el-card shadow="never">
+                <template #header><span class="card-hdr-title">归一化资金净值曲线叠加（基准 = 100）</span></template>
+                <Mt5BacktestCompareChart :curves="compareData.curves || []" />
+              </el-card>
+
+              <el-card shadow="never">
+                <template #header><span class="card-hdr-title">核心绩效指标横向对比</span></template>
+                <el-table :data="compareData.archives || []" size="small" stripe class="mt5-dense-table">
+                  <el-table-column prop="name" label="存档名称" min-width="190" />
+                  <el-table-column label="净利润" width="105" align="right"><template #default="{ row }"><b class="mono" :class="row.metrics.netProfit >= 0 ? 'pos' : 'neg'">{{ fmtUsd(row.metrics.netProfit) }}</b></template></el-table-column>
+                  <el-table-column label="PF" width="70" align="right"><template #default="{ row }"><span class="mono">{{ row.metrics.profitFactor.toFixed(2) }}</span></template></el-table-column>
+                  <el-table-column label="最大回撤%" width="90" align="right"><template #default="{ row }"><span class="mono">{{ row.metrics.maxEquityDrawdownPct.toFixed(1) }}%</span></template></el-table-column>
+                  <el-table-column label="MC 95% DD" width="90" align="right"><template #default="{ row }"><span class="mono">{{ (row.monteCarloDd95Pct || 0).toFixed(1) }}%</span></template></el-table-column>
+                  <el-table-column label="恢复因子" width="80" align="right"><template #default="{ row }"><span class="mono">{{ row.metrics.recoveryFactor.toFixed(2) }}</span></template></el-table-column>
+                  <el-table-column label="夏普" width="70" align="right"><template #default="{ row }"><span class="mono">{{ row.metrics.sharpeRatio.toFixed(2) }}</span></template></el-table-column>
+                  <el-table-column label="交易数 / 胜率" width="110" align="right"><template #default="{ row }"><span class="mono">{{ row.metrics.totalTrades }} / {{ row.metrics.winRatePct.toFixed(0) }}%</span></template></el-table-column>
+                </el-table>
+              </el-card>
+
+              <el-card shadow="never">
+                <template #header><span class="card-hdr-title">.set 参数差异高亮表 (Config Diff)</span></template>
+                <el-table :data="compareData.paramDiffs || []" size="small" stripe max-height="240" class="mt5-dense-table">
+                  <el-table-column label="参数名" min-width="160">
+                    <template #default="{ row }">
+                      <code class="mono">{{ row.paramName }}</code>
+                      <el-tag v-if="row.changed" size="small" type="warning" style="margin-left: 6px">有变更</el-tag>
+                    </template>
+                  </el-table-column>
+                  <el-table-column
+                    v-for="a in compareData.archives || []"
+                    :key="a.archiveId"
+                    :label="a.name"
+                    min-width="130"
+                  >
+                    <template #default="{ row }">
+                      <span class="mono" :class="{ 'diff-val': row.changed }">{{ row.values?.[a.archiveId] ?? '--' }}</span>
+                    </template>
+                  </el-table-column>
+                </el-table>
+              </el-card>
+            </div>
+          </div>
+
+          <!-- CENTER VIEW 4: FULL ARCHIVE MANAGEMENT TABLE -->
+          <div v-else class="main-table-body">
+            <div class="archive-filter-bar">
+              <div class="filter-left">
+                <el-input v-model="archiveFilter.q" size="small" clearable placeholder="搜索存档名 / EA / 备注..." style="width: 195px" @keyup.enter="loadArchives" />
+                <el-select v-model="archiveFilter.symbol" size="small" style="width: 105px" @change="loadArchives">
+                  <el-option label="全部品种" value="ALL" />
+                  <el-option v-for="sym in symbolChoices" :key="sym" :label="sym" :value="sym" />
+                </el-select>
+                <el-select v-model="archiveFilter.archiveMode" size="small" style="width: 105px" @change="loadArchives">
+                  <el-option label="自动+手动" value="ALL" />
+                  <el-option label="仅自动" value="AUTO" />
+                  <el-option label="仅手动" value="MANUAL" />
+                </el-select>
+                <el-select v-model="archiveFilter.status" size="small" style="width: 105px" @change="loadArchives">
+                  <el-option label="全部状态" value="ALL" />
+                  <el-option label="正式存档" value="ARCHIVED" />
+                  <el-option label="草稿" value="STAGING" />
+                </el-select>
+                <el-checkbox v-model="archiveFilter.starredOnly" @change="loadArchives">仅星标</el-checkbox>
+              </div>
+              <div class="filter-right">
+                <el-button size="small" type="warning" plain :disabled="selectedCompareIds.length < 2" @click="goCompareSelected">
+                  对比已选 ({{ selectedCompareIds.length }})
+                </el-button>
+                <el-button size="small" type="primary" @click="openImportDialog">+ 手动建档</el-button>
+              </div>
+            </div>
+
+            <div class="table-fill">
+              <el-table
+                :data="archives"
+                size="small"
+                stripe
+                height="100%"
+                class="mt5-dense-table"
+                @selection-change="onArchiveSelectionChange"
+                empty-text="暂无存档数据"
+              >
+                <el-table-column type="selection" width="38" />
+                <el-table-column label="★" width="42" align="center">
+                  <template #default="{ row }">
+                    <button class="star-btn" :class="{ active: row.starred }" @click="toggleStar(row)">
+                      {{ row.starred ? '★' : '☆' }}
+                    </button>
+                  </template>
+                </el-table-column>
+                <el-table-column label="存档名称 / EA" min-width="210">
+                  <template #default="{ row }">
+                    <div class="arch-name-cell">
+                      <a class="arch-link" @click="onSelectArchiveFromTree(row.archiveId)">{{ row.name }}</a>
+                      <div class="arch-sub mono">
+                        {{ row.eaName }} · {{ row.symbol }} {{ row.timeframe }}
+                        <span v-if="row.versionTag"> · {{ row.versionTag }}</span>
+                      </div>
+                    </div>
+                  </template>
+                </el-table-column>
+                <el-table-column label="类型" width="120">
+                  <template #default="{ row }">
+                    <el-tag size="small" :type="row.archiveMode === 'MANUAL' ? 'primary' : 'success'" effect="plain">
+                      {{ row.archiveMode === 'MANUAL' ? '手动' : '自动' }}
+                    </el-tag>
+                    <el-tag v-if="row.status === 'STAGING'" size="small" type="warning" style="margin-left: 4px">草稿</el-tag>
+                  </template>
+                </el-table-column>
+                <el-table-column label="净利润" width="100" align="right">
+                  <template #default="{ row }">
+                    <b class="mono" :class="(row.metrics?.netProfit || 0) >= 0 ? 'pos' : 'neg'">
+                      {{ fmtUsd(row.metrics?.netProfit) }}
+                    </b>
+                  </template>
+                </el-table-column>
+                <el-table-column label="PF" width="66" align="right">
+                  <template #default="{ row }"><span class="mono">{{ (row.metrics?.profitFactor || 0).toFixed(2) }}</span></template>
+                </el-table-column>
+                <el-table-column label="回撤" width="76" align="right">
+                  <template #default="{ row }"><span class="mono">{{ (row.metrics?.maxEquityDrawdownPct || 0).toFixed(1) }}%</span></template>
+                </el-table-column>
+                <el-table-column label="交易/胜率" width="100" align="right">
+                  <template #default="{ row }">
+                    <span class="mono">{{ row.metrics?.totalTrades || 0 }} / {{ (row.metrics?.winRatePct || 0).toFixed(0) }}%</span>
+                  </template>
+                </el-table-column>
+                <el-table-column label="AI" width="82" align="center">
+                  <template #default="{ row }">
+                    <el-tag
+                      v-if="row.latestAiGrade"
+                      size="small"
+                      effect="dark"
+                      :type="gradeTagType(row.latestAiGrade)"
+                      style="cursor: pointer"
+                      @click="openArchiveAi(row.archiveId)"
+                    >
+                      {{ row.latestAiGrade }}
+                    </el-tag>
+                    <el-button v-else link type="primary" size="small" @click="openArchiveAi(row.archiveId)">诊断</el-button>
+                  </template>
+                </el-table-column>
+                <el-table-column label="归档时间" width="128">
+                  <template #default="{ row }"><span class="mono">{{ formatBjt(row.createdAtUtcMs) }}</span></template>
+                </el-table-column>
+                <el-table-column label="操作" width="155" fixed="right" align="right">
+                  <template #default="{ row }">
+                    <el-button link type="primary" size="small" @click="openArchiveReport(row.archiveId)">复盘</el-button>
+                    <el-button link type="success" size="small" @click="openArchiveAi(row.archiveId)">AI</el-button>
+                    <el-dropdown trigger="click" size="small" @command="(cmd: string) => onArchiveMoreCmd(cmd, row)">
+                      <el-button link size="small" style="margin-left: 4px">更多 ▾</el-button>
+                      <template #dropdown>
+                        <el-dropdown-menu>
+                          <el-dropdown-item v-if="row.status === 'STAGING' || row.archiveMode === 'AUTO'" command="promote">转为永久存档</el-dropdown-item>
+                          <el-dropdown-item command="edit">编辑元数据与源码</el-dropdown-item>
+                          <el-dropdown-item command="zip">导出归档 ZIP</el-dropdown-item>
+                          <el-dropdown-item divided command="delete" style="color: var(--apple-red)">删除存档</el-dropdown-item>
+                        </el-dropdown-menu>
+                      </template>
+                    </el-dropdown>
+                  </template>
+                </el-table-column>
+              </el-table>
+            </div>
+          </div>
+        </div>
+      </template>
+
+      <!-- BOTTOM STRATEGY TESTER PANEL CONTENT -->
+      <template #bottom>
+        <!-- TESTER TAB 1: SETTINGS (MT5 NATIVE COMPACT FORM + START BUTTON) -->
+        <div v-if="testerTab === 'settings'" class="tester-pane">
+          <div class="tester-scroll">
+            <el-form :model="jobForm" label-position="left" label-width="76px" size="small" class="tester-compact-form">
+              <div class="tester-grid">
+                <el-form-item label="EA 程序">
+                  <el-select v-model="jobForm.eaPath" filterable allow-create default-first-option placeholder=".ex5 路径" style="width: 100%">
+                    <el-option v-for="ex in discoveredExperts" :key="ex" :label="ex" :value="ex" />
+                  </el-select>
+                </el-form-item>
+
+                <el-form-item label="交易品种">
                   <el-select v-model="jobForm.symbols" multiple filterable allow-create collapse-tags style="width: 100%">
                     <el-option v-for="sym in symbolChoices" :key="sym" :label="sym" :value="sym" />
                   </el-select>
                 </el-form-item>
 
-                <el-form-item label="K 线周期（支持多选批量排队）">
+                <el-form-item label="K线周期">
                   <el-select v-model="jobForm.timeframes" multiple collapse-tags style="width: 100%">
                     <el-option v-for="tf in ['M1', 'M5', 'M10', 'M15', 'M30', 'H1', 'H4', 'D1']" :key="tf" :label="tf" :value="tf" />
                   </el-select>
                 </el-form-item>
 
-                <el-form-item label="回测时间区间">
-                  <div class="date-row">
-                    <el-date-picker v-model="jobForm.fromDate" type="date" value-format="YYYY-MM-DD" style="width: 48%" />
+                <el-form-item label="日期区间">
+                  <div class="inline-row">
+                    <el-date-picker v-model="jobForm.fromDate" type="date" value-format="YYYY-MM-DD" style="width: 118px" />
                     <span>~</span>
-                    <el-date-picker v-model="jobForm.toDate" type="date" value-format="YYYY-MM-DD" style="width: 48%" />
-                  </div>
-                  <div class="preset-btns">
-                    <el-button link size="small" @click="applyDatePreset(1)">近1月</el-button>
-                    <el-button link size="small" @click="applyDatePreset(3)">近3月</el-button>
-                    <el-button link size="small" @click="applyDatePreset(6)">近6月</el-button>
-                    <el-button link size="small" @click="applyDatePreset(12)">近1年</el-button>
+                    <el-date-picker v-model="jobForm.toDate" type="date" value-format="YYYY-MM-DD" style="width: 118px" />
+                    <el-button link size="small" @click="applyDatePreset(1)">1M</el-button>
+                    <el-button link size="small" @click="applyDatePreset(3)">3M</el-button>
+                    <el-button link size="small" @click="applyDatePreset(6)">6M</el-button>
+                    <el-button link size="small" @click="applyDatePreset(12)">1Y</el-button>
                   </div>
                 </el-form-item>
-              </div>
 
-              <div class="form-grid-4">
-                <el-form-item label="建模模式 (Model)">
+                <el-form-item label="建模模式">
                   <el-select v-model="jobForm.model" style="width: 100%">
                     <el-option :value="4" label="基于真实报价的每次报价 (4)" />
                     <el-option :value="0" label="每次报价 (0)" />
@@ -126,24 +465,24 @@
                   </el-select>
                 </el-form-item>
 
-                <el-form-item label="执行延迟 (Execution)">
-                  <el-select v-model="jobForm.executionMode" style="width: 100%">
-                    <el-option :value="0" label="无延迟 (0ms)" />
-                    <el-option :value="20" label="固定 20ms" />
-                    <el-option :value="50" label="固定 50ms" />
-                    <el-option :value="120" label="固定 120ms（弱网压测）" />
-                    <el-option :value="-1" label="随机延迟" />
-                  </el-select>
+                <el-form-item label="执行延迟">
+                  <div class="inline-row">
+                    <el-select v-model="jobForm.executionMode" style="flex: 1">
+                      <el-option :value="0" label="无延迟 (0ms)" />
+                      <el-option :value="20" label="固定 20ms" />
+                      <el-option :value="50" label="固定 50ms" />
+                      <el-option :value="120" label="固定 120ms" />
+                      <el-option :value="-1" label="随机延迟" />
+                    </el-select>
+                    <span class="mini-lbl">点差</span>
+                    <el-input-number v-model="jobForm.spread" :min="0" :max="500" controls-position="right" style="width: 78px" />
+                  </div>
                 </el-form-item>
 
-                <el-form-item label="点差 (0=当前历史点差)">
-                  <el-input-number v-model="jobForm.spread" :min="0" :max="500" style="width: 100%" />
-                </el-form-item>
-
-                <el-form-item label="初始入金 / 杠杆">
-                  <div class="date-row">
-                    <el-input-number v-model="jobForm.deposit" :min="100" :step="1000" controls-position="right" style="width: 58%" />
-                    <el-select v-model="jobForm.leverage" style="width: 40%">
+                <el-form-item label="入金/杠杆">
+                  <div class="inline-row">
+                    <el-input-number v-model="jobForm.deposit" :min="100" :step="1000" controls-position="right" style="flex: 1" />
+                    <el-select v-model="jobForm.leverage" style="width: 82px">
                       <el-option value="1:50" label="1:50" />
                       <el-option value="1:100" label="1:100" />
                       <el-option value="1:200" label="1:200" />
@@ -151,423 +490,255 @@
                     </el-select>
                   </div>
                 </el-form-item>
-              </div>
 
-              <div class="form-grid-4">
-                <el-form-item label="优化模式 (Optimization)">
-                  <el-select v-model="jobForm.optimization" style="width: 100%">
-                    <el-option :value="0" label="禁用（单次回测）" />
-                    <el-option :value="2" label="快速遗传算法 (推荐)" />
-                    <el-option :value="1" label="慢速完整穷举" />
-                    <el-option :value="3" label="所有市场报价品种" />
-                  </el-select>
-                </el-form-item>
-
-                <el-form-item label="优化目标 (Criterion)">
-                  <el-select v-model="jobForm.optimizationCriterion" :disabled="jobForm.optimization === 0" style="width: 100%">
-                    <el-option :value="0" label="最大余额" />
-                    <el-option :value="1" label="余额 × 盈利因子" />
-                    <el-option :value="2" label="余额 × 预期收益" />
-                    <el-option :value="3" label="余额 × (100 - 回撤)" />
-                    <el-option :value="4" label="余额 × 恢复因子" />
-                    <el-option :value="5" label="夏普比率" />
-                    <el-option :value="6" label="自定义 OnTester()" />
-                  </el-select>
-                </el-form-item>
-
-                <el-form-item label="前向验证 (Forward 防过拟合)">
-                  <el-select v-model="jobForm.forwardMode" style="width: 100%">
-                    <el-option :value="0" label="关闭" />
-                    <el-option :value="1" label="1/2 前向盲测" />
-                    <el-option :value="2" label="1/3 前向盲测 (推荐)" />
-                    <el-option :value="3" label="1/4 前向盲测" />
-                    <el-option :value="4" label="自定义前向日期" />
-                  </el-select>
-                </el-form-item>
-
-                <el-form-item label="存档方式 & 可视化">
-                  <div class="date-row">
-                    <el-select v-model="jobForm.archiveMode" style="width: 58%">
-                      <el-option value="AUTO" label="完成后自动存档" />
-                      <el-option value="MANUAL" label="标记为手动永久档" />
+                <el-form-item label="优化模式">
+                  <div class="inline-row">
+                    <el-select v-model="jobForm.optimization" style="flex: 1">
+                      <el-option :value="0" label="禁用（单次回测）" />
+                      <el-option :value="2" label="快速遗传算法" />
+                      <el-option :value="1" label="慢速完整穷举" />
+                      <el-option :value="3" label="所有市场报价品种" />
                     </el-select>
-                    <el-checkbox v-model="jobForm.visual">可视化</el-checkbox>
+                    <el-select v-model="jobForm.optimizationCriterion" :disabled="jobForm.optimization === 0" style="width: 115px">
+                      <el-option :value="0" label="最大余额" />
+                      <el-option :value="1" label="余额×PF" />
+                      <el-option :value="4" label="余额×恢复" />
+                      <el-option :value="5" label="夏普比率" />
+                      <el-option :value="6" label="OnTester()" />
+                    </el-select>
                   </div>
                 </el-form-item>
-              </div>
 
-              <el-form-item v-if="jobForm.forwardMode === 4" label="自定义前向起始日期 (ForwardDate)">
-                <el-date-picker v-model="jobForm.forwardDate" type="date" value-format="YYYY-MM-DD" />
-              </el-form-item>
-              <el-form-item v-if="canStreamCurve" label="回测净值">
-                <el-checkbox v-model="jobForm.liveCurve">实时曲线（EA 已接入采样）</el-checkbox>
-              </el-form-item>
-
-              <!-- .SET PARAMETER VISUAL EDITOR -->
-              <div class="set-editor-box">
-                <div class="set-editor-hdr">
-                  <span><b>EA 输入参数编辑器 (.set)</b> · 共 {{ jobForm.parameters.length }} 项</span>
-                  <div class="hdr-actions">
-                    <label class="file-btn">
-                      导入 .set 文件
-                      <input type="file" accept=".set,.txt" hidden @change="onUploadSetFileForRunner" />
-                    </label>
-                    <el-button size="small" @click="addRunnerParamRow">+ 新增参数</el-button>
-                    <el-button size="small" @click="downloadRunnerSet">导出 .set</el-button>
+                <el-form-item label="前向验证">
+                  <div class="inline-row">
+                    <el-select v-model="jobForm.forwardMode" style="flex: 1">
+                      <el-option :value="0" label="关闭" />
+                      <el-option :value="1" label="1/2 前向" />
+                      <el-option :value="2" label="1/3 前向" />
+                      <el-option :value="3" label="1/4 前向" />
+                      <el-option :value="4" label="自定义日期" />
+                    </el-select>
+                    <el-date-picker
+                      v-if="jobForm.forwardMode === 4"
+                      v-model="jobForm.forwardDate"
+                      type="date"
+                      value-format="YYYY-MM-DD"
+                      style="width: 112px"
+                    />
                   </div>
-                </div>
+                </el-form-item>
 
-                <el-table :data="jobForm.parameters" size="small" max-height="210" empty-text="可点击「导入 .set 文件」或「新增参数」配置 EA 输入">
-                  <el-table-column label="参数名" min-width="150">
-                    <template #default="{ row }"><el-input v-model="row.name" size="small" class="mono" /></template>
-                  </el-table-column>
-                  <el-table-column label="当前值" width="110">
-                    <template #default="{ row }"><el-input v-model="row.value" size="small" class="mono" /></template>
-                  </el-table-column>
-                  <el-table-column label="优化起点" width="90">
-                    <template #default="{ row }"><el-input v-model="row.start" size="small" class="mono" /></template>
-                  </el-table-column>
-                  <el-table-column label="步长" width="80">
-                    <template #default="{ row }"><el-input v-model="row.step" size="small" class="mono" /></template>
-                  </el-table-column>
-                  <el-table-column label="终点" width="90">
-                    <template #default="{ row }"><el-input v-model="row.stop" size="small" class="mono" /></template>
-                  </el-table-column>
-                  <el-table-column label="优化" width="60" align="center">
-                    <template #default="{ row }"><el-checkbox v-model="row.optimize" /></template>
-                  </el-table-column>
-                  <el-table-column width="60" align="center">
-                    <template #default="{ $index }">
-                      <el-button link type="danger" size="small" @click="jobForm.parameters.splice($index, 1)">删</el-button>
-                    </template>
-                  </el-table-column>
-                </el-table>
-              </div>
+                <el-form-item label="关联策略">
+                  <el-select v-model="jobForm.strategyId" clearable placeholder="不绑定" style="width: 100%">
+                    <el-option
+                      v-for="s in mt5LiveStrategies"
+                      :key="s.strategyId"
+                      :label="`${s.name} (#${s.magicNumber})`"
+                      :value="s.strategyId"
+                    />
+                  </el-select>
+                </el-form-item>
 
-              <div class="submit-row">
-                <el-input v-model="jobForm.notes" size="small" placeholder="可选：记录本次实验假设或修改说明（会写入存档备注）" style="max-width: 480px" />
-                <el-button type="primary" :loading="submittingJob" @click="submitBacktestJob">
-                  {{ jobForm.mockRun ? '立即运行模拟回测并存档' : `提交 ${jobForm.symbols.length * jobForm.timeframes.length} 个 MT5 回测任务` }}
-                </el-button>
+                <el-form-item label="存档/名称">
+                  <div class="inline-row">
+                    <el-input v-model="jobForm.name" placeholder="留空自动命名" style="flex: 1" />
+                    <el-select v-model="jobForm.archiveMode" style="width: 86px">
+                      <el-option value="AUTO" label="自动档" />
+                      <el-option value="MANUAL" label="永久档" />
+                    </el-select>
+                  </div>
+                </el-form-item>
+
+                <el-form-item label="选项">
+                  <div class="inline-row">
+                    <el-checkbox v-model="jobForm.visual">可视化</el-checkbox>
+                    <el-checkbox v-if="canStreamCurve" v-model="jobForm.liveCurve">实时曲线</el-checkbox>
+                    <el-switch v-model="jobForm.mockRun" size="small" active-text="模拟" inactive-text="真机" />
+                  </div>
+                </el-form-item>
               </div>
             </el-form>
-          </el-card>
+          </div>
 
-          <!-- REALTIME JOB QUEUE -->
-          <el-card shadow="never">
-            <template #header>
-              <div class="card-hdr">
-                <span class="card-hdr-title">MT5 回测任务队列（共 {{ jobs.length }} 条）</span>
-                <el-button size="small" @click="loadJobs">刷新队列</el-button>
-              </div>
-            </template>
-
-            <el-table :data="jobs" size="small" stripe empty-text="暂无 MT5 回测任务">
-              <el-table-column prop="name" label="任务名称" min-width="190" />
-              <el-table-column label="品种 / 周期" width="120">
-                <template #default="{ row }">
-                  <b class="mono">{{ row.symbol }}</b> · {{ row.timeframe }}
-                </template>
-              </el-table-column>
-              <el-table-column label="区间" width="175">
-                <template #default="{ row }"><span class="mono">{{ row.fromDate }} ~ {{ row.toDate }}</span></template>
-              </el-table-column>
-              <el-table-column label="状态 / 进度" width="150">
-                <template #default="{ row }">
-                  <el-tag
-                    size="small"
-                    effect="dark"
-                    :type="row.status === 'COMPLETED' ? 'success' : row.status === 'FAILED' ? 'danger' : row.status === 'CANCELLED' ? 'info' : 'warning'"
-                  >
-                    {{ jobStatusLabels[row.status] || row.status }}
-                  </el-tag>
-                </template>
-              </el-table-column>
-              <el-table-column label="执行日志" min-width="260">
-                <template #default="{ row }">
-                  <div class="mini-log mono">
-                    {{ (row.logs || []).slice(-2).join(' | ') || row.errorMessage || '--' }}
-                  </div>
-                </template>
-              </el-table-column>
-              <el-table-column label="操作" width="290" fixed="right">
-                <template #default="{ row }">
-                  <el-button v-if="row.liveCurve" link type="primary" size="small" @click="openJobDrawer(row, 'curve')">
-                    {{ terminalJobStatuses.includes(row.status) ? '净值曲线' : '实时曲线' }}
-                  </el-button>
-                  <el-button v-if="!row.mockRun && ['COMPLETED', 'FAILED', 'PARSING'].includes(row.status)"
-                    link size="small" @click="openJobDrawer(row, 'files')">
-                    原始文件
-                  </el-button>
-                  <el-button v-if="row.archiveId" link type="primary" size="small" @click="openArchiveReport(row.archiveId)">
-                    查看存档
-                  </el-button>
-                  <el-button v-if="row.status === 'COMPLETED' && row.archiveId" link size="small"
-                    @click="copilotJobId = row.jobId; store.aiDrawerOpen = true">
-                    回撤助手
-                  </el-button>
-                  <el-button v-if="row.archiveId" link type="success" size="small" @click="openArchiveAi(row.archiveId)">
-                    AI 分析
-                  </el-button>
-                  <el-button
-                    v-if="['QUEUED', 'DISPATCHED', 'RUNNING'].includes(row.status)"
-                    link
-                    type="danger"
-                    size="small"
-                    @click="cancelJob(row.jobId)"
-                  >
-                    取消
-                  </el-button>
-                </template>
-              </el-table-column>
-            </el-table>
-          </el-card>
-        </div>
-      </el-tab-pane>
-
-      <!-- ==================== TAB 2: ARCHIVE LIBRARY (MANUAL & AUTO) ==================== -->
-      <el-tab-pane :label="`回测存档库 (${archives.length})`" name="archives">
-        <el-card shadow="never">
-          <template #header>
-            <div class="archive-filter-bar">
-              <div class="filter-left">
-                <el-input v-model="archiveFilter.q" size="small" clearable placeholder="搜索存档名 / EA / 备注..." style="width: 210px" @keyup.enter="loadArchives" />
-                <el-select v-model="archiveFilter.symbol" size="small" style="width: 115px" @change="loadArchives">
-                  <el-option label="全部品种" value="ALL" />
-                  <el-option v-for="sym in symbolChoices" :key="sym" :label="sym" :value="sym" />
-                </el-select>
-                <el-select v-model="archiveFilter.archiveMode" size="small" style="width: 115px" @change="loadArchives">
-                  <el-option label="自动+手动" value="ALL" />
-                  <el-option label="仅自动存档" value="AUTO" />
-                  <el-option label="仅手动存档" value="MANUAL" />
-                </el-select>
-                <el-select v-model="archiveFilter.status" size="small" style="width: 115px" @change="loadArchives">
-                  <el-option label="全部状态" value="ALL" />
-                  <el-option label="正式存档" value="ARCHIVED" />
-                  <el-option label="草稿待转正" value="STAGING" />
-                </el-select>
-                <el-checkbox v-model="archiveFilter.starredOnly" @change="loadArchives">仅星标</el-checkbox>
-              </div>
-
-              <div class="filter-right">
-                <el-button
-                  size="small"
-                  type="warning"
-                  plain
-                  :disabled="selectedCompareIds.length < 2"
-                  @click="goCompareSelected"
-                >
-                  A/B 对比已选 ({{ selectedCompareIds.length }})
-                </el-button>
-                <el-button size="small" type="primary" @click="openImportDialog">+ 手动上传建档</el-button>
-              </div>
-            </div>
-          </template>
-
-          <el-table
-            :data="archives"
-            size="small"
-            stripe
-            @selection-change="onArchiveSelectionChange"
-            empty-text="暂无存档数据，可点击「手动上传建档」导入 MT5 HTML/XML 报告，或在控制台运行一次回测"
-          >
-            <el-table-column type="selection" width="40" />
-            <el-table-column label="星标" width="52" align="center">
-              <template #default="{ row }">
-                <button class="star-btn" :class="{ active: row.starred }" @click="toggleStar(row)">
-                  {{ row.starred ? '★' : '☆' }}
-                </button>
-              </template>
-            </el-table-column>
-            <el-table-column label="存档名称 / EA" min-width="230">
-              <template #default="{ row }">
-                <div class="arch-name-cell">
-                  <a class="arch-link" @click="openArchiveReport(row.archiveId)">{{ row.name }}</a>
-                  <div class="arch-sub mono">
-                    {{ row.eaName }} · {{ row.symbol }} {{ row.timeframe }}
-                    <span v-if="row.versionTag"> · {{ row.versionTag }}</span>
-                  </div>
-                </div>
-              </template>
-            </el-table-column>
-            <el-table-column label="存档类型" width="140">
-              <template #default="{ row }">
-                <el-tag size="small" :type="row.archiveMode === 'MANUAL' ? 'primary' : 'success'" effect="plain">
-                  {{ row.archiveMode === 'MANUAL' ? '手动' : '自动' }}
-                </el-tag>
-                <el-tag v-if="row.status === 'STAGING'" size="small" type="warning" style="margin-left: 4px">草稿</el-tag>
-                <el-tag v-else-if="row.hasForward" size="small" type="info" style="margin-left: 4px">前向</el-tag>
-              </template>
-            </el-table-column>
-            <el-table-column label="净利润" width="105" align="right">
-              <template #default="{ row }">
-                <b class="mono" :class="(row.metrics?.netProfit || 0) >= 0 ? 'pos' : 'neg'">
-                  {{ fmtUsd(row.metrics?.netProfit) }}
-                </b>
-              </template>
-            </el-table-column>
-            <el-table-column label="PF" width="70" align="right">
-              <template #default="{ row }"><span class="mono">{{ (row.metrics?.profitFactor || 0).toFixed(2) }}</span></template>
-            </el-table-column>
-            <el-table-column label="最大回撤" width="88" align="right">
-              <template #default="{ row }"><span class="mono">{{ (row.metrics?.maxEquityDrawdownPct || 0).toFixed(1) }}%</span></template>
-            </el-table-column>
-            <el-table-column label="交易数 / 胜率" width="115" align="right">
-              <template #default="{ row }">
-                <span class="mono">{{ row.metrics?.totalTrades || 0 }} / {{ (row.metrics?.winRatePct || 0).toFixed(0) }}%</span>
-              </template>
-            </el-table-column>
-            <el-table-column label="AI 诊断" width="105" align="center">
-              <template #default="{ row }">
-                <el-tag
-                  v-if="row.latestAiGrade"
-                  size="small"
-                  effect="dark"
-                  :type="gradeTagType(row.latestAiGrade)"
-                  style="cursor: pointer"
-                  @click="openArchiveAi(row.archiveId)"
-                >
-                  评级 {{ row.latestAiGrade }}
-                </el-tag>
-                <el-button v-else link type="primary" size="small" @click="openArchiveAi(row.archiveId)">去诊断</el-button>
-              </template>
-            </el-table-column>
-            <el-table-column label="归档时间 (BJT)" width="135">
-              <template #default="{ row }"><span class="mono">{{ formatBjt(row.createdAtUtcMs) }}</span></template>
-            </el-table-column>
-            <el-table-column label="操作" width="175" fixed="right" align="right">
-              <template #default="{ row }">
-                <el-button link type="primary" size="small" @click="openArchiveReport(row.archiveId)">复盘</el-button>
-                <el-button link type="success" size="small" @click="openArchiveAi(row.archiveId)">AI诊断</el-button>
-                <el-dropdown trigger="click" size="small" @command="(cmd: string) => onArchiveMoreCmd(cmd, row)">
-                  <el-button link size="small" style="margin-left: 6px">
-                    更多 <el-icon style="margin-left: 2px"><ArrowDown /></el-icon>
-                  </el-button>
-                  <template #dropdown>
-                    <el-dropdown-menu>
-                      <el-dropdown-item v-if="row.status === 'STAGING' || row.archiveMode === 'AUTO'" command="promote">
-                        转为永久存档
-                      </el-dropdown-item>
-                      <el-dropdown-item command="edit">编辑元数据与源码</el-dropdown-item>
-                      <el-dropdown-item command="zip">导出归档 ZIP</el-dropdown-item>
-                      <el-dropdown-item divided command="delete" style="color: var(--apple-red)">
-                        删除存档
-                      </el-dropdown-item>
-                    </el-dropdown-menu>
-                  </template>
-                </el-dropdown>
-              </template>
-            </el-table-column>
-          </el-table>
-        </el-card>
-      </el-tab-pane>
-
-      <!-- ==================== TAB 3: MULTI-ARCHIVE A/B COMPARE ==================== -->
-      <el-tab-pane label="多版本 A/B 对比" name="compare">
-        <el-card shadow="never">
-          <div class="cmp-bar">
-            <el-select
-              v-model="selectedCompareIds"
-              multiple
-              :multiple-limit="4"
-              filterable
-              size="small"
-              placeholder="选择 2~4 份存档进行对比"
-              style="width: 560px"
-            >
-              <el-option
-                v-for="a in archives"
-                :key="a.archiveId"
-                :value="a.archiveId"
-                :label="`${a.name} (${a.symbol} ${a.timeframe} · PF ${(a.metrics?.profitFactor || 0).toFixed(2)})`"
+          <div class="tester-start-bar">
+            <div class="start-bar-left">
+              <el-tag v-if="jobForm.parentArchiveId" size="small" type="warning" closable @close="jobForm.parentArchiveId = ''">
+                复跑父档: {{ jobForm.parentArchiveId }}
+              </el-tag>
+              <el-input
+                v-model="jobForm.notes"
+                size="small"
+                placeholder="实验假设 / 参数修改备注..."
+                style="width: 280px"
               />
-            </el-select>
-            <el-button size="small" type="primary" :disabled="selectedCompareIds.length < 2" :loading="comparing" @click="runCompare">
-              执行 A/B 指标与曲线对比
-            </el-button>
-            <el-button size="small" type="success" :disabled="selectedCompareIds.length < 2" :loading="comparingAi" @click="runCompareAi">
-              AI 对比评审（防过拟合校验）
+            </div>
+            <el-button
+              type="success"
+              size="small"
+              class="mt5-start-btn"
+              :loading="submittingJob"
+              @click="submitBacktestJob"
+            >
+              ▶ {{ jobForm.mockRun ? '开始模拟回测' : `开始 (${jobForm.symbols.length * jobForm.timeframes.length})` }}
             </el-button>
           </div>
-        </el-card>
-
-        <div v-if="compareData" class="detail-stack" style="margin-top: 12px">
-          <el-card shadow="never" v-if="compareAiResult">
-            <template #header>
-              <div class="card-hdr">
-                <span class="card-hdr-title">AI 多版本迭代对比裁决</span>
-                <span class="mono muted">{{ compareAiResult.provider }} / {{ compareAiResult.model }}</span>
-              </div>
-            </template>
-            <p class="exec-summary">{{ compareAiResult.comparison.verdictCn }}</p>
-            <p class="muted"><b>过拟合核查：</b>{{ compareAiResult.comparison.overfittingCheckCn }}</p>
-            <div class="two-col" style="margin-top: 8px">
-              <div class="list-box good">
-                <div class="list-title">主要改进</div>
-                <ul><li v-for="(x, i) in compareAiResult.comparison.keyImprovements" :key="i">{{ x }}</li></ul>
-              </div>
-              <div class="list-box warn">
-                <div class="list-title">退化 / 风险提示</div>
-                <ul><li v-for="(x, i) in compareAiResult.comparison.keyRegressions" :key="i">{{ x }}</li></ul>
-              </div>
-            </div>
-            <p class="next-plan" style="margin-top: 8px"><b>下一步建议：</b>{{ compareAiResult.comparison.nextStepRecommendationCn }}</p>
-          </el-card>
-
-          <el-card shadow="never">
-            <template #header><span class="card-hdr-title">归一化资金净值曲线叠加（基准 = 100）</span></template>
-            <Mt5BacktestCompareChart :curves="compareData.curves || []" />
-          </el-card>
-
-          <el-card shadow="never">
-            <template #header><span class="card-hdr-title">核心绩效指标横向对比</span></template>
-            <el-table :data="compareData.archives || []" size="small" stripe>
-              <el-table-column prop="name" label="存档名称" min-width="200" />
-              <el-table-column label="净利润" width="110" align="right"><template #default="{ row }"><b class="mono" :class="row.metrics.netProfit >= 0 ? 'pos' : 'neg'">{{ fmtUsd(row.metrics.netProfit) }}</b></template></el-table-column>
-              <el-table-column label="PF" width="75" align="right"><template #default="{ row }"><span class="mono">{{ row.metrics.profitFactor.toFixed(2) }}</span></template></el-table-column>
-              <el-table-column label="最大回撤%" width="95" align="right"><template #default="{ row }"><span class="mono">{{ row.metrics.maxEquityDrawdownPct.toFixed(1) }}%</span></template></el-table-column>
-              <el-table-column label="MC 95% DD" width="95" align="right"><template #default="{ row }"><span class="mono">{{ (row.monteCarloDd95Pct || 0).toFixed(1) }}%</span></template></el-table-column>
-              <el-table-column label="恢复因子" width="85" align="right"><template #default="{ row }"><span class="mono">{{ row.metrics.recoveryFactor.toFixed(2) }}</span></template></el-table-column>
-              <el-table-column label="夏普" width="75" align="right"><template #default="{ row }"><span class="mono">{{ row.metrics.sharpeRatio.toFixed(2) }}</span></template></el-table-column>
-              <el-table-column label="交易数 / 胜率" width="115" align="right"><template #default="{ row }"><span class="mono">{{ row.metrics.totalTrades }} / {{ row.metrics.winRatePct.toFixed(0) }}%</span></template></el-table-column>
-            </el-table>
-          </el-card>
-
-          <el-card shadow="never">
-            <template #header><span class="card-hdr-title">.set 参数差异高亮表 (Config Diff)</span></template>
-            <el-table :data="compareData.paramDiffs || []" size="small" stripe max-height="260">
-              <el-table-column label="参数名" min-width="170">
-                <template #default="{ row }">
-                  <code class="mono">{{ row.paramName }}</code>
-                  <el-tag v-if="row.changed" size="small" type="warning" style="margin-left: 6px">有变更</el-tag>
-                </template>
-              </el-table-column>
-              <el-table-column
-                v-for="a in compareData.archives || []"
-                :key="a.archiveId"
-                :label="a.name"
-                min-width="140"
-              >
-                <template #default="{ row }">
-                  <span class="mono" :class="{ 'diff-val': row.changed }">{{ row.values?.[a.archiveId] ?? '--' }}</span>
-                </template>
-              </el-table-column>
-            </el-table>
-          </el-card>
         </div>
-      </el-tab-pane>
 
-      <!-- ==================== TAB 4: AGENT & AUTO ARCHIVE SETTINGS ==================== -->
-      <el-tab-pane label="What-If 归因" name="what-if" lazy>
-        <Mt5WhatIfSimulatorPanel :jobs="jobs.filter(job => job.status === 'COMPLETED')" :archives="archives" />
-      </el-tab-pane>
-      <el-tab-pane label="组合相关性" name="portfolio" lazy>
-        <Mt5PortfolioCorrelationPanel :archives="archives" />
-      </el-tab-pane>
-      <el-tab-pane label="Agent 与自动存档配置" name="settings">
-        <Mt5BacktestSettingsPanel :cfg-form="cfgForm" :saving="savingCfg" @save="saveAutoCfg" />
-      </el-tab-pane>
-    </el-tabs>
+        <!-- TESTER TAB 2: INPUTS (.SET PARAMETER EDITOR) -->
+        <div v-else-if="testerTab === 'inputs'" class="tester-pane">
+          <div class="inputs-bar">
+            <span class="mono sub-info">EA 输入参数 (.set) · 共 {{ jobForm.parameters.length }} 项</span>
+            <div class="hdr-actions">
+              <label class="file-btn">
+                导入 .set
+                <input type="file" accept=".set,.txt" hidden @change="onUploadSetFileForRunner" />
+              </label>
+              <el-button size="small" @click="addRunnerParamRow">+ 新增参数</el-button>
+              <el-button size="small" @click="downloadRunnerSet">导出 .set</el-button>
+            </div>
+          </div>
+          <div class="table-fill">
+            <el-table
+              :data="jobForm.parameters"
+              size="small"
+              height="100%"
+              class="mt5-dense-table"
+              empty-text="点击「导入 .set」或「+ 新增参数」"
+            >
+              <el-table-column label="变量名 (Variable)" min-width="160">
+                <template #default="{ row }"><el-input v-model="row.name" size="small" class="mono" /></template>
+              </el-table-column>
+              <el-table-column label="值 (Value)" width="115">
+                <template #default="{ row }"><el-input v-model="row.value" size="small" class="mono" /></template>
+              </el-table-column>
+              <el-table-column label="起始 (Start)" width="95">
+                <template #default="{ row }"><el-input v-model="row.start" size="small" class="mono" /></template>
+              </el-table-column>
+              <el-table-column label="步长 (Step)" width="85">
+                <template #default="{ row }"><el-input v-model="row.step" size="small" class="mono" /></template>
+              </el-table-column>
+              <el-table-column label="终止 (Stop)" width="95">
+                <template #default="{ row }"><el-input v-model="row.stop" size="small" class="mono" /></template>
+              </el-table-column>
+              <el-table-column label="优化" width="58" align="center">
+                <template #default="{ row }"><el-checkbox v-model="row.optimize" /></template>
+              </el-table-column>
+              <el-table-column width="54" align="center">
+                <template #default="{ $index }">
+                  <el-button link type="danger" size="small" @click="jobForm.parameters.splice($index, 1)">删</el-button>
+                </template>
+              </el-table-column>
+            </el-table>
+          </div>
+        </div>
+
+        <!-- TESTER TAB 3: BACKTEST DEALS -->
+        <div v-else-if="testerTab === 'backtest'" class="tester-pane">
+          <div class="inputs-bar">
+            <span class="mono sub-info">
+              {{ currentDetail?.summary ? `${currentDetail.summary.name} · 共 ${tradesPage.total || 0} 笔成交` : '请先在左侧选择一份回测存档' }}
+            </span>
+            <div class="hdr-actions">
+              <el-select v-model="tradesFilter.side" size="small" style="width: 95px" @change="loadTradesPage(1)">
+                <el-option label="全部方向" value="ALL" />
+                <el-option label="BUY" value="BUY" />
+                <el-option label="SELL" value="SELL" />
+              </el-select>
+              <el-select v-model="tradesFilter.outcome" size="small" style="width: 95px" @change="loadTradesPage(1)">
+                <el-option label="全部盈亏" value="ALL" />
+                <el-option label="仅盈利" value="WIN" />
+                <el-option label="仅亏损" value="LOSS" />
+              </el-select>
+              <el-pagination
+                v-if="tradesPage.total > 30"
+                layout="prev, pager, next"
+                :total="tradesPage.total"
+                :page-size="30"
+                :current-page="tradesPage.page"
+                small
+                @current-change="loadTradesPage"
+              />
+            </div>
+          </div>
+          <div class="table-fill">
+            <el-table :data="tradesPage.items || []" size="small" stripe height="100%" class="mt5-dense-table" empty-text="暂无成交明细">
+              <el-table-column label="开仓时间" width="135">
+                <template #default="{ row }"><span class="mono">{{ row.openTime || formatBjt(row.openTimeUtcMs) }}</span></template>
+              </el-table-column>
+              <el-table-column label="平仓时间" width="135">
+                <template #default="{ row }"><span class="mono">{{ row.closeTime || formatBjt(row.closeTimeUtcMs) }}</span></template>
+              </el-table-column>
+              <el-table-column prop="side" label="方向" width="68" />
+              <el-table-column label="手数" width="68" align="right">
+                <template #default="{ row }"><span class="mono">{{ Number(row.volume || 0).toFixed(2) }}</span></template>
+              </el-table-column>
+              <el-table-column label="开仓 → 平仓" min-width="145" align="right">
+                <template #default="{ row }"><span class="mono">{{ row.openPrice }} → {{ row.closePrice }}</span></template>
+              </el-table-column>
+              <el-table-column label="净盈亏" width="110" align="right">
+                <template #default="{ row }">
+                  <b class="mono" :class="(row.netProfit ?? row.profit ?? 0) >= 0 ? 'pos' : 'neg'">
+                    {{ fmtUsd(row.netProfit ?? row.profit) }}
+                  </b>
+                </template>
+              </el-table-column>
+              <el-table-column prop="comment" label="备注" min-width="120" show-overflow-tooltip />
+            </el-table>
+          </div>
+        </div>
+
+        <!-- TESTER TAB 4: WHAT-IF -->
+        <div v-else-if="testerTab === 'what-if'" class="tester-scroll-pad">
+          <Mt5WhatIfSimulatorPanel :jobs="jobs.filter(job => job.status === 'COMPLETED')" :archives="archives" />
+        </div>
+
+        <!-- TESTER TAB 5: PORTFOLIO -->
+        <div v-else-if="testerTab === 'portfolio'" class="tester-scroll-pad">
+          <Mt5PortfolioCorrelationPanel :archives="archives" />
+        </div>
+
+        <!-- TESTER TAB 6: AGENTS & AUTO ARCHIVE SETTINGS -->
+        <div v-else class="tester-scroll-pad">
+          <Mt5BacktestSettingsPanel :cfg-form="cfgForm" :saving="savingCfg" @save="saveAutoCfg" />
+        </div>
+      </template>
+
+      <!-- BOTTOM STRATEGY TESTER TABS (MT5 STYLE AT BOTTOM) -->
+      <template #bottom-tabs>
+        <button type="button" class="mt5-bottom-tab" :class="{ active: testerTab === 'settings' }" @click="selectTesterTab('settings')">
+          设置 (Settings)
+        </button>
+        <button type="button" class="mt5-bottom-tab" :class="{ active: testerTab === 'inputs' }" @click="selectTesterTab('inputs')">
+          输入参数 ({{ jobForm.parameters.length }})
+        </button>
+        <button type="button" class="mt5-bottom-tab" :class="{ active: testerTab === 'backtest' }" @click="selectTesterTab('backtest')">
+          回测明细 ({{ tradesPage.total || 0 }})
+        </button>
+        <button type="button" class="mt5-bottom-tab" :class="{ active: testerTab === 'what-if' }" @click="selectTesterTab('what-if')">
+          What-If 归因
+        </button>
+        <button type="button" class="mt5-bottom-tab" :class="{ active: testerTab === 'portfolio' }" @click="selectTesterTab('portfolio')">
+          组合相关性
+        </button>
+        <button type="button" class="mt5-bottom-tab" :class="{ active: testerTab === 'agents' }" @click="selectTesterTab('agents')">
+          代理与设置
+        </button>
+      </template>
+
+      <!-- STATUS BAR -->
+      <template #status-left>
+        <span class="mono">Strategy Tester</span>
+        <span v-if="currentDetail?.summary" class="mono">
+          当前存档: {{ currentDetail.summary.name }} ({{ currentDetail.summary.symbol }} {{ currentDetail.summary.timeframe }})
+        </span>
+      </template>
+      <template #status-right>
+        <span class="mono">队列 {{ jobs.length }}</span>
+        <span class="mono" :class="overview?.agentOnline ? 'pos' : 'muted'">
+          {{ overview?.agentOnline ? '● Agent 在线' : '○ Agent 离线' }}
+        </span>
+      </template>
+    </Mt5DockWorkspace>
 
     <!-- MASTER-DETAIL DRAWER: DEEP REPORT & AI DIAGNOSIS -->
     <Mt5BacktestDetailDrawer
@@ -593,7 +764,7 @@
       @sync-shield="syncAlpharsixShieldToLive"
     />
 
-    <!-- ==================== DIALOG: MANUAL UPLOAD ARCHIVE ==================== -->
+    <!-- DIALOG: MANUAL UPLOAD ARCHIVE -->
     <el-dialog v-model="importDialogVisible" title="手动上传 MT5 回测报告建档" width="640px">
       <el-form :model="importForm" label-position="top" size="small">
         <div class="form-grid-2">
@@ -649,7 +820,7 @@
       </template>
     </el-dialog>
 
-    <!-- ==================== DIALOG: EDIT ARCHIVE METADATA ==================== -->
+    <!-- DIALOG: EDIT ARCHIVE METADATA -->
     <el-dialog v-model="editDialogVisible" title="编辑存档信息与 MQL5 代码片段" width="580px">
       <el-form :model="editForm" label-position="top" size="small">
         <el-form-item label="存档名称"><el-input v-model="editForm.name" /></el-form-item>
@@ -668,10 +839,10 @@
       </template>
     </el-dialog>
 
+    <!-- DRAWER: JOB CURVE / ORIGINAL FILES -->
     <el-drawer v-model="jobDrawerVisible" :title="jobDrawerTitle" size="min(760px, 96vw)" destroy-on-close>
       <template v-if="selectedJob">
-        <Mt5BacktestLiveCurve v-if="jobDrawerMode === 'curve' && jobDrawerVisible"
-          :key="selectedJob.jobId" :job-id="selectedJob.jobId" />
+        <Mt5BacktestLiveCurve v-if="jobDrawerMode === 'curve' && jobDrawerVisible" :key="selectedJob.jobId" :job-id="selectedJob.jobId" />
         <template v-else-if="jobDrawerMode === 'files'">
           <el-alert v-if="jobFileError" :title="jobFileError" type="error" :closable="false" />
           <el-table v-else v-loading="jobFilesLoading" :data="jobFiles" size="small" empty-text="没有可下载的原始文件">
@@ -688,20 +859,24 @@
               </template>
             </el-table-column>
           </el-table>
-          <el-button v-if="selectedJob.archiveId" size="small" class="job-archive-download"
-            @click="exportArchiveZip(selectedJob.archiveId, selectedJob.jobId)">
+          <el-button
+            v-if="selectedJob.archiveId"
+            size="small"
+            class="job-archive-download"
+            @click="exportArchiveZip(selectedJob.archiveId, selectedJob.jobId)"
+          >
             {{ jobFiles.length ? '导出归档 ZIP' : '下载历史归档副本 ZIP' }}
           </el-button>
         </template>
       </template>
     </el-drawer>
 
-    <!-- ==================== DRAWER: WINDOWS AGENT & MQL5 GUIDE ==================== -->
+    <!-- DRAWER: WINDOWS AGENT & MQL5 GUIDE -->
     <el-drawer v-model="agentGuideVisible" title="Windows 本机 MT5 Agent & 自动存档接入指南" size="540px">
       <div class="guide-body">
         <h4>1. 启动本机 Python 3 Agent（零第三方依赖）</h4>
         <p class="muted">在 Windows PowerShell 中运行以下命令，即可自动发现本机 MT5、执行网页端下发的回测/优化任务，并实时监听报告目录自动存档：</p>
-        <pre class="code-box mono">.\scripts\mt5-tester-agent\start-agent.ps1 -Server "http://127.0.0.1:8088"</pre>
+        <pre class="code-box mono">{{ agentStartCommand }}</pre>
 
         <h4>2. MT5 GUI 手动回测也能自动存档（两种零摩擦方式）</h4>
         <ul class="guide-ul">
@@ -735,29 +910,74 @@ import { ElMessage, ElMessageBox } from 'element-plus';
 import { apiRequest, downloadApiFile, downloadTextFile, formatBjt } from '@/api/client';
 import { useAlpharsixStore } from '@/stores/alpharsixStore';
 import { useUrlTab } from '@/composables/useUrlTab';
+import Mt5DockWorkspace from '@/components/mt5-terminal/Mt5DockWorkspace.vue';
+import Mt5ArchiveTreePane from '@/components/mt5-backtest/Mt5ArchiveTreePane.vue';
 import Mt5BacktestCompareChart from '@/components/mt5-backtest/Mt5BacktestCompareChart.vue';
 import Mt5BacktestLiveCurve from '@/components/mt5-backtest/Mt5BacktestLiveCurve.vue';
 import Mt5BacktestDetailDrawer from '@/components/mt5-backtest/Mt5BacktestDetailDrawer.vue';
+import Mt5BacktestReportCharts from '@/components/mt5-backtest/Mt5BacktestReportCharts.vue';
 import Mt5BacktestSettingsPanel from '@/components/mt5-backtest/Mt5BacktestSettingsPanel.vue';
-
 import Mt5WhatIfSimulatorPanel from '@/components/mt5-backtest/Mt5WhatIfSimulatorPanel.vue';
 import Mt5PortfolioCorrelationPanel from '@/components/mt5-backtest/Mt5PortfolioCorrelationPanel.vue';
 
 const store = useAlpharsixStore();
 
-const { activeTab } = useUrlTab(['runner', 'archives', 'compare', 'what-if', 'portfolio', 'settings'] as const, 'runner', (tab) => {
-  if (tab === 'settings' && !cfgForm.value) {
-    syncCfgFormFromOverview();
-  }
+const agentStartCommand = computed(() => {
+  const origin = typeof window !== 'undefined' && window.location?.origin
+    ? window.location.origin
+    : '<ALPHARSIX_SERVER_URL>';
+  return `.\\scripts\\mt5-tester-agent\\start-agent.ps1 -Server "${origin}"`;
 });
+
+const centerMode = ref<'chart' | 'live-curve' | 'compare' | 'archives'>('chart');
+const testerTab = ref<'settings' | 'inputs' | 'backtest' | 'what-if' | 'portfolio' | 'agents'>('settings');
+
+const { activeTab } = useUrlTab(['runner', 'archives', 'compare', 'what-if', 'portfolio', 'settings'] as const, 'runner', (tab) => {
+  applyUrlTab(tab);
+});
+
+function applyUrlTab(tab: string) {
+  if (tab === 'archives') {
+    centerMode.value = 'archives';
+  } else if (tab === 'compare') {
+    centerMode.value = 'compare';
+  } else if (tab === 'what-if') {
+    testerTab.value = 'what-if';
+  } else if (tab === 'portfolio') {
+    testerTab.value = 'portfolio';
+  } else if (tab === 'settings') {
+    testerTab.value = 'agents';
+    if (!cfgForm.value) syncCfgFormFromOverview();
+  } else {
+    testerTab.value = 'settings';
+  }
+}
+
+function setCenterMode(mode: 'chart' | 'live-curve' | 'compare' | 'archives') {
+  centerMode.value = mode;
+  if (mode === 'compare') activeTab.value = 'compare';
+  else if (mode === 'archives') activeTab.value = 'archives';
+}
+
+function selectTesterTab(tab: 'settings' | 'inputs' | 'backtest' | 'what-if' | 'portfolio' | 'agents') {
+  testerTab.value = tab;
+  if (tab === 'what-if') activeTab.value = 'what-if';
+  else if (tab === 'portfolio') activeTab.value = 'portfolio';
+  else if (tab === 'agents') {
+    activeTab.value = 'settings';
+    if (!cfgForm.value) syncCfgFormFromOverview();
+  } else {
+    activeTab.value = 'runner';
+  }
+}
+
 const detailDrawerVisible = ref(false);
 const detailDrawerMode = ref<'report' | 'ai'>('report');
 const loadingAll = ref(false);
 const overview = ref<any>(null);
 const jobs = ref<any[]>([]);
-const terminalJobStatuses = ['COMPLETED', 'FAILED', 'CANCELLED'];
 const jobStatusLabels: Record<string, string> = {
-  QUEUED: '排队中', DISPATCHED: '已分配', RUNNING: '运行中', PARSING: '正在归档',
+  QUEUED: '排队中', DISPATCHED: '已分配', RUNNING: '运行中', PARSING: '归档中',
   COMPLETED: '已完成', FAILED: '失败', CANCELLED: '已取消',
 };
 const originalKindLabels: Record<string, string> = {
@@ -774,7 +994,7 @@ const jobDrawerMode = ref<'curve' | 'files'>('curve');
 const copilotJobId = ref('');
 useCopilotPageContext('mt5-backtest', () => {
   const job = jobs.value.find(item => item.jobId === copilotJobId.value && item.status === 'COMPLETED' && item.archiveId);
-  return {symbol:job?.symbol || '', timeframe:job?.timeframe || '',jobId:job?.jobId};
+  return { symbol: job?.symbol || '', timeframe: job?.timeframe || '', jobId: job?.jobId };
 });
 const selectedJobId = ref('');
 const selectedJob = computed(() => jobs.value.find(job => job.jobId === selectedJobId.value));
@@ -894,11 +1114,6 @@ const activeAiReview = computed(() => {
   return list[selectedReviewIdx.value] || list[0] || null;
 });
 
-const alpharsixAttributionRows = computed(() => {
-  const byReg = currentDetail.value?.alpharsixAttribution?.byAlpharsix || {};
-  return Object.values(byReg);
-});
-
 function fmtUsd(v: any): string {
   const n = Number(v || 0);
   return `${n >= 0 ? '+' : '-'}$${Math.abs(n).toFixed(2)}`;
@@ -971,6 +1186,9 @@ async function submitBacktestJob() {
     });
     ElMessage.success(`已提交 ${res.count} 个 MT5 回测任务`);
     await Promise.all([loadOverview(), loadJobs(), loadArchives()]);
+    if (archives.value.length > 0) {
+      await onSelectArchiveFromTree(archives.value[0].archiveId);
+    }
   } catch (e: any) {
     ElMessage.error(`提交失败: ${e.message}`);
   } finally {
@@ -1000,6 +1218,24 @@ async function loadOverview() {
 async function loadJobs() {
   const res = await apiRequest('/mt5/backtest/jobs');
   jobs.value = res.jobs || [];
+}
+
+function onSelectJobFromTree(job: any) {
+  selectedJobId.value = job.jobId;
+  copilotJobId.value = job.jobId;
+  if (job.liveCurve) {
+    centerMode.value = 'live-curve';
+  } else if (job.archiveId) {
+    void onSelectArchiveFromTree(job.archiveId);
+  } else {
+    centerMode.value = 'live-curve';
+  }
+}
+
+function onOpenJobCurveInline(job: any) {
+  selectedJobId.value = job.jobId;
+  copilotJobId.value = job.jobId;
+  centerMode.value = 'live-curve';
 }
 
 function openJobDrawer(job: any, mode: 'curve' | 'files') {
@@ -1077,6 +1313,11 @@ async function fetchArchiveDetail(archiveId: string) {
   await loadTradesPage(1);
 }
 
+async function onSelectArchiveFromTree(archiveId: string) {
+  await fetchArchiveDetail(archiveId);
+  centerMode.value = 'chart';
+}
+
 async function openArchiveReport(archiveId: string) {
   await fetchArchiveDetail(archiveId);
   detailDrawerMode.value = 'report';
@@ -1087,6 +1328,15 @@ async function openArchiveAi(archiveId: string) {
   await fetchArchiveDetail(archiveId);
   detailDrawerMode.value = 'ai';
   detailDrawerVisible.value = true;
+}
+
+function toggleCompareId(archiveId: string) {
+  const idx = selectedCompareIds.value.indexOf(archiveId);
+  if (idx >= 0) {
+    selectedCompareIds.value.splice(idx, 1);
+  } else if (selectedCompareIds.value.length < 4) {
+    selectedCompareIds.value.push(archiveId);
+  }
 }
 
 function onArchiveMoreCmd(cmd: string, row: any) {
@@ -1190,7 +1440,7 @@ async function submitManualImport() {
     ElMessage.success(`手动存档成功: ${res.archiveId}`);
     importDialogVisible.value = false;
     await Promise.all([loadOverview(), loadArchives()]);
-    await openArchiveReport(res.archiveId);
+    await onSelectArchiveFromTree(res.archiveId);
   } catch (e: any) {
     ElMessage.error(`导入失败: ${e.message}`);
   } finally {
@@ -1297,8 +1547,9 @@ function cloneArchiveToRunner() {
   jobForm.name = `${s.eaName} · ${s.symbol} ${s.timeframe} 复跑`;
   jobForm.parameters = JSON.parse(JSON.stringify(currentDetail.value.parameters || []));
   detailDrawerVisible.value = false;
+  testerTab.value = 'settings';
   activeTab.value = 'runner';
-  ElMessage.info('已将该存档参数回填至控制台');
+  ElMessage.info('已将该存档参数回填至底部设置与输入参数面板');
 }
 
 async function applySelectedAiParams(fillRunner: boolean) {
@@ -1319,8 +1570,9 @@ async function applySelectedAiParams(fillRunner: boolean) {
       jobForm.parameters = res.parameters || [];
       jobForm.notes = `采纳 AI 参数建议: ${(res.appliedChanges || []).map((c: any) => `${c.paramName}:${c.oldValue}->${c.newValue}`).join('; ')}`;
       detailDrawerVisible.value = false;
+      testerTab.value = 'inputs';
       activeTab.value = 'runner';
-      ElMessage.success(`已采纳 ${res.appliedChanges?.length || 0} 项参数建议并回填复跑表单`);
+      ElMessage.success(`已采纳 ${res.appliedChanges?.length || 0} 项参数建议并回填`);
     } else {
       downloadTextFile(`${res.eaName}_${res.symbol}_ai_tuned.set`, res.setContent || '');
       ElMessage.success('已导出修改后的 .set 参数文件');
@@ -1362,6 +1614,7 @@ function onArchiveSelectionChange(rows: any[]) {
 }
 
 async function goCompareSelected() {
+  centerMode.value = 'compare';
   activeTab.value = 'compare';
   await runCompare();
 }
@@ -1405,6 +1658,7 @@ watch(() => store.mt5BtVersion, () => {
 });
 
 onMounted(async () => {
+  applyUrlTab(activeTab.value);
   await refreshAll();
   if (archives.value.length > 0 && !currentDetail.value) {
     await fetchArchiveDetail(archives.value[0].archiveId);
@@ -1413,46 +1667,26 @@ onMounted(async () => {
 </script>
 
 <style scoped>
-.job-archive-download { margin-top: 14px; }
-.mt5-bt-page {
+.mt5-tester-page {
   display: flex;
   flex-direction: column;
-  gap: 12px;
 }
-.bt-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 10px;
-  padding: 10px 14px;
-  border-radius: 12px;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-subtle);
-}
-.bt-toolbar-left,
-.bt-toolbar-right,
-.hdr-actions {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-}
+
 .agent-pill {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  padding: 4px 10px;
+  gap: 6px;
+  padding: 3px 9px;
   border-radius: 999px;
-  font-size: 12px;
-  font-weight: 500;
+  font-size: 11.5px;
+  font-weight: 600;
 }
 .agent-pill.online {
-  background: rgba(48, 209, 88, 0.14);
+  background: var(--tint-green);
   color: var(--apple-green);
 }
 .agent-pill.offline {
-  background: rgba(142, 142, 147, 0.14);
+  background: var(--tint-gray);
   color: var(--text-secondary);
 }
 .agent-pill .dot {
@@ -1461,26 +1695,342 @@ onMounted(async () => {
   border-radius: 50%;
   background: currentColor;
 }
+.agent-pill .dot.pulsing {
+  animation: pulseDot 1.8s infinite;
+}
+@keyframes pulseDot {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+
 .stats-inline {
-  font-size: 12px;
+  font-size: 11.5px;
   color: var(--text-secondary);
 }
-.runner-grid,
+.stats-inline b {
+  color: var(--text-primary);
+}
+
+.main-pane {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+.main-tab-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 34px;
+  padding: 0 10px;
+  background: var(--bg-card-2);
+  border-bottom: 1px solid var(--border-hairline);
+  flex-shrink: 0;
+}
+.main-tab-group,
+.main-tab-actions,
+.hdr-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.mt5-view-tab {
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.mt5-view-tab:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.mt5-view-tab.active {
+  background: var(--bg-card);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.main-scroll-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+.main-table-body {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.center-empty {
+  height: 100%;
+  min-height: 220px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.arch-kpi-strip {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 7px 12px;
+  background: var(--bg-subtle);
+  border-bottom: 1px solid var(--border-hairline);
+  flex-wrap: wrap;
+}
+.kpi-item {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  font-size: 12px;
+}
+.title-item {
+  margin-right: auto;
+}
+.kpi-lbl {
+  font-size: 10px;
+  color: var(--text-tertiary);
+}
+.kpi-name {
+  font-size: 12.5px;
+  color: var(--text-primary);
+}
+
+.charts-pad {
+  padding: 10px;
+}
+
+.live-job-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+  font-size: 12px;
+}
+
+.cmp-bar,
+.archive-filter-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.archive-filter-bar {
+  padding: 6px 10px;
+  background: var(--bg-subtle);
+  border-bottom: 1px solid var(--border-hairline);
+  flex-shrink: 0;
+}
+.filter-left,
+.filter-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.table-fill {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.tester-pane {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+.tester-scroll {
+  flex: 1;
+  overflow-y: auto;
+  padding: 8px 12px 4px;
+}
+.tester-scroll-pad {
+  flex: 1;
+  overflow-y: auto;
+  padding: 10px 12px;
+}
+
+.tester-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px 14px;
+}
+@media (max-width: 1280px) {
+  .tester-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+.tester-compact-form :deep(.el-form-item) {
+  margin-bottom: 6px;
+}
+.tester-compact-form :deep(.el-form-item__label) {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  padding-right: 6px;
+}
+
+.inline-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+}
+.mini-lbl {
+  font-size: 11px;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+
+.tester-start-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 5px 12px;
+  background: var(--bg-card-2);
+  border-top: 1px solid var(--border-hairline);
+  flex-shrink: 0;
+}
+.start-bar-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.mt5-start-btn {
+  min-width: 120px;
+  font-weight: 600;
+}
+
+.inputs-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 10px;
+  background: var(--bg-subtle);
+  border-bottom: 1px solid var(--border-hairline);
+  flex-shrink: 0;
+}
+.file-btn {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 5px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-card);
+  color: var(--text-primary);
+  font-size: 12px;
+  cursor: pointer;
+}
+.file-btn:hover {
+  border-color: var(--apple-blue);
+  color: var(--apple-blue);
+}
+
+.mt5-bottom-tab {
+  height: 24px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.mt5-bottom-tab:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.mt5-bottom-tab.active {
+  background: var(--bg-card);
+  border-color: var(--border-strong);
+  color: var(--apple-blue);
+  font-weight: 600;
+}
+
+.mt5-dense-table :deep(.el-table__cell) {
+  padding: 4px 0;
+  font-size: 12px;
+}
+
+.star-btn {
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  color: var(--text-tertiary);
+  font-size: 14px;
+}
+.star-btn.active {
+  color: var(--apple-yellow);
+}
+.arch-link {
+  color: var(--apple-blue);
+  cursor: pointer;
+  font-weight: 500;
+}
+.arch-link:hover {
+  text-decoration: underline;
+}
+.arch-sub {
+  font-size: 10.5px;
+  color: var(--text-tertiary);
+}
+
 .detail-stack {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
 }
 .card-hdr {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
 }
 .card-hdr-title {
   font-weight: 600;
   font-size: 13px;
 }
+.two-col {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.list-box {
+  padding: 8px 12px;
+  border-radius: 8px;
+  font-size: 12px;
+}
+.list-box.good {
+  background: var(--tint-green);
+}
+.list-box.warn {
+  background: var(--tint-orange);
+}
+.list-title {
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+.diff-val {
+  color: var(--apple-orange);
+  font-weight: 600;
+}
+
 .form-grid-2 {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1491,279 +2041,46 @@ onMounted(async () => {
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 12px;
 }
-.form-grid-4 {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 12px;
-}
-.date-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-.preset-btns {
-  display: flex;
-  gap: 6px;
-  margin-top: 2px;
-}
-.set-editor-box {
-  margin-top: 6px;
-  padding: 10px 12px;
-  border-radius: 10px;
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-elevated);
-}
-.set-editor-hdr {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 8px;
-  font-size: 12px;
-}
-.file-btn {
-  display: inline-flex;
-  align-items: center;
-  padding: 4px 10px;
-  border-radius: 6px;
-  border: 1px solid var(--border-subtle);
-  cursor: pointer;
-  font-size: 12px;
-  color: var(--apple-blue);
-}
-.submit-row {
+
+.job-archive-download {
   margin-top: 12px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
 }
-.mini-log {
-  font-size: 11px;
-  color: var(--text-secondary);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.archive-filter-bar,
-.ai-control-bar,
-.cmp-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-.filter-left,
-.filter-right,
-.ai-ctrl-right {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-.star-btn {
-  border: none;
-  background: transparent;
-  cursor: pointer;
-  font-size: 16px;
-  color: var(--text-tertiary);
-}
-.star-btn.active {
-  color: var(--apple-orange);
-}
-.arch-link {
-  font-weight: 600;
-  color: var(--apple-blue);
-  cursor: pointer;
-}
-.arch-sub {
-  font-size: 11px;
-  color: var(--text-tertiary);
-}
-.detail-banner {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 10px;
-  padding: 12px 16px;
-  border-radius: 12px;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-subtle);
-}
-.detail-title {
-  font-size: 16px;
-  font-weight: 700;
-}
-.detail-meta {
-  font-size: 12px;
-  color: var(--text-tertiary);
-  margin-top: 2px;
-}
-.kpi-grid {
-  display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
-  gap: 10px;
-}
-.kpi-card {
-  padding: 12px 14px;
-  border-radius: 12px;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-subtle);
-}
-.kpi-lbl {
-  font-size: 11px;
-  color: var(--text-tertiary);
-}
-.kpi-val {
-  font-size: 18px;
-  font-weight: 700;
-  margin-top: 4px;
-}
-.kpi-sub {
-  font-size: 11px;
-  color: var(--text-secondary);
-  margin-top: 4px;
-}
-.two-col {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
-}
-.ls-grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 10px;
-}
-.ls-box {
-  padding: 10px;
-  border-radius: 8px;
-  background: var(--bg-elevated);
-  font-size: 12px;
+.guide-body {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-}
-.pager-wrap {
-  margin-top: 10px;
-  display: flex;
-  justify-content: flex-end;
-}
-.verdict-hdr {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
   gap: 10px;
-  margin-bottom: 10px;
-}
-.verdict-badges {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-.exec-summary {
-  font-size: 14px;
-  line-height: 1.65;
-  margin: 6px 0 12px;
-}
-.list-box {
-  padding: 10px 14px;
-  border-radius: 10px;
   font-size: 13px;
-}
-.list-box.good {
-  background: rgba(48, 209, 88, 0.08);
-  border: 1px solid rgba(48, 209, 88, 0.25);
-}
-.list-box.warn {
-  background: rgba(255, 159, 10, 0.08);
-  border: 1px solid rgba(255, 159, 10, 0.25);
-}
-.list-title {
-  font-weight: 600;
-  margin-bottom: 6px;
-}
-.list-box ul,
-.advice-block ul,
-.guide-ul {
-  margin: 0;
-  padding-left: 18px;
-  line-height: 1.65;
-}
-.shield-box {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  font-size: 13px;
-}
-.shield-sync-row {
-  margin-top: 8px;
-  padding-top: 10px;
-  border-top: 1px dashed var(--border-subtle);
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 10px;
-}
-.advice-block {
-  font-size: 13px;
-}
-.sub-t {
-  font-weight: 600;
-  margin: 8px 0 4px;
-}
-.next-plan {
-  margin: 0;
-  padding: 8px 10px;
-  border-radius: 8px;
-  background: var(--bg-elevated);
-  line-height: 1.6;
-}
-.diff-val {
-  color: var(--apple-blue);
-  font-weight: 700;
 }
 .code-box {
+  margin: 0;
   padding: 10px 12px;
   border-radius: 8px;
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-subtle);
-  font-size: 12px;
+  background: var(--bg-code);
+  border: 1px solid var(--border-hairline);
+  font-size: 11.5px;
   overflow-x: auto;
+  white-space: pre-wrap;
 }
 .agent-card {
-  padding: 10px 12px;
+  padding: 8px 10px;
   border-radius: 8px;
-  background: var(--bg-elevated);
-  margin-bottom: 8px;
-  font-size: 12px;
-  line-height: 1.6;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-hairline);
+  font-size: 11.5px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
 }
-.pos {
-  color: var(--apple-green);
+
+.pos { color: var(--apple-green); }
+.neg { color: var(--apple-red); }
+.muted,
+.sub-info {
+  font-size: 11.5px;
+  color: var(--text-secondary);
 }
-.neg {
-  color: var(--apple-red);
-}
-.muted {
-  color: var(--text-tertiary);
-}
-@media (max-width: 1280px) {
-  .kpi-grid {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-  .form-grid-4 {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-@media (max-width: 900px) {
-  .form-grid-3,
-  .form-grid-2,
-  .two-col,
-  .kpi-grid {
-    grid-template-columns: 1fr;
-  }
+.mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
 }
 </style>
