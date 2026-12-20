@@ -212,6 +212,25 @@ class ControlPlaneIntegrationTest {
                         "GET /api/news/items", "GET /api/news/sources", "PUT /api/news/sources/{id}",
                         "DELETE /api/news/sources/{id}", "POST /api/news/sources/{id}/test",
                         "POST /api/news/sources/{id}/sync", "GET /api/cross-assets/snapshot"));
+                expected.addAll(Set.of(
+                        "GET /api/mt5/alpha-rsi/attribution/summary",
+                        "GET /api/mt5/alpha-rsi/campaigns",
+                        "GET /api/mt5/alpha-rsi/campaigns/{campaignId}/memories",
+                        "GET /api/mt5/alpha-rsi/campaigns/{campaignId}/trials",
+                        "GET /api/mt5/alpha-rsi/candidates",
+                        "GET /api/mt5/alpha-rsi/diagnoses",
+                        "GET /api/mt5/alpha-rsi/harness-config",
+                        "GET /api/mt5/alpha-rsi/health",
+                        "GET /api/mt5/alpha-rsi/profiles",
+                        "POST /api/mt5/alpha-rsi/attribution/ai-diagnose",
+                        "POST /api/mt5/alpha-rsi/attribution/heatmap",
+                        "POST /api/mt5/alpha-rsi/campaigns",
+                        "POST /api/mt5/alpha-rsi/campaigns/{campaignId}/step",
+                        "POST /api/mt5/alpha-rsi/candidates/{promotionId}/transition",
+                        "POST /api/mt5/alpha-rsi/profiles",
+                        "POST /api/mt5/alpha-rsi/snapshots/import",
+                        "POST /api/mt5/alpha-rsi/snapshots/import-sample",
+                        "PUT /api/mt5/alpha-rsi/harness-config"));
                 assertEquals(expected, actual);
             }
         }

@@ -187,3 +187,54 @@ class GatesVerdict(BaseModel):
     checks: list[GateCheckResult]
     fitness_score: float
     deflated_penalty: float
+
+
+class EvaluateGatesRequest(BaseModel):
+    oos_trades: int = Field(ge=0)
+    is_expectancy: float
+    oos_expectancy: float
+    wfa_profitable_fold_ratio: float = Field(ge=0.0, le=1.0)
+    stress_expectancy: float
+    stress_pf: float = Field(ge=0.0)
+    center_fitness: float = Field(ge=0.0)
+    plateau_neighbor_avg_fitness: float = Field(ge=0.0)
+    plateau_has_cliff_loss: bool = False
+    oos_calmar: float = 0.0
+    oos_pf: float = Field(default=0.0, ge=0.0)
+    dd_penalty: float = Field(default=1.0, ge=0.0, le=1.0)
+    total_trials_n: int = Field(default=1, ge=1)
+    policy: HarnessPolicy | None = None
+    oos_trade_returns: list[float] | None = None
+    profile_cumulative_trials_n: int | None = None
+    max_corr_existing: float | None = None
+    path_smoothness: float = Field(default=1.0, ge=0.0, le=1.0)
+    skip_plateau: bool = False
+
+
+class ParamChange(BaseModel):
+    param: str
+    old_value: str
+    new_value: str
+    min_bound: float
+    max_bound: float
+
+
+class L1MutationProposalRequest(BaseModel):
+    symbol: str = "XAUUSD"
+    dataset_role: str = "TRAIN_VALID"
+    generation: int = Field(default=1, ge=1)
+    base_set_content: str
+    param_bounds: dict[str, Any] = Field(default_factory=dict)
+    max_mutated_params: int = Field(default=3, ge=1, le=10)
+    hypothesis: dict[str, Any] | None = None
+
+
+class L1MutationProposalResponse(BaseModel):
+    symbol: str
+    generation: int
+    mutation_type: Literal["L1_SET"] = "L1_SET"
+    mutated_params: list[ParamChange]
+    mutation_diff_text: str
+    mutated_set_content: str
+    artifact_sha256: str
+    rationale: str

@@ -2,16 +2,26 @@ import { defineStore } from 'pinia';
 import { ref } from 'vue';
 import {
   fetchAlphaRsiHealth,
+  fetchCampaigns,
+  fetchCandidates,
   fetchEaProfiles,
   fetchHarnessConfig
 } from '@/api/alphaRsi';
-import type { AlphaRsiHealth, EaProfileRecord, HarnessConfig } from '@/types/alphaRsi';
+import type {
+  AlphaRsiHealth,
+  CampaignRecord,
+  CandidatePromotionRecord,
+  EaProfileRecord,
+  HarnessConfig
+} from '@/types/alphaRsi';
 
 export const useAlphaRsiStore = defineStore('alphaRsi', () => {
   const health = ref<AlphaRsiHealth | null>(null);
   const healthError = ref<string | null>(null);
   const profiles = ref<EaProfileRecord[]>([]);
   const harnessConfig = ref<HarnessConfig | null>(null);
+  const campaigns = ref<CampaignRecord[]>([]);
+  const candidates = ref<CandidatePromotionRecord[]>([]);
 
   async function refreshHealth(): Promise<void> {
     try {
@@ -30,12 +40,26 @@ export const useAlphaRsiStore = defineStore('alphaRsi', () => {
     harnessConfig.value = cfg;
   }
 
+  async function refreshArenaData(): Promise<void> {
+    const [c, p] = await Promise.all([fetchCampaigns(), fetchEaProfiles()]);
+    campaigns.value = c;
+    profiles.value = p;
+  }
+
+  async function refreshCandidates(): Promise<void> {
+    candidates.value = await fetchCandidates();
+  }
+
   return {
     health,
     healthError,
     profiles,
     harnessConfig,
+    campaigns,
+    candidates,
     refreshHealth,
-    refreshConfigData
+    refreshConfigData,
+    refreshArenaData,
+    refreshCandidates
   };
 });

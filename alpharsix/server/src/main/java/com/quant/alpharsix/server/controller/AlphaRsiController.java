@@ -6,6 +6,7 @@ import com.quant.alpharsix.server.service.AlphaRsiService;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -14,7 +15,6 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
-import java.util.Map;
 
 @Tag(name = "Alpha-Rsi Self-Evolution", description = "α-Rsi 特征快照归因实验室、受控进化战役与 Harness 门禁配置")
 @RestController
@@ -94,12 +94,46 @@ public class AlphaRsiController {
     }
 
     @GetMapping("/campaigns")
-    public List<Map<String, Object>> listCampaigns() {
-        return List.of();
+    public List<AlphaRsiDtos.CampaignRecord> listCampaigns() {
+        return service.listCampaigns();
+    }
+
+    @PostMapping("/campaigns")
+    @AuditLog(module = "ALPHA_RSI", action = "createCampaign")
+    public AlphaRsiDtos.CampaignRecord createCampaign(@RequestBody AlphaRsiDtos.CreateCampaignRequest req) {
+        return service.createCampaign(req, "admin");
+    }
+
+    @GetMapping("/campaigns/{campaignId}/trials")
+    public List<AlphaRsiDtos.TrialRecord> listTrials(@PathVariable String campaignId) {
+        return service.listTrials(campaignId);
+    }
+
+    @GetMapping("/campaigns/{campaignId}/memories")
+    public List<AlphaRsiDtos.EvolutionMemoryRecord> listMemories(
+            @PathVariable String campaignId,
+            @RequestParam(defaultValue = "30") int limit) {
+        return service.listMemories(campaignId, limit);
+    }
+
+    @PostMapping("/campaigns/{campaignId}/step")
+    @AuditLog(module = "ALPHA_RSI", action = "stepCampaign")
+    public AlphaRsiDtos.TrialRecord stepCampaign(
+            @PathVariable String campaignId,
+            @RequestBody AlphaRsiDtos.StepCampaignRequest req) {
+        return service.stepCampaign(campaignId, req, "admin");
     }
 
     @GetMapping("/candidates")
-    public List<Map<String, Object>> listCandidates() {
-        return List.of();
+    public List<AlphaRsiDtos.CandidatePromotionRecord> listCandidates() {
+        return service.listCandidates();
+    }
+
+    @PostMapping("/candidates/{promotionId}/transition")
+    @AuditLog(module = "ALPHA_RSI", action = "transitionCandidate")
+    public AlphaRsiDtos.CandidatePromotionRecord transitionCandidate(
+            @PathVariable String promotionId,
+            @RequestBody AlphaRsiDtos.TransitionCandidateRequest req) {
+        return service.transitionCandidate(promotionId, req, "admin");
     }
 }

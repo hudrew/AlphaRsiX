@@ -218,4 +218,148 @@ public final class AlphaRsiDtos {
             boolean holdoutIsolated,
             long checkedAtUtcMs
     ) {}
+
+    public record CreateCampaignRequest(
+            String campaignName,
+            String profileId,
+            String seedDiagnosisId,
+            String symbol,
+            String evolutionLevel,
+            String datasetRole,
+            long trainStartUtcMs,
+            long trainEndUtcMs,
+            long validStartUtcMs,
+            long validEndUtcMs,
+            Integer wfaFolds,
+            Integer maxGenerations,
+            Map<String, Object> budgetConfig
+    ) {}
+
+    public record CampaignRecord(
+            String campaignId,
+            String campaignName,
+            String profileId,
+            String seedDiagnosisId,
+            String symbol,
+            String evolutionLevel,
+            String datasetRole,
+            long trainStartUtcMs,
+            long trainEndUtcMs,
+            long validStartUtcMs,
+            long validEndUtcMs,
+            int wfaFolds,
+            Map<String, Object> harnessPolicy,
+            Map<String, Object> budgetConfig,
+            int maxGenerations,
+            int currentGeneration,
+            int totalTrialsN,
+            long tokenUsageTotal,
+            String bestTrialId,
+            Double bestFitnessScore,
+            String status,
+            String stopReason,
+            String createdBy,
+            long createdAtUtcMs,
+            long updatedAtUtcMs
+    ) {}
+
+    public record StepCampaignRequest(
+            String parentTrialId,
+            String slotSourceToAudit,
+            String mt5JobId,
+            int oosTrades,
+            double isExpectancy,
+            double oosExpectancy,
+            double wfaProfitableFoldRatio,
+            double stressExpectancy,
+            double stressPf,
+            double centerFitness,
+            double plateauNeighborAvgFitness,
+            boolean plateauHasCliffLoss,
+            double oosCalmar,
+            double oosPf,
+            Double ddPenalty,
+            List<Double> oosTradeReturns,
+            Double maxCorrExisting,
+            Boolean skipPlateau,
+            Map<String, Object> hypothesis
+    ) {}
+
+    public record TrialRecord(
+            String trialId,
+            String campaignId,
+            int generation,
+            int trialSeqNo,
+            String parentTrialId,
+            Map<String, Object> hypothesis,
+            String mutationType,
+            String mutationDiffText,
+            String artifactSha256,
+            String artifactRelPath,
+            boolean guardrailPassed,
+            Map<String, Object> guardrailReport,
+            String criticVerdict,
+            String criticReason,
+            Boolean compilePassed,
+            int compileRetries,
+            String mt5JobId,
+            Map<String, Object> isMetrics,
+            Map<String, Object> oosMetrics,
+            Map<String, Object> stressMetrics,
+            Map<String, Object> plateauMetrics,
+            Map<String, Object> gatesVerdict,
+            Double fitnessScore,
+            Double deflatedPenalty,
+            String finalVerdict,
+            String rejectCode,
+            String rejectDetail,
+            String llmTraceSha256,
+            int tokenUsage,
+            long durationMs,
+            long createdAtUtcMs
+    ) {}
+
+    public record EvolutionMemoryRecord(
+            String memoryId,
+            String campaignId,
+            String trialId,
+            String symbol,
+            String lessonType,
+            List<String> factorTags,
+            String summaryText,
+            String actionableRule,
+            double confidence,
+            long createdAtUtcMs
+    ) {}
+
+    public record CandidatePromotionRecord(
+            String promotionId,
+            String trialId,
+            String profileId,
+            String symbol,
+            String stage,
+            String holdoutPreregId,
+            Boolean holdoutPass,
+            Map<String, Object> holdoutSummary,
+            String demoAccountId,
+            Long demoStartUtcMs,
+            int demoTradesCount,
+            String exportBundleSha256,
+            String reviewerNote,
+            String approvedBy,
+            Long approvedAtUtcMs,
+            long createdAtUtcMs,
+            long updatedAtUtcMs
+    ) {}
+
+    public record TransitionCandidateRequest(
+            String targetStage,
+            String holdoutPreregId,
+            Boolean holdoutPass,
+            Map<String, Object> holdoutSummary,
+            String demoAccountId,
+            Integer demoTradesCount,
+            String exportBundleSha256,
+            String reviewerNote
+    ) {}
 }

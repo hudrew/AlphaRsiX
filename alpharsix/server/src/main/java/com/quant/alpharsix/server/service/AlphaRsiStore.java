@@ -13,6 +13,7 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 
@@ -30,6 +31,10 @@ public class AlphaRsiStore {
     private final Map<String, AlphaRsiDtos.SnapshotRecord> memSnapshots = new ConcurrentHashMap<>();
     private final Map<String, AlphaRsiDtos.EaProfileRecord> memProfiles = new ConcurrentHashMap<>();
     private final List<AlphaRsiDtos.DiagnosisRecord> memDiagnoses = new CopyOnWriteArrayList<>();
+    private final Map<String, AlphaRsiDtos.CampaignRecord> memCampaigns = new ConcurrentHashMap<>();
+    private final List<AlphaRsiDtos.TrialRecord> memTrials = new CopyOnWriteArrayList<>();
+    private final List<AlphaRsiDtos.EvolutionMemoryRecord> memMemories = new CopyOnWriteArrayList<>();
+    private final Map<String, AlphaRsiDtos.CandidatePromotionRecord> memPromotions = new ConcurrentHashMap<>();
 
     public AlphaRsiStore(ObjectProvider<JdbcClient> jdbcProvider) {
         this.jdbc = jdbcProvider.getIfAvailable();
@@ -54,6 +59,62 @@ public class AlphaRsiStore {
             return cnt != null ? cnt : 0;
         }
         return (int) memProfiles.values().stream().filter(p -> "ACTIVE".equals(p.status())).count();
+    }
+
+    public int countRunningCampaigns() {
+        if (jdbc != null) {
+            Integer cnt = jdbc.sql("SELECT COUNT(*) FROM t_rsi_campaign WHERE status IN ('CREATED', 'RUNNING')")
+                    .query(Integer.class).single();
+            return cnt != null ? cnt : 0;
+        }
+        return (int) memCampaigns.values().stream()
+                .filter(c -> "CREATED".equals(c.status()) || "RUNNING".equals(c.status())).count();
+    }
+
+    public int countPendingApprovals() {
+        if (jdbc != null) {
+            Integer cnt = jdbc.sql("""
+                    SELECT COUNT(*) FROM t_rsi_candidate_promotion
+                    WHERE stage IN ('BACKTEST_PASS', 'OOS_REQUESTED', 'OOS_PASS', 'DEMO_OBSERVE')
+                    """).query(Integer.class).single();
+            return cnt != null ? cnt : 0;
+        }
+        return (int) memPromotions.values().stream()
+                .filter(p -> "BACKTEST_PASS".equals(p.stage())
+                        || "OOS_REQUESTED".equals(p.stage())
+                        || "OOS_PASS".equals(p.stage())
+                        || "DEMO_OBSERVE".equals(p.stage()))
+                .count();
+    }
+
+    public AlphaRsiDtos.EaProfileRecord getProfile(String profileId) {
+        if (profileId == null || profileId.isBlank()) return null;
+        if (jdbc != null) {
+            var rows = jdbc.sql("""
+                    SELECT profile_id, ea_name, symbol, magic_number, base_mq5_path,
+                           core_manifest_sha256, core_files_json::text, evolvable_slots_json::text,
+                           param_bounds_json::text, base_set_content, base_set_sha256, status,
+                           created_at_utc_ms, updated_at_utc_ms
+                    FROM t_rsi_ea_profile WHERE profile_id = :id
+                    """).param("id", profileId).query((rs, rowNum) -> new AlphaRsiDtos.EaProfileRecord(
+                    rs.getString("profile_id"),
+                    rs.getString("ea_name"),
+                    rs.getString("symbol"),
+                    rs.getObject("magic_number") != null ? rs.getLong("magic_number") : null,
+                    rs.getString("base_mq5_path"),
+                    rs.getString("core_manifest_sha256"),
+                    fromJsonStringList(rs.getString("core_files_json")),
+                    fromJsonStringList(rs.getString("evolvable_slots_json")),
+                    fromJsonMap(rs.getString("param_bounds_json")),
+                    rs.getString("base_set_content"),
+                    rs.getString("base_set_sha256"),
+                    rs.getString("status"),
+                    rs.getLong("created_at_utc_ms"),
+                    rs.getLong("updated_at_utc_ms")
+            )).list();
+            return rows.isEmpty() ? null : rows.get(0);
+        }
+        return memProfiles.get(profileId);
     }
 
     public int[] insertSnapshots(List<AlphaRsiDtos.SnapshotRecord> records, long nowMs) {
@@ -370,6 +431,421 @@ public class AlphaRsiStore {
         return memProfiles.values().stream()
                 .sorted(Comparator.comparingLong(AlphaRsiDtos.EaProfileRecord::updatedAtUtcMs).reversed())
                 .toList();
+    }
+
+    public AlphaRsiDtos.CampaignRecord upsertCampaign(AlphaRsiDtos.CampaignRecord rec) {
+        if (jdbc != null) {
+            jdbc.sql("""
+                    INSERT INTO t_rsi_campaign (
+                        campaign_id, campaign_name, profile_id, seed_diagnosis_id, symbol,
+                        evolution_level, dataset_role, train_start_utc_ms, train_end_utc_ms,
+                        valid_start_utc_ms, valid_end_utc_ms, wfa_folds, harness_policy_json,
+                        budget_config_json, max_generations, current_generation, total_trials_n,
+                        token_usage_total, best_trial_id, best_fitness_score, status, stop_reason,
+                        created_by, created_at_utc_ms, updated_at_utc_ms
+                    ) VALUES (
+                        :id, :name, :profileId, :seedDiagId, :symbol,
+                        :level, :role, :trainStart, :trainEnd,
+                        :validStart, :validEnd, :wfaFolds, CAST(:policyJson AS jsonb),
+                        CAST(:budgetJson AS jsonb), :maxGen, :curGen, :totalTrials,
+                        :tokenTotal, :bestTrialId, :bestFitness, :status, :stopReason,
+                        :createdBy, :createdAt, :updatedAt
+                    ) ON CONFLICT (campaign_id) DO UPDATE SET
+                        current_generation = EXCLUDED.current_generation,
+                        total_trials_n = EXCLUDED.total_trials_n,
+                        token_usage_total = EXCLUDED.token_usage_total,
+                        best_trial_id = EXCLUDED.best_trial_id,
+                        best_fitness_score = EXCLUDED.best_fitness_score,
+                        status = EXCLUDED.status,
+                        stop_reason = EXCLUDED.stop_reason,
+                        updated_at_utc_ms = EXCLUDED.updated_at_utc_ms
+                    """)
+                    .param("id", rec.campaignId())
+                    .param("name", rec.campaignName())
+                    .param("profileId", rec.profileId())
+                    .param("seedDiagId", rec.seedDiagnosisId())
+                    .param("symbol", rec.symbol())
+                    .param("level", rec.evolutionLevel())
+                    .param("role", rec.datasetRole())
+                    .param("trainStart", rec.trainStartUtcMs())
+                    .param("trainEnd", rec.trainEndUtcMs())
+                    .param("validStart", rec.validStartUtcMs())
+                    .param("validEnd", rec.validEndUtcMs())
+                    .param("wfaFolds", rec.wfaFolds())
+                    .param("policyJson", toJson(rec.harnessPolicy() != null ? rec.harnessPolicy() : Map.of()))
+                    .param("budgetJson", toJson(rec.budgetConfig() != null ? rec.budgetConfig() : Map.of()))
+                    .param("maxGen", rec.maxGenerations())
+                    .param("curGen", rec.currentGeneration())
+                    .param("totalTrials", rec.totalTrialsN())
+                    .param("tokenTotal", rec.tokenUsageTotal())
+                    .param("bestTrialId", rec.bestTrialId())
+                    .param("bestFitness", rec.bestFitnessScore())
+                    .param("status", rec.status())
+                    .param("stopReason", rec.stopReason())
+                    .param("createdBy", rec.createdBy())
+                    .param("createdAt", rec.createdAtUtcMs())
+                    .param("updatedAt", rec.updatedAtUtcMs())
+                    .update();
+            return rec;
+        }
+        memCampaigns.put(rec.campaignId(), rec);
+        return rec;
+    }
+
+    public AlphaRsiDtos.CampaignRecord getCampaign(String campaignId) {
+        if (campaignId == null || campaignId.isBlank()) return null;
+        if (jdbc != null) {
+            var rows = jdbc.sql("""
+                    SELECT campaign_id, campaign_name, profile_id, seed_diagnosis_id, symbol,
+                           evolution_level, dataset_role, train_start_utc_ms, train_end_utc_ms,
+                           valid_start_utc_ms, valid_end_utc_ms, wfa_folds, harness_policy_json::text,
+                           budget_config_json::text, max_generations, current_generation, total_trials_n,
+                           token_usage_total, best_trial_id, best_fitness_score, status, stop_reason,
+                           created_by, created_at_utc_ms, updated_at_utc_ms
+                    FROM t_rsi_campaign WHERE campaign_id = :id
+                    """).param("id", campaignId).query(this::mapCampaignRow).list();
+            return rows.isEmpty() ? null : rows.get(0);
+        }
+        return memCampaigns.get(campaignId);
+    }
+
+    public List<AlphaRsiDtos.CampaignRecord> listCampaigns() {
+        if (jdbc != null) {
+            return jdbc.sql("""
+                    SELECT campaign_id, campaign_name, profile_id, seed_diagnosis_id, symbol,
+                           evolution_level, dataset_role, train_start_utc_ms, train_end_utc_ms,
+                           valid_start_utc_ms, valid_end_utc_ms, wfa_folds, harness_policy_json::text,
+                           budget_config_json::text, max_generations, current_generation, total_trials_n,
+                           token_usage_total, best_trial_id, best_fitness_score, status, stop_reason,
+                           created_by, created_at_utc_ms, updated_at_utc_ms
+                    FROM t_rsi_campaign ORDER BY updated_at_utc_ms DESC
+                    """).query(this::mapCampaignRow).list();
+        }
+        return memCampaigns.values().stream()
+                .sorted(Comparator.comparingLong(AlphaRsiDtos.CampaignRecord::updatedAtUtcMs).reversed())
+                .toList();
+    }
+
+    private AlphaRsiDtos.CampaignRecord mapCampaignRow(java.sql.ResultSet rs, int rowNum) throws java.sql.SQLException {
+        return new AlphaRsiDtos.CampaignRecord(
+                rs.getString("campaign_id"),
+                rs.getString("campaign_name"),
+                rs.getString("profile_id"),
+                rs.getString("seed_diagnosis_id"),
+                rs.getString("symbol"),
+                rs.getString("evolution_level"),
+                rs.getString("dataset_role"),
+                rs.getLong("train_start_utc_ms"),
+                rs.getLong("train_end_utc_ms"),
+                rs.getLong("valid_start_utc_ms"),
+                rs.getLong("valid_end_utc_ms"),
+                rs.getInt("wfa_folds"),
+                fromJsonMap(rs.getString("harness_policy_json")),
+                fromJsonMap(rs.getString("budget_config_json")),
+                rs.getInt("max_generations"),
+                rs.getInt("current_generation"),
+                rs.getInt("total_trials_n"),
+                rs.getLong("token_usage_total"),
+                rs.getString("best_trial_id"),
+                getNullableDouble(rs, "best_fitness_score"),
+                rs.getString("status"),
+                rs.getString("stop_reason"),
+                rs.getString("created_by"),
+                rs.getLong("created_at_utc_ms"),
+                rs.getLong("updated_at_utc_ms")
+        );
+    }
+
+    /** Append-only immutable trials ledger (never deletes or overwrites historical trials). */
+    public AlphaRsiDtos.TrialRecord appendTrial(AlphaRsiDtos.TrialRecord rec) {
+        if (jdbc != null) {
+            jdbc.sql("""
+                    INSERT INTO t_rsi_trial (
+                        trial_id, campaign_id, generation, trial_seq_no, parent_trial_id,
+                        hypothesis_json, mutation_type, mutation_diff_text, artifact_sha256, artifact_rel_path,
+                        guardrail_passed, guardrail_report_json, critic_verdict, critic_reason,
+                        compile_passed, compile_retries, mt5_job_id,
+                        is_metrics_json, oos_metrics_json, stress_metrics_json, plateau_metrics_json,
+                        gates_verdict_json, fitness_score, deflated_penalty, final_verdict,
+                        reject_code, reject_detail, llm_trace_sha256, token_usage, duration_ms, created_at_utc_ms
+                    ) VALUES (
+                        :id, :campaignId, :gen, :seqNo, :parentId,
+                        CAST(:hypJson AS jsonb), :mutType, :diffText, :artSha, :artPath,
+                        :guardOk, CAST(:guardJson AS jsonb), :criticVerdict, :criticReason,
+                        :compileOk, :compileRetries, :mt5JobId,
+                        CAST(:isJson AS jsonb), CAST(:oosJson AS jsonb), CAST(:stressJson AS jsonb), CAST(:plateauJson AS jsonb),
+                        CAST(:gatesJson AS jsonb), :fitness, :deflated, :finalVerdict,
+                        :rejectCode, :rejectDetail, :llmSha, :tokenUsage, :durationMs, :createdAt
+                    )
+                    """)
+                    .param("id", rec.trialId())
+                    .param("campaignId", rec.campaignId())
+                    .param("gen", rec.generation())
+                    .param("seqNo", rec.trialSeqNo())
+                    .param("parentId", rec.parentTrialId())
+                    .param("hypJson", toJson(rec.hypothesis() != null ? rec.hypothesis() : Map.of()))
+                    .param("mutType", rec.mutationType())
+                    .param("diffText", rec.mutationDiffText())
+                    .param("artSha", rec.artifactSha256())
+                    .param("artPath", rec.artifactRelPath())
+                    .param("guardOk", rec.guardrailPassed())
+                    .param("guardJson", toJson(rec.guardrailReport() != null ? rec.guardrailReport() : Map.of()))
+                    .param("criticVerdict", rec.criticVerdict())
+                    .param("criticReason", rec.criticReason())
+                    .param("compileOk", rec.compilePassed())
+                    .param("compileRetries", rec.compileRetries())
+                    .param("mt5JobId", rec.mt5JobId())
+                    .param("isJson", rec.isMetrics() != null ? toJson(rec.isMetrics()) : null)
+                    .param("oosJson", rec.oosMetrics() != null ? toJson(rec.oosMetrics()) : null)
+                    .param("stressJson", rec.stressMetrics() != null ? toJson(rec.stressMetrics()) : null)
+                    .param("plateauJson", rec.plateauMetrics() != null ? toJson(rec.plateauMetrics()) : null)
+                    .param("gatesJson", toJson(rec.gatesVerdict() != null ? rec.gatesVerdict() : Map.of()))
+                    .param("fitness", rec.fitnessScore())
+                    .param("deflated", rec.deflatedPenalty())
+                    .param("finalVerdict", rec.finalVerdict())
+                    .param("rejectCode", rec.rejectCode())
+                    .param("rejectDetail", rec.rejectDetail())
+                    .param("llmSha", rec.llmTraceSha256())
+                    .param("tokenUsage", rec.tokenUsage())
+                    .param("durationMs", rec.durationMs())
+                    .param("createdAt", rec.createdAtUtcMs())
+                    .update();
+            return rec;
+        }
+        memTrials.add(rec);
+        return rec;
+    }
+
+    public List<AlphaRsiDtos.TrialRecord> listTrials(String campaignId) {
+        if (jdbc != null) {
+            return jdbc.sql("""
+                    SELECT trial_id, campaign_id, generation, trial_seq_no, parent_trial_id,
+                           hypothesis_json::text, mutation_type, mutation_diff_text, artifact_sha256, artifact_rel_path,
+                           guardrail_passed, guardrail_report_json::text, critic_verdict, critic_reason,
+                           compile_passed, compile_retries, mt5_job_id,
+                           is_metrics_json::text, oos_metrics_json::text, stress_metrics_json::text, plateau_metrics_json::text,
+                           gates_verdict_json::text, fitness_score, deflated_penalty, final_verdict,
+                           reject_code, reject_detail, llm_trace_sha256, token_usage, duration_ms, created_at_utc_ms
+                    FROM t_rsi_trial WHERE campaign_id = :campaignId ORDER BY trial_seq_no DESC
+                    """).param("campaignId", campaignId).query((rs, rowNum) -> new AlphaRsiDtos.TrialRecord(
+                    rs.getString("trial_id"),
+                    rs.getString("campaign_id"),
+                    rs.getInt("generation"),
+                    rs.getInt("trial_seq_no"),
+                    rs.getString("parent_trial_id"),
+                    fromJsonMap(rs.getString("hypothesis_json")),
+                    rs.getString("mutation_type"),
+                    rs.getString("mutation_diff_text"),
+                    rs.getString("artifact_sha256"),
+                    rs.getString("artifact_rel_path"),
+                    rs.getBoolean("guardrail_passed"),
+                    fromJsonMap(rs.getString("guardrail_report_json")),
+                    rs.getString("critic_verdict"),
+                    rs.getString("critic_reason"),
+                    rs.getObject("compile_passed") != null ? rs.getBoolean("compile_passed") : null,
+                    rs.getInt("compile_retries"),
+                    rs.getString("mt5_job_id"),
+                    fromJsonMap(rs.getString("is_metrics_json")),
+                    fromJsonMap(rs.getString("oos_metrics_json")),
+                    fromJsonMap(rs.getString("stress_metrics_json")),
+                    fromJsonMap(rs.getString("plateau_metrics_json")),
+                    fromJsonMap(rs.getString("gates_verdict_json")),
+                    getNullableDouble(rs, "fitness_score"),
+                    getNullableDouble(rs, "deflated_penalty"),
+                    rs.getString("final_verdict"),
+                    rs.getString("reject_code"),
+                    rs.getString("reject_detail"),
+                    rs.getString("llm_trace_sha256"),
+                    rs.getInt("token_usage"),
+                    rs.getLong("duration_ms"),
+                    rs.getLong("created_at_utc_ms")
+            )).list();
+        }
+        return memTrials.stream()
+                .filter(t -> campaignId.equals(t.campaignId()))
+                .sorted(Comparator.comparingInt(AlphaRsiDtos.TrialRecord::trialSeqNo).reversed())
+                .toList();
+    }
+
+    public int countProfileCumulativeTrials(String profileId) {
+        if (profileId == null || profileId.isBlank()) return 0;
+        if (jdbc != null) {
+            Integer cnt = jdbc.sql("""
+                    SELECT COUNT(t.trial_id)
+                    FROM t_rsi_trial t
+                    JOIN t_rsi_campaign c ON t.campaign_id = c.campaign_id
+                    WHERE c.profile_id = :profileId
+                    """).param("profileId", profileId).query(Integer.class).single();
+            return cnt != null ? cnt : 0;
+        }
+        Set<String> profileCampaignIds = memCampaigns.values().stream()
+                .filter(c -> profileId.equals(c.profileId()))
+                .map(AlphaRsiDtos.CampaignRecord::campaignId)
+                .collect(java.util.stream.Collectors.toSet());
+        return (int) memTrials.stream().filter(t -> profileCampaignIds.contains(t.campaignId())).count();
+    }
+
+    public AlphaRsiDtos.EvolutionMemoryRecord appendMemory(AlphaRsiDtos.EvolutionMemoryRecord rec) {
+        if (jdbc != null) {
+            jdbc.sql("""
+                    INSERT INTO t_rsi_evolution_memory (
+                        memory_id, campaign_id, trial_id, symbol, lesson_type,
+                        factor_tags_json, summary_text, actionable_rule, confidence, created_at_utc_ms
+                    ) VALUES (
+                        :id, :campaignId, :trialId, :symbol, :lessonType,
+                        CAST(:tagsJson AS jsonb), :summary, :rule, :confidence, :createdAt
+                    )
+                    """)
+                    .param("id", rec.memoryId())
+                    .param("campaignId", rec.campaignId())
+                    .param("trialId", rec.trialId())
+                    .param("symbol", rec.symbol())
+                    .param("lessonType", rec.lessonType())
+                    .param("tagsJson", toJson(rec.factorTags() != null ? rec.factorTags() : List.of()))
+                    .param("summary", rec.summaryText())
+                    .param("rule", rec.actionableRule())
+                    .param("confidence", rec.confidence())
+                    .param("createdAt", rec.createdAtUtcMs())
+                    .update();
+            return rec;
+        }
+        memMemories.add(0, rec);
+        return rec;
+    }
+
+    public List<AlphaRsiDtos.EvolutionMemoryRecord> listMemories(String campaignId, int limit) {
+        if (jdbc != null) {
+            return jdbc.sql("""
+                    SELECT memory_id, campaign_id, trial_id, symbol, lesson_type,
+                           factor_tags_json::text, summary_text, actionable_rule, confidence, created_at_utc_ms
+                    FROM t_rsi_evolution_memory
+                    WHERE campaign_id = :campaignId
+                    ORDER BY created_at_utc_ms DESC LIMIT :limit
+                    """).param("campaignId", campaignId).param("limit", limit)
+                    .query((rs, rowNum) -> new AlphaRsiDtos.EvolutionMemoryRecord(
+                            rs.getString("memory_id"),
+                            rs.getString("campaign_id"),
+                            rs.getString("trial_id"),
+                            rs.getString("symbol"),
+                            rs.getString("lesson_type"),
+                            fromJsonStringList(rs.getString("factor_tags_json")),
+                            rs.getString("summary_text"),
+                            rs.getString("actionable_rule"),
+                            rs.getDouble("confidence"),
+                            rs.getLong("created_at_utc_ms")
+                    )).list();
+        }
+        return memMemories.stream()
+                .filter(m -> campaignId.equals(m.campaignId()))
+                .limit(limit)
+                .toList();
+    }
+
+    public AlphaRsiDtos.CandidatePromotionRecord upsertPromotion(AlphaRsiDtos.CandidatePromotionRecord rec) {
+        if (jdbc != null) {
+            jdbc.sql("""
+                    INSERT INTO t_rsi_candidate_promotion (
+                        promotion_id, trial_id, profile_id, symbol, stage,
+                        holdout_prereg_id, holdout_pass, holdout_summary_json,
+                        demo_account_id, demo_start_utc_ms, demo_trades_count,
+                        export_bundle_sha256, reviewer_note, approved_by, approved_at_utc_ms,
+                        created_at_utc_ms, updated_at_utc_ms
+                    ) VALUES (
+                        :id, :trialId, :profileId, :symbol, :stage,
+                        :preregId, :holdoutPass, CAST(:holdoutSummary AS jsonb),
+                        :demoAccount, :demoStart, :demoTrades,
+                        :exportSha, :note, :approvedBy, :approvedAt,
+                        :createdAt, :updatedAt
+                    ) ON CONFLICT (promotion_id) DO UPDATE SET
+                        stage = EXCLUDED.stage,
+                        holdout_prereg_id = EXCLUDED.holdout_prereg_id,
+                        holdout_pass = EXCLUDED.holdout_pass,
+                        holdout_summary_json = EXCLUDED.holdout_summary_json,
+                        demo_account_id = EXCLUDED.demo_account_id,
+                        demo_start_utc_ms = EXCLUDED.demo_start_utc_ms,
+                        demo_trades_count = EXCLUDED.demo_trades_count,
+                        export_bundle_sha256 = EXCLUDED.export_bundle_sha256,
+                        reviewer_note = EXCLUDED.reviewer_note,
+                        approved_by = EXCLUDED.approved_by,
+                        approved_at_utc_ms = EXCLUDED.approved_at_utc_ms,
+                        updated_at_utc_ms = EXCLUDED.updated_at_utc_ms
+                    """)
+                    .param("id", rec.promotionId())
+                    .param("trialId", rec.trialId())
+                    .param("profileId", rec.profileId())
+                    .param("symbol", rec.symbol())
+                    .param("stage", rec.stage())
+                    .param("preregId", rec.holdoutPreregId())
+                    .param("holdoutPass", rec.holdoutPass())
+                    .param("holdoutSummary", rec.holdoutSummary() != null ? toJson(rec.holdoutSummary()) : null)
+                    .param("demoAccount", rec.demoAccountId())
+                    .param("demoStart", rec.demoStartUtcMs())
+                    .param("demoTrades", rec.demoTradesCount())
+                    .param("exportSha", rec.exportBundleSha256())
+                    .param("note", rec.reviewerNote())
+                    .param("approvedBy", rec.approvedBy())
+                    .param("approvedAt", rec.approvedAtUtcMs())
+                    .param("createdAt", rec.createdAtUtcMs())
+                    .param("updatedAt", rec.updatedAtUtcMs())
+                    .update();
+            return rec;
+        }
+        memPromotions.put(rec.promotionId(), rec);
+        return rec;
+    }
+
+    public AlphaRsiDtos.CandidatePromotionRecord getPromotion(String promotionId) {
+        if (promotionId == null || promotionId.isBlank()) return null;
+        if (jdbc != null) {
+            var rows = jdbc.sql("""
+                    SELECT promotion_id, trial_id, profile_id, symbol, stage,
+                           holdout_prereg_id, holdout_pass, holdout_summary_json::text,
+                           demo_account_id, demo_start_utc_ms, demo_trades_count,
+                           export_bundle_sha256, reviewer_note, approved_by, approved_at_utc_ms,
+                           created_at_utc_ms, updated_at_utc_ms
+                    FROM t_rsi_candidate_promotion WHERE promotion_id = :id
+                    """).param("id", promotionId).query(this::mapPromotionRow).list();
+            return rows.isEmpty() ? null : rows.get(0);
+        }
+        return memPromotions.get(promotionId);
+    }
+
+    public List<AlphaRsiDtos.CandidatePromotionRecord> listPromotions() {
+        if (jdbc != null) {
+            return jdbc.sql("""
+                    SELECT promotion_id, trial_id, profile_id, symbol, stage,
+                           holdout_prereg_id, holdout_pass, holdout_summary_json::text,
+                           demo_account_id, demo_start_utc_ms, demo_trades_count,
+                           export_bundle_sha256, reviewer_note, approved_by, approved_at_utc_ms,
+                           created_at_utc_ms, updated_at_utc_ms
+                    FROM t_rsi_candidate_promotion ORDER BY updated_at_utc_ms DESC
+                    """).query(this::mapPromotionRow).list();
+        }
+        return memPromotions.values().stream()
+                .sorted(Comparator.comparingLong(AlphaRsiDtos.CandidatePromotionRecord::updatedAtUtcMs).reversed())
+                .toList();
+    }
+
+    private AlphaRsiDtos.CandidatePromotionRecord mapPromotionRow(java.sql.ResultSet rs, int rowNum) throws java.sql.SQLException {
+        return new AlphaRsiDtos.CandidatePromotionRecord(
+                rs.getString("promotion_id"),
+                rs.getString("trial_id"),
+                rs.getString("profile_id"),
+                rs.getString("symbol"),
+                rs.getString("stage"),
+                rs.getString("holdout_prereg_id"),
+                rs.getObject("holdout_pass") != null ? rs.getBoolean("holdout_pass") : null,
+                fromJsonMap(rs.getString("holdout_summary_json")),
+                rs.getString("demo_account_id"),
+                rs.getObject("demo_start_utc_ms") != null ? rs.getLong("demo_start_utc_ms") : null,
+                rs.getInt("demo_trades_count"),
+                rs.getString("export_bundle_sha256"),
+                rs.getString("reviewer_note"),
+                rs.getString("approved_by"),
+                rs.getObject("approved_at_utc_ms") != null ? rs.getLong("approved_at_utc_ms") : null,
+                rs.getLong("created_at_utc_ms"),
+                rs.getLong("updated_at_utc_ms")
+        );
     }
 
     private static Double getNullableDouble(java.sql.ResultSet rs, String col) throws java.sql.SQLException {

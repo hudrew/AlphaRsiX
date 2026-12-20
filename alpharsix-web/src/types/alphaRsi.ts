@@ -152,3 +152,112 @@ export interface HarnessConfig {
   defaultProvider: string;
   defaultModel: string;
 }
+
+export interface CampaignRecord {
+  campaignId: string;
+  campaignName: string;
+  profileId: string;
+  seedDiagnosisId: string | null;
+  symbol: string;
+  evolutionLevel: 'L1_SET' | 'L2_DSL' | 'L3_SLOT_CODE' | string;
+  datasetRole: string;
+  trainStartUtcMs: number;
+  trainEndUtcMs: number;
+  validStartUtcMs: number;
+  validEndUtcMs: number;
+  wfaFolds: number;
+  harnessPolicy: Record<string, unknown>;
+  budgetConfig: Record<string, unknown>;
+  maxGenerations: number;
+  currentGeneration: number;
+  totalTrialsN: number;
+  tokenUsageTotal: number;
+  bestTrialId: string | null;
+  bestFitnessScore: number | null;
+  status: string;
+  stopReason: string | null;
+  createdBy: string;
+  createdAtUtcMs: number;
+  updatedAtUtcMs: number;
+}
+
+export interface CreateCampaignRequest {
+  campaignName: string;
+  profileId: string;
+  seedDiagnosisId?: string | null;
+  symbol?: string;
+  evolutionLevel?: 'L1_SET' | 'L2_DSL' | 'L3_SLOT_CODE';
+  datasetRole?: 'TRAIN_VALID';
+  trainStartUtcMs: number;
+  trainEndUtcMs: number;
+  validStartUtcMs: number;
+  validEndUtcMs: number;
+  wfaFolds?: number;
+  maxGenerations?: number;
+}
+
+export interface TrialRecord {
+  trialId: string;
+  campaignId: string;
+  generation: number;
+  trialSeqNo: number;
+  parentTrialId: string | null;
+  hypothesis: Record<string, unknown>;
+  mutationType: string;
+  mutationDiffText: string;
+  artifactSha256: string;
+  guardrailPassed: boolean;
+  criticVerdict: string;
+  mt5JobId: string | null;
+  fitnessScore: number | null;
+  deflatedPenalty: number | null;
+  finalVerdict: string;
+  rejectCode: string | null;
+  rejectDetail: string | null;
+  durationMs: number;
+  createdAtUtcMs: number;
+}
+
+export interface EvolutionMemoryRecord {
+  memoryId: string;
+  campaignId: string;
+  trialId: string;
+  symbol: string;
+  lessonType: string;
+  factorTags: string[];
+  summaryText: string;
+  actionableRule: string;
+  confidence: number;
+  createdAtUtcMs: number;
+}
+
+export interface CandidatePromotionRecord {
+  promotionId: string;
+  trialId: string;
+  profileId: string;
+  symbol: string;
+  stage: string;
+  holdoutPreregId: string | null;
+  holdoutPass: boolean | null;
+  holdoutSummary: Record<string, unknown>;
+  demoAccountId: string | null;
+  demoStartUtcMs: number | null;
+  demoTradesCount: number;
+  exportBundleSha256: string | null;
+  reviewerNote: string | null;
+  approvedBy: string | null;
+  approvedAtUtcMs: number | null;
+  createdAtUtcMs: number;
+  updatedAtUtcMs: number;
+}
+
+export interface TransitionCandidateRequest {
+  targetStage: string;
+  holdoutPreregId?: string;
+  holdoutPass?: boolean;
+  holdoutSummary?: Record<string, unknown>;
+  demoAccountId?: string;
+  demoTradesCount?: number;
+  exportBundleSha256?: string;
+  reviewerNote?: string;
+}

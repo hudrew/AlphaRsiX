@@ -20,13 +20,14 @@ import static org.mockito.Mockito.when;
 class AlphaRsiServiceTest {
 
     private AlphaRsiService service;
+    private AlphaRsiStore store;
 
     @BeforeEach
     void setUp() {
         @SuppressWarnings("unchecked")
         ObjectProvider<JdbcClient> emptyJdbc = mock(ObjectProvider.class);
         when(emptyJdbc.getIfAvailable()).thenReturn(null);
-        AlphaRsiStore store = new AlphaRsiStore(emptyJdbc);
+        store = new AlphaRsiStore(emptyJdbc);
 
         AlpharsixServerProperties props = new AlpharsixServerProperties();
         props.setRsiAgentUrl(UriComponentsBuilder.newInstance()
@@ -93,5 +94,83 @@ class AlphaRsiServiceTest {
                 120, 0.65, 0.55, 1.20, 0.75, 2, 25, 6, 300_000, "deepseek", "deepseek-chat"));
         assertEquals(120, updated.minOosTrades());
         assertEquals("deepseek", service.getHarnessConfig().defaultProvider());
+    }
+
+    @Test
+    void shouldParseQuotedExtraFeaturesJsonInCsv() {
+        String csv = "signal_uid,symbol,direction,open_time_utc_ms,net_profit_usd,r_multiple,extra_features_json\n"
+                + "s_json_1,XAUUSD,BUY,1766000000000,120.5,1.2,\"{\"\"spread_regime\"\":\"\"TIGHT\"\",\"\"bars\"\":14}\"\n";
+        var res = service.importSnapshots(new AlphaRsiDtos.ImportSnapshotsRequest(
+                "BACKTEST", "TRAIN", "csv_extra_test", null, "CSV", csv));
+        assertEquals(1, res.inserted());
+        assertTrue(res.warnings().isEmpty());
+        var summary = service.getSummary("XAUUSD", "BACKTEST", null, "EXECUTED", null, null);
+        assertEquals(1, summary.executedCount());
+        assertEquals(120.5, summary.netProfitUsd(), 1e-6);
+    }
+
+    @Test
+    void shouldRecordOfflineTrialsWithoutCreatingUnverifiedCandidates() {
+        var profile = service.saveProfile(new AlphaRsiDtos.EaProfileRequest(
+                null, "XauBreakoutEA", "XAUUSD", 1001L, "D:/MT5/Experts/XauBreakoutEA.mq5",
+                List.of("Core/FeatureExtractor.mqh"), List.of("Slots/AlphaParams.mqh"),
+                Map.of("InpMaxSpreadAtrRatio", Map.of("min", 0.10, "max", 0.50, "step", 0.05)),
+                "InpMaxSpreadAtrRatio=0.30\n"));
+
+        long t0 = 1750000000000L;
+        // HOLDOUT datasetRole must be physically blocked
+        assertThrows(BizException.class, () -> service.createCampaign(new AlphaRsiDtos.CreateCampaignRequest(
+                "BadCampaign", profile.profileId(), null, "XAUUSD", "L1_SET", "HOLDOUT",
+                t0, t0 + 1000, t0 + 1000, t0 + 2000, 4, 5, Map.of()), "admin"));
+
+        var camp = service.createCampaign(new AlphaRsiDtos.CreateCampaignRequest(
+                "XAUUSD L1 Sprint", profile.profileId(), null, "XAUUSD", "L1_SET", "TRAIN_VALID",
+                t0, t0 + 1000, t0 + 1000, t0 + 2000, 4, 5, Map.of()), "admin");
+        assertEquals("RUNNING", camp.status());
+        assertEquals(1, service.getHealth().runningCampaigns());
+
+        // Step 1: rejected by low sample gate
+        var rejectedTrial = service.stepCampaign(camp.campaignId(), new AlphaRsiDtos.StepCampaignRequest(
+                null, null, "job_1", 40, 0.35, 0.25, 0.75, 0.15, 1.30, 1.0, 0.85, false,
+                1.8, 1.45, 0.9, null, null, false, Map.of("note", "low sample")), "admin");
+        assertEquals("REJECTED_GATES", rejectedTrial.finalVerdict());
+        assertEquals("GATE_MIN_TRADES", rejectedTrial.rejectCode());
+        assertTrue(service.listCandidates().isEmpty());
+
+        // Step 2: metrics pass in isolation but are not verified Tester evidence
+        var passedTrial = service.stepCampaign(camp.campaignId(), new AlphaRsiDtos.StepCampaignRequest(
+                rejectedTrial.trialId(), null, "job_2", 140, 0.40, 0.30, 0.75, 0.20, 1.35, 1.20, 0.95, false,
+                2.0, 1.55, 0.9, null, null, false, Map.of("note", "robust plateau")), "admin");
+        assertEquals("REJECTED_GATES", passedTrial.finalVerdict());
+        assertEquals("UNVERIFIED_TESTER_EVIDENCE", passedTrial.rejectCode());
+        assertEquals(Boolean.TRUE, passedTrial.gatesVerdict().get("metrics_passed"));
+        assertNull(passedTrial.compilePassed());
+        assertTrue(passedTrial.fitnessScore() > 0.0);
+        assertEquals(2, service.listTrials(camp.campaignId()).size());
+        assertEquals(2, service.listMemories(camp.campaignId(), 10).size());
+
+        assertTrue(service.listCandidates().isEmpty());
+        assertEquals(0, service.getHealth().pendingApprovals());
+    }
+
+    @Test
+    void shouldRejectUnverifiedPromotionAndPreserveEvidenceOnRetirement() {
+        store.upsertPromotion(new AlphaRsiDtos.CandidatePromotionRecord(
+                "fixture", "trial", "profile", "XAUUSD", "DEMO_OBSERVE", "prereg", true,
+                Map.of("pf", 1.38), "demo", 1L, 20, null, null, null, null, 1L, 1L));
+
+        for (String target : List.of("OOS_REQUESTED", "OOS_PASS", "DEMO_OBSERVE", "APPROVED_EXPORT")) {
+            assertThrows(BizException.class, () -> service.transitionCandidate("fixture",
+                    new AlphaRsiDtos.TransitionCandidateRequest(target, "new", true, Map.of("pf", 100),
+                            "other-demo", 100, "a".repeat(64), "unverified"), "admin"));
+        }
+        assertEquals("DEMO_OBSERVE", store.getPromotion("fixture").stage());
+
+        var retired = service.transitionCandidate("fixture", new AlphaRsiDtos.TransitionCandidateRequest(
+                "RETIRED", "new", false, Map.of(), "other-demo", 0, "a".repeat(64), "retired"), "admin");
+        assertEquals("RETIRED", retired.stage());
+        assertEquals("prereg", retired.holdoutPreregId());
+        assertEquals("demo", retired.demoAccountId());
+        assertNull(retired.exportBundleSha256());
     }
 }
