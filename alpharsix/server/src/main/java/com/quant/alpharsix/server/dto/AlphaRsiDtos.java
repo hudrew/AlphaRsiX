@@ -169,8 +169,23 @@ public final class AlphaRsiDtos {
             List<String> coreFiles,
             List<String> evolvableSlots,
             Map<String, Object> paramBounds,
-            String baseSetContent
-    ) {}
+            String baseSetContent,
+            String status
+    ) {
+        public EaProfileRequest(
+                String profileId,
+                String eaName,
+                String symbol,
+                Long magicNumber,
+                String baseMq5Path,
+                List<String> coreFiles,
+                List<String> evolvableSlots,
+                Map<String, Object> paramBounds,
+                String baseSetContent) {
+            this(profileId, eaName, symbol, magicNumber, baseMq5Path,
+                    coreFiles, evolvableSlots, paramBounds, baseSetContent, "ACTIVE");
+        }
+    }
 
     public record EaProfileRecord(
             String profileId,
@@ -200,8 +215,21 @@ public final class AlphaRsiDtos {
             int earlyStopPatience,
             int maxTotalTokens,
             String defaultProvider,
-            String defaultModel
-    ) {}
+            String defaultModel,
+            Double trimTopFraction,
+            Integer trimMinCount,
+            Double maxCorrelationExisting,
+            Integer minEmbargoSec,
+            Integer maxWallTimeMin
+    ) {
+        public static HarnessConfig defaults() {
+            return new HarnessConfig(
+                    100, 0.60, 0.50, 1.15, 0.70,
+                    3, 20, 5, 200_000, "auto", "",
+                    0.02, 3, 0.70, 3600, 120
+            );
+        }
+    }
 
     public record AlphaRsiHealth(
             boolean aiHarnessOnline,
@@ -216,7 +244,8 @@ public final class AlphaRsiDtos {
             int runningCampaigns,
             int pendingApprovals,
             boolean holdoutIsolated,
-            long checkedAtUtcMs
+            long checkedAtUtcMs,
+            List<Map<String, Object>> configuredProviders
     ) {}
 
     public record CreateCampaignRequest(
@@ -232,8 +261,28 @@ public final class AlphaRsiDtos {
             long validEndUtcMs,
             Integer wfaFolds,
             Integer maxGenerations,
-            Map<String, Object> budgetConfig
-    ) {}
+            Map<String, Object> budgetConfig,
+            Integer embargoSec
+    ) {
+        public CreateCampaignRequest(
+                String campaignName,
+                String profileId,
+                String seedDiagnosisId,
+                String symbol,
+                String evolutionLevel,
+                String datasetRole,
+                long trainStartUtcMs,
+                long trainEndUtcMs,
+                long validStartUtcMs,
+                long validEndUtcMs,
+                Integer wfaFolds,
+                Integer maxGenerations,
+                Map<String, Object> budgetConfig) {
+            this(campaignName, profileId, seedDiagnosisId, symbol, evolutionLevel, datasetRole,
+                    trainStartUtcMs, trainEndUtcMs, validStartUtcMs, validEndUtcMs,
+                    wfaFolds, maxGenerations, budgetConfig, null);
+        }
+    }
 
     public record CampaignRecord(
             String campaignId,
@@ -247,6 +296,7 @@ public final class AlphaRsiDtos {
             long trainEndUtcMs,
             long validStartUtcMs,
             long validEndUtcMs,
+            int embargoSec,
             int wfaFolds,
             Map<String, Object> harnessPolicy,
             Map<String, Object> budgetConfig,

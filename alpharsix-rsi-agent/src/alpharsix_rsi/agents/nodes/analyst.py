@@ -56,6 +56,48 @@ def resolve_provider(settings: Settings, override_provider: str | None = None, o
     return ProviderTarget("mock", "deterministic-analyst-v1", None, None)
 
 
+def list_configured_providers(settings: Settings) -> list[dict[str, object]]:
+    """Return provider readiness metadata without ever exposing API keys or secrets."""
+    return [
+        {
+            "id": "deepseek",
+            "label": "DeepSeek",
+            "configured": bool(settings.deepseek_api_key.strip()),
+            "defaultModel": "deepseek-chat",
+        },
+        {
+            "id": "dashscope",
+            "label": "DashScope (通义)",
+            "configured": bool(settings.dashscope_api_key.strip()),
+            "defaultModel": "qwen-plus",
+        },
+        {
+            "id": "openai",
+            "label": "OpenAI",
+            "configured": bool(settings.openai_api_key.strip()),
+            "defaultModel": "gpt-4o-mini",
+        },
+        {
+            "id": "openrouter",
+            "label": "OpenRouter",
+            "configured": bool(settings.openrouter_api_key.strip()),
+            "defaultModel": "deepseek/deepseek-chat",
+        },
+        {
+            "id": "ollama",
+            "label": "Ollama (本地)",
+            "configured": bool(settings.ollama_base_url.strip()),
+            "defaultModel": "qwen2.5:14b",
+        },
+        {
+            "id": "mock",
+            "label": "Mock (确定性统计)",
+            "configured": True,
+            "defaultModel": "deterministic-analyst-v1",
+        },
+    ]
+
+
 def _deterministic_evidence(req: DiagnosisRequest) -> tuple[dict[str, Any], str]:
     summary = compute_summary(req.snapshots)
     heatmap = compute_heatmap(req.snapshots, req.x_factor, req.y_factor, bins=5, metric="expectancy_r")

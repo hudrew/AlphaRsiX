@@ -1,3 +1,10 @@
+export interface ConfiguredProviderInfo {
+  id: string;
+  label: string;
+  configured: boolean;
+  defaultModel: string;
+}
+
 export interface AlphaRsiHealth {
   aiHarnessOnline: boolean;
   aiHarnessStatus: string;
@@ -12,6 +19,7 @@ export interface AlphaRsiHealth {
   pendingApprovals: number;
   holdoutIsolated: boolean;
   checkedAtUtcMs: number;
+  configuredProviders?: ConfiguredProviderInfo[];
 }
 
 export interface ImportSnapshotsRequest {
@@ -122,6 +130,13 @@ export interface DiagnosisRecord {
   createdAtUtcMs: number;
 }
 
+export interface ParamBoundSpec {
+  min: number;
+  max: number;
+  step?: number;
+  integer?: boolean;
+}
+
 export interface EaProfileRecord {
   profileId: string;
   eaName: string;
@@ -131,7 +146,7 @@ export interface EaProfileRecord {
   coreManifestSha256: string;
   coreFiles: string[];
   evolvableSlots: string[];
-  paramBounds: Record<string, unknown>;
+  paramBounds: Record<string, ParamBoundSpec | Record<string, unknown>>;
   baseSetContent: string;
   baseSetSha256: string;
   status: string;
@@ -151,6 +166,11 @@ export interface HarnessConfig {
   maxTotalTokens: number;
   defaultProvider: string;
   defaultModel: string;
+  trimTopFraction: number;
+  trimMinCount: number;
+  maxCorrelationExisting: number;
+  minEmbargoSec: number;
+  maxWallTimeMin: number;
 }
 
 export interface CampaignRecord {
@@ -165,6 +185,7 @@ export interface CampaignRecord {
   trainEndUtcMs: number;
   validStartUtcMs: number;
   validEndUtcMs: number;
+  embargoSec: number;
   wfaFolds: number;
   harnessPolicy: Record<string, unknown>;
   budgetConfig: Record<string, unknown>;
@@ -192,8 +213,10 @@ export interface CreateCampaignRequest {
   trainEndUtcMs: number;
   validStartUtcMs: number;
   validEndUtcMs: number;
+  embargoSec?: number;
   wfaFolds?: number;
   maxGenerations?: number;
+  budgetConfig?: Record<string, unknown>;
 }
 
 export interface TrialRecord {

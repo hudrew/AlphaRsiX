@@ -1,67 +1,153 @@
 <template>
   <div class="config-pane">
-    <!-- EA Profile Registry -->
+    <!-- Card 1: Managed EA Profiles & L1 Param Bounds -->
     <el-card shadow="never">
       <template #header>
         <div class="card-hdr">
-          <span>受管 EA 插槽基线登记（Core 只读哈希锁定 · 零 DLL）</span>
-          <el-button size="small" type="primary" @click="profileDialogVisible = true">+ 登记 EA 基线</el-button>
+          <span>受管 EA 档案与参数边界（Core 只读哈希锁定 · 零 DLL）</span>
+          <el-button size="small" type="primary" @click="openCreateProfile">+ 登记 EA 基线</el-button>
         </div>
       </template>
-      <el-table :data="profiles" size="small" stripe empty-text="暂未登记受管 EA，请点击右上角登记外部 .mq5 路径">
-        <el-table-column prop="eaName" label="EA 名称" min-width="150" />
-        <el-table-column prop="symbol" label="品种" width="90" />
-        <el-table-column prop="magicNumber" label="Magic" width="100" />
-        <el-table-column prop="baseMq5Path" label="源码路径（外部隔离目录）" min-width="220" show-overflow-tooltip />
-        <el-table-column label="Core 锁定哈希" width="150">
+      <el-table :data="profiles" size="small" stripe empty-text="暂未登记受管 EA，请点击右上角登记外部 .mq5 基线">
+        <el-table-column prop="eaName" label="EA 名称" min-width="140" />
+        <el-table-column prop="symbol" label="品种" width="85" />
+        <el-table-column prop="magicNumber" label="Magic" width="90" />
+        <el-table-column label="L1 可调参数" width="105">
+          <template #default="{ row }">
+            <el-tag size="small" :type="countBounds(row) > 0 ? 'primary' : 'warning'" effect="plain">
+              {{ countBounds(row) }} 项
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="Slots 白名单" width="105">
+          <template #default="{ row }">
+            <span class="mono">{{ row.evolvableSlots?.length ?? 0 }} 个文件</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="Core 锁定哈希" width="135">
           <template #default="{ row }">
             <span class="mono">{{ row.coreManifestSha256.slice(0, 12) }}...</span>
           </template>
         </el-table-column>
         <el-table-column prop="status" label="状态" width="90">
           <template #default="{ row }">
-            <el-tag size="small" type="success" effect="plain">{{ row.status }}</el-tag>
+            <el-tag size="small" :type="row.status === 'ACTIVE' ? 'success' : 'info'" effect="plain">
+              {{ row.status }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="85" fixed="right">
+          <template #default="{ row }">
+            <el-button link type="primary" size="small" @click="openEditProfile(row)">编辑</el-button>
           </template>
         </el-table-column>
       </el-table>
     </el-card>
 
-    <!-- 4-Gate Harness Policy & LLM Budget -->
+    <!-- Card 2: Overfitting Gate Baseline (Hard Floors + Freeze on Campaign Create) -->
     <el-card shadow="never">
       <template #header>
         <div class="card-hdr">
-          <span>四道硬裁判门阈值 &amp; AI 模型预算熔断配置</span>
+          <span>防过拟合裁判门默认基线（安全底线约束 · 战役创建即冻结）</span>
           <el-button size="small" type="primary" :loading="savingCfg" @click="onSaveConfig">保存配置</el-button>
         </div>
       </template>
-      <el-form v-if="cfgForm" label-width="170px" size="small" class="cfg-grid">
+      <el-alert
+        title="修改仅对后续新建战役生效，已运行战役保持创建时冻结的门禁快照；配置持久化至 alpha-rsi-harness.yaml 并记录版本历史。"
+        type="info"
+        show-icon
+        :closable="false"
+        class="cfg-alert"
+      />
+      <el-form v-if="cfgForm" label-width="195px" size="small" class="cfg-grid">
         <el-form-item label="最小 OOS 交易笔数">
-          <el-input-number v-model="cfgForm.minOosTrades" :min="20" :max="1000" />
+          <div class="field-wrap">
+            <el-input-number v-model="cfgForm.minOosTrades" :min="50" :max="1000" :step="10" />
+            <span class="floor-hint">底线 ≥ 50（推荐 100）</span>
+          </div>
+        </el-form-item>
+        <el-form-item label="去极值剔除比例 (Top %)">
+          <div class="field-wrap">
+            <el-input-number v-model="cfgForm.trimTopFraction" :min="0.01" :max="0.10" :step="0.01" :precision="2" />
+            <span class="floor-hint">范围 0.01~0.10（推荐 0.02）</span>
+          </div>
+        </el-form-item>
+        <el-form-item label="去极值最少剔除笔数">
+          <div class="field-wrap">
+            <el-input-number v-model="cfgForm.trimMinCount" :min="2" :max="20" :step="1" />
+            <span class="floor-hint">底线 ≥ 2（推荐 3）</span>
+          </div>
         </el-form-item>
         <el-form-item label="WFA 盈利折占比下限">
-          <el-input-number v-model="cfgForm.minWfaProfitableFoldRatio" :min="0.1" :max="1" :step="0.05" :precision="2" />
+          <div class="field-wrap">
+            <el-input-number v-model="cfgForm.minWfaProfitableFoldRatio" :min="0.50" :max="1.0" :step="0.05" :precision="2" />
+            <span class="floor-hint">底线 ≥ 0.50（推荐 0.60）</span>
+          </div>
         </el-form-item>
         <el-form-item label="OOS/IS 期望衰减下限">
-          <el-input-number v-model="cfgForm.minOosIsExpectancyRatio" :min="0.1" :max="1" :step="0.05" :precision="2" />
+          <div class="field-wrap">
+            <el-input-number v-model="cfgForm.minOosIsExpectancyRatio" :min="0.40" :max="1.0" :step="0.05" :precision="2" />
+            <span class="floor-hint">底线 ≥ 0.40（推荐 0.50）</span>
+          </div>
         </el-form-item>
         <el-form-item label="滑点压力门 PF 下限">
-          <el-input-number v-model="cfgForm.minStressPf" :min="1.0" :max="5.0" :step="0.05" :precision="2" />
+          <div class="field-wrap">
+            <el-input-number v-model="cfgForm.minStressPf" :min="1.10" :max="5.0" :step="0.05" :precision="2" />
+            <span class="floor-hint">底线 ≥ 1.10（推荐 1.15）</span>
+          </div>
         </el-form-item>
         <el-form-item label="±10% 参数高原留存下限">
-          <el-input-number v-model="cfgForm.minPlateauRetention" :min="0.1" :max="1.0" :step="0.05" :precision="2" />
+          <div class="field-wrap">
+            <el-input-number v-model="cfgForm.minPlateauRetention" :min="0.60" :max="1.0" :step="0.05" :precision="2" />
+            <span class="floor-hint">底线 ≥ 0.60（推荐 0.70）</span>
+          </div>
         </el-form-item>
-        <el-form-item label="单代最大变异参数数">
-          <el-input-number v-model="cfgForm.maxMutatedParams" :min="1" :max="10" />
+        <el-form-item label="现役策略最大相关性上限">
+          <div class="field-wrap">
+            <el-input-number v-model="cfgForm.maxCorrelationExisting" :min="0.30" :max="0.80" :step="0.05" :precision="2" />
+            <span class="floor-hint">上限 ≤ 0.80（推荐 0.70）</span>
+          </div>
         </el-form-item>
-        <el-form-item label="战役最大进化代数">
-          <el-input-number v-model="cfgForm.maxGenerations" :min="1" :max="200" />
+        <el-form-item label="最小持仓隔断期 (Embargo 秒)">
+          <div class="field-wrap">
+            <el-input-number v-model="cfgForm.minEmbargoSec" :min="1800" :max="86400" :step="1800" />
+            <span class="floor-hint">底线 ≥ 1800s（推荐 3600s）</span>
+          </div>
         </el-form-item>
-        <el-form-item label="早停耐心值 (连续无提升)">
-          <el-input-number v-model="cfgForm.earlyStopPatience" :min="1" :max="50" />
-        </el-form-item>
+      </el-form>
+    </el-card>
+
+    <!-- Card 3: AI Model Routing & Budget Circuit Breakers -->
+    <el-card shadow="never">
+      <template #header>
+        <div class="card-hdr">
+          <span>AI 模型路由与预算熔断（密钥仅由后端环境变量注入）</span>
+          <el-button size="small" type="primary" :loading="savingCfg" @click="onSaveConfig">保存配置</el-button>
+        </div>
+      </template>
+
+      <div class="provider-strip">
+        <span class="strip-label">后端已就绪 Provider：</span>
+        <template v-if="store.health?.aiHarnessOnline && configuredProviders.length">
+          <el-tag
+            v-for="p in configuredProviders"
+            :key="p.id"
+            size="small"
+            :type="p.configured ? 'success' : 'info'"
+            effect="plain"
+          >
+            {{ p.label }}: {{ p.configured ? '已配置' : '未配 Key' }}
+          </el-tag>
+        </template>
+        <el-tag v-else size="small" type="warning" effect="plain">
+          Python AI Harness 离线，当前将自动降级为 Java 确定性统计
+        </el-tag>
+      </div>
+
+      <el-form v-if="cfgForm" label-width="195px" size="small" class="cfg-grid">
         <el-form-item label="默认 LLM Provider">
-          <el-select v-model="cfgForm.defaultProvider" style="width: 180px">
-            <el-option label="自动路由 (DeepSeek 优先)" value="auto" />
+          <el-select v-model="cfgForm.defaultProvider" style="width: 220px">
+            <el-option label="自动路由 (按已配置 Key 优先)" value="auto" />
             <el-option label="DeepSeek" value="deepseek" />
             <el-option label="DashScope (通义)" value="dashscope" />
             <el-option label="OpenAI" value="openai" />
@@ -70,75 +156,308 @@
             <el-option label="Mock (仅确定性统计)" value="mock" />
           </el-select>
         </el-form-item>
-        <el-form-item label="指定模型名（留空默认）">
+        <el-form-item label="指定模型名（留空用默认）">
           <el-input v-model="cfgForm.defaultModel" placeholder="如 deepseek-chat / qwen-plus" style="width: 220px" />
+        </el-form-item>
+        <el-form-item label="单代最大变异参数数">
+          <div class="field-wrap">
+            <el-input-number v-model="cfgForm.maxMutatedParams" :min="1" :max="5" />
+            <span class="floor-hint">上限 ≤ 5（防高维过拟合）</span>
+          </div>
+        </el-form-item>
+        <el-form-item label="默认最大进化代数">
+          <div class="field-wrap">
+            <el-input-number v-model="cfgForm.maxGenerations" :min="1" :max="100" />
+            <span class="floor-hint">范围 1~100（默认 20）</span>
+          </div>
+        </el-form-item>
+        <el-form-item label="早停耐心值 (连续无提升)">
+          <div class="field-wrap">
+            <el-input-number v-model="cfgForm.earlyStopPatience" :min="2" :max="20" />
+            <span class="floor-hint">范围 2~20（默认 5）</span>
+          </div>
+        </el-form-item>
+        <el-form-item label="单战役 Token 预算上限">
+          <div class="field-wrap">
+            <el-input-number v-model="cfgForm.maxTotalTokens" :min="10000" :max="2000000" :step="20000" />
+            <span class="floor-hint">范围 10k~2M</span>
+          </div>
+        </el-form-item>
+        <el-form-item label="单战役最大运行耗时 (分钟)">
+          <div class="field-wrap">
+            <el-input-number v-model="cfgForm.maxWallTimeMin" :min="10" :max="480" :step="10" />
+            <span class="floor-hint">范围 10~480 分钟</span>
+          </div>
         </el-form-item>
       </el-form>
     </el-card>
 
-    <!-- New EA Profile Dialog -->
-    <el-dialog v-model="profileDialogVisible" title="登记受管 EA 基线" width="540px">
-      <el-form label-width="110px" size="small">
-        <el-form-item label="EA 名称">
-          <el-input v-model="profileForm.eaName" placeholder="例如 GoldBreakoutEA" />
+    <!-- Card 4: Read-only Locked Security & Quant Redlines -->
+    <el-card shadow="never">
+      <template #header>
+        <div class="card-hdr">
+          <span>系统锁定安全红线（只读 · 不可前端关闭或绕过）</span>
+          <el-tag size="small" type="danger" effect="plain">IMMUTABLE REDLINES</el-tag>
+        </div>
+      </template>
+      <el-descriptions :column="2" size="small" border>
+        <el-descriptions-item label="HOLDOUT 盲测隔离">
+          <el-tag size="small" type="success" effect="plain">强制物理隔离</el-tag>
+          <span class="desc-note">归因、进化战役与 RAG 记忆均禁止导入或访问 HOLDOUT，一次性消耗即废</span>
+        </el-descriptions-item>
+        <el-descriptions-item label="MQL5 静态安检 (Layer 2)">
+          <el-tag size="small" type="success" effect="plain">7 条规则强制</el-tag>
+          <span class="desc-note">禁 DLL / 禁 Slots 下单 / 禁外部逃逸 / 禁宏混淆 / 禁 shift≤0 / 禁绝对价位硬编码</span>
+        </el-descriptions-item>
+        <el-descriptions-item label="MT5 隔离回测模式">
+          <el-tag size="small" type="success" effect="plain">Portable + Model=4</el-tag>
+          <span class="desc-note">仅允许独立 Portable 真实 Tick 证据入候选池，手填指标自动拦截</span>
+        </el-descriptions-item>
+        <el-descriptions-item label="试错账本与多重检验">
+          <el-tag size="small" type="success" effect="plain">只增不减 + 跨战役 N</el-tag>
+          <span class="desc-note">t_rsi_trial 不可删除，Fitness 强制计入跨战役累计试错次数 Deflated Penalty</span>
+        </el-descriptions-item>
+        <el-descriptions-item label="实盘部署权限边界">
+          <el-tag size="small" type="danger" effect="plain">零自动热改实盘</el-tag>
+          <span class="desc-note">AI 与 Web 无下单、解除 HALT 或热推实盘权限，仅人工签发导出制品包</span>
+        </el-descriptions-item>
+        <el-descriptions-item label="凭据与 Prompt 治理">
+          <el-tag size="small" type="info" effect="plain">后端环境变量 + 仓内版本化</el-tag>
+          <span class="desc-note">API Key、内部 Token 与系统 Prompt 不进浏览器表单或前端本地存储</span>
+        </el-descriptions-item>
+      </el-descriptions>
+    </el-card>
+
+    <!-- Create / Edit EA Profile Dialog -->
+    <el-dialog
+      v-model="profileDialogVisible"
+      :title="profileForm.profileId ? '编辑受管 EA 档案与 L1 参数边界' : '登记受管 EA 基线'"
+      width="min(780px, calc(100vw - 24px))"
+    >
+      <el-form label-width="115px" size="small">
+        <div class="dlg-two-col">
+          <el-form-item label="EA 名称">
+            <el-input v-model="profileForm.eaName" placeholder="例如 GoldBreakoutEA" />
+          </el-form-item>
+          <el-form-item label="交易品种">
+            <el-input v-model="profileForm.symbol" placeholder="XAUUSD" />
+          </el-form-item>
+          <el-form-item label="Magic 槽位">
+            <el-input-number v-model="profileForm.magicNumber" :min="0" :controls="false" style="width: 100%" />
+          </el-form-item>
+          <el-form-item label="档案状态">
+            <el-select v-model="profileForm.status" style="width: 100%">
+              <el-option label="ACTIVE（可发起进化战役）" value="ACTIVE" />
+              <el-option label="ARCHIVED（已归档）" value="ARCHIVED" />
+            </el-select>
+          </el-form-item>
+        </div>
+
+        <el-form-item label=".mq5 相对/隔离路径">
+          <el-input v-model="profileForm.baseMq5Path" placeholder="例如 Experts/AlphaRsi/Core/AlphaRsiMain.mq5（禁止包含 ..）" />
         </el-form-item>
-        <el-form-item label="交易品种">
-          <el-input v-model="profileForm.symbol" placeholder="XAUUSD" />
+
+        <el-form-item label="Core 只读底座">
+          <div class="core-tags">
+            <el-tag v-for="cf in profileForm.coreFiles" :key="cf" size="small" type="info" effect="plain">
+              {{ cf }}
+            </el-tag>
+            <span class="floor-hint">SHA-256 锁定，AI 无权修改</span>
+          </div>
         </el-form-item>
-        <el-form-item label="Magic 槽位">
-          <el-input-number v-model="profileForm.magicNumber" :min="0" :controls="false" style="width: 100%" />
+
+        <el-form-item label="Slots 可进化白名单">
+          <el-checkbox-group v-model="profileForm.evolvableSlots">
+            <el-checkbox v-for="slot in DEFAULT_SLOTS" :key="slot" :value="slot">{{ slot }}</el-checkbox>
+          </el-checkbox-group>
         </el-form-item>
-        <el-form-item label=".mq5 外部路径">
-          <el-input v-model="profileForm.baseMq5Path" placeholder="例如 D:\MT5_Workspace\Experts\MyEA.mq5" />
-        </el-form-item>
+
         <el-form-item label="基线 .set 内容">
-          <el-input v-model="profileForm.baseSetContent" type="textarea" :rows="4" placeholder="可选，粘贴基线 .set 参数文本" />
+          <div class="set-box">
+            <el-input
+              v-model="profileForm.baseSetContent"
+              type="textarea"
+              :rows="4"
+              placeholder="粘贴 MT5 .set 参数文本（支持 Key=Value 或 Key=Value||Start||Step||Stop||Y）"
+            />
+            <div class="set-actions">
+              <el-button size="small" @click="onParseSet">解析 .set 生成参数边界</el-button>
+              <el-button size="small" @click="onAddManualBound">+ 手动添加参数行</el-button>
+              <span class="floor-hint">已启用 {{ enabledBoundCount }} / {{ boundRows.length }} 项 L1 参数</span>
+            </div>
+          </div>
+        </el-form-item>
+
+        <el-form-item label="L1 参数边界矩阵">
+          <el-table :data="boundRows" size="small" max-height="240" border empty-text="粘贴 .set 后点击「解析」或手动添加参数边界">
+            <el-table-column label="启用" width="56" align="center">
+              <template #default="{ row }">
+                <el-checkbox v-model="row.enabled" />
+              </template>
+            </el-table-column>
+            <el-table-column label="参数名" min-width="155">
+              <template #default="{ row }">
+                <el-input v-model="row.key" size="small" placeholder="InpParamName" />
+              </template>
+            </el-table-column>
+            <el-table-column label="基线值" width="76">
+              <template #default="{ row }">
+                <span class="mono">{{ row.baseValue || '-' }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="Min" width="96">
+              <template #default="{ row }">
+                <el-input-number v-model="row.min" size="small" :controls="false" style="width: 100%" />
+              </template>
+            </el-table-column>
+            <el-table-column label="Max" width="96">
+              <template #default="{ row }">
+                <el-input-number v-model="row.max" size="small" :controls="false" style="width: 100%" />
+              </template>
+            </el-table-column>
+            <el-table-column label="Step" width="84">
+              <template #default="{ row }">
+                <el-input-number v-model="row.step" size="small" :min="0.0001" :controls="false" style="width: 100%" />
+              </template>
+            </el-table-column>
+            <el-table-column label="整型" width="56" align="center">
+              <template #default="{ row }">
+                <el-checkbox v-model="row.integer" />
+              </template>
+            </el-table-column>
+            <el-table-column label="" width="56" align="center">
+              <template #default="{ $index }">
+                <el-button link type="danger" size="small" @click="boundRows.splice($index, 1)">删</el-button>
+              </template>
+            </el-table-column>
+          </el-table>
         </el-form-item>
       </el-form>
       <template #footer>
         <el-button size="small" @click="profileDialogVisible = false">取消</el-button>
-        <el-button size="small" type="primary" :loading="savingProfile" @click="onSaveProfile">保存登记</el-button>
+        <el-button size="small" type="primary" :loading="savingProfile" @click="onSaveProfile">保存档案</el-button>
       </template>
     </el-dialog>
   </div>
 </template>
 
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue';
+import { computed, onMounted, reactive, ref } from 'vue';
 import { ElMessage } from 'element-plus';
 import { fetchEaProfiles, fetchHarnessConfig, saveEaProfile, saveHarnessConfig } from '@/api/alphaRsi';
+import { useAlphaRsiStore } from '@/stores/alphaRsiStore';
 import type { EaProfileRecord, HarnessConfig } from '@/types/alphaRsi';
+import {
+  parseSetToParamBoundRows,
+  serializeParamBoundRows,
+  type ParamBoundRow
+} from '@/utils/alphaRsiSetParser';
 
+const DEFAULT_CORE_FILES = ['Core/FeatureExtractor.mqh', 'Core/FeatureSnapshotLogger.mqh'];
+const DEFAULT_SLOTS = ['Slots/AlphaParams.mqh', 'Slots/AlphaEntryFilter.mqh', 'Slots/AlphaExitRule.mqh'];
+
+const store = useAlphaRsiStore();
 const profiles = ref<EaProfileRecord[]>([]);
 const cfgForm = ref<HarnessConfig | null>(null);
 const savingCfg = ref(false);
 const savingProfile = ref(false);
 const profileDialogVisible = ref(false);
+const boundRows = ref<ParamBoundRow[]>([]);
 
 const profileForm = reactive({
+  profileId: '' as string,
   eaName: '',
   symbol: 'XAUUSD',
-  magicNumber: 202601,
+  magicNumber: 202601 as number | null,
   baseMq5Path: '',
-  baseSetContent: ''
+  coreFiles: [...DEFAULT_CORE_FILES],
+  evolvableSlots: [...DEFAULT_SLOTS],
+  baseSetContent: '',
+  status: 'ACTIVE' as 'ACTIVE' | 'ARCHIVED'
 });
+
+const configuredProviders = computed(() => store.health?.configuredProviders ?? []);
+const enabledBoundCount = computed(() => boundRows.value.filter((r) => r.enabled).length);
+
+function countBounds(row: EaProfileRecord): number {
+  return row.paramBounds ? Object.keys(row.paramBounds).length : 0;
+}
 
 async function loadAll(): Promise<void> {
   try {
     const [p, c] = await Promise.all([fetchEaProfiles(), fetchHarnessConfig()]);
     profiles.value = p;
     cfgForm.value = { ...c };
+    store.profiles = p;
+    store.harnessConfig = c;
   } catch (err: unknown) {
     ElMessage.error(err instanceof Error ? err.message : '加载 Harness 配置失败');
   }
+}
+
+function openCreateProfile(): void {
+  profileForm.profileId = '';
+  profileForm.eaName = '';
+  profileForm.symbol = 'XAUUSD';
+  profileForm.magicNumber = 202601;
+  profileForm.baseMq5Path = '';
+  profileForm.coreFiles = [...DEFAULT_CORE_FILES];
+  profileForm.evolvableSlots = [...DEFAULT_SLOTS];
+  profileForm.baseSetContent = '';
+  profileForm.status = 'ACTIVE';
+  boundRows.value = [];
+  profileDialogVisible.value = true;
+}
+
+function openEditProfile(row: EaProfileRecord): void {
+  profileForm.profileId = row.profileId;
+  profileForm.eaName = row.eaName;
+  profileForm.symbol = row.symbol;
+  profileForm.magicNumber = row.magicNumber;
+  profileForm.baseMq5Path = row.baseMq5Path;
+  profileForm.coreFiles = row.coreFiles?.length ? [...row.coreFiles] : [...DEFAULT_CORE_FILES];
+  profileForm.evolvableSlots = row.evolvableSlots?.length ? [...row.evolvableSlots] : [...DEFAULT_SLOTS];
+  profileForm.baseSetContent = row.baseSetContent || '';
+  profileForm.status = row.status === 'ARCHIVED' ? 'ARCHIVED' : 'ACTIVE';
+  boundRows.value = parseSetToParamBoundRows(profileForm.baseSetContent, row.paramBounds);
+  profileDialogVisible.value = true;
+}
+
+function onParseSet(): void {
+  if (!profileForm.baseSetContent.trim()) {
+    ElMessage.warning('请先粘贴基线 .set 参数文本');
+    return;
+  }
+  const existing = serializeParamBoundRows(boundRows.value).bounds;
+  const parsed = parseSetToParamBoundRows(profileForm.baseSetContent, existing);
+  if (!parsed.length) {
+    ElMessage.warning('未解析出数值型参数，请检查 .set 文本格式（Key=Value）');
+    return;
+  }
+  boundRows.value = parsed;
+  ElMessage.success(`已解析 ${parsed.length} 项数值参数，请勾选并核对 Min / Max / Step`);
+}
+
+function onAddManualBound(): void {
+  boundRows.value.push({
+    key: '',
+    baseValue: '',
+    enabled: true,
+    min: 0.1,
+    max: 1.0,
+    step: 0.05,
+    integer: false
+  });
 }
 
 async function onSaveConfig(): Promise<void> {
   if (!cfgForm.value) return;
   savingCfg.value = true;
   try {
-    cfgForm.value = await saveHarnessConfig(cfgForm.value);
-    ElMessage.success('Harness 门禁与预算配置已更新');
+    const saved = await saveHarnessConfig(cfgForm.value);
+    cfgForm.value = { ...saved };
+    store.harnessConfig = saved;
+    ElMessage.success('Harness 门禁与预算配置已持久化（超出安全底线的值已自动校准）');
   } catch (err: unknown) {
     ElMessage.error(err instanceof Error ? err.message : '保存配置失败');
   } finally {
@@ -151,23 +470,34 @@ async function onSaveProfile(): Promise<void> {
     ElMessage.warning('请填写 EA 名称');
     return;
   }
+  if (!profileForm.evolvableSlots.length) {
+    ElMessage.warning('请至少勾选 1 个 Slots 可进化白名单文件');
+    return;
+  }
+  const { bounds, error } = serializeParamBoundRows(boundRows.value);
+  if (error) {
+    ElMessage.warning(error);
+    return;
+  }
   savingProfile.value = true;
   try {
     await saveEaProfile({
+      profileId: profileForm.profileId || undefined,
       eaName: profileForm.eaName,
       symbol: profileForm.symbol || 'XAUUSD',
       magicNumber: profileForm.magicNumber,
       baseMq5Path: profileForm.baseMq5Path,
-      baseSetContent: profileForm.baseSetContent
+      coreFiles: profileForm.coreFiles,
+      evolvableSlots: profileForm.evolvableSlots,
+      paramBounds: bounds,
+      baseSetContent: profileForm.baseSetContent,
+      status: profileForm.status
     });
-    ElMessage.success('EA 基线登记成功');
+    ElMessage.success(profileForm.profileId ? 'EA 档案与参数边界已更新' : 'EA 基线登记成功');
     profileDialogVisible.value = false;
-    profileForm.eaName = '';
-    profileForm.baseMq5Path = '';
-    profileForm.baseSetContent = '';
-    await loadAll();
+    await Promise.all([loadAll(), store.refreshHealth()]);
   } catch (err: unknown) {
-    ElMessage.error(err instanceof Error ? err.message : '登记失败');
+    ElMessage.error(err instanceof Error ? err.message : '保存 EA 档案失败');
   } finally {
     savingProfile.value = false;
   }
@@ -184,13 +514,70 @@ onMounted(() => {
   flex-direction: column;
   gap: 12px;
 }
+.cfg-alert {
+  margin-bottom: 12px;
+}
 .cfg-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 4px 16px;
 }
+.field-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.floor-hint {
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+.provider-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--el-fill-color-lighter);
+}
+.strip-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--el-text-color-regular);
+}
+.desc-note {
+  margin-left: 8px;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+.dlg-two-col {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 12px;
+}
+.core-tags {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.set-box {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.set-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
 @media (max-width: 960px) {
-  .cfg-grid {
+  .cfg-grid,
+  .dlg-two-col {
     grid-template-columns: 1fr;
   }
 }

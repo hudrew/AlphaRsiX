@@ -6,7 +6,11 @@ from typing import Annotated
 from fastapi import Depends, FastAPI, Header, HTTPException, status
 
 from alpharsix_rsi import __version__
-from alpharsix_rsi.agents.nodes.analyst import resolve_provider, run_analyst_diagnosis
+from alpharsix_rsi.agents.nodes.analyst import (
+    list_configured_providers,
+    resolve_provider,
+    run_analyst_diagnosis,
+)
 from alpharsix_rsi.agents.nodes.mutator import propose_l1_set_mutation
 from alpharsix_rsi.analytics.bucketing import compute_heatmap, compute_summary
 from alpharsix_rsi.config import Settings, get_settings
@@ -55,6 +59,7 @@ def create_app() -> FastAPI:
             "activeProvider": target.provider,
             "activeModel": target.model,
             "holdoutIsolated": True,
+            "configuredProviders": list_configured_providers(settings),
         }
 
     @app.post(
