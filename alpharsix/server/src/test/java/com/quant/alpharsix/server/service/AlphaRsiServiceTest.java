@@ -6,10 +6,13 @@ import com.quant.alpharsix.server.framework.config.AlpharsixServerProperties;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.util.UriComponentsBuilder;
 
+import java.net.http.HttpClient;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 
@@ -34,7 +37,13 @@ class AlphaRsiServiceTest {
                 .scheme("http").host("127.0.0.1").port(19999).toUriString());
 
         AlpharsixPortalContext portalCtx = mock(AlpharsixPortalContext.class);
-        RestClient client = RestClient.create();
+        var httpClient = HttpClient.newBuilder()
+                .proxy(HttpClient.Builder.NO_PROXY)
+                .connectTimeout(Duration.ofSeconds(1))
+                .build();
+        var requestFactory = new JdkClientHttpRequestFactory(httpClient);
+        requestFactory.setReadTimeout(Duration.ofSeconds(2));
+        RestClient client = RestClient.builder().requestFactory(requestFactory).build();
         service = new AlphaRsiService(store, props, portalCtx, client);
     }
 

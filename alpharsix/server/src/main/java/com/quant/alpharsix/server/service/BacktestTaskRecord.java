@@ -1,5 +1,8 @@
 package com.quant.alpharsix.server.service;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+
 import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -7,6 +10,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 /**
  * Mutable execution record for an asynchronous multi-symbol backtest task.
  */
+@JsonIgnoreProperties(ignoreUnknown = true)
 public final class BacktestTaskRecord {
     public String taskId;
     public List<String> symbols = List.of();
@@ -35,6 +39,7 @@ public final class BacktestTaskRecord {
         this.threads = threads;
     }
 
+    @JsonIgnore
     public boolean isTerminal() {
         return "COMPLETED".equals(status) || "FAILED".equals(status) || "INTERRUPTED".equals(status);
     }
