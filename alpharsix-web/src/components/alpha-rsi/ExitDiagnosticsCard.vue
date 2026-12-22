@@ -172,6 +172,18 @@ const props = defineProps<{
 
 const scatterRef = ref<HTMLElement | null>(null);
 let scatterChart: ReturnType<typeof echarts.init> | null = null;
+let resizeObserver: ResizeObserver | null = null;
+
+function resolveChartTheme(): { textColor: string; splitColor: string } {
+  if (typeof window === 'undefined') {
+    return { textColor: '#94a3b8', splitColor: 'rgba(148,163,184,0.22)' };
+  }
+  const styles = getComputedStyle(document.documentElement);
+  return {
+    textColor: styles.getPropertyValue('--el-text-color-secondary').trim() || '#94a3b8',
+    splitColor: styles.getPropertyValue('--el-border-color-lighter').trim() || 'rgba(148,163,184,0.22)'
+  };
+}
 
 function formatSigned(v: number | null | undefined, digits: number): string {
   if (v == null || Number.isNaN(v)) return '--';
@@ -193,10 +205,21 @@ const mfeMaeRows = computed(() => {
 
 function renderScatter(): void {
   const pts = props.diagnostics?.scatterPoints ?? [];
-  if (!scatterRef.value || pts.length === 0) return;
+  if (!scatterRef.value || pts.length === 0) {
+    if (scatterChart) {
+      scatterChart.dispose();
+      scatterChart = null;
+    }
+    return;
+  }
+  if (scatterChart && scatterChart.getDom() !== scatterRef.value) {
+    scatterChart.dispose();
+    scatterChart = null;
+  }
   if (!scatterChart) {
     scatterChart = echarts.init(scatterRef.value);
   }
+  const theme = resolveChartTheme();
   const winPts = pts.filter((p) => p.isWin).map((p) => [p.maeAtr, p.mfeAtr, p.rMultiple, p.signalUid]);
   const lossPts = pts.filter((p) => !p.isWin).map((p) => [p.maeAtr, p.mfeAtr, p.rMultiple, p.signalUid]);
   const winP90Mae = props.diagnostics?.mfeMae.winMaeAtr.p90 ?? 0;
@@ -204,7 +227,7 @@ function renderScatter(): void {
   scatterChart.setOption({
     animation: false,
     grid: { top: 28, right: 16, bottom: 32, left: 42 },
-    legend: { top: 2, right: 8, itemWidth: 10, itemHeight: 10, textStyle: { fontSize: 11 } },
+    legend: { top: 2, right: 8, itemWidth: 10, itemHeight: 10, textStyle: { fontSize: 11, color: theme.textColor } },
     tooltip: {
       trigger: 'item',
       formatter: (params: { data: [number, number, number, string]; seriesName: string }) => {
@@ -212,8 +235,22 @@ function renderScatter(): void {
         return `${params.seriesName} (${uid})<br/>MAE: ${mae.toFixed(2)} ATR<br/>MFE: ${mfe.toFixed(2)} ATR<br/>实现 R: ${r >= 0 ? '+' : ''}${r.toFixed(2)}R`;
       }
     },
-    xAxis: { type: 'value', name: 'MAE (ATR)', nameLocation: 'middle', nameGap: 20, splitLine: { lineStyle: { opacity: 0.25 } } },
-    yAxis: { type: 'value', name: 'MFE (ATR)', splitLine: { lineStyle: { opacity: 0.25 } } },
+    xAxis: {
+      type: 'value',
+      name: 'MAE (ATR)',
+      nameLocation: 'middle',
+      nameGap: 20,
+      nameTextStyle: { color: theme.textColor },
+      axisLabel: { color: theme.textColor },
+      splitLine: { lineStyle: { color: theme.splitColor, opacity: 0.45 } }
+    },
+    yAxis: {
+      type: 'value',
+      name: 'MFE (ATR)',
+      nameTextStyle: { color: theme.textColor },
+      axisLabel: { color: theme.textColor },
+      splitLine: { lineStyle: { color: theme.splitColor, opacity: 0.45 } }
+    },
     series: [
       {
         name: '盈利单',
@@ -226,7 +263,7 @@ function renderScatter(): void {
               silent: true,
               symbol: 'none',
               lineStyle: { type: 'dashed', color: '#f59e0b', width: 1.5 },
-              label: { formatter: `P90 MAE: ${winP90Mae.toFixed(2)}`, fontSize: 10 },
+              label: { formatter: `P90 MAE: ${winP90Mae.toFixed(2)}`, fontSize: 10, color: theme.textColor },
               data: [{ xAxis: winP90Mae }]
             }
           : undefined
@@ -240,6 +277,12 @@ function renderScatter(): void {
       }
     ]
   });
+
+  if (typeof ResizeObserver !== 'undefined') {
+    if (!resizeObserver) resizeObserver = new ResizeObserver(() => handleResize());
+    else resizeObserver.disconnect();
+    resizeObserver.observe(scatterRef.value);
+  }
 }
 
 function handleResize(): void {
@@ -261,6 +304,8 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   window.removeEventListener('resize', handleResize);
+  resizeObserver?.disconnect();
+  resizeObserver = null;
   scatterChart?.dispose();
   scatterChart = null;
 });

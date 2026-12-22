@@ -62,6 +62,7 @@
 
         <div class="filter-spacer" />
 
+        <el-button size="small" :loading="refreshing" @click="refreshAll">刷新</el-button>
         <el-button size="small" :loading="loadingSample" @click="loadSyntheticFixture">
           加载测试夹具
         </el-button>
@@ -302,10 +303,13 @@ const diagnoses = ref<DiagnosisRecord[]>([]);
 const activeDiagnosis = ref<DiagnosisRecord | null>(null);
 const drawerVisible = ref(false);
 
+const refreshing = ref(false);
 const loadingSample = ref(false);
 const diagnosing = ref(false);
 const importing = ref(false);
 const importDialogVisible = ref(false);
+let refreshSeq = 0;
+let heatmapSeq = 0;
 
 const importForm = reactive({
   runMode: 'BACKTEST' as 'LIVE' | 'DEMO' | 'BACKTEST',
@@ -337,8 +341,9 @@ async function loadSummary(): Promise<void> {
 }
 
 async function loadHeatmap(): Promise<void> {
+  const seq = ++heatmapSeq;
   const { fromUtcMs, toUtcMs } = resolveTimeBounds();
-  heatmap.value = await fetchAttributionHeatmap({
+  const res = await fetchAttributionHeatmap({
     symbol: filters.symbol,
     runMode: filters.runMode,
     magicNumber: filters.magicNumber ?? null,
@@ -350,6 +355,9 @@ async function loadHeatmap(): Promise<void> {
     bins: heatmapParams.bins,
     metric: heatmapParams.metric
   });
+  if (seq === heatmapSeq) {
+    heatmap.value = res;
+  }
 }
 
 async function loadDiagnoses(): Promise<void> {
@@ -379,10 +387,61 @@ async function loadReconcile(): Promise<void> {
 }
 
 async function refreshAll(): Promise<void> {
+  const seq = ++refreshSeq;
+  refreshing.value = true;
   try {
-    await Promise.all([loadSummary(), loadHeatmap(), loadExitDiagnostics(), loadReconcile(), loadDiagnoses()]);
+    const { fromUtcMs, toUtcMs } = resolveTimeBounds();
+    const [sumRes, hmRes, exitRes, recRes, diagRes] = await Promise.all([
+      fetchAttributionSummary({
+        symbol: filters.symbol,
+        runMode: filters.runMode,
+        magicNumber: filters.magicNumber ?? null,
+        signalAction: filters.signalAction,
+        fromUtcMs,
+        toUtcMs
+      }),
+      fetchAttributionHeatmap({
+        symbol: filters.symbol,
+        runMode: filters.runMode,
+        magicNumber: filters.magicNumber ?? null,
+        signalAction: filters.signalAction,
+        fromUtcMs,
+        toUtcMs,
+        xFactor: heatmapParams.xFactor,
+        yFactor: heatmapParams.yFactor,
+        bins: heatmapParams.bins,
+        metric: heatmapParams.metric
+      }),
+      fetchExitDiagnostics({
+        symbol: filters.symbol,
+        runMode: filters.runMode,
+        magicNumber: filters.magicNumber ?? null,
+        fromUtcMs,
+        toUtcMs
+      }),
+      fetchReconcile({
+        symbol: filters.symbol,
+        magicNumber: filters.magicNumber ?? null,
+        fromUtcMs,
+        toUtcMs,
+        toleranceSec: 5
+      }),
+      fetchDiagnoses(filters.symbol, 15)
+    ]);
+    if (seq !== refreshSeq) return;
+    summary.value = sumRes;
+    heatmap.value = hmRes;
+    exitDiagnostics.value = exitRes;
+    reconcileResult.value = recRes;
+    diagnoses.value = diagRes;
   } catch (err: unknown) {
-    ElMessage.error(err instanceof Error ? err.message : '加载归因数据失败');
+    if (seq === refreshSeq) {
+      ElMessage.error(err instanceof Error ? err.message : '加载归因数据失败');
+    }
+  } finally {
+    if (seq === refreshSeq) {
+      refreshing.value = false;
+    }
   }
 }
 

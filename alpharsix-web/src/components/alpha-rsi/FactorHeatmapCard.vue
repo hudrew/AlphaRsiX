@@ -46,12 +46,51 @@ const heatmapRef = ref<HTMLElement | null>(null);
 const barRef = ref<HTMLElement | null>(null);
 let hmChart: echarts.ECharts | null = null;
 let barChart: echarts.ECharts | null = null;
+let resizeObserver: ResizeObserver | null = null;
+
+function resolveChartTheme(): { textColor: string; splitColor: string } {
+  if (typeof window === 'undefined') {
+    return { textColor: '#94a3b8', splitColor: 'rgba(148,163,184,0.22)' };
+  }
+  const styles = getComputedStyle(document.documentElement);
+  return {
+    textColor: styles.getPropertyValue('--el-text-color-secondary').trim() || '#94a3b8',
+    splitColor: styles.getPropertyValue('--el-border-color-lighter').trim() || 'rgba(148,163,184,0.22)'
+  };
+}
+
+function observeChartElements(): void {
+  if (typeof ResizeObserver === 'undefined') return;
+  if (!resizeObserver) {
+    resizeObserver = new ResizeObserver(() => handleResize());
+  } else {
+    resizeObserver.disconnect();
+  }
+  if (heatmapRef.value) resizeObserver.observe(heatmapRef.value);
+  if (barRef.value) resizeObserver.observe(barRef.value);
+}
 
 function renderCharts(): void {
   const hm = props.heatmap;
-  if (!hm || hm.cells.length === 0) return;
+  if (!hm || hm.cells.length === 0) {
+    if (hmChart) {
+      hmChart.dispose();
+      hmChart = null;
+    }
+    if (barChart) {
+      barChart.dispose();
+      barChart = null;
+    }
+    return;
+  }
+
+  const theme = resolveChartTheme();
 
   if (heatmapRef.value) {
+    if (hmChart && hmChart.getDom() !== heatmapRef.value) {
+      hmChart.dispose();
+      hmChart = null;
+    }
     if (!hmChart) hmChart = echarts.init(heatmapRef.value);
     const data = buildHeatmapSeriesData(hm);
     const validVals = hm.cells.filter((c) => !c.lowSample && c.count > 0).map((c) => c.metricValue);
@@ -78,8 +117,18 @@ function renderCharts(): void {
         }
       },
       grid: { top: 18, right: 20, bottom: 56, left: 108 },
-      xAxis: { type: 'category', data: hm.xLabels, splitArea: { show: true }, axisLabel: { interval: 0, fontSize: 11 } },
-      yAxis: { type: 'category', data: hm.yLabels, splitArea: { show: true }, axisLabel: { fontSize: 11 } },
+      xAxis: {
+        type: 'category',
+        data: hm.xLabels,
+        splitArea: { show: true },
+        axisLabel: { interval: 0, fontSize: 11, color: theme.textColor }
+      },
+      yAxis: {
+        type: 'category',
+        data: hm.yLabels,
+        splitArea: { show: true },
+        axisLabel: { fontSize: 11, color: theme.textColor }
+      },
       visualMap: {
         min: hm.metric === 'win_rate' ? 0 : hm.metric === 'count' ? 0 : -maxAbs,
         max: hm.metric === 'win_rate' ? 100 : maxAbs,
@@ -87,6 +136,7 @@ function renderCharts(): void {
         orient: 'horizontal',
         left: 'center',
         bottom: 4,
+        textStyle: { color: theme.textColor },
         inRange: {
           color: ['#dc2626', '#f87171', '#f3f4f6', '#34d399', '#059669']
         }
@@ -107,6 +157,10 @@ function renderCharts(): void {
   }
 
   if (barRef.value) {
+    if (barChart && barChart.getDom() !== barRef.value) {
+      barChart.dispose();
+      barChart = null;
+    }
     if (!barChart) barChart = echarts.init(barRef.value);
     const labels = hm.xSeries.map((s) => s.label);
     const expData = hm.xSeries.map((s) => ({
@@ -119,12 +173,24 @@ function renderCharts(): void {
 
     barChart.setOption({
       tooltip: { trigger: 'axis' },
-      legend: { data: ['净期望 (R)', '样本笔数 (n)'], bottom: 4 },
+      legend: { data: ['净期望 (R)', '样本笔数 (n)'], bottom: 4, textStyle: { color: theme.textColor } },
       grid: { top: 24, right: 48, bottom: 44, left: 52 },
-      xAxis: { type: 'category', data: labels, axisLabel: { interval: 0, fontSize: 11 } },
+      xAxis: { type: 'category', data: labels, axisLabel: { interval: 0, fontSize: 11, color: theme.textColor } },
       yAxis: [
-        { type: 'value', name: 'R 倍数' },
-        { type: 'value', name: '样本 n', splitLine: { show: false } }
+        {
+          type: 'value',
+          name: 'R 倍数',
+          nameTextStyle: { color: theme.textColor },
+          axisLabel: { color: theme.textColor },
+          splitLine: { lineStyle: { color: theme.splitColor } }
+        },
+        {
+          type: 'value',
+          name: '样本 n',
+          nameTextStyle: { color: theme.textColor },
+          axisLabel: { color: theme.textColor },
+          splitLine: { show: false }
+        }
       ],
       series: [
         { name: '净期望 (R)', type: 'bar', data: expData, barMaxWidth: 34 },
@@ -132,6 +198,7 @@ function renderCharts(): void {
       ]
     });
   }
+  observeChartElements();
 }
 
 function handleResize(): void {
@@ -156,6 +223,8 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   window.removeEventListener('resize', handleResize);
+  resizeObserver?.disconnect();
+  resizeObserver = null;
   hmChart?.dispose();
   barChart?.dispose();
   hmChart = null;

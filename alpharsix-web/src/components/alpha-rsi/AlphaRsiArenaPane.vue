@@ -217,7 +217,19 @@ const activeTrial = ref<TrialRecord | null>(null);
 const sseConnected = ref(false);
 const fitnessChartRef = ref<HTMLElement | null>(null);
 let fitnessChart: ReturnType<typeof echarts.init> | null = null;
+let fitnessResizeObserver: ResizeObserver | null = null;
 let eventSource: EventSource | null = null;
+
+function resolveChartTheme(): { textColor: string; splitColor: string } {
+  if (typeof window === 'undefined') {
+    return { textColor: '#94a3b8', splitColor: 'rgba(148,163,184,0.22)' };
+  }
+  const styles = getComputedStyle(document.documentElement);
+  return {
+    textColor: styles.getPropertyValue('--el-text-color-secondary').trim() || '#94a3b8',
+    splitColor: styles.getPropertyValue('--el-border-color-lighter').trim() || 'rgba(148,163,184,0.22)'
+  };
+}
 
 function closeSse(): void {
   if (eventSource) {
@@ -287,10 +299,21 @@ async function handleStop(row: CampaignRecord): Promise<void> {
 }
 
 function renderFitnessChart(): void {
-  if (!fitnessChartRef.value || trials.value.length === 0) return;
+  if (!fitnessChartRef.value || trials.value.length === 0) {
+    if (fitnessChart) {
+      fitnessChart.dispose();
+      fitnessChart = null;
+    }
+    return;
+  }
+  if (fitnessChart && fitnessChart.getDom() !== fitnessChartRef.value) {
+    fitnessChart.dispose();
+    fitnessChart = null;
+  }
   if (!fitnessChart) {
     fitnessChart = echarts.init(fitnessChartRef.value);
   }
+  const theme = resolveChartTheme();
   const ordered = [...trials.value].sort((a, b) => a.trialSeqNo - b.trialSeqNo);
   const xs = ordered.map((t) => `#${t.trialSeqNo}`);
   const scores = ordered.map((t) => t.fitnessScore ?? 0);
@@ -303,14 +326,29 @@ function renderFitnessChart(): void {
     animation: false,
     grid: { top: 28, right: 16, bottom: 28, left: 48 },
     tooltip: { trigger: 'axis' },
-    legend: { top: 2, right: 8, textStyle: { fontSize: 11 } },
-    xAxis: { type: 'category', data: xs },
-    yAxis: { type: 'value', name: 'Fitness' },
+    legend: { top: 2, right: 8, textStyle: { fontSize: 11, color: theme.textColor } },
+    xAxis: { type: 'category', data: xs, axisLabel: { color: theme.textColor } },
+    yAxis: {
+      type: 'value',
+      name: 'Fitness',
+      nameTextStyle: { color: theme.textColor },
+      axisLabel: { color: theme.textColor },
+      splitLine: { lineStyle: { color: theme.splitColor, opacity: 0.45 } }
+    },
     series: [
       { name: '当次 Fitness', type: 'line', data: scores, symbolSize: 6 },
       { name: '历史最佳线', type: 'line', data: bestLine, lineStyle: { type: 'dashed', width: 2 }, symbol: 'none' }
     ]
   });
+
+  if (typeof ResizeObserver !== 'undefined') {
+    if (!fitnessResizeObserver) {
+      fitnessResizeObserver = new ResizeObserver(() => fitnessChart?.resize());
+    } else {
+      fitnessResizeObserver.disconnect();
+    }
+    fitnessResizeObserver.observe(fitnessChartRef.value);
+  }
 }
 
 watch(
@@ -330,6 +368,8 @@ watch(
 
 onBeforeUnmount(() => {
   closeSse();
+  fitnessResizeObserver?.disconnect();
+  fitnessResizeObserver = null;
   fitnessChart?.dispose();
   fitnessChart = null;
 });
