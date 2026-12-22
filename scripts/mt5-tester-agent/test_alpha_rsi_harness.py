@@ -69,3 +69,38 @@ def test_wfa_folds_enforce_embargo_and_ini_locks_model_4(tmp_path: Path) -> None
         core_manifest_sha256="a" * 64,
     )
     assert len(receipt["artifact_sha256"] or "") == 64
+
+
+def test_parse_mt5_html_report_metrics_and_snapshot_csv(tmp_path: Path) -> None:
+    from alpha_rsi_harness import parse_mt5_html_report_metrics, parse_snapshot_csv_returns
+
+    html = (
+        "<table>"
+        "<tr><td>Total Net Profit:</td><td><b>1 250.50</b></td></tr>"
+        "<tr><td>Profit Factor:</td><td><b>1.62</b></td></tr>"
+        "<tr><td>Expected Payoff:</td><td><b>8.45</b></td></tr>"
+        "<tr><td>Total Trades:</td><td><b>148</b></td></tr>"
+        "<tr><td>Balance Drawdown Relative:</td><td><b>4.20%</b></td></tr>"
+        "</table>"
+    )
+    rep = tmp_path / "report.htm"
+    rep.write_text(html, encoding="utf-16")
+    metrics = parse_mt5_html_report_metrics(rep)
+    assert metrics["oosTrades"] == 148
+    assert metrics["oosPf"] == pytest.approx(1.62)
+    assert metrics["oosExpectancy"] == pytest.approx(8.45)
+    assert metrics["netProfit"] == pytest.approx(1250.50)
+    assert metrics["maxDrawdownPct"] == pytest.approx(4.20)
+
+    csv_file = tmp_path / "snapshots.csv"
+    csv_file.write_text(
+        "signal_action,r_multiple\n"
+        "EXECUTED,1.5\n"
+        "FILTERED_BY_SLOT,-0.8\n"
+        "EXECUTED,-0.5\n"
+        "EXECUTED,bad_val\n"
+        "EXECUTED,2.0\n",
+        encoding="utf-8",
+    )
+    returns = parse_snapshot_csv_returns(csv_file)
+    assert returns == [1.5, -0.5, 2.0]

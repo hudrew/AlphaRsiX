@@ -11,6 +11,7 @@ import type {
   EaProfileRecord,
   EvolutionMemoryRecord,
   ExitDiagnosticsResponse,
+  ExportBundleManifest,
   HarnessConfig,
   HeatmapResponse,
   HoldoutSlotRecord,
@@ -213,4 +214,10 @@ export function fetchDriftSnapshots(promotionId?: string, limit = 30): Promise<D
   const q = new URLSearchParams({ limit: String(limit) });
   if (promotionId) q.set('promotionId', promotionId);
   return apiRequest<DriftSnapshotRecord[]>(`/mt5/alpha-rsi/drift-snapshots?${q.toString()}`);
+}
+
+export function fetchCandidateExportManifest(promotionId: string): Promise<ExportBundleManifest> {
+  return apiRequest<ExportBundleManifest>(
+    `/mt5/alpha-rsi/candidates/${encodeURIComponent(promotionId)}/export-manifest`
+  );
 }

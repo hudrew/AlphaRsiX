@@ -558,6 +558,57 @@ public final class AlphaRsiDtos {
             Map<String, Object> hypothesis
     ) {}
 
+    public record TesterReceiptRequest(
+            String jobId,
+            String trialId,
+            String parentTrialId,
+            String artifactSha256,
+            String coreManifestSha256,
+            String reportSha256,
+            boolean compilePassed,
+            String compileLog,
+            Integer wfaFoldCount,
+            int oosTrades,
+            double isExpectancy,
+            double oosExpectancy,
+            double wfaProfitableFoldRatio,
+            double stressExpectancy,
+            double stressPf,
+            double centerFitness,
+            double plateauNeighborAvgFitness,
+            boolean plateauHasCliffLoss,
+            double oosCalmar,
+            double oosPf,
+            Double ddPenalty,
+            List<Double> oosTradeReturns,
+            Double maxCorrExisting,
+            Boolean skipPlateau,
+            Map<String, Object> hypothesis
+    ) {}
+
+    public record TesterReceiptResponse(
+            TrialRecord trial,
+            String campaignStatus,
+            boolean autoAdvancedNextGen
+    ) {}
+
+    public record ExportBundleManifest(
+            String promotionId,
+            String trialId,
+            String profileId,
+            String symbol,
+            String stage,
+            String holdoutPreregId,
+            String coreManifestSha256,
+            String baseSetSha256,
+            String exportBundleSha256,
+            boolean autoLiveDeployAllowed,
+            long generatedAtUtcMs,
+            String generatedBy,
+            String manifestJson
+    ) {}
+
+
     public record TrialRecord(
             String trialId,
             String campaignId,

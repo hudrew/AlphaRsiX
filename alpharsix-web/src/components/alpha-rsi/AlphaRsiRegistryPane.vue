@@ -31,8 +31,17 @@
         <el-table-column prop="holdoutPreregId" label="盲测预登记号" width="140" />
         <el-table-column prop="demoAccountId" label="模拟盘账户" width="130" />
         <el-table-column prop="reviewerNote" label="审核备注" min-width="200" show-overflow-tooltip />
-        <el-table-column label="操作" width="170" fixed="right">
+        <el-table-column label="操作" width="210" fixed="right">
           <template #default="{ row }">
+            <el-button
+              v-if="row.stage === 'APPROVED_FOR_LIVE_EXPORT' && row.holdoutPass"
+              size="small"
+              type="primary"
+              link
+              @click="handleExportManifest(row)"
+            >
+              导出清单
+            </el-button>
             <el-button
               v-if="row.stage !== 'RETIRED'"
               size="small"
@@ -167,11 +176,33 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue';
 import { ElMessage } from 'element-plus';
-import { fetchDriftSnapshots, fetchHoldoutSlots, registerHoldoutSlot, transitionCandidate } from '@/api/alphaRsi';
+import {
+  fetchCandidateExportManifest,
+  fetchDriftSnapshots,
+  fetchHoldoutSlots,
+  registerHoldoutSlot,
+  transitionCandidate
+} from '@/api/alphaRsi';
 import { useAlphaRsiStore } from '@/stores/alphaRsiStore';
 import type { CandidatePromotionRecord, DriftSnapshotRecord, HoldoutSlotRecord } from '@/types/alphaRsi';
 
 const store = useAlphaRsiStore();
+
+async function handleExportManifest(row: CandidatePromotionRecord): Promise<void> {
+  try {
+    const manifest = await fetchCandidateExportManifest(row.promotionId);
+    const blob = new Blob([manifest.manifestJson], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `${row.symbol}_${row.promotionId}_manifest.json`;
+    link.click();
+    URL.revokeObjectURL(url);
+    ElMessage.success(`已导出签发清单 (SHA=${manifest.exportBundleSha256.slice(0, 12)})`);
+  } catch (err: unknown) {
+    ElMessage.error(err instanceof Error ? err.message : '导出清单失败');
+  }
+}
 const loading = ref(false);
 const submitting = ref(false);
 const dialogVisible = ref(false);

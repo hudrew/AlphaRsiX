@@ -469,3 +469,91 @@ class DriftEvaluateResponse(BaseModel):
     reasons: list[str] = Field(default_factory=list)
     recommended_action: str
     auto_live_change_allowed: bool = False
+
+
+class DualLoopTraceItem(BaseModel):
+    generation: int
+    guardrail_retries: int
+    compile_retries: int
+    critic_verdict: str
+    final_status: str
+    fitness_score: float | None = None
+    note: str = ""
+
+
+class DualLoopRunRequest(BaseModel):
+    symbol: str = "XAUUSD"
+    dataset_role: str = "TRAIN_VALID"
+    evolution_level: Literal["L1", "L2"] = "L1"
+    current_generation: int = Field(default=0, ge=0)
+    max_generations: int = Field(default=1, ge=1, le=20)
+    early_stop_patience: int = Field(default=5, ge=1, le=20)
+    base_set_content: str = ""
+    param_bounds: dict[str, Any] = Field(default_factory=dict)
+    max_mutated_params: int = Field(default=3, ge=1, le=10)
+    l2_dsl: L2DslRenderRequest | None = None
+    hypothesis: HypothesisSpec | None = None
+    failed_lessons: list[dict[str, str]] = Field(default_factory=list)
+
+
+class DualLoopRunResponse(BaseModel):
+    final_status: str
+    generations_run: int
+    best_fitness_score: float
+    proposed_mutation_type: Literal["L1_SET", "L2_DSL"]
+    proposed_artifact_content: str
+    proposed_diff_text: str
+    artifact_sha256: str
+    awaiting_mt5_harness: bool = True
+    steps: list[DualLoopTraceItem] = Field(default_factory=list)
+
+
+class CausalMismatch(BaseModel):
+    signal_uid: str
+    field: str
+    baseline_value: str
+    perturbed_value: str
+    detail: str
+
+
+class CausalCheckRequest(BaseModel):
+    cutoff_utc_ms: int
+    baseline_snapshots: list[dict[str, Any]]
+    perturbed_snapshots: list[dict[str, Any]]
+    abs_tol: float = Field(default=1e-9, ge=0.0)
+    max_mismatches: int = Field(default=20, ge=1, le=200)
+
+
+class CausalCheckResponse(BaseModel):
+    passed: bool
+    cutoff_utc_ms: int
+    checked_count: int
+    reject_code: str | None = None
+    first_mismatch_uid: str | None = None
+    first_mismatch_field: str | None = None
+    mismatches: list[CausalMismatch] = Field(default_factory=list)
+
+
+class L3ExitCondition(BaseModel):
+    feature: str
+    op: Literal["<", "<=", ">", ">=", "==", "!="]
+    threshold: float
+
+
+class L3ExitRule(BaseModel):
+    combinator: Literal["ALL", "ANY"] = "ALL"
+    conditions: list[L3ExitCondition] = Field(default_factory=list, min_length=1)
+    action: Literal["ALPHA_EXIT_HOLD", "ALPHA_EXIT_TRAIL_BE", "ALPHA_EXIT_CLOSE_NOW"] = "ALPHA_EXIT_TRAIL_BE"
+    comment: str = ""
+
+
+class L3SlotRenderRequest(BaseModel):
+    rules: list[L3ExitRule] = Field(default_factory=list)
+
+
+class L3SlotRenderResponse(BaseModel):
+    slot_file: str
+    rendered_source: str
+    artifact_sha256: str
+    audit_report: Mql5AuditReport
+

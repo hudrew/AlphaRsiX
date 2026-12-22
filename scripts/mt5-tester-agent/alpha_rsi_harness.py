@@ -146,3 +146,104 @@ def build_artifact_receipt(
         "snapshot_csv_sha256": snap_sha,
         "core_manifest_sha256": core_manifest_sha256,
     }
+
+
+def _extract_first_number(text: str, patterns: Iterable[str]) -> float | None:
+    import re
+
+    for pat in patterns:
+        m = re.search(pat, text, flags=re.IGNORECASE | re.DOTALL)
+        if not m:
+            continue
+        raw = m.group(1).replace(" ", "").replace(",", "").replace("\u00a0", "")
+        try:
+            return float(raw)
+        except ValueError:
+            continue
+    return None
+
+
+def parse_mt5_html_report_metrics(report_path: Path) -> dict[str, float | int]:
+    """Parse core Strategy Tester KPIs from an MT5 HTML report (UTF-16 or UTF-8, EN/ZH labels)."""
+    if not report_path.is_file():
+        return {}
+    raw_bytes = report_path.read_bytes()
+    if raw_bytes.startswith((b"\xff\xfe", b"\xfe\xff")):
+        text = raw_bytes.decode("utf-16", errors="replace")
+    else:
+        text = raw_bytes.decode("utf-8", errors="replace")
+
+    out: dict[str, float | int] = {}
+    trades = _extract_first_number(
+        text,
+        (
+            r"(?:Total Trades|总交易(?:次数)?)[^<]*</t[dh]>\s*<t[dh][^>]*>\s*<b>?([0-9][0-9\s,]*)</b>?",
+        ),
+    )
+    if trades is not None:
+        out["oosTrades"] = int(trades)
+
+    pf = _extract_first_number(
+        text,
+        (
+            r"(?:Profit Factor|盈利因子)[^<]*</t[dh]>\s*<t[dh][^>]*>\s*<b>?(-?[0-9][0-9\s,.]*)</b>?",
+        ),
+    )
+    if pf is not None:
+        out["oosPf"] = pf
+
+    exp = _extract_first_number(
+        text,
+        (
+            r"(?:Expected Payoff|预期盈利)[^<]*</t[dh]>\s*<t[dh][^>]*>\s*<b>?(-?[0-9][0-9\s,.]*)</b>?",
+        ),
+    )
+    if exp is not None:
+        out["oosExpectancy"] = exp
+
+    net = _extract_first_number(
+        text,
+        (
+            r"(?:Total Net Profit|总净利润)[^<]*</t[dh]>\s*<t[dh][^>]*>\s*<b>?(-?[0-9][0-9\s,.]*)</b>?",
+        ),
+    )
+    if net is not None:
+        out["netProfit"] = net
+
+    rel_dd = _extract_first_number(
+        text,
+        (
+            r"(?:Balance Drawdown Relative|Equity Drawdown Relative|相对结余亏损|相对净值亏损)[^<]*</t[dh]>\s*<t[dh][^>]*>\s*<b>?([0-9][0-9\s,.]*)\s*%",
+        ),
+    )
+    if rel_dd is not None:
+        out["maxDrawdownPct"] = rel_dd
+        if net is not None and rel_dd > 1e-6:
+            out["oosCalmar"] = round(net / (rel_dd * 100.0), 4)
+    return out
+
+
+def parse_snapshot_csv_returns(csv_path: Path) -> list[float]:
+    """Extract finite r_multiple returns for EXECUTED deals from Feature Snapshot CSV."""
+    import csv
+    import math
+
+    if not csv_path.is_file():
+        return []
+    returns: list[float] = []
+    with csv_path.open("r", encoding="utf-8", errors="replace", newline="") as f:
+        reader = csv.DictReader(f)
+        for row in reader:
+            action = str(row.get("signal_action") or "EXECUTED").strip().upper()
+            if action and action != "EXECUTED":
+                continue
+            raw_r = row.get("r_multiple")
+            if raw_r is None or str(raw_r).strip() == "":
+                continue
+            try:
+                val = float(raw_r)
+            except ValueError:
+                continue
+            if math.isfinite(val):
+                returns.append(val)
+    return returns

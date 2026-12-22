@@ -1624,7 +1624,9 @@ public class AlphaRsiService {
             throw new BizException(ErrorCode.BAD_REQUEST, "战役已完成，请创建新战役。");
         }
         long now = System.currentTimeMillis();
-        campaignStopFlags.computeIfAbsent(campaignId, k -> new java.util.concurrent.atomic.AtomicBoolean(false)).set(false);
+        java.util.concurrent.atomic.AtomicBoolean stopFlag =
+                campaignStopFlags.computeIfAbsent(campaignId, k -> new java.util.concurrent.atomic.AtomicBoolean(false));
+        stopFlag.set(false);
         AlphaRsiDtos.CampaignRecord updated = new AlphaRsiDtos.CampaignRecord(
                 c.campaignId(), c.campaignName(), c.profileId(), c.seedDiagnosisId(), c.symbol(),
                 c.evolutionLevel(), c.datasetRole(), c.trainStartUtcMs(), c.trainEndUtcMs(),
@@ -1634,7 +1636,262 @@ public class AlphaRsiService {
                 c.createdBy(), c.createdAtUtcMs(), now
         );
         store.upsertCampaign(updated);
+        // Launch bounded asynchronous candidate orchestration via Python dual-loop (never fabricates MT5 Tester scores)
+        Thread worker = new Thread(() -> runDualLoopOrchestration(campaignId, stopFlag, actor),
+                "alpha-rsi-campaign-" + campaignId);
+        worker.setDaemon(true);
+        worker.start();
         return new AlphaRsiDtos.CampaignControlResponse(campaignId, "RUNNING", "战役已启动 (" + actor + ")", now);
+    }
+
+    private void runDualLoopOrchestration(
+            String campaignId,
+            java.util.concurrent.atomic.AtomicBoolean stopFlag,
+            String actor) {
+        try {
+            if (stopFlag.get()) {
+                return;
+            }
+            AlphaRsiDtos.CampaignRecord c = store.getCampaign(campaignId);
+            if (c == null || "STOPPED".equals(c.status())) {
+                return;
+            }
+            AlphaRsiDtos.EaProfileRecord profile = store.getProfile(c.profileId());
+            if (profile == null) {
+                return;
+            }
+            String baseUrl = normalizeBaseUrl(properties.getRsiAgentUrl());
+            Map<String, Object> pyPayload = new LinkedHashMap<>();
+            pyPayload.put("symbol", c.symbol());
+            pyPayload.put("dataset_role", c.datasetRole());
+            pyPayload.put("evolution_level", "L2".equalsIgnoreCase(c.evolutionLevel()) ? "L2" : "L1");
+            pyPayload.put("current_generation", c.currentGeneration());
+            pyPayload.put("max_generations", 1);
+            pyPayload.put("base_set_content", profile.baseSetContent() != null ? profile.baseSetContent() : "");
+            pyPayload.put("param_bounds", profile.paramBounds() != null ? profile.paramBounds() : Map.of());
+            pyPayload.put("max_mutated_params", effectiveCampaignPolicy(c).maxMutatedParams());
+
+            List<Map<String, String>> failedLessons = new ArrayList<>();
+            for (AlphaRsiDtos.EvolutionMemoryRecord mem : store.listMemories(campaignId, 50)) {
+                if ("VERIFIED_GAIN".equals(mem.lessonType())) {
+                    continue;
+                }
+                Map<String, String> item = new LinkedHashMap<>();
+                item.put("target_slot", "L2".equalsIgnoreCase(c.evolutionLevel()) ? "AlphaEntryFilter.mqh" : "AlphaParams.mqh");
+                item.put("summary_text", mem.summaryText() != null ? mem.summaryText() : "");
+                item.put("actionable_rule", mem.actionableRule() != null ? mem.actionableRule() : "");
+                failedLessons.add(item);
+            }
+            if (!failedLessons.isEmpty()) {
+                pyPayload.put("failed_lessons", failedLessons);
+            }
+
+            var spec = restClient.post()
+                    .uri(baseUrl + "/internal/rsi/evolution/run-dual-loop")
+                    .contentType(MediaType.APPLICATION_JSON);
+            if (properties.getRsiInternalToken() != null && !properties.getRsiInternalToken().isBlank()) {
+                spec = spec.header("X-Internal-Service-Token", properties.getRsiInternalToken().trim());
+            }
+            String respBody = spec.body(mapper.writeValueAsString(pyPayload)).retrieve().body(String.class);
+            if (stopFlag.get()) {
+                return;
+            }
+            String statusMsg = "候选已通过静态安检与红队审校，等待隔离 MT5 Tester 执行真实回测 (" + actor + ")";
+            String nextStatus = "AWAITING_TESTER";
+            if (respBody != null && !respBody.isBlank()) {
+                Map<String, Object> m = mapper.readValue(respBody, new TypeReference<>() {});
+                String sha = String.valueOf(m.getOrDefault("artifact_sha256", ""));
+                if (!sha.isBlank()) {
+                    statusMsg = statusMsg + " · SHA=" + sha.substring(0, Math.min(12, sha.length()));
+                }
+            }
+            long ts = System.currentTimeMillis();
+            AlphaRsiDtos.CampaignRecord waiting = new AlphaRsiDtos.CampaignRecord(
+                    c.campaignId(), c.campaignName(), c.profileId(), c.seedDiagnosisId(), c.symbol(),
+                    c.evolutionLevel(), c.datasetRole(), c.trainStartUtcMs(), c.trainEndUtcMs(),
+                    c.validStartUtcMs(), c.validEndUtcMs(), c.wfaFolds(), c.harnessPolicy(), c.budgetConfig(),
+                    c.maxGenerations(), c.currentGeneration(), c.totalTrialsN(), c.tokenUsageTotal(),
+                    c.bestTrialId(), c.bestFitnessScore(), nextStatus, statusMsg,
+                    c.createdBy(), c.createdAtUtcMs(), ts
+            );
+            store.upsertCampaign(waiting);
+        } catch (Exception ex) {
+            log.warn("α-Rsi dual-loop orchestration deferred for campaign {}: {}", campaignId, ex.getMessage());
+        }
+    }
+
+    public AlphaRsiDtos.TesterReceiptResponse ingestTesterReceiptAndAdvance(
+            String campaignId,
+            AlphaRsiDtos.TesterReceiptRequest req,
+            String actor) {
+        long started = System.currentTimeMillis();
+        if (req == null) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "回执内容不能为空");
+        }
+        String artifactSha = req.artifactSha256() != null ? req.artifactSha256().trim().toLowerCase(Locale.ROOT) : "";
+        String coreSha = req.coreManifestSha256() != null ? req.coreManifestSha256().trim().toLowerCase(Locale.ROOT) : "";
+        if (!artifactSha.matches("^[0-9a-f]{64}$") || !coreSha.matches("^[0-9a-f]{64}$")) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "红线拦截：回执必须携带合法的 64 位 artifactSha256 与 coreManifestSha256 哈希摘要。");
+        }
+        AlphaRsiDtos.CampaignRecord campaign = store.getCampaign(campaignId);
+        if (campaign == null) {
+            throw new BizException(ErrorCode.NOT_FOUND, "未找到进化战役: " + campaignId);
+        }
+        if ("COMPLETED".equals(campaign.status()) || "STOPPED".equals(campaign.status()) || "BUDGET_EXCEEDED".equals(campaign.status())) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "战役已结束，当前状态: " + campaign.status());
+        }
+        AlphaRsiDtos.EaProfileRecord profile = store.getProfile(campaign.profileId());
+        if (profile == null) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "关联 EA Profile 不存在: " + campaign.profileId());
+        }
+
+        int nextGen = campaign.currentGeneration() + 1;
+        int nextSeq = campaign.totalTrialsN() + 1;
+        int profileCumulativeN = store.countProfileCumulativeTrials(profile.profileId()) + 1;
+        AlphaRsiDtos.HarnessConfig cfg = effectiveCampaignPolicy(campaign);
+
+        String trialId = (req.trialId() != null && !req.trialId().isBlank())
+                ? req.trialId().trim()
+                : "trl_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+        long now = System.currentTimeMillis();
+
+        Map<String, Object> isMetrics = Map.of("expectancy", req.isExpectancy());
+        Map<String, Object> oosMetrics = Map.of(
+                "trades", req.oosTrades(),
+                "expectancy", req.oosExpectancy(),
+                "calmar", req.oosCalmar(),
+                "pf", req.oosPf(),
+                "wfa_profitable_fold_ratio", req.wfaProfitableFoldRatio()
+        );
+        Map<String, Object> stressMetrics = Map.of(
+                "expectancy", req.stressExpectancy(),
+                "pf", req.stressPf()
+        );
+        Map<String, Object> plateauMetrics = Map.of(
+                "center_fitness", req.centerFitness(),
+                "neighbor_avg_fitness", req.plateauNeighborAvgFitness(),
+                "has_cliff_loss", req.plateauHasCliffLoss()
+        );
+
+        String finalVerdict;
+        String rejectCode = null;
+        String rejectDetail = null;
+        double fitnessScore = 0.0;
+        double deflatedPenalty = round4(1.0 / (1.0 + 0.15 * Math.log(Math.max(1, Math.max(nextSeq, profileCumulativeN)))));
+        Map<String, Object> gatesVerdictMap;
+
+        if (!req.compilePassed()) {
+            finalVerdict = "FAILED_COMPILE";
+            rejectCode = "MT5_COMPILE_ERROR";
+            rejectDetail = (req.compileLog() != null && !req.compileLog().isBlank())
+                    ? req.compileLog().substring(0, Math.min(400, req.compileLog().length()))
+                    : "MetaEditor 编译失败，已回传错误日志待自愈重试。";
+            gatesVerdictMap = Map.of("passed", false, "reject_code", rejectCode, "reject_detail", rejectDetail);
+        } else {
+            AlphaRsiDtos.StepCampaignRequest evalReq = new AlphaRsiDtos.StepCampaignRequest(
+                    req.parentTrialId(), null, req.jobId(),
+                    req.oosTrades(), req.isExpectancy(), req.oosExpectancy(),
+                    req.wfaProfitableFoldRatio(), req.stressExpectancy(), req.stressPf(),
+                    req.centerFitness(), req.plateauNeighborAvgFitness(), req.plateauHasCliffLoss(),
+                    req.oosCalmar(), req.oosPf(), req.ddPenalty(),
+                    req.oosTradeReturns(), req.maxCorrExisting(), req.skipPlateau(),
+                    req.hypothesis()
+            );
+            gatesVerdictMap = evaluateGates(evalReq, nextSeq, profileCumulativeN, cfg);
+            boolean passed = Boolean.TRUE.equals(gatesVerdictMap.get("passed"));
+            fitnessScore = gatesVerdictMap.get("fitness_score") instanceof Number n ? n.doubleValue() : 0.0;
+            deflatedPenalty = gatesVerdictMap.get("deflated_penalty") instanceof Number n ? n.doubleValue() : deflatedPenalty;
+            if (passed) {
+                finalVerdict = "PASSED";
+            } else {
+                finalVerdict = "REJECTED_GATES";
+                rejectCode = gatesVerdictMap.get("reject_code") != null ? String.valueOf(gatesVerdictMap.get("reject_code")) : "GATE_REJECTED";
+                rejectDetail = gatesVerdictMap.get("reject_detail") != null ? String.valueOf(gatesVerdictMap.get("reject_detail")) : "未通过防过拟合门禁";
+            }
+        }
+
+        AlphaRsiDtos.TrialRecord trial = new AlphaRsiDtos.TrialRecord(
+                trialId,
+                campaignId,
+                nextGen,
+                nextSeq,
+                req.parentTrialId(),
+                req.hypothesis() != null ? req.hypothesis() : Map.of("source", "mt5-tester-agent", "jobId", String.valueOf(req.jobId())),
+                campaign.evolutionLevel(),
+                "; verified receipt artifact sha=" + artifactSha.substring(0, 12),
+                artifactSha,
+                req.reportSha256(),
+                req.compilePassed(),
+                Map.of("passed", req.compilePassed(), "core_manifest_sha256", coreSha),
+                "APPROVED",
+                "Verified MT5 Tester receipt ingested from " + actor,
+                req.compilePassed() ? "COMPILED" : "FAILED",
+                req.compilePassed() ? 0 : 1,
+                req.jobId(),
+                isMetrics,
+                oosMetrics,
+                stressMetrics,
+                plateauMetrics,
+                gatesVerdictMap,
+                fitnessScore,
+                deflatedPenalty,
+                finalVerdict,
+                rejectCode,
+                rejectDetail,
+                null,
+                0,
+                Math.max(1L, System.currentTimeMillis() - started),
+                now
+        );
+        store.appendTrial(trial);
+
+        store.appendMemory(new AlphaRsiDtos.EvolutionMemoryRecord(
+                "mem_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12),
+                campaignId,
+                trialId,
+                campaign.symbol(),
+                "FAILED_COMPILE".equals(finalVerdict) ? "CODE_PITFALL" : ("PASSED".equals(finalVerdict) ? "VERIFIED_GAIN" : "OVERFIT_TRAP"),
+                List.of(campaign.evolutionLevel(), rejectCode != null ? rejectCode : "PASSED"),
+                "Gen " + nextGen + " (" + finalVerdict + ", MT5-Receipt): " + (rejectDetail != null ? rejectDetail : ("fitness=" + round4(fitnessScore))),
+                "PASSED".equals(finalVerdict) ? "保留该有效结构并继续邻域稳健性探索" : "规避 " + (rejectCode != null ? rejectCode : finalVerdict),
+                "PASSED".equals(finalVerdict) ? 0.90 : 0.75,
+                now
+        ));
+
+        String bestTrialId = campaign.bestTrialId();
+        double bestFitness = campaign.bestFitnessScore();
+        if ("PASSED".equals(finalVerdict) && fitnessScore > bestFitness) {
+            bestTrialId = trialId;
+            bestFitness = fitnessScore;
+        }
+
+        java.util.concurrent.atomic.AtomicBoolean stopFlag =
+                campaignStopFlags.computeIfAbsent(campaignId, k -> new java.util.concurrent.atomic.AtomicBoolean(false));
+        boolean stopped = stopFlag.get();
+        boolean reachedMax = nextGen >= campaign.maxGenerations();
+        String nextStatus = stopped ? "STOPPED" : (reachedMax ? "COMPLETED" : "RUNNING");
+        String statusNote = stopped
+                ? "检测到人工中止指令，已停止推进下一代"
+                : (reachedMax ? "已达到最大代数，战役自动完成" : "已接收回执并自动推进下一代");
+
+        AlphaRsiDtos.CampaignRecord updated = new AlphaRsiDtos.CampaignRecord(
+                campaign.campaignId(), campaign.campaignName(), campaign.profileId(), campaign.seedDiagnosisId(), campaign.symbol(),
+                campaign.evolutionLevel(), campaign.datasetRole(), campaign.trainStartUtcMs(), campaign.trainEndUtcMs(),
+                campaign.validStartUtcMs(), campaign.validEndUtcMs(), campaign.wfaFolds(), campaign.harnessPolicy(), campaign.budgetConfig(),
+                campaign.maxGenerations(), nextGen, nextSeq, campaign.tokenUsageTotal(),
+                bestTrialId, bestFitness, nextStatus, statusNote,
+                campaign.createdBy(), campaign.createdAtUtcMs(), now
+        );
+        store.upsertCampaign(updated);
+
+        boolean autoAdvance = "RUNNING".equals(nextStatus);
+        if (autoAdvance) {
+            Thread worker = new Thread(() -> runDualLoopOrchestration(campaignId, stopFlag, actor),
+                    "alpha-rsi-campaign-next-" + campaignId + "-g" + (nextGen + 1));
+            worker.setDaemon(true);
+            worker.start();
+        }
+        return new AlphaRsiDtos.TesterReceiptResponse(trial, nextStatus, autoAdvance);
     }
 
     public AlphaRsiDtos.CampaignControlResponse stopCampaign(String campaignId, String actor) {
@@ -2226,6 +2483,48 @@ public class AlphaRsiService {
                 now
         );
         return store.upsertPromotion(updated);
+    }
+
+    public AlphaRsiDtos.ExportBundleManifest buildExportBundleManifest(String promotionId, String actor) {
+        AlphaRsiDtos.CandidatePromotionRecord cur = store.getPromotion(promotionId);
+        if (cur == null) {
+            throw new BizException(ErrorCode.NOT_FOUND, "未找到候选晋升记录: " + promotionId);
+        }
+        if (!"APPROVED_FOR_LIVE_EXPORT".equals(cur.stage())
+                || !Boolean.TRUE.equals(cur.holdoutPass())
+                || cur.holdoutPreregId() == null
+                || cur.holdoutPreregId().isBlank()) {
+            throw new BizException(ErrorCode.FORBIDDEN,
+                    "红线拦截：仅在一次性 HOLDOUT 核验通过并人工签发至 APPROVED_FOR_LIVE_EXPORT 后允许导出制品包。");
+        }
+        AlphaRsiDtos.EaProfileRecord profile = store.getProfile(cur.profileId());
+        String coreSha = profile != null && profile.coreManifestSha256() != null ? profile.coreManifestSha256() : "";
+        String setSha = profile != null && profile.baseSetSha256() != null ? profile.baseSetSha256() : "";
+        long now = System.currentTimeMillis();
+        Map<String, Object> manifest = new LinkedHashMap<>();
+        manifest.put("promotionId", cur.promotionId());
+        manifest.put("trialId", cur.trialId());
+        manifest.put("profileId", cur.profileId());
+        manifest.put("symbol", cur.symbol());
+        manifest.put("stage", cur.stage());
+        manifest.put("holdoutPreregId", cur.holdoutPreregId());
+        manifest.put("coreManifestSha256", coreSha);
+        manifest.put("baseSetSha256", setSha);
+        manifest.put("autoLiveDeployAllowed", false);
+        manifest.put("generatedBy", actor);
+        manifest.put("generatedAtUtcMs", now);
+        String manifestJson;
+        try {
+            manifestJson = mapper.writeValueAsString(manifest);
+        } catch (Exception ex) {
+            throw new BizException(ErrorCode.INTERNAL_ERROR, "无法序列化导出清单: " + ex.getMessage());
+        }
+        String bundleSha = sha256Hex(manifestJson);
+        return new AlphaRsiDtos.ExportBundleManifest(
+                cur.promotionId(), cur.trialId(), cur.profileId(), cur.symbol(),
+                cur.stage(), cur.holdoutPreregId(), coreSha, setSha, bundleSha,
+                false, now, actor, manifestJson
+        );
     }
 
     private Map<String, Object> proposeL1Mutation(

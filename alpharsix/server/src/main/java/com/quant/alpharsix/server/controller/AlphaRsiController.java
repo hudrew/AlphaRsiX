@@ -184,6 +184,24 @@ public class AlphaRsiController {
         return sseGateway.registerClient();
     }
 
+    @PostMapping("/campaigns/{campaignId}/receipt")
+    @AuditLog(module = "ALPHA_RSI", action = "ingestTesterReceipt")
+    public AlphaRsiDtos.TesterReceiptResponse ingestTesterReceipt(
+            @PathVariable String campaignId,
+            @RequestBody AlphaRsiDtos.TesterReceiptRequest req) {
+        var res = service.ingestTesterReceiptAndAdvance(campaignId, req, "mt5-tester-agent");
+        sseGateway.broadcast(new SseEventGateway.PortalEvent("ALPHA_RSI_TRIAL_EVALUATED", Map.of(
+                "campaignId", campaignId,
+                "trialId", res.trial().trialId(),
+                "generation", res.trial().generation(),
+                "finalVerdict", res.trial().finalVerdict(),
+                "fitnessScore", res.trial().fitnessScore(),
+                "campaignStatus", res.campaignStatus(),
+                "autoAdvancedNextGen", res.autoAdvancedNextGen()
+        )));
+        return res;
+    }
+
     @PostMapping("/verification/monte-carlo")
     public AlphaRsiDtos.MonteCarloResponse monteCarlo(@RequestBody AlphaRsiDtos.MonteCarloRequest req) {
         return service.runMonteCarlo(req);
@@ -235,5 +253,11 @@ public class AlphaRsiController {
             @PathVariable String promotionId,
             @RequestBody AlphaRsiDtos.TransitionCandidateRequest req) {
         return service.transitionCandidate(promotionId, req, "admin");
+    }
+
+    @GetMapping("/candidates/{promotionId}/export-manifest")
+    @AuditLog(module = "ALPHA_RSI", action = "exportBundleManifest")
+    public AlphaRsiDtos.ExportBundleManifest exportBundleManifest(@PathVariable String promotionId) {
+        return service.buildExportBundleManifest(promotionId, "admin");
     }
 }

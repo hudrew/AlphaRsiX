@@ -422,6 +422,22 @@ export interface CandidatePromotionRecord {
   updatedAtUtcMs: number;
 }
 
+export interface ExportBundleManifest {
+  promotionId: string;
+  trialId: string;
+  profileId: string;
+  symbol: string;
+  stage: string;
+  holdoutPreregId: string;
+  coreManifestSha256: string;
+  baseSetSha256: string;
+  exportBundleSha256: string;
+  autoLiveDeployAllowed: boolean;
+  generatedAtUtcMs: number;
+  generatedBy: string;
+  manifestJson: string;
+}
+
 export interface TransitionCandidateRequest {
   targetStage: string;
   holdoutPreregId?: string;

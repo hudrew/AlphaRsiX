@@ -43,7 +43,7 @@
         </el-table-column>
         <el-table-column label="状态" width="105">
           <template #default="{ row }">
-            <el-tag size="small" :type="row.status === 'RUNNING' ? 'success' : 'info'">{{ row.status }}</el-tag>
+            <el-tag size="small" :type="row.status === 'RUNNING' ? 'success' : row.status === 'AWAITING_TESTER' ? 'warning' : 'info'">{{ row.status }}</el-tag>
           </template>
         </el-table-column>
         <el-table-column label="控制" width="130" align="right">

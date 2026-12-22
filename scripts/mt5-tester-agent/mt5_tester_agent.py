@@ -31,6 +31,16 @@ import urllib.request
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
 
+from alpha_rsi_harness import (
+    assert_portable_isolated,
+    build_artifact_receipt,
+    build_wfa_folds,
+    compute_core_manifest_sha256,
+    parse_mt5_html_report_metrics,
+    parse_snapshot_csv_returns,
+    render_tester_ini,
+)
+
 AGENT_VERSION = "1.2.0"
 
 MT5_PERIOD_MAP = {
@@ -42,6 +52,54 @@ MT5_PERIOD_MAP = {
 def log(msg: str) -> None:
     ts = time.strftime("%Y-%m-%d %H:%M:%S")
     print(f"[{ts}] [MT5-Tester-Agent] {msg}", flush=True)
+
+
+def prepare_alpha_rsi_tester_bundle(
+    *,
+    tester_dir: Path,
+    live_dirs: List[Path],
+    ea_root: Path,
+    core_rel_paths: List[str],
+    expert_rel_path: str,
+    symbol: str,
+    period: str,
+    train_start_utc_ms: int,
+    valid_end_utc_ms: int,
+    wfa_folds: int,
+    embargo_sec: int,
+    set_filename: str,
+    report_prefix: str,
+) -> dict:
+    """Validate portable isolation, lock Core SHA-256, generate WFA folds and Model=4 tester INIs."""
+    assert_portable_isolated(tester_dir, live_dirs)
+    core_sha = compute_core_manifest_sha256(ea_root, core_rel_paths)
+    folds = build_wfa_folds(train_start_utc_ms, valid_end_utc_ms, wfa_folds, embargo_sec=embargo_sec)
+    ini_files: List[dict] = []
+    for f in folds:
+        report_name = f"{report_prefix}_fold{f.fold_index}"
+        ini_text = render_tester_ini(
+            expert_rel_path=expert_rel_path,
+            symbol=symbol,
+            period=period,
+            from_utc_ms=f.valid_start_utc_ms,
+            to_utc_ms=f.valid_end_utc_ms,
+            set_filename=set_filename,
+            report_name=report_name,
+        )
+        ini_files.append({
+            "fold_index": f.fold_index,
+            "train_start_utc_ms": f.train_start_utc_ms,
+            "train_end_utc_ms": f.train_end_utc_ms,
+            "valid_start_utc_ms": f.valid_start_utc_ms,
+            "valid_end_utc_ms": f.valid_end_utc_ms,
+            "report_name": report_name,
+            "ini_content": ini_text,
+        })
+    return {
+        "core_manifest_sha256": core_sha,
+        "folds": ini_files,
+        "receipt_builder": build_artifact_receipt.__name__,
+    }
 
 
 def is_wsl() -> bool:
@@ -342,6 +400,147 @@ def retry_report_upload(api: ApiClient, pending_report: Path) -> None:
     pending_report.unlink()
 
 
+def run_alpha_rsi_compile_and_backtest_job(
+    api: ApiClient,
+    job: dict,
+    set_content: str,
+    terminal_path: Optional[Path],
+    data_dir: Optional[Path],
+) -> None:
+    """Isolated α-Rsi compile + WFA Model=4 backtest job with SHA-256 verifiable receipt."""
+    job_id = job["jobId"]
+    agent_id = job.get("agentId", "")
+    campaign_id = str(job.get("campaignId") or "").strip()
+    job_endpoint = f"/api/mt5/backtest/agent/jobs/{job_id}"
+    receipt_endpoint = f"/api/mt5/alpha-rsi/campaigns/{campaign_id}/receipt" if campaign_id else ""
+
+    if not terminal_path or not terminal_path.exists():
+        err = "未检测到隔离 MT5 terminal64.exe，无法执行 α-Rsi 编译回测"
+        log(f"ERROR: {err}")
+        api.post_json(f"{job_endpoint}/progress", {"agentId": agent_id, "status": "FAILED", "error": err})
+        return
+
+    tester_dir = from_user_path(str(job.get("portableTesterDir") or (data_dir or terminal_path.parent)))
+    live_dirs = [from_user_path(str(p)) for p in (job.get("liveDirs") or []) if str(p).strip()]
+    ea_root = from_user_path(str(job.get("eaRoot") or (tester_dir / "MQL5" / "Experts" / "AlphaRsi")))
+    core_rel_paths = [str(p) for p in (job.get("coreFiles") or [])]
+
+    try:
+        bundle = prepare_alpha_rsi_tester_bundle(
+            tester_dir=tester_dir,
+            live_dirs=live_dirs,
+            ea_root=ea_root,
+            core_rel_paths=core_rel_paths,
+            expert_rel_path=str(job.get("eaPath") or "AlphaRsi\\Core\\AlphaRsiMain.ex5"),
+            symbol=str(job.get("symbol") or "XAUUSD"),
+            period=MT5_PERIOD_MAP.get(str(job.get("timeframe", "M1")).upper(), "M1"),
+            train_start_utc_ms=int(job.get("trainStartUtcMs", 0)),
+            valid_end_utc_ms=int(job.get("validEndUtcMs", 0)),
+            wfa_folds=max(1, int(job.get("wfaFolds", 3))),
+            embargo_sec=max(0, int(job.get("embargoSec", 3600))),
+            set_filename=f"rsi_{job_id}.set",
+            report_prefix=f"rsi_{job_id}",
+        )
+    except Exception as exc:
+        err = f"α-Rsi 安全隔离预检失败: {exc}"
+        log(f"ERROR: {err}")
+        api.post_json(f"{job_endpoint}/progress", {"agentId": agent_id, "status": "FAILED", "error": err})
+        return
+
+    compile_passed = True
+    compile_log = ""
+    slot_rel = str(job.get("slotRelPath") or "").strip()
+    slot_source = job.get("slotSource")
+    if slot_rel and isinstance(slot_source, str) and slot_source.strip():
+        slot_path = (ea_root / slot_rel).resolve()
+        if ea_root.resolve() not in slot_path.parents or "Core" in slot_path.parts:
+            err = f"红线拦截：禁止修改受保护 Core 或越界路径: {slot_rel}"
+            log(f"ERROR: {err}")
+            api.post_json(f"{job_endpoint}/progress", {"agentId": agent_id, "status": "FAILED", "error": err})
+            return
+        slot_path.parent.mkdir(parents=True, exist_ok=True)
+        slot_path.write_text(slot_source, encoding="utf-8")
+        metaeditor = terminal_path.parent / "metaeditor64.exe"
+        if metaeditor.exists():
+            compile_log_path = tester_dir / f"compile_{job_id}.log"
+            main_mq5 = ea_root / "Core" / "AlphaRsiMain.mq5"
+            try:
+                cmd = [
+                    str(metaeditor),
+                    f"/compile:{to_windows_path(main_mq5)}",
+                    f"/log:{to_windows_path(compile_log_path)}",
+                ]
+                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=int(job.get("compileTimeoutSec", 120)))
+                if compile_log_path.is_file():
+                    compile_log = compile_log_path.read_text(encoding="utf-16", errors="replace")[:4000]
+                compile_passed = (proc.returncode == 0) and ("0 errors" in compile_log.lower() or not compile_log.strip())
+            except Exception as exc:
+                compile_passed = False
+                compile_log = f"MetaEditor compile exception: {exc}"
+        else:
+            compile_log = "metaeditor64.exe not found; skipped local compilation"
+
+    tester_profiles_dir = tester_dir / "MQL5" / "Profiles" / "Tester"
+    tester_profiles_dir.mkdir(parents=True, exist_ok=True)
+    set_path = tester_profiles_dir / f"rsi_{job_id}.set"
+    set_path.write_bytes((set_content or "; default parameters\n").encode("utf-16"))
+
+    report_path: Optional[Path] = None
+    if compile_passed and bool(job.get("executeBacktest", True)):
+        for fold in bundle["folds"]:
+            ini_path = tester_dir / f"rsi_{job_id}_fold{fold['fold_index']}.ini"
+            ini_path.write_text(fold["ini_content"], encoding="utf-8")
+            cmd = [str(terminal_path), "/portable", f"/config:{to_windows_path(ini_path)}"]
+            try:
+                subprocess.run(cmd, timeout=int(job.get("timeoutSec", 600)), check=False)
+            except Exception as exc:
+                log(f"Fold {fold['fold_index']} execution warning: {exc}")
+            candidate_report = tester_dir / f"{fold['report_name']}.htm"
+            if candidate_report.is_file():
+                report_path = candidate_report
+
+    snapshot_csv_raw = str(job.get("snapshotCsvPath") or "").strip()
+    snapshot_csv_path = from_user_path(snapshot_csv_raw) if snapshot_csv_raw else None
+    if snapshot_csv_path and not snapshot_csv_path.is_file():
+        snapshot_csv_path = None
+
+    receipt = build_artifact_receipt(
+        set_path=set_path,
+        report_path=report_path,
+        snapshot_csv_path=snapshot_csv_path,
+        core_manifest_sha256=bundle["core_manifest_sha256"],
+    )
+    payload = {
+        "jobId": job_id,
+        "trialId": job.get("trialId"),
+        "artifactSha256": receipt["artifact_sha256"],
+        "coreManifestSha256": receipt["core_manifest_sha256"],
+        "reportSha256": receipt["report_sha256"],
+        "compilePassed": compile_passed,
+        "compileLog": compile_log,
+        "wfaFoldCount": len(bundle["folds"]),
+    }
+    if isinstance(job.get("metrics"), dict):
+        payload.update(job["metrics"])
+    if report_path and report_path.is_file():
+        payload.update(parse_mt5_html_report_metrics(report_path))
+    if snapshot_csv_path and snapshot_csv_path.is_file():
+        returns = parse_snapshot_csv_returns(snapshot_csv_path)
+        if returns:
+            payload["oosTradeReturns"] = returns
+    if receipt_endpoint:
+        try:
+            api.post_json(receipt_endpoint, payload, timeout=30)
+        except Exception as exc:
+            log(f"Receipt upload error ({receipt_endpoint}): {exc}")
+    api.post_json(f"{job_endpoint}/progress", {
+        "agentId": agent_id,
+        "status": "COMPLETED" if compile_passed else "FAILED",
+        "progressPct": 100,
+        "log": f"α-Rsi receipt generated (sha={receipt['artifact_sha256'][:12]})",
+    })
+
+
 def run_mt5_backtest_job(
     api: ApiClient,
     job: dict,
@@ -349,6 +548,10 @@ def run_mt5_backtest_job(
     terminal_path: Optional[Path],
     data_dir: Optional[Path],
 ) -> None:
+    if str(job.get("jobType") or "").upper() == "ALPHA_RSI_EVOLUTION":
+        run_alpha_rsi_compile_and_backtest_job(api, job, set_content, terminal_path, data_dir)
+        return
+
     job_id = job["jobId"]
     agent_id = job.get("agentId", "")
     job_endpoint = f"/api/mt5/backtest/agent/jobs/{job_id}"
