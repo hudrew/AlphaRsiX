@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+from typing import Literal
 
 from alpharsix_rsi.domain.schemas import DriftEvaluateRequest, DriftEvaluateResponse
 
@@ -17,7 +18,8 @@ def compute_psi(expected: list[float], actual: list[float], bins: int = 10) -> f
     if abs(hi - lo) < 1e-9:
         return 0.0
 
-    k = max(2, min(bins, 20))
+    distinct_exp = len(set(exp))
+    k = max(2, min(bins, 20, max(2, distinct_exp // 2)))
     step = (hi - lo) / k
     exp_counts = [0] * k
     act_counts = [0] * k
@@ -48,8 +50,7 @@ def compute_cusum_decay(live_r_series: list[float], oos_baseline_r: float, slack
             continue
         shortfall = (oos_baseline_r - float(raw)) - slack_k
         s = max(0.0, s + shortfall)
-        if s > max_s:
-            max_s = s
+        max_s = max(max_s, s)
     return round(max_s, 4)
 
 
@@ -67,7 +68,7 @@ def evaluate_drift_radar(req: DriftEvaluateRequest) -> DriftEvaluateResponse:
         slip_ratio = 1.0
 
     reasons: list[str] = []
-    state = "HEALTHY"
+    state: Literal["HEALTHY", "WARN", "RETIRE_SUGGESTED"] = "HEALTHY"
 
     if psi >= 0.25:
         state = "RETIRE_SUGGESTED"

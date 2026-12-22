@@ -47,11 +47,17 @@
       </div>
       <div class="budget-item">
         <div class="budget-label">
-          <span>累计试错 N</span>
-          <span class="mono">{{ campaign.totalTrialsN }}</span>
+          <span>早停进度 (连续无提升)</span>
+          <span class="mono">{{ consecutiveNoImprove }} / {{ earlyStopPatience }}</span>
         </div>
+        <el-progress
+          :percentage="earlyStopPct"
+          :stroke-width="6"
+          :status="earlyStopPct >= 80 ? 'warning' : undefined"
+          :show-text="false"
+        />
         <div class="budget-sub">
-          最佳 Fitness:
+          累计试错 N={{ campaign.totalTrialsN }} · 最佳 Fitness:
           <b class="mono">{{ campaign.bestFitnessScore != null ? campaign.bestFitnessScore.toFixed(4) : '--' }}</b>
         </div>
       </div>
@@ -61,11 +67,12 @@
 
 <script setup lang="ts">
 import { computed } from 'vue';
-import type { CampaignRecord } from '@/types/alphaRsi';
+import type { CampaignRecord, TrialRecord } from '@/types/alphaRsi';
 
 const props = defineProps<{
   campaign: CampaignRecord | null;
   sseConnected: boolean;
+  trials?: TrialRecord[];
 }>();
 
 const maxTokens = computed(() => {
@@ -73,6 +80,29 @@ const maxTokens = computed(() => {
   const n = Number(raw);
   return Number.isFinite(n) && n > 0 ? n : 200_000;
 });
+
+const earlyStopPatience = computed(() => {
+  const raw = props.campaign?.budgetConfig?.earlyStopPatience ?? props.campaign?.budgetConfig?.early_stop_patience;
+  const n = Number(raw);
+  return Number.isFinite(n) && n > 0 ? n : 5;
+});
+
+const consecutiveNoImprove = computed(() => {
+  const list = props.trials ?? [];
+  if (!list.length) return 0;
+  const bestId = props.campaign?.bestTrialId;
+  const desc = [...list].sort((a, b) => b.trialSeqNo - a.trialSeqNo);
+  let count = 0;
+  for (const t of desc) {
+    if (bestId && t.trialId === bestId) break;
+    count++;
+  }
+  return count;
+});
+
+const earlyStopPct = computed(() =>
+  Math.min(100, Math.round((consecutiveNoImprove.value / Math.max(1, earlyStopPatience.value)) * 100))
+);
 
 const genPct = computed(() => {
   if (!props.campaign || props.campaign.maxGenerations <= 0) return 0;
@@ -87,8 +117,17 @@ const tokenPct = computed(() => {
 const activeStep = computed(() => {
   const st = props.campaign?.status;
   if (!st || st === 'CREATED') return 0;
-  if (st === 'RUNNING') return 5;
   if (st === 'COMPLETED' || st === 'EARLY_STOPPED') return 8;
+  const list = props.trials ?? [];
+  if (list.length > 0) {
+    const latest = [...list].sort((a, b) => b.trialSeqNo - a.trialSeqNo)[0];
+    if (latest.finalVerdict === 'REJECTED_GUARDRAIL') return 2;
+    if (latest.finalVerdict === 'REJECTED_CRITIC') return 2;
+    if (latest.finalVerdict === 'FAILED_COMPILE') return 3;
+    if (latest.finalVerdict === 'REJECTED_GATES') return 5;
+    if (latest.finalVerdict === 'PASSED') return 7;
+  }
+  if (st === 'RUNNING') return 4;
   return 6;
 });
 

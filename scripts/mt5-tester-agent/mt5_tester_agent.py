@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
 
 from alpha_rsi_harness import (
+    aggregate_wfa_fold_metrics,
     assert_portable_isolated,
     build_artifact_receipt,
     build_wfa_folds,
@@ -486,6 +487,8 @@ def run_alpha_rsi_compile_and_backtest_job(
     set_path.write_bytes((set_content or "; default parameters\n").encode("utf-16"))
 
     report_path: Optional[Path] = None
+    fold_metrics_list: List[dict] = []
+    deposit = float(job.get("deposit") or 10000.0)
     if compile_passed and bool(job.get("executeBacktest", True)):
         for fold in bundle["folds"]:
             ini_path = tester_dir / f"rsi_{job_id}_fold{fold['fold_index']}.ini"
@@ -498,6 +501,9 @@ def run_alpha_rsi_compile_and_backtest_job(
             candidate_report = tester_dir / f"{fold['report_name']}.htm"
             if candidate_report.is_file():
                 report_path = candidate_report
+                parsed = parse_mt5_html_report_metrics(candidate_report, deposit=deposit)
+                if parsed:
+                    fold_metrics_list.append(parsed)
 
     snapshot_csv_raw = str(job.get("snapshotCsvPath") or "").strip()
     snapshot_csv_path = from_user_path(snapshot_csv_raw) if snapshot_csv_raw else None
@@ -522,8 +528,10 @@ def run_alpha_rsi_compile_and_backtest_job(
     }
     if isinstance(job.get("metrics"), dict):
         payload.update(job["metrics"])
-    if report_path and report_path.is_file():
-        payload.update(parse_mt5_html_report_metrics(report_path))
+    if fold_metrics_list:
+        payload.update(aggregate_wfa_fold_metrics(fold_metrics_list, deposit=deposit))
+    elif report_path and report_path.is_file():
+        payload.update(parse_mt5_html_report_metrics(report_path, deposit=deposit))
     if snapshot_csv_path and snapshot_csv_path.is_file():
         returns = parse_snapshot_csv_returns(snapshot_csv_path)
         if returns:

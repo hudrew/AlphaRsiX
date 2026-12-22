@@ -89,7 +89,7 @@ def generate_plateau_neighbors(
 
     for label, shifts in directions[:max_points]:
         updates: dict[str, str] = {}
-        numeric_updates: dict[str, float] = {}
+        numeric_updates: dict[str, float] = {k: float(v) for k, v in mutated_params.items()}
         for k, shift in shifts.items():
             center = float(mutated_params[k])
             bound = param_bounds.get(k, {}) if isinstance(param_bounds, dict) else {}

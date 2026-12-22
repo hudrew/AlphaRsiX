@@ -255,7 +255,10 @@ public final class Mt5BacktestService implements AutoCloseable {
                     Map<String, Object> resp = new LinkedHashMap<>();
                     resp.put("hasJob", true);
                     resp.put("job", job);
-                    resp.put("setContent", Mt5BacktestReportParser.serializeSetContent(job.parameters));
+                    String setOut = (job.rawSetContent != null && !job.rawSetContent.isBlank())
+                            ? job.rawSetContent
+                            : Mt5BacktestReportParser.serializeSetContent(job.parameters);
+                    resp.put("setContent", setOut);
                     return resp;
                 }
             }
@@ -576,6 +579,66 @@ public final class Mt5BacktestService implements AutoCloseable {
             }
         }
         return created;
+    }
+
+    public BacktestJob enqueueAlphaRsiJob(
+            String campaignId,
+            String eaName,
+            String eaPath,
+            String symbol,
+            long trainStartUtcMs,
+            long validEndUtcMs,
+            int wfaFolds,
+            int embargoSec,
+            List<String> coreFiles,
+            String slotRelPath,
+            String slotSource,
+            String rawSetContent,
+            int generation) {
+        BacktestJob job = new BacktestJob();
+        job.jobId = "mt5rsi_" + Long.toString(System.currentTimeMillis(), 36) + "_" + UUID.randomUUID().toString().substring(0, 4);
+        job.jobType = "ALPHA_RSI_EVOLUTION";
+        job.campaignId = campaignId != null ? campaignId : "";
+        job.name = "α-Rsi Gen " + generation + " · " + (eaName != null ? eaName : "EA") + " (" + symbol + ")";
+        job.eaName = eaName != null ? eaName : "AlphaRsiEA";
+        job.eaPath = (eaPath != null && !eaPath.isBlank()) ? eaPath : "AlphaRsi\\Core\\AlphaRsiMain.ex5";
+        job.strategyId = campaignId != null ? campaignId : "";
+        job.symbol = (symbol != null && !symbol.isBlank()) ? symbol.toUpperCase(Locale.ROOT) : "XAUUSD";
+        job.timeframe = "M1";
+        job.fromDate = Instant.ofEpochMilli(trainStartUtcMs).atZone(ZoneOffset.UTC).toLocalDate().toString();
+        job.toDate = Instant.ofEpochMilli(validEndUtcMs).atZone(ZoneOffset.UTC).toLocalDate().toString();
+        job.model = 4;
+        job.executionMode = config.getDefaults().getExecutionMode();
+        job.spread = config.getDefaults().getSpread();
+        job.deposit = config.getDefaults().getDeposit();
+        job.currency = config.getDefaults().getCurrency();
+        job.leverage = config.getDefaults().getLeverage();
+        job.forwardMode = 0;
+        job.optimization = 0;
+        job.visual = false;
+        job.mockRun = false;
+        job.liveCurve = false;
+        job.archiveMode = "AUTO";
+        job.coreFiles = coreFiles != null ? new ArrayList<>(coreFiles) : new ArrayList<>();
+        job.trainStartUtcMs = trainStartUtcMs;
+        job.validEndUtcMs = validEndUtcMs;
+        job.wfaFolds = Math.max(1, wfaFolds);
+        job.embargoSec = Math.max(0, embargoSec);
+        job.slotRelPath = slotRelPath != null ? slotRelPath : "";
+        job.slotSource = slotSource != null ? slotSource : "";
+        job.rawSetContent = rawSetContent != null ? rawSetContent : "";
+        job.status = "QUEUED";
+        job.progressPct = 0;
+        job.createdAtUtcMs = System.currentTimeMillis();
+        job.logs.add("[" + utcNowShort() + "] α-Rsi 隔离进化任务已入队 (Model=4, WFA=" + job.wfaFolds + "折, Embargo=" + job.embargoSec + "s)");
+
+        synchronized (stateLock) {
+            jobs.put(job.jobId, job);
+            jobOrder.add(0, job.jobId);
+            persistJobsHistoryLocked();
+        }
+        broadcast("MT5_BT_STATUS", Map.of("jobId", job.jobId, "status", job.status));
+        return job;
     }
 
     public BacktestJob cancelJob(String jobId) {
@@ -1823,6 +1886,17 @@ public final class Mt5BacktestService implements AutoCloseable {
         public long startedAtUtcMs;
         public long finishedAtUtcMs;
         public List<String> logs = new ArrayList<>();
+        public String jobType = "STANDARD";
+        public String campaignId = "";
+        public String trialId = "";
+        public List<String> coreFiles = new ArrayList<>();
+        public long trainStartUtcMs;
+        public long validEndUtcMs;
+        public int wfaFolds;
+        public int embargoSec;
+        public String slotRelPath = "";
+        public String slotSource = "";
+        public String rawSetContent = "";
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)

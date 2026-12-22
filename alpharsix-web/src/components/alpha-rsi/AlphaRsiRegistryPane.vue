@@ -2,7 +2,7 @@
   <div class="registry-pane">
     <el-alert
       title="安全红线：AI 仅产候选，严禁自动直推或热改实盘"
-      description="当前仅展示或退役历史候选。独立 Tester、一次性 HOLDOUT 与签发证据核验接通前，暂停候选晋升。"
+      description="候选晋升暂停，待接通独立 Tester、一次性 HOLDOUT 和 Demo 证据核验。"
       type="warning"
       show-icon
       :closable="false"
@@ -13,24 +13,34 @@
         <div class="card-hdr">
           <span>候选策略晋升流水线 (t_rsi_candidate_promotion)</span>
           <div class="hdr-actions">
+            <el-select v-model="stageFilter" size="small" style="width: 155px">
+              <el-option label="全部阶段" value="ALL" />
+              <el-option label="BACKTEST_PASS" value="BACKTEST_PASS" />
+              <el-option label="OOS_REQUESTED" value="OOS_REQUESTED" />
+              <el-option label="OOS_PASS" value="OOS_PASS" />
+              <el-option label="DEMO_OBSERVE" value="DEMO_OBSERVE" />
+              <el-option label="APPROVED_EXPORT" value="APPROVED_EXPORT" />
+              <el-option label="RETIRED" value="RETIRED" />
+            </el-select>
             <el-tag size="small" type="danger" effect="plain">仅 ADMIN 可退役</el-tag>
             <el-button size="small" :loading="loading" @click="loadCandidates">刷新</el-button>
           </div>
         </div>
       </template>
 
-      <el-table v-if="store.candidates.length" :data="store.candidates" size="small">
-        <el-table-column prop="promotionId" label="候选 ID" width="150" />
-        <el-table-column prop="symbol" label="品种" width="90" />
-        <el-table-column prop="trialId" label="来源 Trial" width="150" />
-        <el-table-column label="当前阶段" width="145">
+      <el-table v-if="filteredCandidates.length" :data="filteredCandidates" size="small">
+        <el-table-column prop="promotionId" label="候选 ID" width="145" />
+        <el-table-column prop="symbol" label="品种" width="85" />
+        <el-table-column prop="trialId" label="来源 Trial" width="145" />
+        <el-table-column label="当前阶段" width="140">
           <template #default="{ row }">
             <el-tag size="small" :type="stageTagType(row.stage)">{{ row.stage }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="holdoutPreregId" label="盲测预登记号" width="140" />
-        <el-table-column prop="demoAccountId" label="模拟盘账户" width="130" />
-        <el-table-column prop="reviewerNote" label="审核备注" min-width="200" show-overflow-tooltip />
+        <el-table-column prop="holdoutPreregId" label="盲测预登记号" width="135" />
+        <el-table-column prop="demoAccountId" label="模拟盘账户" width="120" />
+        <el-table-column prop="demoTradesCount" label="Demo 笔数" width="85" align="right" />
+        <el-table-column prop="reviewerNote" label="审核备注" min-width="180" show-overflow-tooltip />
         <el-table-column label="操作" width="210" fixed="right">
           <template #default="{ row }">
             <el-button
@@ -38,6 +48,7 @@
               size="small"
               type="primary"
               link
+              :disabled="!isAdmin"
               @click="handleExportManifest(row)"
             >
               导出清单
@@ -47,6 +58,7 @@
               size="small"
               type="danger"
               link
+              :disabled="!isAdmin"
               @click="openRetirement(row)"
             >
               退役
@@ -54,7 +66,7 @@
           </template>
         </el-table-column>
       </el-table>
-      <el-empty v-else description="暂无历史候选" />
+      <el-empty v-else description="暂无匹配的候选记录" />
     </el-card>
 
     <!-- One-Time HOLDOUT Blind-Test Slots -->
@@ -66,7 +78,7 @@
             <el-tag size="small" type="info" effect="plain">
               可用 {{ availableSlotCount }} / 总计 {{ holdoutSlots.length }}
             </el-tag>
-            <el-button size="small" type="primary" plain @click="slotDialogVisible = true">
+            <el-button size="small" type="primary" plain :disabled="!isAdmin" @click="slotDialogVisible = true">
               登记封存槽位
             </el-button>
           </div>
@@ -129,11 +141,25 @@
             <el-tag size="small" :type="driftTagType(row.driftState)">{{ row.driftState }}</el-tag>
           </template>
         </el-table-column>
+        <el-table-column label="离线处置" width="140" align="right">
+          <template #default="{ row }">
+            <el-button
+              v-if="row.driftState === 'WARN' || row.driftState === 'RETIRE_SUGGESTED'"
+              size="small"
+              type="warning"
+              link
+              :disabled="!isAdmin"
+              @click="queueOfflineReEvolution(row)"
+            >
+              排队离线再进化
+            </el-button>
+          </template>
+        </el-table-column>
       </el-table>
       <el-empty v-else description="暂无 Demo/实盘在线漂移评估记录" />
     </el-card>
 
-    <el-dialog v-model="dialogVisible" title="退役候选" width="460px">
+    <el-dialog v-model="dialogVisible" title="退役候选" width="min(460px, calc(100vw - 24px))">
       <el-form label-width="120px" size="small">
         <el-form-item label="审核说明">
           <el-input v-model="form.reviewerNote" type="textarea" :rows="2" placeholder="记录退役原因" />
@@ -184,9 +210,25 @@ import {
   transitionCandidate
 } from '@/api/alphaRsi';
 import { useAlphaRsiStore } from '@/stores/alphaRsiStore';
-import type { CandidatePromotionRecord, DriftSnapshotRecord, HoldoutSlotRecord } from '@/types/alphaRsi';
+import type {
+  CandidatePromotionRecord,
+  DriftSnapshotRecord,
+  HoldoutSlotRecord,
+  SeedCampaignDraft
+} from '@/types/alphaRsi';
+
+const emit = defineEmits<{
+  (e: 'launch-evolution', draft: SeedCampaignDraft): void;
+}>();
 
 const store = useAlphaRsiStore();
+const isAdmin = computed(() => store.health?.currentRole !== 'VIEWER');
+const stageFilter = ref('ALL');
+
+const filteredCandidates = computed(() => {
+  if (stageFilter.value === 'ALL') return store.candidates;
+  return store.candidates.filter((c) => c.stage === stageFilter.value);
+});
 
 async function handleExportManifest(row: CandidatePromotionRecord): Promise<void> {
   try {
@@ -249,7 +291,8 @@ async function submitRegisterSlot(): Promise<void> {
   }
 }
 
-const availableSlotCount = computed(() => holdoutSlots.value.filter((s) => s.status === 'AVAILABLE').length);
+const availableHoldoutSlots = computed(() => holdoutSlots.value.filter((s) => s.status === 'AVAILABLE'));
+const availableSlotCount = computed(() => availableHoldoutSlots.value.length);
 
 function fmtDate(utcMs: number): string {
   return utcMs ? new Date(utcMs).toISOString().slice(0, 10) : '--';
@@ -292,6 +335,17 @@ function openRetirement(row: CandidatePromotionRecord): void {
   activePromotionId.value = row.promotionId;
   form.reviewerNote = '';
   dialogVisible.value = true;
+}
+
+function queueOfflineReEvolution(drift: DriftSnapshotRecord): void {
+  const promo = store.candidates.find((c) => c.promotionId === drift.promotionId);
+  const symbol = promo?.symbol || 'XAUUSD';
+  emit('launch-evolution', {
+    diagnosisId: '',
+    campaignName: `${symbol} 漂移离线再进化 (${drift.promotionId})`,
+    evolutionLevel: 'L1_SET',
+    symbol
+  });
 }
 
 async function submitTransition(): Promise<void> {

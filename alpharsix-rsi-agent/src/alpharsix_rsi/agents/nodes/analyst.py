@@ -8,6 +8,7 @@ from typing import Any
 
 import httpx
 
+from alpharsix_rsi.agents.prompts import load_versioned_prompt
 from alpharsix_rsi.analytics.bucketing import compute_heatmap, compute_summary
 from alpharsix_rsi.config import Settings
 from alpharsix_rsi.domain.schemas import (
@@ -16,6 +17,7 @@ from alpharsix_rsi.domain.schemas import (
     DiagnosisResponse,
     HypothesisSpec,
 )
+from alpharsix_rsi.harness.orchestration.trace import build_trace_record
 
 PROMPT_VERSION = "analyst_v1"
 
@@ -187,33 +189,39 @@ def _build_deterministic_diagnosis(evidence: dict[str, Any]) -> tuple[DiagnosisF
 
 async def run_analyst_diagnosis(req: DiagnosisRequest, settings: Settings) -> DiagnosisResponse:
     started = time.perf_counter()
+    prompt_doc = load_versioned_prompt(PROMPT_VERSION)
     evidence, digest = _deterministic_evidence(req)
     target = resolve_provider(settings, req.provider, req.model)
     fallback_findings, fallback_hypotheses = _build_deterministic_diagnosis(evidence)
 
     if target.provider == "mock" or not target.base_url or not target.api_key:
         elapsed_ms = int((time.perf_counter() - started) * 1000)
+        trace = build_trace_record(
+            node="analyst",
+            provider=target.provider,
+            model=target.model,
+            prompt_version=prompt_doc.version,
+            prompt_sha256=prompt_doc.sha256,
+            input_payload=evidence,
+            output_payload={"findings": fallback_findings.model_dump(), "hypotheses": [h.model_dump() for h in fallback_hypotheses]},
+            token_usage=0,
+            latency_ms=elapsed_ms,
+        )
         return DiagnosisResponse(
             input_stats_sha256=digest,
             sample_count=evidence["summary"]["executed_count"],
             provider=target.provider,
             model=target.model,
-            prompt_version=PROMPT_VERSION,
+            prompt_version=prompt_doc.version,
+            prompt_sha256=prompt_doc.sha256,
+            trace_sha256=trace.trace_sha256,
             findings=fallback_findings,
             hypotheses=fallback_hypotheses,
             token_usage=0,
             latency_ms=elapsed_ms,
         )
 
-    system_prompt = (
-        "You are the AlphaRsiX Quant Analyst Agent (read-only). "
-        "Every number you cite MUST come strictly from the provided JSON evidence. "
-        "Never propose absolute price levels. Return strict JSON matching: "
-        '{"findings": {"top_edge_zones": [str], "top_bleed_zones": [str], '
-        '"live_backtest_drift": str, "cautions": [str]}, '
-        '"hypotheses": [{"title": str, "target_slot": "L1_SET"|"L2_DSL"|"L3_SLOT_CODE", '
-        '"rationale": str, "evidence_summary": str, "proposed_change": str, "falsification_criteria": str}]}'
-    )
+    system_prompt = prompt_doc.content
     body = {
         "model": target.model,
         "temperature": 0.1,
@@ -239,29 +247,55 @@ async def run_analyst_diagnosis(req: DiagnosisRequest, settings: Settings) -> Di
             hypotheses = [HypothesisSpec.model_validate(h) for h in parsed.get("hypotheses", [])]
             usage = int(data.get("usage", {}).get("total_tokens", 0))
             elapsed_ms = int((time.perf_counter() - started) * 1000)
+            trace = build_trace_record(
+                node="analyst",
+                provider=target.provider,
+                model=target.model,
+                prompt_version=prompt_doc.version,
+                prompt_sha256=prompt_doc.sha256,
+                input_payload=evidence,
+                output_payload={"findings": findings.model_dump(), "hypotheses": [h.model_dump() for h in hypotheses]},
+                token_usage=usage,
+                latency_ms=elapsed_ms,
+            )
             return DiagnosisResponse(
                 input_stats_sha256=digest,
                 sample_count=evidence["summary"]["executed_count"],
                 provider=target.provider,
                 model=target.model,
-                prompt_version=PROMPT_VERSION,
+                prompt_version=prompt_doc.version,
+                prompt_sha256=prompt_doc.sha256,
+                trace_sha256=trace.trace_sha256,
                 findings=findings,
                 hypotheses=hypotheses,
                 token_usage=usage,
                 latency_ms=elapsed_ms,
             )
-    except Exception:
+    except Exception:  # noqa: BLE001
         # Graceful fallback to deterministic evidence summary; never fabricate or fail silently without trace
         elapsed_ms = int((time.perf_counter() - started) * 1000)
         fallback_findings.cautions.append(
             f"远程 LLM ({target.provider}/{target.model}) 调用超时或不可用，已自动降级为确定性统计归因。"
+        )
+        trace = build_trace_record(
+            node="analyst",
+            provider=f"{target.provider}:fallback",
+            model="deterministic-analyst-v1",
+            prompt_version=prompt_doc.version,
+            prompt_sha256=prompt_doc.sha256,
+            input_payload=evidence,
+            output_payload={"findings": fallback_findings.model_dump(), "hypotheses": [h.model_dump() for h in fallback_hypotheses]},
+            token_usage=0,
+            latency_ms=elapsed_ms,
         )
         return DiagnosisResponse(
             input_stats_sha256=digest,
             sample_count=evidence["summary"]["executed_count"],
             provider=f"{target.provider}:fallback",
             model="deterministic-analyst-v1",
-            prompt_version=PROMPT_VERSION,
+            prompt_version=prompt_doc.version,
+            prompt_sha256=prompt_doc.sha256,
+            trace_sha256=trace.trace_sha256,
             findings=fallback_findings,
             hypotheses=fallback_hypotheses,
             token_usage=0,

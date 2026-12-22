@@ -2,9 +2,11 @@ package com.quant.alpharsix.server.controller;
 
 import com.quant.alpharsix.server.dto.AlphaRsiDtos;
 import com.quant.alpharsix.server.framework.aop.AuditLog;
+import com.quant.alpharsix.server.framework.web.ApiAuthFilter;
 import com.quant.alpharsix.server.framework.web.SseEventGateway;
 import com.quant.alpharsix.server.service.AlphaRsiService;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -31,8 +33,22 @@ public class AlphaRsiController {
     private final SseEventGateway sseGateway;
 
     @GetMapping("/health")
-    public AlphaRsiDtos.AlphaRsiHealth health() {
-        return service.getHealth();
+    public AlphaRsiDtos.AlphaRsiHealth health(HttpServletRequest request) {
+        return service.getHealth(resolveRole(request));
+    }
+
+    private static String resolveRole(HttpServletRequest request) {
+        if (request != null && Boolean.TRUE.equals(request.getAttribute(ApiAuthFilter.DASHBOARD_VIEWER_ATTRIBUTE))) {
+            return "VIEWER";
+        }
+        return "ADMIN";
+    }
+
+    private static String resolveActor(HttpServletRequest request) {
+        if (request != null && request.getUserPrincipal() != null && !request.getUserPrincipal().getName().isBlank()) {
+            return request.getUserPrincipal().getName();
+        }
+        return "VIEWER".equals(resolveRole(request)) ? "viewer" : "admin";
     }
 
     @PostMapping("/snapshots/import")
@@ -89,8 +105,10 @@ public class AlphaRsiController {
 
     @PostMapping("/attribution/ai-diagnose")
     @AuditLog(module = "ALPHA_RSI", action = "aiDiagnose")
-    public AlphaRsiDtos.DiagnosisRecord aiDiagnose(@RequestBody AlphaRsiDtos.AiDiagnoseRequest req) {
-        return service.runAiDiagnosis(req, "admin");
+    public AlphaRsiDtos.DiagnosisRecord aiDiagnose(
+            @RequestBody AlphaRsiDtos.AiDiagnoseRequest req,
+            HttpServletRequest request) {
+        return service.runAiDiagnosis(req, resolveActor(request));
     }
 
     @GetMapping("/diagnoses")
@@ -129,8 +147,10 @@ public class AlphaRsiController {
 
     @PostMapping("/campaigns")
     @AuditLog(module = "ALPHA_RSI", action = "createCampaign")
-    public AlphaRsiDtos.CampaignRecord createCampaign(@RequestBody AlphaRsiDtos.CreateCampaignRequest req) {
-        return service.createCampaign(req, "admin");
+    public AlphaRsiDtos.CampaignRecord createCampaign(
+            @RequestBody AlphaRsiDtos.CreateCampaignRequest req,
+            HttpServletRequest request) {
+        return service.createCampaign(req, resolveActor(request));
     }
 
     @GetMapping("/campaigns/{campaignId}/trials")
@@ -149,14 +169,17 @@ public class AlphaRsiController {
     @AuditLog(module = "ALPHA_RSI", action = "stepCampaign")
     public AlphaRsiDtos.TrialRecord stepCampaign(
             @PathVariable String campaignId,
-            @RequestBody AlphaRsiDtos.StepCampaignRequest req) {
-        return service.stepCampaign(campaignId, req, "admin");
+            @RequestBody AlphaRsiDtos.StepCampaignRequest req,
+            HttpServletRequest request) {
+        return service.stepCampaign(campaignId, req, resolveActor(request));
     }
 
     @PostMapping("/campaigns/{campaignId}/start")
     @AuditLog(module = "ALPHA_RSI", action = "startCampaign")
-    public AlphaRsiDtos.CampaignControlResponse startCampaign(@PathVariable String campaignId) {
-        var res = service.startCampaign(campaignId, "admin");
+    public AlphaRsiDtos.CampaignControlResponse startCampaign(
+            @PathVariable String campaignId,
+            HttpServletRequest request) {
+        var res = service.startCampaign(campaignId, resolveActor(request));
         sseGateway.broadcast(new SseEventGateway.PortalEvent("ALPHA_RSI_CAMPAIGN_STATE", Map.of(
                 "campaignId", res.campaignId(),
                 "status", res.status(),
@@ -168,8 +191,10 @@ public class AlphaRsiController {
 
     @PostMapping("/campaigns/{campaignId}/stop")
     @AuditLog(module = "ALPHA_RSI", action = "stopCampaign")
-    public AlphaRsiDtos.CampaignControlResponse stopCampaign(@PathVariable String campaignId) {
-        var res = service.stopCampaign(campaignId, "admin");
+    public AlphaRsiDtos.CampaignControlResponse stopCampaign(
+            @PathVariable String campaignId,
+            HttpServletRequest request) {
+        var res = service.stopCampaign(campaignId, resolveActor(request));
         sseGateway.broadcast(new SseEventGateway.PortalEvent("ALPHA_RSI_CAMPAIGN_STATE", Map.of(
                 "campaignId", res.campaignId(),
                 "status", res.status(),
@@ -251,13 +276,16 @@ public class AlphaRsiController {
     @AuditLog(module = "ALPHA_RSI", action = "transitionCandidate")
     public AlphaRsiDtos.CandidatePromotionRecord transitionCandidate(
             @PathVariable String promotionId,
-            @RequestBody AlphaRsiDtos.TransitionCandidateRequest req) {
-        return service.transitionCandidate(promotionId, req, "admin");
+            @RequestBody AlphaRsiDtos.TransitionCandidateRequest req,
+            HttpServletRequest request) {
+        return service.transitionCandidate(promotionId, req, resolveActor(request));
     }
 
     @GetMapping("/candidates/{promotionId}/export-manifest")
     @AuditLog(module = "ALPHA_RSI", action = "exportBundleManifest")
-    public AlphaRsiDtos.ExportBundleManifest exportBundleManifest(@PathVariable String promotionId) {
-        return service.buildExportBundleManifest(promotionId, "admin");
+    public AlphaRsiDtos.ExportBundleManifest exportBundleManifest(
+            @PathVariable String promotionId,
+            HttpServletRequest request) {
+        return service.buildExportBundleManifest(promotionId, resolveActor(request));
     }
 }

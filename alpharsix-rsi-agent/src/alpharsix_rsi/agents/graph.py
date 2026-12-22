@@ -1,14 +1,37 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Callable
+from typing import Any, Literal, TypedDict
 
 from alpharsix_rsi.agents.nodes.critic import evaluate_hypothesis_critic
 from alpharsix_rsi.domain.policies import DEFAULT_MAX_COMPILE_RETRIES, DEFAULT_MAX_GUARDRAIL_RETRIES
-from alpharsix_rsi.domain.schemas import CriticReviewRequest, HypothesisSpec
+from alpharsix_rsi.domain.schemas import BudgetCheckRequest, CriticReviewRequest, HypothesisSpec
 from alpharsix_rsi.harness.guardrails.mql5_auditor import audit_mql5_slot_source
 from alpharsix_rsi.harness.orchestration.budget import check_campaign_budget
-from alpharsix_rsi.domain.schemas import BudgetCheckRequest
+
+
+class EvolutionGraphState(TypedDict, total=False):
+    """Typed LangGraph-compatible evolution state contract aligned with Doc 19 §4.1."""
+
+    campaign_id: str
+    evolution_level: Literal["L1_SET", "L2_DSL", "L3_SLOT_CODE"]
+    generation: int
+    max_generations: int
+    consecutive_no_improve: int
+    total_trials_n: int
+    best_fitness_score: float
+    best_trial_id: str | None
+    attribution_brief: dict[str, Any]
+    retrieved_lessons: list[dict[str, str]]
+    current_hypothesis: dict[str, Any] | None
+    current_mutation: dict[str, Any] | None
+    guardrail_retries: int
+    compile_retries: int
+    last_error_feedback: str | None
+    current_eval_verdict: dict[str, Any] | None
+    token_usage_total: int
+    status: Literal["RUNNING", "COMPLETED", "EARLY_STOPPED", "BUDGET_EXCEEDED", "FAILED"]
 
 
 @dataclass
@@ -37,6 +60,10 @@ def run_dual_loop_evolution(
     propose_fn: Callable[[int, int, str | None], tuple[HypothesisSpec, str]],
     compile_fn: Callable[[str, int], tuple[bool, str]],
     eval_fn: Callable[[str, int], tuple[bool, float]],
+    initial_failed_lessons: list[dict[str, str]] | None = None,
+    max_mutated_params: int = 3,
+    mutated_param_count_fn: Callable[[], int] | None = None,
+    causal_check_fn: Callable[[str, int], tuple[bool, str]] | None = None,
 ) -> DualLoopResult:
     """
     Deterministic dual-loop orchestration (Doc 19 §4):
@@ -46,7 +73,7 @@ def run_dual_loop_evolution(
     """
     best_fitness = 0.0
     no_improve = 0
-    failed_lessons: list[dict[str, str]] = []
+    failed_lessons: list[dict[str, str]] = [dict(item) for item in (initial_failed_lessons or [])]
     steps: list[DualLoopTraceStep] = []
     status = "RUNNING"
 
@@ -71,48 +98,100 @@ def run_dual_loop_evolution(
         if not guard_ok or hyp is None:
             no_improve += 1
             steps.append(DualLoopTraceStep(gen, guard_retries, 0, "SKIPPED", "REJECTED_GUARDRAIL", note=feedback or ""))
-            continue
-
-        # Critic red-team gate
-        critic = evaluate_hypothesis_critic(
-            CriticReviewRequest(hypothesis=hyp, mutated_param_count=1, failed_lessons=failed_lessons)
-        )
-        if critic.verdict == "REJECTED":
-            no_improve += 1
-            steps.append(
-                DualLoopTraceStep(gen, guard_retries, 0, "REJECTED", "REJECTED_CRITIC", note="; ".join(critic.reasons))
-            )
-            continue
-
-        # Inner Loop 2: Compile self-heal
-        compiled = False
-        compile_err = ""
-        while compile_retries < DEFAULT_MAX_COMPILE_RETRIES:
-            ok, log_msg = compile_fn(source, compile_retries)
-            if ok:
-                compiled = True
-                break
-            compile_retries += 1
-            compile_err = log_msg
-            _, source = propose_fn(gen, compile_retries, f"Compile error: {log_msg}")
-            if not audit_mql5_slot_source(source).passed:
-                break
-
-        if not compiled:
-            no_improve += 1
-            failed_lessons.append({"target_slot": hyp.target_slot, "summary_text": hyp.title, "actionable_rule": hyp.proposed_change})
-            steps.append(DualLoopTraceStep(gen, guard_retries, compile_retries, "APPROVED", "FAILED_COMPILE", note=compile_err))
-            continue
-
-        passed_eval, fit = eval_fn(source, gen)
-        if passed_eval and fit > best_fitness:
-            best_fitness = fit
-            no_improve = 0
-            steps.append(DualLoopTraceStep(gen, guard_retries, compile_retries, "APPROVED", "PASSED", fitness_score=fit))
         else:
-            no_improve += 1
-            failed_lessons.append({"target_slot": hyp.target_slot, "summary_text": hyp.title, "actionable_rule": hyp.proposed_change})
-            steps.append(DualLoopTraceStep(gen, guard_retries, compile_retries, "APPROVED", "REJECTED_GATES", fitness_score=fit))
+            mutated_count = mutated_param_count_fn() if mutated_param_count_fn is not None else 1
+            # Critic red-team gate
+            critic = evaluate_hypothesis_critic(
+                CriticReviewRequest(
+                    hypothesis=hyp,
+                    mutated_param_count=mutated_count,
+                    max_mutated_params=max_mutated_params,
+                    failed_lessons=failed_lessons,
+                )
+            )
+            if critic.verdict == "REJECTED":
+                no_improve += 1
+                steps.append(
+                    DualLoopTraceStep(
+                        gen, guard_retries, 0, "REJECTED", "REJECTED_CRITIC", note="; ".join(critic.reasons)
+                    )
+                )
+            else:
+                # Inner Loop 2: Compile self-heal
+                compiled = False
+                compile_err = ""
+                while compile_retries < DEFAULT_MAX_COMPILE_RETRIES:
+                    ok, log_msg = compile_fn(source, compile_retries)
+                    if ok:
+                        compiled = True
+                        break
+                    compile_retries += 1
+                    compile_err = log_msg
+                    _, source = propose_fn(gen, compile_retries, f"Compile error: {log_msg}")
+                    if not audit_mql5_slot_source(source).passed:
+                        break
+
+                if not compiled:
+                    no_improve += 1
+                    failed_lessons.append(
+                        {"target_slot": hyp.target_slot, "summary_text": hyp.title, "actionable_rule": hyp.proposed_change}
+                    )
+                    steps.append(
+                        DualLoopTraceStep(
+                            gen, guard_retries, compile_retries, "APPROVED", "FAILED_COMPILE", note=compile_err
+                        )
+                    )
+                else:
+                    causal_ok = True
+                    causal_note = ""
+                    if causal_check_fn is not None:
+                        causal_ok, causal_note = causal_check_fn(source, gen)
+                    if not causal_ok:
+                        no_improve += 1
+                        failed_lessons.append(
+                            {
+                                "target_slot": hyp.target_slot,
+                                "summary_text": hyp.title,
+                                "actionable_rule": f"Causal check failed: {causal_note}",
+                            }
+                        )
+                        steps.append(
+                            DualLoopTraceStep(
+                                gen, guard_retries, compile_retries, "APPROVED", "REJECTED_GUARDRAIL", note=causal_note
+                            )
+                        )
+                    else:
+                        passed_eval, fit = eval_fn(source, gen)
+                        if passed_eval:
+                            if fit > best_fitness:
+                                best_fitness = fit
+                                no_improve = 0
+                            else:
+                                no_improve += 1
+                            steps.append(
+                                DualLoopTraceStep(
+                                    gen, guard_retries, compile_retries, "APPROVED", "PASSED", fitness_score=fit
+                                )
+                            )
+                        else:
+                            no_improve += 1
+                            failed_lessons.append(
+                                {
+                                    "target_slot": hyp.target_slot,
+                                    "summary_text": hyp.title,
+                                    "actionable_rule": hyp.proposed_change,
+                                }
+                            )
+                            steps.append(
+                                DualLoopTraceStep(
+                                    gen,
+                                    guard_retries,
+                                    compile_retries,
+                                    "APPROVED",
+                                    "REJECTED_GATES",
+                                    fitness_score=fit,
+                                )
+                            )
 
         b = check_campaign_budget(
             BudgetCheckRequest(

@@ -23,6 +23,14 @@
         <el-tag v-if="store.health" size="small" type="info" effect="plain">
           存储: {{ store.health.storageMode }} · 快照 {{ store.health.totalSnapshots }}
         </el-tag>
+        <el-tag
+          v-if="store.health?.currentRole === 'VIEWER'"
+          size="small"
+          type="warning"
+          effect="plain"
+        >
+          只读模式 (VIEWER)
+        </el-tag>
       </template>
 
       <template #actions>
@@ -49,7 +57,7 @@
         <AlphaRsiArenaPane :seed-draft="pendingSeedDraft" @seed-consumed="pendingSeedDraft = null" />
       </el-tab-pane>
       <el-tab-pane label="策略基因库" name="registry">
-        <AlphaRsiRegistryPane />
+        <AlphaRsiRegistryPane @launch-evolution="onLaunchEvolution" />
       </el-tab-pane>
       <el-tab-pane label="Harness 配置" name="config">
         <AlphaRsiConfigPane />

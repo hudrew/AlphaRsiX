@@ -79,6 +79,11 @@ public class AlphaRsiService {
     }
 
     public AlphaRsiDtos.AlphaRsiHealth getHealth() {
+        return getHealth("ADMIN");
+    }
+
+    public AlphaRsiDtos.AlphaRsiHealth getHealth(String currentRole) {
+        String normalizedRole = "VIEWER".equalsIgnoreCase(currentRole) ? "VIEWER" : "ADMIN";
         boolean pyOnline = false;
         String pyStatus = "OFFLINE";
         String pyProvider = "";
@@ -129,7 +134,8 @@ public class AlphaRsiService {
                 store.countPendingApprovals(),
                 true,
                 System.currentTimeMillis(),
-                configuredProviders
+                configuredProviders,
+                normalizedRole
         );
     }
 
@@ -516,7 +522,7 @@ public class AlphaRsiService {
                 symbol,
                 req.magicNumber(),
                 basePath,
-                sha256Hex(String.join("|", coreFiles) + "|" + basePath),
+                computeCoreManifestSha256(basePath, coreFiles),
                 coreFiles,
                 slots,
                 bounds,
@@ -583,6 +589,17 @@ public class AlphaRsiService {
         double maxCorr = cfg.maxCorrelationExisting() != null ? cfg.maxCorrelationExisting() : def.maxCorrelationExisting();
         int minEmbargo = cfg.minEmbargoSec() != null ? cfg.minEmbargoSec() : def.minEmbargoSec();
         int maxWallMin = cfg.maxWallTimeMin() != null ? cfg.maxWallTimeMin() : def.maxWallTimeMin();
+        double stressMult = cfg.slippageStressMultiplier() != null ? cfg.slippageStressMultiplier() : def.slippageStressMultiplier();
+        double plateauPerturb = cfg.plateauPerturbRatio() != null ? cfg.plateauPerturbRatio() : def.plateauPerturbRatio();
+        Map<String, String> cleanRoles = new LinkedHashMap<>();
+        if (cfg.roleModels() != null) {
+            for (String roleKey : List.of("analyst", "strategist", "critic", "reflector")) {
+                String v = cfg.roleModels().get(roleKey);
+                if (v != null && !v.isBlank()) {
+                    cleanRoles.put(roleKey, v.trim());
+                }
+            }
+        }
 
         // Enforce quantitative hard floors (never weaken gates below safety floor)
         return new AlphaRsiDtos.HarnessConfig(
@@ -601,7 +618,10 @@ public class AlphaRsiService {
                 Math.min(20, Math.max(2, trimMin)),
                 round4(Math.min(0.80, Math.max(0.30, maxCorr))),
                 Math.min(86_400, Math.max(1800, minEmbargo)),
-                Math.min(480, Math.max(10, maxWallMin))
+                Math.min(480, Math.max(10, maxWallMin)),
+                round4(Math.min(5.0, Math.max(1.0, stressMult))),
+                round4(Math.min(0.30, Math.max(0.05, plateauPerturb))),
+                cleanRoles
         );
     }
 
@@ -1630,10 +1650,10 @@ public class AlphaRsiService {
         AlphaRsiDtos.CampaignRecord updated = new AlphaRsiDtos.CampaignRecord(
                 c.campaignId(), c.campaignName(), c.profileId(), c.seedDiagnosisId(), c.symbol(),
                 c.evolutionLevel(), c.datasetRole(), c.trainStartUtcMs(), c.trainEndUtcMs(),
-                c.validStartUtcMs(), c.validEndUtcMs(), c.wfaFolds(), c.harnessPolicy(), c.budgetConfig(),
+                c.validStartUtcMs(), c.validEndUtcMs(), c.embargoSec(), c.wfaFolds(), c.harnessPolicy(), c.budgetConfig(),
                 c.maxGenerations(), c.currentGeneration(), c.totalTrialsN(), c.tokenUsageTotal(),
                 c.bestTrialId(), c.bestFitnessScore(), "RUNNING", null,
-                c.createdBy(), c.createdAtUtcMs(), now
+                c.createdBy(), c.createdAtUtcMs(), now, c.datasetVersionSha256(), c.regimeFilter()
         );
         store.upsertCampaign(updated);
         // Launch bounded asynchronous candidate orchestration via Python dual-loop (never fabricates MT5 Tester scores)
@@ -1661,10 +1681,11 @@ public class AlphaRsiService {
                 return;
             }
             String baseUrl = normalizeBaseUrl(properties.getRsiAgentUrl());
+            String canonicalLevel = c.evolutionLevel() != null ? c.evolutionLevel().trim().toUpperCase(Locale.ROOT) : "L1_SET";
             Map<String, Object> pyPayload = new LinkedHashMap<>();
             pyPayload.put("symbol", c.symbol());
             pyPayload.put("dataset_role", c.datasetRole());
-            pyPayload.put("evolution_level", "L2".equalsIgnoreCase(c.evolutionLevel()) ? "L2" : "L1");
+            pyPayload.put("evolution_level", canonicalLevel);
             pyPayload.put("current_generation", c.currentGeneration());
             pyPayload.put("max_generations", 1);
             pyPayload.put("base_set_content", profile.baseSetContent() != null ? profile.baseSetContent() : "");
@@ -1673,11 +1694,11 @@ public class AlphaRsiService {
 
             List<Map<String, String>> failedLessons = new ArrayList<>();
             for (AlphaRsiDtos.EvolutionMemoryRecord mem : store.listMemories(campaignId, 50)) {
-                if ("VERIFIED_GAIN".equals(mem.lessonType())) {
+                if ("SUCCESS_PATTERN".equals(mem.lessonType())) {
                     continue;
                 }
                 Map<String, String> item = new LinkedHashMap<>();
-                item.put("target_slot", "L2".equalsIgnoreCase(c.evolutionLevel()) ? "AlphaEntryFilter.mqh" : "AlphaParams.mqh");
+                item.put("target_slot", canonicalLevel);
                 item.put("summary_text", mem.summaryText() != null ? mem.summaryText() : "");
                 item.put("actionable_rule", mem.actionableRule() != null ? mem.actionableRule() : "");
                 failedLessons.add(item);
@@ -1697,22 +1718,54 @@ public class AlphaRsiService {
                 return;
             }
             String statusMsg = "候选已通过静态安检与红队审校，等待隔离 MT5 Tester 执行真实回测 (" + actor + ")";
-            String nextStatus = "AWAITING_TESTER";
+            String proposedArtifact = profile.baseSetContent() != null ? profile.baseSetContent() : "";
+            String proposedMutationType = canonicalLevel;
             if (respBody != null && !respBody.isBlank()) {
                 Map<String, Object> m = mapper.readValue(respBody, new TypeReference<>() {});
                 String sha = String.valueOf(m.getOrDefault("artifact_sha256", ""));
                 if (!sha.isBlank()) {
                     statusMsg = statusMsg + " · SHA=" + sha.substring(0, Math.min(12, sha.length()));
                 }
+                Object artObj = m.get("proposed_artifact_content");
+                if (artObj instanceof String s && !s.isBlank()) {
+                    proposedArtifact = s;
+                }
+                Object mutTypeObj = m.get("proposed_mutation_type");
+                if (mutTypeObj instanceof String s && !s.isBlank()) {
+                    proposedMutationType = s;
+                }
+            }
+            if (portalContext != null && portalContext.getMt5BacktestService() != null) {
+                String slotRel = "L2_DSL".equals(proposedMutationType)
+                        ? "Slots/AlphaEntryFilter.mqh"
+                        : ("L3_SLOT_CODE".equals(proposedMutationType) ? "Slots/AlphaExitRule.mqh" : "");
+                String slotSrc = slotRel.isEmpty() ? "" : proposedArtifact;
+                String setContent = slotRel.isEmpty() ? proposedArtifact : (profile.baseSetContent() != null ? profile.baseSetContent() : "");
+                var queuedJob = portalContext.getMt5BacktestService().enqueueAlphaRsiJob(
+                        c.campaignId(),
+                        profile.eaName(),
+                        profile.baseMq5Path(),
+                        c.symbol(),
+                        c.trainStartUtcMs(),
+                        c.validEndUtcMs(),
+                        c.wfaFolds(),
+                        c.embargoSec(),
+                        profile.coreFiles(),
+                        slotRel,
+                        slotSrc,
+                        setContent,
+                        c.currentGeneration() + 1
+                );
+                statusMsg = statusMsg + " · Job=" + queuedJob.jobId;
             }
             long ts = System.currentTimeMillis();
             AlphaRsiDtos.CampaignRecord waiting = new AlphaRsiDtos.CampaignRecord(
                     c.campaignId(), c.campaignName(), c.profileId(), c.seedDiagnosisId(), c.symbol(),
                     c.evolutionLevel(), c.datasetRole(), c.trainStartUtcMs(), c.trainEndUtcMs(),
-                    c.validStartUtcMs(), c.validEndUtcMs(), c.wfaFolds(), c.harnessPolicy(), c.budgetConfig(),
+                    c.validStartUtcMs(), c.validEndUtcMs(), c.embargoSec(), c.wfaFolds(), c.harnessPolicy(), c.budgetConfig(),
                     c.maxGenerations(), c.currentGeneration(), c.totalTrialsN(), c.tokenUsageTotal(),
-                    c.bestTrialId(), c.bestFitnessScore(), nextStatus, statusMsg,
-                    c.createdBy(), c.createdAtUtcMs(), ts
+                    c.bestTrialId(), c.bestFitnessScore(), "RUNNING", statusMsg,
+                    c.createdBy(), c.createdAtUtcMs(), ts, c.datasetVersionSha256(), c.regimeFilter()
             );
             store.upsertCampaign(waiting);
         } catch (Exception ex) {
@@ -1744,6 +1797,12 @@ public class AlphaRsiService {
         if (profile == null) {
             throw new BizException(ErrorCode.BAD_REQUEST, "关联 EA Profile 不存在: " + campaign.profileId());
         }
+        if (profile.coreManifestSha256() != null
+                && !profile.coreManifestSha256().isBlank()
+                && !coreSha.equalsIgnoreCase(profile.coreManifestSha256())) {
+            throw new BizException(ErrorCode.FORBIDDEN,
+                    "红线拦截：Core/ 只读底座 SHA-256 与基线档案不一致，拒绝接收可能被篡改的回测回执。");
+        }
 
         int nextGen = campaign.currentGeneration() + 1;
         int nextSeq = campaign.totalTrialsN() + 1;
@@ -1756,13 +1815,15 @@ public class AlphaRsiService {
         long now = System.currentTimeMillis();
 
         Map<String, Object> isMetrics = Map.of("expectancy", req.isExpectancy());
-        Map<String, Object> oosMetrics = Map.of(
-                "trades", req.oosTrades(),
-                "expectancy", req.oosExpectancy(),
-                "calmar", req.oosCalmar(),
-                "pf", req.oosPf(),
-                "wfa_profitable_fold_ratio", req.wfaProfitableFoldRatio()
-        );
+        Map<String, Object> oosMetrics = new LinkedHashMap<>();
+        oosMetrics.put("trades", req.oosTrades());
+        oosMetrics.put("expectancy", req.oosExpectancy());
+        oosMetrics.put("calmar", req.oosCalmar());
+        oosMetrics.put("pf", req.oosPf());
+        oosMetrics.put("wfa_profitable_fold_ratio", req.wfaProfitableFoldRatio());
+        if (req.oosTradeReturns() != null && !req.oosTradeReturns().isEmpty()) {
+            oosMetrics.put("trade_returns_pct", req.oosTradeReturns());
+        }
         Map<String, Object> stressMetrics = Map.of(
                 "expectancy", req.stressExpectancy(),
                 "pf", req.stressPf()
@@ -1818,14 +1879,14 @@ public class AlphaRsiService {
                 req.parentTrialId(),
                 req.hypothesis() != null ? req.hypothesis() : Map.of("source", "mt5-tester-agent", "jobId", String.valueOf(req.jobId())),
                 campaign.evolutionLevel(),
-                "; verified receipt artifact sha=" + artifactSha.substring(0, 12),
+                "; reported artifact sha=" + artifactSha.substring(0, 12),
                 artifactSha,
                 req.reportSha256(),
                 req.compilePassed(),
                 Map.of("passed", req.compilePassed(), "core_manifest_sha256", coreSha),
                 "APPROVED",
-                "Verified MT5 Tester receipt ingested from " + actor,
-                req.compilePassed() ? "COMPILED" : "FAILED",
+                "MT5 Tester receipt recorded for offline assessment from " + actor,
+                req.compilePassed(),
                 req.compilePassed() ? 0 : 1,
                 req.jobId(),
                 isMetrics,
@@ -1845,12 +1906,18 @@ public class AlphaRsiService {
         );
         store.appendTrial(trial);
 
+        String memoryLessonType = switch (finalVerdict) {
+            case "FAILED_COMPILE" -> "CODE_PITFALL";
+            case "PASSED" -> "SUCCESS_PATTERN";
+            default -> "GATE_STRESS_COST".equals(rejectCode) ? "FRICTION_FAILURE"
+                    : ("GATE_MIN_TRADES".equals(rejectCode) ? "LOW_SAMPLE" : "OVERFIT_TRAP");
+        };
         store.appendMemory(new AlphaRsiDtos.EvolutionMemoryRecord(
                 "mem_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12),
                 campaignId,
                 trialId,
                 campaign.symbol(),
-                "FAILED_COMPILE".equals(finalVerdict) ? "CODE_PITFALL" : ("PASSED".equals(finalVerdict) ? "VERIFIED_GAIN" : "OVERFIT_TRAP"),
+                memoryLessonType,
                 List.of(campaign.evolutionLevel(), rejectCode != null ? rejectCode : "PASSED"),
                 "Gen " + nextGen + " (" + finalVerdict + ", MT5-Receipt): " + (rejectDetail != null ? rejectDetail : ("fitness=" + round4(fitnessScore))),
                 "PASSED".equals(finalVerdict) ? "保留该有效结构并继续邻域稳健性探索" : "规避 " + (rejectCode != null ? rejectCode : finalVerdict),
@@ -1859,28 +1926,56 @@ public class AlphaRsiService {
         ));
 
         String bestTrialId = campaign.bestTrialId();
-        double bestFitness = campaign.bestFitnessScore();
-        if ("PASSED".equals(finalVerdict) && fitnessScore > bestFitness) {
+        Double bestFitnessObj = campaign.bestFitnessScore();
+        double prevBestFitness = bestFitnessObj != null ? bestFitnessObj : 0.0;
+        boolean improved = "PASSED".equals(finalVerdict) && (bestFitnessObj == null || fitnessScore > prevBestFitness);
+        if (improved) {
             bestTrialId = trialId;
-            bestFitness = fitnessScore;
+            bestFitnessObj = fitnessScore;
         }
+
+        Map<String, Object> budget = campaign.budgetConfig() != null ? campaign.budgetConfig() : Map.of();
+        int patience = intVal(budget, "earlyStopPatience", cfg.earlyStopPatience());
+        int maxTokens = intVal(budget, "maxTotalTokens", cfg.maxTotalTokens());
+        int maxWallMin = intVal(budget, "maxWallTimeMin", cfg.maxWallTimeMin() != null ? cfg.maxWallTimeMin() : 120);
+        int consecutiveNoImprove = computeConsecutiveNoImprove(store.listTrials(campaignId), bestTrialId);
+        double elapsedMin = Math.max(0.0, (now - campaign.createdAtUtcMs()) / 60_000.0);
 
         java.util.concurrent.atomic.AtomicBoolean stopFlag =
                 campaignStopFlags.computeIfAbsent(campaignId, k -> new java.util.concurrent.atomic.AtomicBoolean(false));
         boolean stopped = stopFlag.get();
+        boolean tokenExceeded = campaign.tokenUsageTotal() >= maxTokens;
+        boolean wallExceeded = maxWallMin > 0 && elapsedMin >= maxWallMin;
+        boolean earlyStopped = !improved && consecutiveNoImprove >= patience;
         boolean reachedMax = nextGen >= campaign.maxGenerations();
-        String nextStatus = stopped ? "STOPPED" : (reachedMax ? "COMPLETED" : "RUNNING");
-        String statusNote = stopped
-                ? "检测到人工中止指令，已停止推进下一代"
-                : (reachedMax ? "已达到最大代数，战役自动完成" : "已接收回执并自动推进下一代");
+
+        String nextStatus;
+        String statusNote;
+        if (stopped) {
+            nextStatus = "STOPPED";
+            statusNote = "检测到人工中止指令，已停止推进下一代";
+        } else if (tokenExceeded || wallExceeded) {
+            nextStatus = "BUDGET_EXCEEDED";
+            statusNote = tokenExceeded ? "Token 消耗已达预算上限，触发熔断" : "运行耗时已达预算上限，触发超时熔断";
+        } else if (earlyStopped) {
+            nextStatus = "EARLY_STOPPED";
+            statusNote = "连续 " + consecutiveNoImprove + " 代无 OOS Fitness 提升（阈值 " + patience + "），自动早停收敛";
+        } else if (reachedMax) {
+            nextStatus = "COMPLETED";
+            statusNote = "已达到最大代数，战役自动完成";
+        } else {
+            nextStatus = "RUNNING";
+            statusNote = "已接收回执并自动推进下一代";
+        }
 
         AlphaRsiDtos.CampaignRecord updated = new AlphaRsiDtos.CampaignRecord(
                 campaign.campaignId(), campaign.campaignName(), campaign.profileId(), campaign.seedDiagnosisId(), campaign.symbol(),
                 campaign.evolutionLevel(), campaign.datasetRole(), campaign.trainStartUtcMs(), campaign.trainEndUtcMs(),
-                campaign.validStartUtcMs(), campaign.validEndUtcMs(), campaign.wfaFolds(), campaign.harnessPolicy(), campaign.budgetConfig(),
+                campaign.validStartUtcMs(), campaign.validEndUtcMs(), campaign.embargoSec(), campaign.wfaFolds(), campaign.harnessPolicy(), campaign.budgetConfig(),
                 campaign.maxGenerations(), nextGen, nextSeq, campaign.tokenUsageTotal(),
-                bestTrialId, bestFitness, nextStatus, statusNote,
-                campaign.createdBy(), campaign.createdAtUtcMs(), now
+                bestTrialId, bestFitnessObj, nextStatus, statusNote,
+                campaign.createdBy(), campaign.createdAtUtcMs(), now,
+                campaign.datasetVersionSha256(), campaign.regimeFilter()
         );
         store.upsertCampaign(updated);
 
@@ -1905,10 +2000,10 @@ public class AlphaRsiService {
         AlphaRsiDtos.CampaignRecord updated = new AlphaRsiDtos.CampaignRecord(
                 c.campaignId(), c.campaignName(), c.profileId(), c.seedDiagnosisId(), c.symbol(),
                 c.evolutionLevel(), c.datasetRole(), c.trainStartUtcMs(), c.trainEndUtcMs(),
-                c.validStartUtcMs(), c.validEndUtcMs(), c.wfaFolds(), c.harnessPolicy(), c.budgetConfig(),
+                c.validStartUtcMs(), c.validEndUtcMs(), c.embargoSec(), c.wfaFolds(), c.harnessPolicy(), c.budgetConfig(),
                 c.maxGenerations(), c.currentGeneration(), c.totalTrialsN(), c.tokenUsageTotal(),
                 c.bestTrialId(), c.bestFitnessScore(), "STOPPED", reason,
-                c.createdBy(), c.createdAtUtcMs(), now
+                c.createdBy(), c.createdAtUtcMs(), now, c.datasetVersionSha256(), c.regimeFilter()
         );
         store.upsertCampaign(updated);
         return new AlphaRsiDtos.CampaignControlResponse(campaignId, "STOPPED", reason, now);
@@ -2134,7 +2229,8 @@ public class AlphaRsiService {
         double lo = Math.min(exp.stream().mapToDouble(Double::doubleValue).min().orElse(0), act.stream().mapToDouble(Double::doubleValue).min().orElse(0));
         double hi = Math.max(exp.stream().mapToDouble(Double::doubleValue).max().orElse(0), act.stream().mapToDouble(Double::doubleValue).max().orElse(0));
         if (Math.abs(hi - lo) < 1e-9) return 0.0;
-        int k = 10;
+        int distinctExp = (int) exp.stream().distinct().count();
+        int k = Math.max(2, Math.min(10, Math.max(2, distinctExp / 2)));
         double step = (hi - lo) / k;
         int[] ec = new int[k], ac = new int[k];
         for (double v : exp) ec[Math.min(k - 1, Math.max(0, (int) ((v - lo) / step)))]++;
@@ -2220,6 +2316,16 @@ public class AlphaRsiService {
         int wfaFolds = req.wfaFolds() == null ? 4 : Math.max(1, Math.min(12, req.wfaFolds()));
         int maxGen = req.maxGenerations() == null ? cfg.maxGenerations() : Math.max(1, Math.min(100, req.maxGenerations()));
 
+        String datasetSha = (req.datasetVersionSha256() != null && !req.datasetVersionSha256().isBlank())
+                ? req.datasetVersionSha256().trim().toLowerCase(Locale.ROOT)
+                : null;
+        if (datasetSha != null && !datasetSha.matches("^[0-9a-f]{64}$")) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "datasetVersionSha256 必须为合法的 64 位 SHA-256 十六进制摘要");
+        }
+        String regimeFilter = (req.regimeFilter() != null && !req.regimeFilter().isBlank())
+                ? req.regimeFilter().trim().toUpperCase(Locale.ROOT)
+                : null;
+
         AlphaRsiDtos.CampaignRecord rec = new AlphaRsiDtos.CampaignRecord(
                 "camp_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12),
                 req.campaignName().trim(),
@@ -2246,7 +2352,9 @@ public class AlphaRsiService {
                 null,
                 actor != null ? actor : "admin",
                 now,
-                now
+                now,
+                datasetSha,
+                regimeFilter
         );
         return store.upsertCampaign(rec);
     }
@@ -2299,13 +2407,15 @@ public class AlphaRsiService {
         long now = System.currentTimeMillis();
 
         Map<String, Object> isMetrics = Map.of("expectancy", req.isExpectancy());
-        Map<String, Object> oosMetrics = Map.of(
-                "trades", req.oosTrades(),
-                "expectancy", req.oosExpectancy(),
-                "calmar", req.oosCalmar(),
-                "pf", req.oosPf(),
-                "wfa_profitable_fold_ratio", req.wfaProfitableFoldRatio()
-        );
+        Map<String, Object> oosMetrics = new LinkedHashMap<>();
+        oosMetrics.put("trades", req.oosTrades());
+        oosMetrics.put("expectancy", req.oosExpectancy());
+        oosMetrics.put("calmar", req.oosCalmar());
+        oosMetrics.put("pf", req.oosPf());
+        oosMetrics.put("wfa_profitable_fold_ratio", req.wfaProfitableFoldRatio());
+        if (req.oosTradeReturns() != null && !req.oosTradeReturns().isEmpty()) {
+            oosMetrics.put("trade_returns_pct", req.oosTradeReturns());
+        }
         Map<String, Object> stressMetrics = Map.of(
                 "expectancy", req.stressExpectancy(),
                 "pf", req.stressPf()
@@ -2434,7 +2544,9 @@ public class AlphaRsiService {
                 stopReason,
                 campaign.createdBy(),
                 campaign.createdAtUtcMs(),
-                now
+                now,
+                campaign.datasetVersionSha256(),
+                campaign.regimeFilter()
         ));
 
         return trial;
@@ -2581,11 +2693,98 @@ public class AlphaRsiService {
         } catch (Exception ex) {
             log.warn("Python AI Harness unavailable for audit-mql5, using Java fallback guardrail: {}", ex.getMessage());
         }
+        String cleaned = stripCommentsPreserveLines(source);
         List<String> violations = new ArrayList<>();
-        if (source.matches("(?is).*#import\\s+\"[^\"]*\\.dll\".*")) violations.add("NO_DLL_IMPORT");
-        if (source.matches("(?s).*\\b(OrderSend|OrderSendAsync|PositionClose|CTrade)\\b.*")) violations.add("NO_SLOT_ORDER_EXEC");
-        if (source.matches("(?is).*\\b(WebRequest|ShellExecute[AW]?|FileDelete|SendFTP|SendMail)\\s*\\(.*")) violations.add("NO_EXTERNAL_ESCAPE");
+        if (java.util.regex.Pattern.compile("#import\\s+\"[^\"]*\\.dll\"", java.util.regex.Pattern.CASE_INSENSITIVE).matcher(cleaned).find()) {
+            violations.add("NO_DLL_IMPORT");
+        }
+        if (java.util.regex.Pattern.compile("\\b(WebRequest|ShellExecute[AW]?|FileDelete|SendFTP|SendMail)\\s*\\(", java.util.regex.Pattern.CASE_INSENSITIVE).matcher(cleaned).find()) {
+            violations.add("NO_EXTERNAL_ESCAPE");
+        }
+        if (java.util.regex.Pattern.compile("\\b(OrderSend|OrderSendAsync|PositionClose|CTrade)\\b").matcher(cleaned).find()) {
+            violations.add("NO_SLOT_ORDER_EXEC");
+        }
+        if (java.util.regex.Pattern.compile(
+                "#define\\s+\\w+\\s+[^\\n]*\\b(OrderSend|OrderSendAsync|PositionClose|CTrade|WebRequest|ShellExecute[AW]?|FileDelete|SendFTP|SendMail|iClose|iOpen|iHigh|iLow|iTime|CopyBuffer|CopyRates)\\b",
+                java.util.regex.Pattern.CASE_INSENSITIVE).matcher(cleaned).find()) {
+            violations.add("NO_MACRO_OBFUSCATION");
+        }
+        if (java.util.regex.Pattern.compile(
+                "\\b(iClose|iOpen|iHigh|iLow|iTime|CopyBuffer|CopyRates)\\s*\\([^;]*,\\s*-\\d+",
+                java.util.regex.Pattern.DOTALL).matcher(cleaned).find()) {
+            violations.add("NO_LOOKAHEAD_NEGATIVE_SHIFT");
+        }
+        if (java.util.regex.Pattern.compile(
+                "\\b(?:iClose|iOpen|iHigh|iLow|iTime)\\s*\\(\\s*[^,;]+,\\s*[^,;]+,\\s*0\\s*\\)"
+                        + "|\\b(?:CopyBuffer|CopyRates)\\s*\\(\\s*[^,;]+,\\s*[^,;]+,\\s*0\\s*,"
+                        + "|\\b(?:iHighest|iLowest)\\s*\\(\\s*[^,;]+,\\s*[^,;]+,\\s*[^,;]+,\\s*[^,;]+,\\s*0\\s*\\)",
+                java.util.regex.Pattern.DOTALL).matcher(cleaned).find()) {
+            violations.add("NO_UNCLOSED_BAR_SHIFT_ZERO");
+        }
+        if (java.util.regex.Pattern.compile(
+                "\\b(Bid|Ask|Close|iClose\\s*\\([^)]*\\)|SymbolInfoDouble\\s*\\([^)]*SYMBOL_(?:BID|ASK)[^)]*\\))\\s*"
+                        + "(==|!=|>=|<=|>|<)\\s*[1-9]\\d{2,}(?:\\.\\d+)?\\b",
+                java.util.regex.Pattern.DOTALL).matcher(cleaned).find()) {
+            violations.add("NO_ABSOLUTE_PRICE_HARDCODE");
+        }
         return Map.of("passed", violations.isEmpty(), "violations", violations);
+    }
+
+    private static String stripCommentsPreserveLines(String source) {
+        if (source == null || source.isEmpty()) return "";
+        return java.util.regex.Pattern.compile("//[^\\n]*|/\\*[\\s\\S]*?\\*/")
+                .matcher(source)
+                .replaceAll(mr -> "\n".repeat((int) mr.group().chars().filter(ch -> ch == '\n').count()));
+    }
+
+    private static String computeCoreManifestSha256(String baseMq5Path, List<String> coreFiles) {
+        List<String> sorted = coreFiles.stream()
+                .map(p -> p.replace('\\', '/'))
+                .sorted()
+                .toList();
+        if (baseMq5Path != null && !baseMq5Path.isBlank()) {
+            try {
+                Path base = Path.of(baseMq5Path);
+                Path eaRoot = Files.isDirectory(base) ? base : base.getParent();
+                if (eaRoot != null && eaRoot.getFileName() != null
+                        && "core".equalsIgnoreCase(eaRoot.getFileName().toString())
+                        && eaRoot.getParent() != null) {
+                    eaRoot = eaRoot.getParent();
+                }
+                if (eaRoot != null && Files.isDirectory(eaRoot)) {
+                    boolean allPresent = true;
+                    MessageDigest md = MessageDigest.getInstance("SHA-256");
+                    for (String rel : sorted) {
+                        Path full = eaRoot.resolve(rel).normalize();
+                        if (!Files.isRegularFile(full)) {
+                            allPresent = false;
+                            break;
+                        }
+                        String fileSha = HexFormat.of().formatHex(
+                                MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(full)));
+                        md.update((rel + ":" + fileSha + "\n").getBytes(StandardCharsets.UTF_8));
+                    }
+                    if (allPresent) {
+                        return HexFormat.of().formatHex(md.digest());
+                    }
+                }
+            } catch (Exception ignored) {
+                // Fall back to deterministic descriptor hash when EA files live on a remote Windows host
+            }
+        }
+        return sha256Hex(String.join("|", sorted) + "|" + (baseMq5Path == null ? "" : baseMq5Path));
+    }
+
+    private static int computeConsecutiveNoImprove(List<AlphaRsiDtos.TrialRecord> trialsDesc, String bestTrialId) {
+        if (trialsDesc == null || trialsDesc.isEmpty()) return 0;
+        int count = 0;
+        for (AlphaRsiDtos.TrialRecord t : trialsDesc) {
+            if (bestTrialId != null && bestTrialId.equals(t.trialId())) {
+                break;
+            }
+            count++;
+        }
+        return count;
     }
 
     private Map<String, Object> evaluateGates(

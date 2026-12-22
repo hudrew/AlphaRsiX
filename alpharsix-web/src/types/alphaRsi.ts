@@ -20,6 +20,7 @@ export interface AlphaRsiHealth {
   holdoutIsolated: boolean;
   checkedAtUtcMs: number;
   configuredProviders?: ConfiguredProviderInfo[];
+  currentRole?: 'ADMIN' | 'VIEWER' | string;
 }
 
 export interface ImportSnapshotsRequest {
@@ -319,6 +320,9 @@ export interface HarnessConfig {
   maxCorrelationExisting: number;
   minEmbargoSec: number;
   maxWallTimeMin: number;
+  slippageStressMultiplier?: number;
+  plateauPerturbRatio?: number;
+  roleModels?: Record<string, string>;
 }
 
 export interface CampaignRecord {
@@ -348,6 +352,8 @@ export interface CampaignRecord {
   createdBy: string;
   createdAtUtcMs: number;
   updatedAtUtcMs: number;
+  datasetVersionSha256?: string | null;
+  regimeFilter?: string | null;
 }
 
 export interface CreateCampaignRequest {
@@ -365,6 +371,8 @@ export interface CreateCampaignRequest {
   wfaFolds?: number;
   maxGenerations?: number;
   budgetConfig?: Record<string, unknown>;
+  datasetVersionSha256?: string | null;
+  regimeFilter?: string | null;
 }
 
 export interface TrialRecord {
@@ -377,14 +385,26 @@ export interface TrialRecord {
   mutationType: string;
   mutationDiffText: string;
   artifactSha256: string;
+  artifactRelPath?: string | null;
   guardrailPassed: boolean;
+  guardrailReport?: Record<string, unknown>;
   criticVerdict: string;
+  criticReason?: string | null;
+  compilePassed?: boolean | null;
+  compileRetries?: number;
   mt5JobId: string | null;
+  isMetrics?: Record<string, unknown>;
+  oosMetrics?: Record<string, unknown>;
+  stressMetrics?: Record<string, unknown>;
+  plateauMetrics?: Record<string, unknown>;
+  gatesVerdict?: Record<string, unknown>;
   fitnessScore: number | null;
   deflatedPenalty: number | null;
   finalVerdict: string;
   rejectCode: string | null;
   rejectDetail: string | null;
+  llmTraceSha256?: string | null;
+  tokenUsage?: number;
   durationMs: number;
   createdAtUtcMs: number;
 }

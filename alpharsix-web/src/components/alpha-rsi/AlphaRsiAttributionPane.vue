@@ -3,11 +3,12 @@
     <!-- Filter & Action Bar -->
     <el-card shadow="never" class="filter-bar-card">
       <div class="filter-row">
-        <el-select v-model="filters.runMode" size="small" style="width: 130px" @change="refreshAll">
+        <el-select v-model="filters.runMode" size="small" style="width: 150px" @change="refreshAll">
           <el-option label="全部模式" value="ALL" />
           <el-option label="实盘 (LIVE)" value="LIVE" />
           <el-option label="模拟 (DEMO)" value="DEMO" />
           <el-option label="回测 (BACKTEST)" value="BACKTEST" />
+          <el-option label="实盘 vs 回测对照" value="COMPARE" />
         </el-select>
 
         <el-input v-model="filters.symbol" size="small" style="width: 100px" placeholder="品种" @change="refreshAll" />
@@ -63,11 +64,11 @@
         <div class="filter-spacer" />
 
         <el-button size="small" :loading="refreshing" @click="refreshAll">刷新</el-button>
-        <el-button size="small" :loading="loadingSample" @click="loadSyntheticFixture">
+        <el-button size="small" :disabled="!isAdmin" :loading="loadingSample" @click="loadSyntheticFixture">
           加载测试夹具
         </el-button>
-        <el-button size="small" @click="importDialogVisible = true">导入 CSV/JSONL</el-button>
-        <el-button size="small" type="primary" :loading="diagnosing" @click="runDiagnosis">
+        <el-button size="small" :disabled="!isAdmin" @click="importDialogVisible = true">导入 CSV/JSONL</el-button>
+        <el-button size="small" type="primary" :disabled="!isAdmin" :loading="diagnosing" @click="runDiagnosis">
           AI 归因分析
         </el-button>
       </div>
@@ -111,9 +112,17 @@
         <div class="kpi-sub">盈亏比 {{ (summary?.payoffRatio ?? 0).toFixed(2) }}</div>
       </div>
       <div class="kpi-card">
-        <div class="kpi-label">最大回撤</div>
-        <div class="kpi-value mono neg">${{ (summary?.maxDrawdownUsd ?? 0).toFixed(2) }}</div>
-        <div class="kpi-sub">按开仓时间序列计算</div>
+        <div class="kpi-label">过滤器净救回 (Value-Add)</div>
+        <div class="kpi-value mono" :class="valueTone(exitDiagnostics?.filterValueAdd?.netValueAddR)">
+          {{
+            exitDiagnostics?.filterValueAdd
+              ? `${formatSigned(exitDiagnostics.filterValueAdd.netValueAddR, 2)}R`
+              : '--'
+          }}
+        </div>
+        <div class="kpi-sub">
+          最大回撤 ${{ (summary?.maxDrawdownUsd ?? 0).toFixed(2) }}
+        </div>
       </div>
       <div class="kpi-card">
         <div class="kpi-label">实盘滑点损耗</div>
@@ -208,8 +217,9 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue';
+import { computed, onMounted, reactive, ref } from 'vue';
 import { ElMessage } from 'element-plus';
+import { useAlphaRsiStore } from '@/stores/alphaRsiStore';
 import {
   fetchAttributionHeatmap,
   fetchAttributionSummary,
@@ -236,6 +246,10 @@ const emit = defineEmits<{
   (e: 'data-changed'): void;
   (e: 'launch-evolution', draft: SeedCampaignDraft): void;
 }>();
+
+const alphaStore = useAlphaRsiStore();
+const isAdmin = computed(() => alphaStore.health?.currentRole !== 'VIEWER');
+const effectiveRunMode = computed(() => (filters.runMode === 'COMPARE' ? 'ALL' : filters.runMode));
 
 const factorOptions = [
   { label: '交易盘口时段', value: 'session_bucket' },
@@ -332,7 +346,7 @@ async function loadSummary(): Promise<void> {
   const { fromUtcMs, toUtcMs } = resolveTimeBounds();
   summary.value = await fetchAttributionSummary({
     symbol: filters.symbol,
-    runMode: filters.runMode,
+    runMode: effectiveRunMode.value,
     magicNumber: filters.magicNumber ?? null,
     signalAction: filters.signalAction,
     fromUtcMs,
@@ -345,7 +359,7 @@ async function loadHeatmap(): Promise<void> {
   const { fromUtcMs, toUtcMs } = resolveTimeBounds();
   const res = await fetchAttributionHeatmap({
     symbol: filters.symbol,
-    runMode: filters.runMode,
+    runMode: effectiveRunMode.value,
     magicNumber: filters.magicNumber ?? null,
     signalAction: filters.signalAction,
     fromUtcMs,
@@ -368,7 +382,7 @@ async function loadExitDiagnostics(): Promise<void> {
   const { fromUtcMs, toUtcMs } = resolveTimeBounds();
   exitDiagnostics.value = await fetchExitDiagnostics({
     symbol: filters.symbol,
-    runMode: filters.runMode,
+    runMode: effectiveRunMode.value,
     magicNumber: filters.magicNumber ?? null,
     fromUtcMs,
     toUtcMs
@@ -394,7 +408,7 @@ async function refreshAll(): Promise<void> {
     const [sumRes, hmRes, exitRes, recRes, diagRes] = await Promise.all([
       fetchAttributionSummary({
         symbol: filters.symbol,
-        runMode: filters.runMode,
+        runMode: effectiveRunMode.value,
         magicNumber: filters.magicNumber ?? null,
         signalAction: filters.signalAction,
         fromUtcMs,
@@ -402,7 +416,7 @@ async function refreshAll(): Promise<void> {
       }),
       fetchAttributionHeatmap({
         symbol: filters.symbol,
-        runMode: filters.runMode,
+        runMode: effectiveRunMode.value,
         magicNumber: filters.magicNumber ?? null,
         signalAction: filters.signalAction,
         fromUtcMs,
@@ -414,7 +428,7 @@ async function refreshAll(): Promise<void> {
       }),
       fetchExitDiagnostics({
         symbol: filters.symbol,
-        runMode: filters.runMode,
+        runMode: effectiveRunMode.value,
         magicNumber: filters.magicNumber ?? null,
         fromUtcMs,
         toUtcMs
@@ -490,7 +504,7 @@ async function runDiagnosis(): Promise<void> {
     const { fromUtcMs, toUtcMs } = resolveTimeBounds();
     const rec = await triggerAiDiagnosis({
       symbol: filters.symbol,
-      runMode: filters.runMode,
+      runMode: effectiveRunMode.value,
       magicNumber: filters.magicNumber ?? null,
       signalAction: filters.signalAction,
       fromUtcMs,

@@ -5,7 +5,7 @@
       <template #header>
         <div class="card-hdr">
           <span>受管 EA 档案与参数边界（Core 只读哈希锁定 · 零 DLL）</span>
-          <el-button size="small" type="primary" @click="openCreateProfile">+ 登记 EA 基线</el-button>
+          <el-button size="small" type="primary" :disabled="!isAdmin" @click="openCreateProfile">+ 登记 EA 基线</el-button>
         </div>
       </template>
       <el-table :data="profiles" size="small" stripe empty-text="暂未登记受管 EA，请点击右上角登记外部 .mq5 基线">
@@ -38,7 +38,7 @@
         </el-table-column>
         <el-table-column label="操作" width="85" fixed="right">
           <template #default="{ row }">
-            <el-button link type="primary" size="small" @click="openEditProfile(row)">编辑</el-button>
+            <el-button link type="primary" size="small" :disabled="!isAdmin" @click="openEditProfile(row)">编辑</el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -49,7 +49,7 @@
       <template #header>
         <div class="card-hdr">
           <span>防过拟合裁判门默认基线（安全底线约束 · 战役创建即冻结）</span>
-          <el-button size="small" type="primary" :loading="savingCfg" @click="onSaveConfig">保存配置</el-button>
+          <el-button size="small" type="primary" :disabled="!isAdmin" :loading="savingCfg" @click="onSaveConfig">保存配置</el-button>
         </div>
       </template>
       <el-alert
@@ -114,6 +114,18 @@
             <span class="floor-hint">底线 ≥ 1800s（推荐 3600s）</span>
           </div>
         </el-form-item>
+        <el-form-item label="滑点压力倍率 (Stress ×)">
+          <div class="field-wrap">
+            <el-input-number v-model="cfgForm.slippageStressMultiplier" :min="1.0" :max="5.0" :step="0.1" :precision="2" />
+            <span class="floor-hint">范围 1.0~5.0（推荐 1.50x）</span>
+          </div>
+        </el-form-item>
+        <el-form-item label="参数高原扰动幅度 (±)">
+          <div class="field-wrap">
+            <el-input-number v-model="cfgForm.plateauPerturbRatio" :min="0.05" :max="0.30" :step="0.01" :precision="2" />
+            <span class="floor-hint">范围 0.05~0.30（推荐 0.10）</span>
+          </div>
+        </el-form-item>
       </el-form>
     </el-card>
 
@@ -122,7 +134,7 @@
       <template #header>
         <div class="card-hdr">
           <span>AI 模型路由与预算熔断（密钥仅由后端环境变量注入）</span>
-          <el-button size="small" type="primary" :loading="savingCfg" @click="onSaveConfig">保存配置</el-button>
+          <el-button size="small" type="primary" :disabled="!isAdmin" :loading="savingCfg" @click="onSaveConfig">保存配置</el-button>
         </div>
       </template>
 
@@ -188,6 +200,18 @@
             <el-input-number v-model="cfgForm.maxWallTimeMin" :min="10" :max="480" :step="10" />
             <span class="floor-hint">范围 10~480 分钟</span>
           </div>
+        </el-form-item>
+        <el-form-item label="Analyst 角色模型 (留空用默认)">
+          <el-input v-model="roleModelsForm.analyst" placeholder="如 deepseek-chat / qwen-plus" style="width: 220px" />
+        </el-form-item>
+        <el-form-item label="Strategist 角色模型">
+          <el-input v-model="roleModelsForm.strategist" placeholder="如 deepseek-reasoner" style="width: 220px" />
+        </el-form-item>
+        <el-form-item label="Critic 红队模型">
+          <el-input v-model="roleModelsForm.critic" placeholder="如 gpt-4o-mini / qwen-max" style="width: 220px" />
+        </el-form-item>
+        <el-form-item label="Reflector 反思模型">
+          <el-input v-model="roleModelsForm.reflector" placeholder="如 deepseek-chat" style="width: 220px" />
         </el-form-item>
       </el-form>
     </el-card>
@@ -357,8 +381,15 @@ const DEFAULT_CORE_FILES = ['Core/FeatureExtractor.mqh', 'Core/FeatureSnapshotLo
 const DEFAULT_SLOTS = ['Slots/AlphaParams.mqh', 'Slots/AlphaEntryFilter.mqh', 'Slots/AlphaExitRule.mqh'];
 
 const store = useAlphaRsiStore();
+const isAdmin = computed(() => store.health?.currentRole !== 'VIEWER');
 const profiles = ref<EaProfileRecord[]>([]);
 const cfgForm = ref<HarnessConfig | null>(null);
+const roleModelsForm = reactive({
+  analyst: '',
+  strategist: '',
+  critic: '',
+  reflector: ''
+});
 const savingCfg = ref(false);
 const savingProfile = ref(false);
 const profileDialogVisible = ref(false);
@@ -387,7 +418,15 @@ async function loadAll(): Promise<void> {
   try {
     const [p, c] = await Promise.all([fetchEaProfiles(), fetchHarnessConfig()]);
     profiles.value = p;
-    cfgForm.value = { ...c };
+    cfgForm.value = {
+      ...c,
+      slippageStressMultiplier: c.slippageStressMultiplier ?? 1.5,
+      plateauPerturbRatio: c.plateauPerturbRatio ?? 0.1
+    };
+    roleModelsForm.analyst = c.roleModels?.analyst ?? '';
+    roleModelsForm.strategist = c.roleModels?.strategist ?? '';
+    roleModelsForm.critic = c.roleModels?.critic ?? '';
+    roleModelsForm.reflector = c.roleModels?.reflector ?? '';
     store.profiles = p;
     store.harnessConfig = c;
   } catch (err: unknown) {
@@ -454,8 +493,18 @@ async function onSaveConfig(): Promise<void> {
   if (!cfgForm.value) return;
   savingCfg.value = true;
   try {
-    const saved = await saveHarnessConfig(cfgForm.value);
-    cfgForm.value = { ...saved };
+    const roleModels: Record<string, string> = {};
+    for (const k of ['analyst', 'strategist', 'critic', 'reflector'] as const) {
+      if (roleModelsForm[k].trim()) {
+        roleModels[k] = roleModelsForm[k].trim();
+      }
+    }
+    const saved = await saveHarnessConfig({ ...cfgForm.value, roleModels });
+    cfgForm.value = {
+      ...saved,
+      slippageStressMultiplier: saved.slippageStressMultiplier ?? 1.5,
+      plateauPerturbRatio: saved.plateauPerturbRatio ?? 0.1
+    };
     store.harnessConfig = saved;
     ElMessage.success('Harness 门禁与预算配置已持久化（超出安全底线的值已自动校准）');
   } catch (err: unknown) {

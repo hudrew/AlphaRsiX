@@ -163,7 +163,7 @@ def _extract_first_number(text: str, patterns: Iterable[str]) -> float | None:
     return None
 
 
-def parse_mt5_html_report_metrics(report_path: Path) -> dict[str, float | int]:
+def parse_mt5_html_report_metrics(report_path: Path, deposit: float = 10000.0) -> dict[str, float | int]:
     """Parse core Strategy Tester KPIs from an MT5 HTML report (UTF-16 or UTF-8, EN/ZH labels)."""
     if not report_path.is_file():
         return {}
@@ -218,9 +218,44 @@ def parse_mt5_html_report_metrics(report_path: Path) -> dict[str, float | int]:
     )
     if rel_dd is not None:
         out["maxDrawdownPct"] = rel_dd
-        if net is not None and rel_dd > 1e-6:
-            out["oosCalmar"] = round(net / (rel_dd * 100.0), 4)
+        if net is not None and rel_dd > 1e-6 and deposit > 0.0:
+            return_pct = (net / deposit) * 100.0
+            out["oosCalmar"] = round(return_pct / rel_dd, 4)
     return out
+
+
+def aggregate_wfa_fold_metrics(
+    fold_metrics: list[dict[str, float | int]],
+    deposit: float = 10000.0,
+) -> dict[str, float | int]:
+    """Aggregate per-fold MT5 HTML report KPIs into WFA OOS metrics without overwriting earlier folds."""
+    valid = [m for m in fold_metrics if m]
+    if not valid:
+        return {}
+    total_trades = sum(int(m.get("oosTrades", 0)) for m in valid)
+    total_net = sum(float(m.get("netProfit", 0.0)) for m in valid)
+    profitable_folds = sum(
+        1
+        for m in valid
+        if float(m.get("netProfit", m.get("oosExpectancy", 0.0))) > 0.0
+    )
+    if total_trades > 0:
+        weighted_exp = sum(float(m.get("oosExpectancy", 0.0)) * int(m.get("oosTrades", 0)) for m in valid) / total_trades
+        weighted_pf = sum(float(m.get("oosPf", 0.0)) * int(m.get("oosTrades", 0)) for m in valid) / total_trades
+    else:
+        weighted_exp = sum(float(m.get("oosExpectancy", 0.0)) for m in valid) / len(valid)
+        weighted_pf = sum(float(m.get("oosPf", 0.0)) for m in valid) / len(valid)
+    max_dd_pct = max(float(m.get("maxDrawdownPct", 0.0)) for m in valid)
+    calmar = round(((total_net / deposit) * 100.0) / max_dd_pct, 4) if (deposit > 0.0 and max_dd_pct > 1e-6) else 0.0
+    return {
+        "oosTrades": total_trades,
+        "netProfit": round(total_net, 2),
+        "oosExpectancy": round(weighted_exp, 4),
+        "oosPf": round(weighted_pf, 4),
+        "maxDrawdownPct": round(max_dd_pct, 4),
+        "oosCalmar": calmar,
+        "wfaProfitableFoldRatio": round(profitable_folds / len(valid), 4),
+    }
 
 
 def parse_snapshot_csv_returns(csv_path: Path) -> list[float]:

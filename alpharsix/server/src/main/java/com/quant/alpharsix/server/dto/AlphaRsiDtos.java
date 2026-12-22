@@ -359,13 +359,40 @@ public final class AlphaRsiDtos {
             Integer trimMinCount,
             Double maxCorrelationExisting,
             Integer minEmbargoSec,
-            Integer maxWallTimeMin
+            Integer maxWallTimeMin,
+            Double slippageStressMultiplier,
+            Double plateauPerturbRatio,
+            Map<String, String> roleModels
     ) {
+        public HarnessConfig(
+                int minOosTrades,
+                double minWfaProfitableFoldRatio,
+                double minOosIsExpectancyRatio,
+                double minStressPf,
+                double minPlateauRetention,
+                int maxMutatedParams,
+                int maxGenerations,
+                int earlyStopPatience,
+                int maxTotalTokens,
+                String defaultProvider,
+                String defaultModel,
+                Double trimTopFraction,
+                Integer trimMinCount,
+                Double maxCorrelationExisting,
+                Integer minEmbargoSec,
+                Integer maxWallTimeMin) {
+            this(minOosTrades, minWfaProfitableFoldRatio, minOosIsExpectancyRatio, minStressPf, minPlateauRetention,
+                    maxMutatedParams, maxGenerations, earlyStopPatience, maxTotalTokens, defaultProvider, defaultModel,
+                    trimTopFraction, trimMinCount, maxCorrelationExisting, minEmbargoSec, maxWallTimeMin,
+                    1.5, 0.10, Map.of());
+        }
+
         public static HarnessConfig defaults() {
             return new HarnessConfig(
                     100, 0.60, 0.50, 1.15, 0.70,
                     3, 20, 5, 200_000, "auto", "",
-                    0.02, 3, 0.70, 3600, 120
+                    0.02, 3, 0.70, 3600, 120,
+                    1.5, 0.10, Map.of()
             );
         }
     }
@@ -384,8 +411,29 @@ public final class AlphaRsiDtos {
             int pendingApprovals,
             boolean holdoutIsolated,
             long checkedAtUtcMs,
-            List<Map<String, Object>> configuredProviders
-    ) {}
+            List<Map<String, Object>> configuredProviders,
+            String currentRole
+    ) {
+        public AlphaRsiHealth(
+                boolean aiHarnessOnline,
+                String aiHarnessStatus,
+                String aiHarnessProvider,
+                String aiHarnessModel,
+                String aiHarnessError,
+                boolean mt5WorkerOnline,
+                String storageMode,
+                int totalSnapshots,
+                int totalProfiles,
+                int runningCampaigns,
+                int pendingApprovals,
+                boolean holdoutIsolated,
+                long checkedAtUtcMs,
+                List<Map<String, Object>> configuredProviders) {
+            this(aiHarnessOnline, aiHarnessStatus, aiHarnessProvider, aiHarnessModel, aiHarnessError,
+                    mt5WorkerOnline, storageMode, totalSnapshots, totalProfiles, runningCampaigns,
+                    pendingApprovals, holdoutIsolated, checkedAtUtcMs, configuredProviders, "ADMIN");
+        }
+    }
 
     public record CreateCampaignRequest(
             String campaignName,
@@ -401,7 +449,9 @@ public final class AlphaRsiDtos {
             Integer wfaFolds,
             Integer maxGenerations,
             Map<String, Object> budgetConfig,
-            Integer embargoSec
+            Integer embargoSec,
+            String datasetVersionSha256,
+            String regimeFilter
     ) {
         public CreateCampaignRequest(
                 String campaignName,
@@ -419,7 +469,27 @@ public final class AlphaRsiDtos {
                 Map<String, Object> budgetConfig) {
             this(campaignName, profileId, seedDiagnosisId, symbol, evolutionLevel, datasetRole,
                     trainStartUtcMs, trainEndUtcMs, validStartUtcMs, validEndUtcMs,
-                    wfaFolds, maxGenerations, budgetConfig, null);
+                    wfaFolds, maxGenerations, budgetConfig, null, null, null);
+        }
+
+        public CreateCampaignRequest(
+                String campaignName,
+                String profileId,
+                String seedDiagnosisId,
+                String symbol,
+                String evolutionLevel,
+                String datasetRole,
+                long trainStartUtcMs,
+                long trainEndUtcMs,
+                long validStartUtcMs,
+                long validEndUtcMs,
+                Integer wfaFolds,
+                Integer maxGenerations,
+                Map<String, Object> budgetConfig,
+                Integer embargoSec) {
+            this(campaignName, profileId, seedDiagnosisId, symbol, evolutionLevel, datasetRole,
+                    trainStartUtcMs, trainEndUtcMs, validStartUtcMs, validEndUtcMs,
+                    wfaFolds, maxGenerations, budgetConfig, embargoSec, null, null);
         }
     }
 
@@ -449,8 +519,44 @@ public final class AlphaRsiDtos {
             String stopReason,
             String createdBy,
             long createdAtUtcMs,
-            long updatedAtUtcMs
-    ) {}
+            long updatedAtUtcMs,
+            String datasetVersionSha256,
+            String regimeFilter
+    ) {
+        public CampaignRecord(
+                String campaignId,
+                String campaignName,
+                String profileId,
+                String seedDiagnosisId,
+                String symbol,
+                String evolutionLevel,
+                String datasetRole,
+                long trainStartUtcMs,
+                long trainEndUtcMs,
+                long validStartUtcMs,
+                long validEndUtcMs,
+                int embargoSec,
+                int wfaFolds,
+                Map<String, Object> harnessPolicy,
+                Map<String, Object> budgetConfig,
+                int maxGenerations,
+                int currentGeneration,
+                int totalTrialsN,
+                long tokenUsageTotal,
+                String bestTrialId,
+                Double bestFitnessScore,
+                String status,
+                String stopReason,
+                String createdBy,
+                long createdAtUtcMs,
+                long updatedAtUtcMs) {
+            this(campaignId, campaignName, profileId, seedDiagnosisId, symbol, evolutionLevel, datasetRole,
+                    trainStartUtcMs, trainEndUtcMs, validStartUtcMs, validEndUtcMs, embargoSec, wfaFolds,
+                    harnessPolicy, budgetConfig, maxGenerations, currentGeneration, totalTrialsN, tokenUsageTotal,
+                    bestTrialId, bestFitnessScore, status, stopReason, createdBy, createdAtUtcMs, updatedAtUtcMs,
+                    null, null);
+        }
+    }
 
     public record CampaignControlResponse(
             String campaignId,

@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 from typing import Any
 
+from alpharsix_rsi.analytics.optuna_search import suggest_l1_params
 from alpharsix_rsi.domain.exceptions import HoldoutAccessDenied
 from alpharsix_rsi.domain.policies import FORBIDDEN_DATASET_ROLES
 from alpharsix_rsi.domain.schemas import (
@@ -52,14 +53,20 @@ def propose_l1_set_mutation(req: L1MutationProposalRequest) -> L1MutationProposa
     changes: list[ParamChange] = []
     mutated_lines = list(lines)
 
-    # Deterministic step direction alternating around center/bounds across generations
+    # Use history-guided local search when past_trials are provided; otherwise deterministic alternating sweep
+    guided = (
+        suggest_l1_params(req.param_bounds, req.past_trials, max_mutated_params=max_changes, seed=42 + generation)
+        if req.past_trials
+        else {}
+    )
     step_factors = [-0.15, 0.15, -0.30, 0.30, -0.10, 0.10]
     factor = step_factors[(generation - 1) % len(step_factors)]
 
-    for key in sorted(req.param_bounds.keys()):
+    candidate_keys = list(guided.keys()) if guided else sorted(req.param_bounds.keys())
+    for key in candidate_keys:
         if len(changes) >= max_changes:
             break
-        bound = req.param_bounds[key]
+        bound = req.param_bounds.get(key)
         if not isinstance(bound, dict):
             continue
         lo = _coerce_numeric(bound.get("min"), 0.0)
@@ -74,7 +81,7 @@ def propose_l1_set_mutation(req: L1MutationProposalRequest) -> L1MutationProposa
         old_raw = index[key][1] if key in index else _format_value((lo + hi) * 0.5, is_int)
         cur_val = _coerce_numeric(old_raw, (lo + hi) * 0.5)
         span = hi - lo
-        proposed = cur_val + factor * span
+        proposed = guided[key] if key in guided else (cur_val + factor * span)
         # Snap to step grid and clamp within [lo, hi]
         snapped = lo + round((proposed - lo) / step) * step
         clamped = max(lo, min(hi, snapped))

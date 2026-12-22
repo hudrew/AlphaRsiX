@@ -111,16 +111,16 @@ def _assign_buckets(
 
     if factor == "hour_utc":
         labels = [f"{h:02d}:00" for h in range(0, 24, max(1, 24 // min(bins, 12)))]
-        step = max(1, 24 // len(labels))
-        indices = [min(snap.hour_utc // step, len(labels) - 1) for snap in snapshots]
-        return labels, indices
+        hour_step = max(1, 24 // len(labels))
+        hour_indices = [min(snap.hour_utc // hour_step, len(labels) - 1) for snap in snapshots]
+        return labels, hour_indices
 
     if factor == "weekday_utc":
         names = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
         present = sorted({snap.weekday_utc for snap in snapshots}) or [1, 2, 3, 4, 5]
         labels = [names[d - 1] for d in present if 1 <= d <= 7]
-        idx_map = {d: i for i, d in enumerate(present)}
-        return labels, [idx_map.get(snap.weekday_utc, 0) for snap in snapshots]
+        day_idx_map = {d: i for i, d in enumerate(present)}
+        return labels, [day_idx_map.get(snap.weekday_utc, 0) for snap in snapshots]
 
     if factor == "regime_state":
         labels = sorted({snap.regime_state or "UNKNOWN" for snap in snapshots}) or ["UNKNOWN"]
@@ -148,17 +148,17 @@ def _assign_buckets(
         lbl = f"{lo:.2f}"
         return [lbl], [0 for _ in snapshots]
 
-    step = (hi - lo) / bins
-    edges = [lo + i * step for i in range(bins + 1)]
+    bin_step = (hi - lo) / bins
+    edges = [lo + i * bin_step for i in range(bins + 1)]
     labels = [f"[{edges[i]:.2f}, {edges[i + 1]:.2f}]" for i in range(bins)]
-    indices: list[int] = []
-    for fv in raw_vals:
-        if fv is None:
-            indices.append(0)
+    num_indices: list[int] = []
+    for opt_fv in raw_vals:
+        if opt_fv is None:
+            num_indices.append(0)
         else:
-            idx = int((fv - lo) / step)
-            indices.append(min(max(idx, 0), bins - 1))
-    return labels, indices
+            idx = int((opt_fv - lo) / bin_step)
+            num_indices.append(min(max(idx, 0), bins - 1))
+    return labels, num_indices
 
 
 def _calc_group_stats(items: list[FeatureSnapshot]) -> tuple[float, float, float, float, float, float, float]:

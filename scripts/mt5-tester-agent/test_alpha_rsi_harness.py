@@ -104,3 +104,21 @@ def test_parse_mt5_html_report_metrics_and_snapshot_csv(tmp_path: Path) -> None:
     )
     returns = parse_snapshot_csv_returns(csv_file)
     assert returns == [1.5, -0.5, 2.0]
+
+
+def test_aggregate_wfa_fold_metrics_combines_all_folds() -> None:
+    from alpha_rsi_harness import aggregate_wfa_fold_metrics
+
+    agg = aggregate_wfa_fold_metrics(
+        [
+            {"oosTrades": 60, "netProfit": 600.0, "oosExpectancy": 10.0, "oosPf": 1.6, "maxDrawdownPct": 3.0},
+            {"oosTrades": 40, "netProfit": -100.0, "oosExpectancy": -2.5, "oosPf": 0.8, "maxDrawdownPct": 5.0},
+            {"oosTrades": 50, "netProfit": 500.0, "oosExpectancy": 10.0, "oosPf": 1.5, "maxDrawdownPct": 4.0},
+        ],
+        deposit=10000.0,
+    )
+    assert agg["oosTrades"] == 150
+    assert agg["netProfit"] == pytest.approx(1000.0)
+    assert agg["wfaProfitableFoldRatio"] == pytest.approx(2 / 3, rel=1e-3)
+    assert agg["oosExpectancy"] == pytest.approx((600.0 - 100.0 + 500.0) / 150.0, rel=1e-3)
+    assert agg["oosCalmar"] == pytest.approx((1000.0 / 10000.0 * 100.0) / 5.0, rel=1e-3)

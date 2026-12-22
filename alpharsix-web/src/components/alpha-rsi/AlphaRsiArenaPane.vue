@@ -14,7 +14,7 @@
           <span>进化战役列表 (t_rsi_campaign)</span>
           <div class="hdr-actions">
             <el-button size="small" :loading="loading" @click="loadAll">刷新</el-button>
-            <el-button size="small" type="primary" @click="openCreateDialog">新建战役</el-button>
+            <el-button size="small" type="primary" :disabled="!isAdmin" @click="openCreateDialog">新建战役</el-button>
           </div>
         </div>
       </template>
@@ -41,9 +41,14 @@
             {{ row.bestFitnessScore != null ? row.bestFitnessScore.toFixed(4) : '-' }}
           </template>
         </el-table-column>
-        <el-table-column label="状态" width="105">
+        <el-table-column label="状态" width="118">
           <template #default="{ row }">
-            <el-tag size="small" :type="row.status === 'RUNNING' ? 'success' : row.status === 'AWAITING_TESTER' ? 'warning' : 'info'">{{ row.status }}</el-tag>
+            <el-tag
+              size="small"
+              :type="row.status === 'RUNNING' ? 'success' : (row.status === 'FAILED' || row.status === 'BUDGET_EXCEEDED') ? 'danger' : (row.status === 'STOPPED' || row.status === 'EARLY_STOPPED') ? 'warning' : 'info'"
+            >
+              {{ row.status }}
+            </el-tag>
           </template>
         </el-table-column>
         <el-table-column label="控制" width="130" align="right">
@@ -53,6 +58,7 @@
               link
               type="success"
               size="small"
+              :disabled="!isAdmin"
               @click.stop="handleStart(row)"
             >
               启动
@@ -62,6 +68,7 @@
               link
               type="danger"
               size="small"
+              :disabled="!isAdmin"
               @click.stop="handleStop(row)"
             >
               中止
@@ -91,6 +98,9 @@
           VALID: {{ fmtDate(selectedCampaign.validStartUtcMs) }} ~ {{ fmtDate(selectedCampaign.validEndUtcMs) }}
         </el-tag>
         <el-tag size="small" type="info" effect="plain">WFA {{ selectedCampaign.wfaFolds }} 折</el-tag>
+        <el-tag v-if="selectedCampaign.regimeFilter" size="small" type="success" effect="plain">
+          五态专项: {{ selectedCampaign.regimeFilter }}
+        </el-tag>
         <el-tag
           v-for="item in frozenPolicyTags"
           :key="item.label"
@@ -103,12 +113,12 @@
       </div>
     </el-card>
 
-    <HarnessPipelineStepper :campaign="selectedCampaign" :sse-connected="sseConnected" />
+    <HarnessPipelineStepper :campaign="selectedCampaign" :sse-connected="sseConnected" :trials="trials" />
 
     <el-card v-if="trials.length > 0" shadow="never">
       <template #header>
         <div class="card-hdr">
-          <span>代际适应度演进曲线（Fitness vs 历史最佳）</span>
+          <span>代际适应度演进曲线（OOS Fitness vs IS 期望 vs 历史最佳）</span>
           <el-tag size="small" type="info" effect="plain">{{ trials.length }} 次试错</el-tag>
         </div>
       </template>
@@ -202,9 +212,18 @@
         </el-form-item>
         <el-form-item label="进化层级">
           <el-select v-model="form.evolutionLevel" style="width: 100%">
-            <el-option label="L1_SET（有界 .set 参数高原寻优 · 已就绪）" value="L1_SET" />
-            <el-option label="L2_DSL（规则表达式模板 · Phase 3 演进）" value="L2_DSL" />
-            <el-option label="L3_SLOT_CODE（受控插槽函数 · Phase 4 演进）" value="L3_SLOT_CODE" />
+            <el-option label="L1_SET（有界 .set 参数高原寻优）" value="L1_SET" />
+            <el-option label="L2_DSL（规则表达式入场过滤插槽）" value="L2_DSL" />
+            <el-option label="L3_SLOT_CODE（受控出场插槽函数）" value="L3_SLOT_CODE" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="行情五态专项 (可选)">
+          <el-select v-model="form.regimeFilter" clearable style="width: 100%" placeholder="全部五态（默认）或指定单一五态专项进化">
+            <el-option label="HIGH_VOL_TREND" value="HIGH_VOL_TREND" />
+            <el-option label="NORMAL_MOMENTUM" value="NORMAL_MOMENTUM" />
+            <el-option label="RANGE_CHOP" value="RANGE_CHOP" />
+            <el-option label="LOW_VOL_SQUEEZE" value="LOW_VOL_SQUEEZE" />
+            <el-option label="SHOCK_SPIKE" value="SHOCK_SPIKE" />
           </el-select>
         </el-form-item>
         <el-form-item label="TRAIN 训练区间">
@@ -294,6 +313,7 @@ const emit = defineEmits<{
 }>();
 
 const store = useAlphaRsiStore();
+const isAdmin = computed(() => store.health?.currentRole !== 'VIEWER');
 const loading = ref(false);
 const submitting = ref(false);
 const createVisible = ref(false);
@@ -337,17 +357,19 @@ function connectCampaignSse(campaignId: string | undefined): void {
     es.onopen = () => {
       sseConnected.value = true;
     };
-    es.addEventListener('ALPHA_RSI_CAMPAIGN_STATE', (ev: MessageEvent) => {
+    const handleSseEvent = (ev: MessageEvent) => {
       try {
         const parsed = JSON.parse(String(ev.data || '{}'));
-        const targetId = parsed?.payload?.campaignId;
+        const targetId = parsed?.payload?.campaignId ?? parsed?.campaignId;
         if (!targetId || targetId === campaignId) {
           void loadAll();
         }
       } catch {
         void loadAll();
       }
-    });
+    };
+    es.addEventListener('ALPHA_RSI_CAMPAIGN_STATE', handleSseEvent);
+    es.addEventListener('ALPHA_RSI_TRIAL_EVALUATED', handleSseEvent);
     es.onerror = () => {
       sseConnected.value = false;
     };
@@ -407,6 +429,10 @@ function renderFitnessChart(): void {
   const ordered = [...trials.value].sort((a, b) => a.trialSeqNo - b.trialSeqNo);
   const xs = ordered.map((t) => `#${t.trialSeqNo}`);
   const scores = ordered.map((t) => t.fitnessScore ?? 0);
+  const isExpSeries = ordered.map((t) => {
+    const v = Number(t.isMetrics?.expectancy);
+    return Number.isFinite(v) ? Number(v.toFixed(4)) : 0;
+  });
   let best = 0;
   const bestLine = scores.map((s) => {
     best = Math.max(best, s);
@@ -420,13 +446,14 @@ function renderFitnessChart(): void {
     xAxis: { type: 'category', data: xs, axisLabel: { color: theme.textColor } },
     yAxis: {
       type: 'value',
-      name: 'Fitness',
+      name: 'Fitness / IS',
       nameTextStyle: { color: theme.textColor },
       axisLabel: { color: theme.textColor },
       splitLine: { lineStyle: { color: theme.splitColor, opacity: 0.45 } }
     },
     series: [
-      { name: '当次 Fitness', type: 'line', data: scores, symbolSize: 6 },
+      { name: 'WFA OOS Fitness', type: 'line', data: scores, symbolSize: 6 },
+      { name: 'IS 期望参考', type: 'line', data: isExpSeries, symbolSize: 4, lineStyle: { type: 'dotted', width: 1.5 } },
       { name: '历史最佳线', type: 'line', data: bestLine, lineStyle: { type: 'dashed', width: 2 }, symbol: 'none' }
     ]
   });
@@ -499,6 +526,7 @@ const form = reactive({
   profileId: '',
   seedDiagnosisId: '' as string,
   evolutionLevel: 'L1_SET' as 'L1_SET' | 'L2_DSL' | 'L3_SLOT_CODE',
+  regimeFilter: '' as string,
   trainRange: initialRanges.train as [string, string] | null,
   validRange: initialRanges.valid as [string, string] | null,
   embargoSec: 3600,
@@ -620,6 +648,7 @@ async function submitCreate(): Promise<void> {
       embargoSec: form.embargoSec,
       wfaFolds: form.wfaFolds,
       maxGenerations: form.maxGenerations,
+      regimeFilter: form.regimeFilter || null,
       budgetConfig: {
         maxTotalTokens: form.maxTotalTokens,
         earlyStopPatience: form.earlyStopPatience,

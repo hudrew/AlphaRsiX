@@ -307,4 +307,151 @@ class AlphaRsiServiceTest {
         assertEquals("demo", retired.demoAccountId());
         assertNull(retired.exportBundleSha256());
     }
+
+    @Test
+    void shouldHandleReceiptLoopCoreIntegrityEarlyStopAndExportManifest() throws Exception {
+        // Real local Core/ directory so saveProfile computes content SHA-256 matching alpha_rsi_harness.py
+        Path eaRoot = tempDir.resolve("AlphaRsi");
+        Path coreDir = eaRoot.resolve("Core");
+        Files.createDirectories(coreDir);
+        Files.writeString(coreDir.resolve("FeatureExtractor.mqh"), "// core v1\n");
+
+        var profile = service.saveProfile(new AlphaRsiDtos.EaProfileRequest(
+                null, "LocalCoreEA", "XAUUSD", 202609L, coreDir.resolve("AlphaRsiMain.mq5").toString(),
+                List.of("Core/FeatureExtractor.mqh"), List.of("Slots/AlphaParams.mqh"),
+                Map.of("InpMaxSpreadAtrRatio", Map.of("min", 0.10, "max", 0.50, "step", 0.05)),
+                "InpMaxSpreadAtrRatio=0.30\n"));
+
+        long t0 = 1750000000000L;
+        long day = 86_400_000L;
+        var camp = service.createCampaign(new AlphaRsiDtos.CreateCampaignRequest(
+                "Receipt Loop Test", profile.profileId(), null, "XAUUSD", "L1_SET", "TRAIN_VALID",
+                t0, t0 + 10 * day, t0 + 11 * day, t0 + 20 * day, 4, 10,
+                Map.of("earlyStopPatience", 2), 3600), "admin");
+
+        // Start & stop preserve embargoSec and valid V7 status
+        var stoppedCtrl = service.stopCampaign(camp.campaignId(), "admin");
+        assertEquals("STOPPED", stoppedCtrl.status());
+        assertEquals(3600, service.listCampaigns().get(0).embargoSec());
+
+        var startedCtrl = service.startCampaign(camp.campaignId(), "admin");
+        assertEquals("RUNNING", startedCtrl.status());
+        assertEquals(3600, service.listCampaigns().get(0).embargoSec());
+
+        // Mismatched Core/ SHA-256 must be rejected
+        assertThrows(BizException.class, () -> service.ingestTesterReceiptAndAdvance(
+                camp.campaignId(),
+                new AlphaRsiDtos.TesterReceiptRequest(
+                        "job_bad_core", null, null, "b".repeat(64), "c".repeat(64), "d".repeat(64),
+                        true, "", 4, 140, 0.40, 0.30, 0.75, 0.20, 1.35, 1.20, 0.95, false,
+                        2.0, 1.55, 0.9, List.of(0.5, -0.2, 0.8), 0.2, false, null),
+                "mt5-tester-agent"));
+
+        // First valid receipt with initial bestFitnessScore == null must NOT NPE and must persist trade_returns_pct & SUCCESS_PATTERN
+        List<Double> returns = List.of(0.8, -0.4, 0.9, -0.3, 0.7, -0.2, 0.6, -0.3, 0.5, 0.4);
+        var r1 = service.ingestTesterReceiptAndAdvance(
+                camp.campaignId(),
+                new AlphaRsiDtos.TesterReceiptRequest(
+                        "job_ok_1", null, null, "b".repeat(64), profile.coreManifestSha256(), "d".repeat(64),
+                        true, "", 4, 140, 0.40, 0.30, 0.75, 0.20, 1.35, 1.20, 0.95, false,
+                        2.0, 1.55, 0.9, returns, 0.2, false, Map.of("note", "gen1")),
+                "mt5-tester-agent");
+        assertEquals("PASSED", r1.trial().finalVerdict());
+        assertEquals(Boolean.TRUE, r1.trial().compilePassed());
+        assertEquals(returns, r1.trial().oosMetrics().get("trade_returns_pct"));
+        assertEquals("SUCCESS_PATTERN", service.listMemories(camp.campaignId(), 5).get(0).lessonType());
+
+        // Two consecutive non-improving receipts must trigger EARLY_STOPPED (patience = 2)
+        service.ingestTesterReceiptAndAdvance(
+                camp.campaignId(),
+                new AlphaRsiDtos.TesterReceiptRequest(
+                        "job_fail_2", null, r1.trial().trialId(), "e".repeat(64), profile.coreManifestSha256(), "f".repeat(64),
+                        false, "undeclared identifier", 4, 0, 0, 0, 0, 0, 0, 0, 0, false,
+                        0, 0, 1.0, null, null, false, null),
+                "mt5-tester-agent");
+        var r3 = service.ingestTesterReceiptAndAdvance(
+                camp.campaignId(),
+                new AlphaRsiDtos.TesterReceiptRequest(
+                        "job_fail_3", null, r1.trial().trialId(), "1".repeat(64), profile.coreManifestSha256(), "2".repeat(64),
+                        true, "", 4, 30, 0.40, 0.30, 0.75, 0.20, 1.35, 1.20, 0.95, false,
+                        2.0, 1.55, 0.9, null, null, false, null),
+                "mt5-tester-agent");
+        assertEquals("EARLY_STOPPED", r3.campaignStatus());
+        assertFalse(r3.autoAdvancedNextGen());
+
+        // Java fallback 7-rule MQL5 auditor must reject shift=0 and absolute price hardcoding
+        var auditCamp = service.createCampaign(new AlphaRsiDtos.CreateCampaignRequest(
+                "Audit Check", profile.profileId(), null, "XAUUSD", "L2_DSL", "TRAIN_VALID",
+                t0, t0 + 10 * day, t0 + 11 * day, t0 + 20 * day, 4, 5, Map.of(), 3600), "admin");
+        var badShiftTrial = service.stepCampaign(auditCamp.campaignId(), new AlphaRsiDtos.StepCampaignRequest(
+                null, "bool AlphaAllowEntry() { return iClose(_Symbol, PERIOD_M1, 0) > 2600; }", "j_aud",
+                140, 0.4, 0.3, 0.75, 0.2, 1.35, 1.2, 0.95, false, 2.0, 1.55, 0.9, null, null, false, null), "admin");
+        assertEquals("REJECTED_GUARDRAIL", badShiftTrial.finalVerdict());
+        @SuppressWarnings("unchecked")
+        List<String> viols = (List<String>) badShiftTrial.guardrailReport().get("violations");
+        assertTrue(viols.contains("NO_UNCLOSED_BAR_SHIFT_ZERO"));
+        assertTrue(viols.contains("NO_ABSOLUTE_PRICE_HARDCODE"));
+
+        // A canonical stage without an independently signed export remains blocked.
+        store.upsertPromotion(new AlphaRsiDtos.CandidatePromotionRecord(
+                "promo_approved", r1.trial().trialId(), profile.profileId(), "XAUUSD", "APPROVED_EXPORT",
+                "prereg_01", true, Map.of("pf", 1.4), "demo_1", 1L, 50, null, "approved", "admin", 2L, 1L, 2L));
+        assertThrows(BizException.class, () -> service.buildExportBundleManifest("promo_approved", "admin"));
+    }
+
+    @Test
+    void shouldPersistV8ConfigAndKeepTesterReceiptsOutOfPromotion() throws Exception {
+        // 1. Role-aware health & extended HarnessConfig round-trip
+        assertEquals("VIEWER", service.getHealth("VIEWER").currentRole());
+        assertEquals("ADMIN", service.getHealth("ADMIN").currentRole());
+
+        var updatedCfg = service.updateHarnessConfig(new AlphaRsiDtos.HarnessConfig(
+                100, 0.60, 0.50, 1.15, 0.70, 3, 20, 5, 200_000, "auto", "gpt-4.1",
+                0.02, 3, 0.70, 3600, 120, 2.0, 0.15,
+                Map.of("analyst", "gpt-4.1-mini", "critic", "claude-3.7-sonnet")));
+        assertEquals(2.0, updatedCfg.slippageStressMultiplier());
+        assertEquals(0.15, updatedCfg.plateauPerturbRatio());
+        assertEquals("gpt-4.1-mini", updatedCfg.roleModels().get("analyst"));
+        assertEquals("claude-3.7-sonnet", service.getHarnessConfig().roleModels().get("critic"));
+
+        // 2. Profile + Campaign with V8 datasetVersionSha256 & regimeFilter
+        Path eaRoot = tempDir.resolve("AlphaRsiP2");
+        Path coreDir = eaRoot.resolve("Core");
+        Files.createDirectories(coreDir);
+        Files.writeString(coreDir.resolve("FeatureExtractor.mqh"), "// core p2\n");
+
+        var profile = service.saveProfile(new AlphaRsiDtos.EaProfileRequest(
+                null, "P2PromoEA", "XAUUSD", 202611L, coreDir.resolve("AlphaRsiMain.mq5").toString(),
+                List.of("Core/FeatureExtractor.mqh"), List.of("Slots/AlphaParams.mqh"),
+                Map.of("InpMaxSpreadAtrRatio", Map.of("min", 0.10, "max", 0.50, "step", 0.05)),
+                "InpMaxSpreadAtrRatio=0.30\n"));
+
+        long t0 = 1750000000000L;
+        long day = 86_400_000L;
+        String datasetSha = "9".repeat(64);
+        var camp = service.createCampaign(new AlphaRsiDtos.CreateCampaignRequest(
+                "P2 Offline Receipt", profile.profileId(), null, "XAUUSD", "L1_SET", "TRAIN_VALID",
+                t0, t0 + 10 * day, t0 + 11 * day, t0 + 20 * day, 4, 5, Map.of(), 3600,
+                datasetSha, "LONDON_NY"), "admin");
+        assertEquals(datasetSha, camp.datasetVersionSha256());
+        assertEquals("LONDON_NY", camp.regimeFilter());
+
+        service.stopCampaign(camp.campaignId(), "admin");
+        service.startCampaign(camp.campaignId(), "admin");
+        assertEquals(datasetSha, service.listCampaigns().get(0).datasetVersionSha256());
+        assertEquals("LONDON_NY", service.listCampaigns().get(0).regimeFilter());
+
+        // 3. A Tester receipt can pass statistical gates without becoming a candidate
+        var r1 = service.ingestTesterReceiptAndAdvance(
+                camp.campaignId(),
+                new AlphaRsiDtos.TesterReceiptRequest(
+                        "job_p2_1", null, null, "a".repeat(64), profile.coreManifestSha256(), "b".repeat(64),
+                        true, "", 4, 150, 0.42, 0.31, 0.75, 0.22, 1.38, 1.25, 0.96, false,
+                        2.1, 1.58, 0.9, List.of(0.8, -0.4, 0.9, -0.3, 0.7, -0.2, 0.6, -0.3, 0.5, 0.4),
+                        0.2, false, Map.of("note", "fixture")),
+                "mt5-tester-agent");
+        assertEquals("PASSED", r1.trial().finalVerdict());
+        assertTrue(service.listCandidates().isEmpty());
+        assertEquals(datasetSha, service.listCampaigns().get(0).datasetVersionSha256());
+    }
 }

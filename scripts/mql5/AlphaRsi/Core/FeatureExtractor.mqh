@@ -23,6 +23,8 @@ struct AlphaMarketFeatures
    double   dist_ema20_atr;
    double   tick_rate_zscore_30s;
    string   regime_state;
+   int      mins_to_high_impact_event;
+   int      mins_since_high_impact_event;
 };
 
 class CAlphaFeatureExtractor
@@ -96,7 +98,11 @@ public:
       return "NY_LATE";
    }
 
-   bool Capture(AlphaMarketFeatures &out, const string regime_state = "UNKNOWN")
+   bool Capture(
+      AlphaMarketFeatures &out,
+      const string regime_state = "UNKNOWN",
+      const int mins_to_high_impact_event = -1,
+      const int mins_since_high_impact_event = -1)
    {
       MqlTick tk;
       if(!SymbolInfoTick(m_symbol, tk)) return false;
@@ -149,6 +155,8 @@ public:
       out.dist_ema20_atr = (atr_m5 > 0.0) ? ((mid - ema20_m5) / atr_m5) : 0.0;
       out.tick_rate_zscore_30s = tick_z;
       out.regime_state = (StringLen(regime_state) > 0) ? regime_state : "UNKNOWN";
+      out.mins_to_high_impact_event = mins_to_high_impact_event;
+      out.mins_since_high_impact_event = mins_since_high_impact_event;
       return true;
    }
 

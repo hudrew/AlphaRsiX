@@ -574,6 +574,7 @@ import { ref, reactive, computed, watch, onMounted, onUnmounted } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage } from 'element-plus';
 import { useAlpharsixStore } from '@/stores/alpharsixStore';
+import { useAlphaRsiStore } from '@/stores/alphaRsiStore';
 import { useThemeStore } from '@/stores/themeStore';
 import {
   FAV_SUBMENU_INDEX,
@@ -605,6 +606,7 @@ interface VisitedTab {
 const route = useRoute();
 const router = useRouter();
 const store = useAlpharsixStore();
+const alphaRsiStore = useAlphaRsiStore();
 const themeStore = useThemeStore();
 const favoriteStore = useFavoriteMenuStore();
 
@@ -740,8 +742,8 @@ function getBadge(key?: MenuBadgeKey): number {
   switch (key) {
     case 'mt5Positions': return store.mt5OpenPositionsCount;
     case 'mt5BtRunning': return store.mt5BtRunningCount;
-    case 'rsiRunning': return 0;
-    case 'rsiPendingApprove': return 0;
+    case 'rsiRunning': return alphaRsiStore.health?.runningCampaigns ?? 0;
+    case 'rsiPendingApprove': return alphaRsiStore.health?.pendingApprovals ?? 0;
     case 'imminentGold': return store.imminent24hGoldCount;
     case 'unreadAlerts': return store.unreadAlertCount;
     case 'runningTasks': return store.runningTaskCount;

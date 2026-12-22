@@ -240,6 +240,8 @@ class DiagnosisResponse(BaseModel):
     provider: str
     model: str
     prompt_version: str
+    prompt_sha256: str = ""
+    trace_sha256: str = ""
     findings: DiagnosisFindings
     hypotheses: list[HypothesisSpec]
     token_usage: int
@@ -327,6 +329,7 @@ class L1MutationProposalRequest(BaseModel):
     param_bounds: dict[str, Any] = Field(default_factory=dict)
     max_mutated_params: int = Field(default=3, ge=1, le=10)
     hypothesis: dict[str, Any] | None = None
+    past_trials: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class L1MutationProposalResponse(BaseModel):
@@ -484,7 +487,7 @@ class DualLoopTraceItem(BaseModel):
 class DualLoopRunRequest(BaseModel):
     symbol: str = "XAUUSD"
     dataset_role: str = "TRAIN_VALID"
-    evolution_level: Literal["L1", "L2"] = "L1"
+    evolution_level: Literal["L1", "L2", "L3", "L1_SET", "L2_DSL", "L3_SLOT_CODE"] = "L1_SET"
     current_generation: int = Field(default=0, ge=0)
     max_generations: int = Field(default=1, ge=1, le=20)
     early_stop_patience: int = Field(default=5, ge=1, le=20)
@@ -492,6 +495,7 @@ class DualLoopRunRequest(BaseModel):
     param_bounds: dict[str, Any] = Field(default_factory=dict)
     max_mutated_params: int = Field(default=3, ge=1, le=10)
     l2_dsl: L2DslRenderRequest | None = None
+    l3_exit: L3SlotRenderRequest | None = None
     hypothesis: HypothesisSpec | None = None
     failed_lessons: list[dict[str, str]] = Field(default_factory=list)
 
@@ -500,7 +504,7 @@ class DualLoopRunResponse(BaseModel):
     final_status: str
     generations_run: int
     best_fitness_score: float
-    proposed_mutation_type: Literal["L1_SET", "L2_DSL"]
+    proposed_mutation_type: Literal["L1_SET", "L2_DSL", "L3_SLOT_CODE"]
     proposed_artifact_content: str
     proposed_diff_text: str
     artifact_sha256: str
@@ -556,4 +560,18 @@ class L3SlotRenderResponse(BaseModel):
     rendered_source: str
     artifact_sha256: str
     audit_report: Mql5AuditReport
+
+
+class SlotBoundaryCheckRequest(BaseModel):
+    modified_files: list[str] = Field(default_factory=list)
+    allowed_slots: list[str] = Field(default_factory=list)
+    expected_core_manifest_sha256: str | None = None
+    actual_core_manifest_sha256: str | None = None
+    mutated_param_count: int = Field(default=0, ge=0)
+    max_mutated_params: int = Field(default=3, ge=1, le=10)
+
+
+class SlotBoundaryCheckResponse(BaseModel):
+    passed: bool
+    violations: list[str] = Field(default_factory=list)
 

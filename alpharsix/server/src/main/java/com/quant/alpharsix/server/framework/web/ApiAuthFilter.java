@@ -42,10 +42,18 @@ public class ApiAuthFilter extends OncePerRequestFilter {
             "/api/analytics/cross-symbol", "/api/calendar/events", "/api/calendar/outlook",
             "/api/macro/context", "/api/briefings", "/api/ui/preferences", "/api/forecast/accuracy", "/api/news/items", "/api/cross-assets/snapshot",
             "/api/mt5/alpha-rsi/health", "/api/mt5/alpha-rsi/attribution/summary", "/api/mt5/alpha-rsi/diagnoses",
-            "/api/mt5/alpha-rsi/profiles", "/api/mt5/alpha-rsi/harness-config", "/api/mt5/alpha-rsi/campaigns", "/api/mt5/alpha-rsi/candidates");
+            "/api/mt5/alpha-rsi/profiles", "/api/mt5/alpha-rsi/harness-config", "/api/mt5/alpha-rsi/campaigns",
+            "/api/mt5/alpha-rsi/candidates", "/api/mt5/alpha-rsi/holdout-slots", "/api/mt5/alpha-rsi/drift-snapshots");
+
+    private static final Set<String> VIEWER_READ_POST_PATHS = Set.of(
+            "/api/mt5/alpha-rsi/attribution/heatmap",
+            "/api/mt5/alpha-rsi/attribution/exit-diagnostics",
+            "/api/mt5/alpha-rsi/attribution/reconcile");
 
     private static final java.util.regex.Pattern VIEWER_REPLAY_PATH =
             java.util.regex.Pattern.compile("/api/runs/[a-zA-Z0-9._-]+/replay");
+    private static final java.util.regex.Pattern VIEWER_ALPHA_RSI_READ_PATH =
+            java.util.regex.Pattern.compile("/api/mt5/alpha-rsi/campaigns/[a-zA-Z0-9._-]+/(trials|memories|stream)");
 
     private final AlpharsixServerProperties properties;
     private final JsonMapper jsonMapper;
@@ -83,7 +91,7 @@ public class ApiAuthFilter extends OncePerRequestFilter {
         }
         if ("POST".equals(method) && isMt5BridgePath(path)) {
             String token = request.getHeader("X-MT5-Bridge-Token");
-            boolean agent = path.startsWith("/api/mt5/backtest/");
+            boolean agent = path.startsWith("/api/mt5/backtest/") || path.startsWith("/api/mt5/alpha-rsi/");
             String expected = agent ? mt5Backtest.expectedAgentToken() : mt5Control.expectedBridgeToken();
             if ((expected.isEmpty() && remote) || (!expected.isEmpty()
                     && (equalToken(admin, expected) || equalToken(viewer, expected) || !equalToken(token, expected)))) {
@@ -105,7 +113,11 @@ public class ApiAuthFilter extends OncePerRequestFilter {
                     return;
                 }
                 request.setAttribute(DASHBOARD_VIEWER_ATTRIBUTE, Boolean.TRUE);
-                if (!read || !(VIEWER_PATHS.contains(path) || VIEWER_REPLAY_PATH.matcher(path).matches())) {
+                boolean viewerAllowed = (read && (VIEWER_PATHS.contains(path)
+                        || VIEWER_REPLAY_PATH.matcher(path).matches()
+                        || VIEWER_ALPHA_RSI_READ_PATH.matcher(path).matches()))
+                        || ("POST".equals(method) && VIEWER_READ_POST_PATHS.contains(path));
+                if (!viewerAllowed) {
                     deny(response, 403, "Administrator credentials required");
                     return;
                 }
@@ -171,6 +183,7 @@ public class ApiAuthFilter extends OncePerRequestFilter {
                 || "/api/mt5/backtest/agent/heartbeat".equals(path)
                 || "/api/mt5/backtest/agent/poll".equals(path)
                 || path.matches("/api/mt5/backtest/agent/jobs/[^/]+/(progress|report|curve)")
+                || path.matches("/api/mt5/alpha-rsi/campaigns/[^/]+/receipt")
                 || "/api/mt5/backtest/archives/auto-ingest".equals(path)
                 || "/api/kline/mt5-ingest".equals(path);
     }

@@ -13,7 +13,7 @@
 
 ## 1. 建设目标与定位
 
-当前工作台可记录离线试验与门禁计算。手填指标无法证明 Tester 已完成，不能进入候选池。候选页面仅支持查看和退役历史记录。在独立 Tester 证据、一次性 HOLDOUT 消耗及制品签发核验接通前，晋升接口拒绝推进。
+当前工作台支持双循环编排、MT5 Tester 回执记录和离线门禁计算。独立核验 Tester 制品、一次性 HOLDOUT 结果和 Demo 观察证据前，候选仅可退役。真实 Portable MT5 Tester 联调与 PostgreSQL 验收待独立执行。
 
 `α-Rsi` 是挂接在 AlphaRsiX 前端菜单 **MT5 交易** 下方的受控策略自进化工作台，面向用户自有 `.mq5` 源码的 MT5 EA 策略，解决三个核心痛点：
 
@@ -185,7 +185,7 @@ MQL5/Experts/AlphaRsi/
 | `POST /api/mt5/alpha-rsi/campaigns/{id}/start` / `stop` | 启动/中止自进化循环 | `ADMIN`；写入审计日志 |
 | `GET /api/mt5/alpha-rsi/campaigns/{id}/stream` | SSE 实时推送每代 Agent 思考步骤、编译状态、回测进度与 Harness 裁判结果 | `VIEWER` / `ADMIN` |
 | `GET /api/mt5/alpha-rsi/campaigns/{id}/trials` | 查询不可擦除试错账本（代际树、参数/代码 Diff、IS/WFA 指标、拒绝原因） | `VIEWER` / `ADMIN` |
-| `POST /api/mt5/alpha-rsi/candidates/{id}/promote` | 人工审批晋升候选策略（`BACKTEST_PASS → OOS_REQUESTED → DEMO_OBSERVE → APPROVED_FOR_LIVE_EXPORT`） | `ADMIN`；仅导出已签名 `.set`/`.ex5` 制品包，**不自动热改实盘** |
+| `POST /api/mt5/alpha-rsi/candidates/{id}/transition` | 退役候选并保留历史证据 | `ADMIN` |
 
 ---
 
