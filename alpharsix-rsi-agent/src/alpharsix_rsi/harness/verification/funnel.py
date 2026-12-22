@@ -45,10 +45,10 @@ def _replace_set_values(base_content: str, updates: dict[str, str]) -> str:
 
 def _format_param(val: float, step: float | None, is_int: bool) -> str:
     if is_int:
-        return str(int(round(val)))
+        return str(round(val))
     if step and step > 0:
         snapped = round(val / step) * step
-        decimals = max(0, min(6, -int(math.floor(math.log10(step))))) if step < 1 else 2
+        decimals = max(0, min(6, -math.floor(math.log10(step)))) if step < 1 else 2
         return f"{snapped:.{decimals}f}"
     return f"{val:.4f}".rstrip("0").rstrip(".")
 
@@ -95,7 +95,7 @@ def generate_plateau_neighbors(
             bound = param_bounds.get(k, {}) if isinstance(param_bounds, dict) else {}
             lo = float(bound.get("min", center * 0.5))
             hi = float(bound.get("max", center * 1.5))
-            step = float(bound["step"]) if "step" in bound and bound["step"] else None
+            step = float(bound["step"]) if bound.get("step") else None
             is_int = bool(bound.get("type") == "int" or (step is not None and abs(step - round(step)) < 1e-9 and step >= 1))
             raw = center * (1.0 + shift) if abs(center) > 1e-9 else (center + shift * (hi - lo))
             clamped = min(hi, max(lo, raw))

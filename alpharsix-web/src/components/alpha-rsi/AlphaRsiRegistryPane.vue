@@ -11,7 +11,7 @@
     <el-card shadow="never">
       <template #header>
         <div class="card-hdr">
-          <span>候选策略晋升流水线 (t_rsi_candidate_promotion)</span>
+          <span>候选策略晋升流水线</span>
           <div class="hdr-actions">
             <el-select v-model="stageFilter" size="small" style="width: 155px">
               <el-option label="全部阶段" value="ALL" />
@@ -44,7 +44,7 @@
         <el-table-column label="操作" width="210" fixed="right">
           <template #default="{ row }">
             <el-button
-              v-if="row.stage === 'APPROVED_FOR_LIVE_EXPORT' && row.holdoutPass"
+              v-if="row.stage === 'APPROVED_EXPORT' && row.holdoutPass && Boolean(row.exportBundleSha256)"
               size="small"
               type="primary"
               link
@@ -73,7 +73,7 @@
     <el-card shadow="never">
       <template #header>
         <div class="card-hdr">
-          <span>一次性 HOLDOUT 盲测槽位锁 (t_rsi_holdout_slot)</span>
+          <span>一次性盲测槽位锁 (HOLDOUT)</span>
           <div class="hdr-actions">
             <el-tag size="small" type="info" effect="plain">
               可用 {{ availableSlotCount }} / 总计 {{ holdoutSlots.length }}

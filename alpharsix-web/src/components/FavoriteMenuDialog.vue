@@ -42,6 +42,26 @@
               <span>{{ domain.label }}</span>
             </div>
 
+            <div v-if="domain.children.length" class="fav-leaf-list">
+              <label
+                v-for="leaf in domain.children"
+                :key="leaf.key"
+                class="fav-leaf-row"
+                :class="{
+                  selected: draftKeySet.has(leaf.key),
+                  disabled: !draftKeySet.has(leaf.key) && isLimitReached
+                }"
+              >
+                <el-checkbox
+                  :model-value="draftKeySet.has(leaf.key)"
+                  :disabled="!draftKeySet.has(leaf.key) && isLimitReached"
+                  @change="(checked: any) => toggleLeaf(leaf.key, Boolean(checked))"
+                />
+                <el-icon class="fav-leaf-icon"><component :is="leaf.icon" /></el-icon>
+                <span class="fav-leaf-label">{{ leaf.label }}</span>
+              </label>
+            </div>
+
             <div
               v-for="branch in domain.branches"
               :key="branch.key"
@@ -191,6 +211,7 @@ import {
   flattenMenuLeaves,
   type FlattenedMenuItem,
   type MenuBranch,
+  type MenuLeaf,
 } from '@/config/adminMenu';
 import {
   DEFAULT_FAVORITE_MENU_KEYS,
@@ -203,6 +224,7 @@ interface CatalogDomain {
   key: string;
   label: string;
   icon: string;
+  children: MenuLeaf[];
   branches: MenuBranch[];
 }
 
@@ -220,11 +242,12 @@ const leafLookup = new Map<string, FlattenedMenuItem>(
 );
 
 const baseCatalog: CatalogDomain[] = ADMIN_MENU_TREE
-  .filter((domain) => !domain.leaf && (domain.branches?.length || 0) > 0)
+  .filter((domain) => !domain.leaf && ((domain.children?.length || 0) > 0 || (domain.branches?.length || 0) > 0))
   .map((domain) => ({
     key: domain.key,
     label: domain.label,
     icon: domain.icon,
+    children: domain.children || [],
     branches: domain.branches || [],
   }));
 
@@ -237,6 +260,10 @@ const filteredCatalog = computed<CatalogDomain[]>(() => {
   const tokens = q.split(/\s+/).filter(Boolean);
   const out: CatalogDomain[] = [];
   for (const domain of baseCatalog) {
+    const directChildren = domain.children.filter((leaf) => {
+      const hay = `${domain.label} ${leaf.label} ${leaf.path} ${(leaf.keywords || []).join(' ')}`.toLowerCase();
+      return tokens.every((tk) => hay.includes(tk));
+    });
     const branches = domain.branches
       .map((branch) => {
         const children = branch.children.filter((leaf) => {
@@ -246,8 +273,8 @@ const filteredCatalog = computed<CatalogDomain[]>(() => {
         return children.length ? { ...branch, children } : null;
       })
       .filter((b): b is MenuBranch => Boolean(b));
-    if (branches.length) {
-      out.push({ ...domain, branches });
+    if (directChildren.length || branches.length) {
+      out.push({ ...domain, children: directChildren, branches });
     }
   }
   return out;

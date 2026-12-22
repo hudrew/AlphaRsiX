@@ -392,11 +392,20 @@ class AlphaRsiServiceTest {
         assertTrue(viols.contains("NO_UNCLOSED_BAR_SHIFT_ZERO"));
         assertTrue(viols.contains("NO_ABSOLUTE_PRICE_HARDCODE"));
 
-        // A canonical stage without an independently signed export remains blocked.
+        // A canonical stage without an independently signed export remains blocked,
+        // while one carrying a verified exportBundleSha256 + holdout proof builds the manifest cleanly.
         store.upsertPromotion(new AlphaRsiDtos.CandidatePromotionRecord(
                 "promo_approved", r1.trial().trialId(), profile.profileId(), "XAUUSD", "APPROVED_EXPORT",
                 "prereg_01", true, Map.of("pf", 1.4), "demo_1", 1L, 50, null, "approved", "admin", 2L, 1L, 2L));
         assertThrows(BizException.class, () -> service.buildExportBundleManifest("promo_approved", "admin"));
+
+        store.upsertPromotion(new AlphaRsiDtos.CandidatePromotionRecord(
+                "promo_signed", r1.trial().trialId(), profile.profileId(), "XAUUSD", "APPROVED_EXPORT",
+                "prereg_02", true, Map.of("pf", 1.45), "demo_1", 1L, 60, "f".repeat(64), "signed", "admin", 3L, 1L, 3L));
+        var manifest = service.buildExportBundleManifest("promo_signed", "admin");
+        assertEquals("APPROVED_EXPORT", manifest.stage());
+        assertFalse(manifest.autoLiveDeployAllowed());
+        assertEquals(64, manifest.exportBundleSha256().length());
     }
 
     @Test
@@ -435,6 +444,12 @@ class AlphaRsiServiceTest {
                 datasetSha, "LONDON_NY"), "admin");
         assertEquals(datasetSha, camp.datasetVersionSha256());
         assertEquals("LONDON_NY", camp.regimeFilter());
+        assertEquals(2.0, ((Number) camp.harnessPolicy().get("slippage_stress_multiplier")).doubleValue());
+        assertEquals(0.15, ((Number) camp.harnessPolicy().get("plateau_perturb_ratio")).doubleValue());
+
+        // Import from MT5 archive must enforce HOLDOUT isolation
+        assertThrows(BizException.class, () -> service.importFromMt5Archive(
+                new AlphaRsiDtos.ImportFromMt5ArchiveRequest("arch_01", "HOLDOUT", 0L, null)));
 
         service.stopCampaign(camp.campaignId(), "admin");
         service.startCampaign(camp.campaignId(), "admin");

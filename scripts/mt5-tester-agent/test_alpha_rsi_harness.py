@@ -122,3 +122,16 @@ def test_aggregate_wfa_fold_metrics_combines_all_folds() -> None:
     assert agg["wfaProfitableFoldRatio"] == pytest.approx(2 / 3, rel=1e-3)
     assert agg["oosExpectancy"] == pytest.approx((600.0 - 100.0 + 500.0) / 150.0, rel=1e-3)
     assert agg["oosCalmar"] == pytest.approx((1000.0 / 10000.0 * 100.0) / 5.0, rel=1e-3)
+
+
+def test_wfa_folds_align_to_mt5_day_prevents_same_day_ini_overlap() -> None:
+    from alpha_rsi_harness import _fmt_mt5_date
+
+    day = 86_400_000
+    t0 = 1750000000000  # mid-day UTC timestamp
+    folds = build_wfa_folds(t0, t0 + 120 * day, folds=4, embargo_sec=3600, align_to_mt5_day=True)
+    assert len(folds) == 4
+    for f in folds:
+        assert f.valid_start_utc_ms >= f.train_end_utc_ms + day
+        assert _fmt_mt5_date(f.valid_start_utc_ms) > _fmt_mt5_date(f.train_end_utc_ms)
+        assert f.valid_end_utc_ms > f.valid_start_utc_ms

@@ -105,6 +105,23 @@
                 </span>
               </template>
 
+              <!-- Level 2: Direct Leaves (2-level domain) -->
+              <el-menu-item
+                v-for="leaf in domain.children || []"
+                :key="leaf.key"
+                :index="leaf.key"
+              >
+                <el-icon class="branch-icon"><component :is="leaf.icon" /></el-icon>
+                <span class="menu-item-text">{{ leaf.label }}</span>
+                <span
+                  v-if="leaf.badgeKey && getBadge(leaf.badgeKey) > 0"
+                  class="menu-badge mono"
+                  :class="leaf.badgeTone || 'primary'"
+                >
+                  {{ formatBadge(getBadge(leaf.badgeKey)) }}
+                </span>
+              </el-menu-item>
+
               <!-- Level 2: Functional Module -->
               <el-sub-menu
                 v-for="branch in domain.branches || []"
@@ -589,7 +606,8 @@ import {
   flattenMenuLeaves,
   resolveActiveMenu,
   type MenuBadgeKey,
-  type MenuDomain
+  type MenuDomain,
+  type MenuLeaf
 } from '@/config/adminMenu';
 import CommandPalette from '@/components/CommandPalette.vue';
 import FavoriteMenuDialog from '@/components/FavoriteMenuDialog.vue';
@@ -694,6 +712,10 @@ const filteredMenuTree = computed<MenuDomain[]>(() => {
       if (hay.includes(q)) out.push(domain);
       continue;
     }
+    const directChildren = (domain.children || []).filter((leaf) => {
+      const hay = `${domain.label} ${leaf.label} ${(leaf.keywords || []).join(' ')}`.toLowerCase();
+      return hay.includes(q);
+    });
     const branches = (domain.branches || [])
       .map((branch) => {
         const children = branch.children.filter((leaf) => {
@@ -703,8 +725,12 @@ const filteredMenuTree = computed<MenuDomain[]>(() => {
         return children.length ? { ...branch, children } : null;
       })
       .filter((b): b is NonNullable<typeof b> => Boolean(b));
-    if (branches.length) {
-      out.push({ ...domain, branches });
+    if (directChildren.length || branches.length) {
+      out.push({
+        ...domain,
+        children: directChildren.length ? directChildren : undefined,
+        branches: branches.length ? branches : undefined
+      });
     }
   }
   return out;
@@ -721,8 +747,9 @@ const openMenuKeys = computed<string[]>(() => {
   }
   const keys: string[] = [FAV_SUBMENU_INDEX];
   const m = resolvedMenu.value;
-  if (m?.branch && activeFromFavKey.value !== m.leaf.key) {
-    keys.push(m.domain.key, m.branch.key);
+  if (m && !m.domain.leaf && activeFromFavKey.value !== m.leaf.key) {
+    keys.push(m.domain.key);
+    if (m.branch) keys.push(m.branch.key);
   }
   return keys;
 });
@@ -751,21 +778,20 @@ function getBadge(key?: MenuBadgeKey): number {
   }
 }
 
+function getDomainLeaves(domain: MenuDomain): MenuLeaf[] {
+  return [
+    ...(domain.children || []),
+    ...(domain.branches || []).flatMap((b) => b.children)
+  ];
+}
+
 function getDomainBadge(domain: MenuDomain): number {
-  let total = 0;
-  for (const b of domain.branches || []) {
-    for (const leaf of b.children) {
-      total += getBadge(leaf.badgeKey);
-    }
-  }
-  return total;
+  return getDomainLeaves(domain).reduce((total, leaf) => total + getBadge(leaf.badgeKey), 0);
 }
 
 function getDomainBadgeTone(domain: MenuDomain): 'danger' | 'primary' {
-  for (const b of domain.branches || []) {
-    for (const leaf of b.children) {
-      if (leaf.badgeTone === 'danger' && getBadge(leaf.badgeKey) > 0) return 'danger';
-    }
+  for (const leaf of getDomainLeaves(domain)) {
+    if (leaf.badgeTone === 'danger' && getBadge(leaf.badgeKey) > 0) return 'danger';
   }
   return 'primary';
 }

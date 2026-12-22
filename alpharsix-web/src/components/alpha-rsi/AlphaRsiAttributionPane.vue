@@ -67,6 +67,7 @@
         <el-button size="small" :disabled="!isAdmin" :loading="loadingSample" @click="loadSyntheticFixture">
           加载测试夹具
         </el-button>
+        <el-button size="small" :disabled="!isAdmin" @click="openMt5ArchiveDialog">从 MT5 存档导入</el-button>
         <el-button size="small" :disabled="!isAdmin" @click="importDialogVisible = true">导入 CSV/JSONL</el-button>
         <el-button size="small" type="primary" :disabled="!isAdmin" :loading="diagnosing" @click="runDiagnosis">
           AI 归因分析
@@ -171,6 +172,52 @@
       </el-table>
     </el-card>
 
+    <!-- Import from Existing MT5 Archive Dialog (Zero EA Code Modification) -->
+    <el-dialog v-model="mt5ArchiveDialogVisible" title="从已有 MT5 回测存档一键导入归因（免改 EA 源码）" width="560px">
+      <el-alert
+        title="直接复用「MT5 策略回测」的已存档成交明细，立即生成时段、持仓时长、星期与财经日历距离归因；微结构因子（ATR 分位、5s 波动、点差）需后续嵌入埋点头文件获取。"
+        type="info"
+        show-icon
+        :closable="false"
+        style="margin-bottom: 12px"
+      />
+      <el-form label-width="96px" size="small">
+        <el-form-item label="回测存档">
+          <el-select
+            v-model="archiveImportForm.archiveId"
+            :loading="loadingArchives"
+            filterable
+            style="width: 100%"
+            placeholder="选择已有的 MT5 回测存档"
+          >
+            <el-option
+              v-for="a in mt5Archives"
+              :key="a.archiveId"
+              :label="`${a.name || a.eaName || a.archiveId} (${a.symbol || '--'} · ${a.totalTrades ?? '?'}笔 · PF ${a.profitFactor != null ? a.profitFactor.toFixed(2) : '--'})`"
+              :value="a.archiveId"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="数据角色">
+          <el-select v-model="archiveImportForm.datasetRole" style="width: 220px">
+            <el-option label="TRAIN (训练区)" value="TRAIN" />
+            <el-option label="VALID (验证区)" value="VALID" />
+            <el-option label="UNASSIGNED (未分配)" value="UNASSIGNED" />
+          </el-select>
+          <span class="role-hint">物理禁止导入 HOLDOUT 盲测集</span>
+        </el-form-item>
+        <el-form-item label="Magic 槽位">
+          <el-input-number v-model="archiveImportForm.magicNumber" :min="0" :controls="false" style="width: 160px" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button size="small" @click="mt5ArchiveDialogVisible = false">取消</el-button>
+        <el-button size="small" type="primary" :loading="importingArchive" @click="submitImportFromArchive">
+          确认导入
+        </el-button>
+      </template>
+    </el-dialog>
+
     <!-- Import Dialog -->
     <el-dialog v-model="importDialogVisible" title="导入特征快照 (CSV / JSONL)" width="620px">
       <el-form label-width="100px" size="small">
@@ -225,10 +272,13 @@ import {
   fetchAttributionSummary,
   fetchDiagnoses,
   fetchExitDiagnostics,
+  fetchMt5BacktestArchives,
   fetchReconcile,
+  importAlphaRsiFromMt5Archive,
   importAlphaRsiSample,
   importAlphaRsiSnapshots,
-  triggerAiDiagnosis
+  triggerAiDiagnosis,
+  type Mt5ArchiveLite
 } from '@/api/alphaRsi';
 import type {
   AttributionSummary,
@@ -266,6 +316,7 @@ const factorOptions = [
 
 const heatmapPresets = [
   { label: '时段 × ATR分位', x: 'session_bucket', y: 'atr_pct_rank_60m' },
+  { label: '时段 × 持仓时长', x: 'session_bucket', y: 'hold_duration_sec' },
   { label: '5s波动/ATR × 点差/ATR', x: 'move_5s_atr_ratio', y: 'spread_atr_ratio' },
   { label: '事件前距离 × ATR分位', x: 'mins_to_high_impact_event', y: 'atr_pct_rank_60m' },
   { label: '偏离EMA20 × 持仓时长', x: 'dist_ema20_atr', y: 'hold_duration_sec' }
@@ -322,6 +373,15 @@ const loadingSample = ref(false);
 const diagnosing = ref(false);
 const importing = ref(false);
 const importDialogVisible = ref(false);
+const mt5ArchiveDialogVisible = ref(false);
+const loadingArchives = ref(false);
+const importingArchive = ref(false);
+const mt5Archives = ref<Mt5ArchiveLite[]>([]);
+const archiveImportForm = reactive({
+  archiveId: '',
+  datasetRole: 'TRAIN' as 'UNASSIGNED' | 'TRAIN' | 'VALID' | 'LIVE_OBS',
+  magicNumber: 0 as number | null
+});
 let refreshSeq = 0;
 let heatmapSeq = 0;
 
@@ -340,6 +400,46 @@ function formatSigned(v: number | null | undefined, digits: number): string {
 function valueTone(v: number | null | undefined): string {
   if (v == null || v === 0) return '';
   return v > 0 ? 'pos' : 'neg';
+}
+
+async function openMt5ArchiveDialog(): Promise<void> {
+  mt5ArchiveDialogVisible.value = true;
+  loadingArchives.value = true;
+  try {
+    mt5Archives.value = await fetchMt5BacktestArchives(filters.symbol || undefined);
+    if (!archiveImportForm.archiveId && mt5Archives.value.length > 0) {
+      archiveImportForm.archiveId = mt5Archives.value[0].archiveId;
+    }
+  } catch (err: unknown) {
+    ElMessage.error(err instanceof Error ? err.message : '加载 MT5 回测存档列表失败');
+  } finally {
+    loadingArchives.value = false;
+  }
+}
+
+async function submitImportFromArchive(): Promise<void> {
+  if (!archiveImportForm.archiveId) {
+    ElMessage.warning('请先选择一条 MT5 回测存档');
+    return;
+  }
+  importingArchive.value = true;
+  try {
+    const res = await importAlphaRsiFromMt5Archive({
+      archiveId: archiveImportForm.archiveId,
+      datasetRole: archiveImportForm.datasetRole,
+      magicNumber: archiveImportForm.magicNumber ?? 0
+    });
+    ElMessage.success(`已从 MT5 存档导入 ${res.inserted} 笔成交归因（跳过重复 ${res.skippedDuplicates}）`);
+    mt5ArchiveDialogVisible.value = false;
+    heatmapParams.xFactor = 'session_bucket';
+    heatmapParams.yFactor = 'hold_duration_sec';
+    emit('data-changed');
+    await refreshAll();
+  } catch (err: unknown) {
+    ElMessage.error(err instanceof Error ? err.message : '从 MT5 存档导入失败');
+  } finally {
+    importingArchive.value = false;
+  }
 }
 
 async function loadSummary(): Promise<void> {

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import math
-from typing import Sequence
+from collections.abc import Sequence
 
 from alpharsix_rsi.domain.policies import LOW_SAMPLE_CELL_THRESHOLD
 from alpharsix_rsi.domain.schemas import (
@@ -24,8 +24,8 @@ def _quantile(sorted_vals: Sequence[float], q: float) -> float:
     if len(sorted_vals) == 1:
         return round(sorted_vals[0], 4)
     pos = q * (len(sorted_vals) - 1)
-    lo = int(math.floor(pos))
-    hi = int(math.ceil(pos))
+    lo = math.floor(pos)
+    hi = math.ceil(pos)
     if lo == hi:
         return round(sorted_vals[lo], 4)
     frac = pos - lo

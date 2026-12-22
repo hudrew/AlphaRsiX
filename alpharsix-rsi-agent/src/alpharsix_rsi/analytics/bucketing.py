@@ -47,11 +47,9 @@ def compute_summary(snapshots: list[FeatureSnapshot]) -> AttributionSummary:
     max_dd = 0.0
     for s in sorted(executed, key=lambda item: item.open_time_utc_ms):
         eq += float(s.net_profit_usd or 0.0)
-        if eq > peak:
-            peak = eq
+        peak = max(peak, eq)
         dd = peak - eq
-        if dd > max_dd:
-            max_dd = dd
+        max_dd = max(max_dd, dd)
 
     slips = [s.expected_slippage_pips for s in executed if s.expected_slippage_pips is not None]
     avg_slip = round(sum(slips) / len(slips), 4) if slips else None

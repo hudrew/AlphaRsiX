@@ -31,6 +31,7 @@ export interface MenuDomain {
   label: string;
   icon: string;
   leaf?: MenuLeaf;
+  children?: MenuLeaf[];
   branches?: MenuBranch[];
 }
 
@@ -256,49 +257,42 @@ export const ADMIN_MENU_TREE: MenuDomain[] = [
     key: 'domain-alpha-rsi',
     label: 'α-Rsi 自进化',
     icon: 'MagicStick',
-    branches: [
+    children: [
       {
-        key: 'branch-alpha-rsi-workbench',
-        label: '策略自进化',
-        icon: 'MagicStick',
-        children: [
-          {
-            key: '/alpha-rsi?tab=attribution',
-            path: '/alpha-rsi',
-            tab: 'attribution',
-            label: '归因实验室',
-            icon: 'Histogram',
-            keywords: ['α-rsi', 'alpha-rsi', '归因', '热力图', 'atr', '时段', '5s波动']
-          },
-          {
-            key: '/alpha-rsi?tab=arena',
-            path: '/alpha-rsi',
-            tab: 'arena',
-            label: '进化竞技场',
-            icon: 'Cpu',
-            keywords: ['α-rsi', 'alpha-rsi', '进化', 'agent', 'harness', 'langgraph', '迭代'],
-            badgeKey: 'rsiRunning',
-            badgeTone: 'primary'
-          },
-          {
-            key: '/alpha-rsi?tab=registry',
-            path: '/alpha-rsi',
-            tab: 'registry',
-            label: '策略基因库',
-            icon: 'Collection',
-            keywords: ['α-rsi', 'alpha-rsi', '策略', 'ea', 'mq5', 'set', '晋升', '审批'],
-            badgeKey: 'rsiPendingApprove',
-            badgeTone: 'danger'
-          },
-          {
-            key: '/alpha-rsi?tab=config',
-            path: '/alpha-rsi',
-            tab: 'config',
-            label: 'Harness 配置',
-            icon: 'Tools',
-            keywords: ['α-rsi', 'alpha-rsi', 'harness', '门禁', '预算', '模型', '插槽']
-          }
-        ]
+        key: '/alpha-rsi?tab=attribution',
+        path: '/alpha-rsi',
+        tab: 'attribution',
+        label: '归因实验室',
+        icon: 'Histogram',
+        keywords: ['α-rsi', 'alpha-rsi', '归因', '热力图', 'atr', '时段', '5s波动']
+      },
+      {
+        key: '/alpha-rsi?tab=arena',
+        path: '/alpha-rsi',
+        tab: 'arena',
+        label: '进化竞技场',
+        icon: 'Cpu',
+        keywords: ['α-rsi', 'alpha-rsi', '进化', 'agent', 'harness', 'langgraph', '迭代'],
+        badgeKey: 'rsiRunning',
+        badgeTone: 'primary'
+      },
+      {
+        key: '/alpha-rsi?tab=registry',
+        path: '/alpha-rsi',
+        tab: 'registry',
+        label: '策略基因库',
+        icon: 'Collection',
+        keywords: ['α-rsi', 'alpha-rsi', '策略', 'ea', 'mq5', 'set', '晋升', '审批'],
+        badgeKey: 'rsiPendingApprove',
+        badgeTone: 'danger'
+      },
+      {
+        key: '/alpha-rsi?tab=config',
+        path: '/alpha-rsi',
+        tab: 'config',
+        label: 'Harness 配置',
+        icon: 'Tools',
+        keywords: ['α-rsi', 'alpha-rsi', 'harness', '门禁', '预算', '模型', '插槽']
       }
     ]
   },
@@ -602,6 +596,9 @@ export function flattenMenuLeaves(): FlattenedMenuItem[] {
     if (domain.leaf) {
       result.push({ ...domain.leaf, domainLabel: domain.label });
     }
+    for (const leaf of domain.children || []) {
+      result.push({ ...leaf, domainLabel: domain.label });
+    }
     for (const branch of domain.branches || []) {
       for (const leaf of branch.children) {
         result.push({
@@ -644,6 +641,15 @@ export function resolveActiveMenu(path: string, rawTab?: string | null): Resolve
   for (const domain of ADMIN_MENU_TREE) {
     if (domain.leaf && domain.leaf.path === normalizedPath) {
       return { domain, leaf: domain.leaf };
+    }
+    for (const leaf of domain.children || []) {
+      if (leaf.path !== normalizedPath) continue;
+      if (tab && leaf.tab === tab) {
+        return { domain, leaf };
+      }
+      if (!pathFallback) {
+        pathFallback = { domain, leaf };
+      }
     }
     for (const branch of domain.branches || []) {
       for (const leaf of branch.children) {

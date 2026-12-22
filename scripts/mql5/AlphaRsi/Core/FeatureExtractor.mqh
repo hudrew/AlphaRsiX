@@ -64,6 +64,18 @@ public:
       return (m_atr_m1_handle != INVALID_HANDLE && m_atr_m5_handle != INVALID_HANDLE && m_ema20_m5_handle != INVALID_HANDLE);
    }
 
+   // Update broker UTC offset dynamically across DST transitions (e.g. +7200 winter / +10800 summer)
+   // instead of freezing a single constant offset for multi-month Strategy Tester runs.
+   void SetBrokerUtcOffsetSec(const int broker_utc_offset_sec)
+   {
+      m_broker_utc_offset_sec = broker_utc_offset_sec;
+   }
+
+   int GetBrokerUtcOffsetSec() const
+   {
+      return m_broker_utc_offset_sec;
+   }
+
    void Deinit()
    {
       if(m_atr_m1_handle != INVALID_HANDLE) IndicatorRelease(m_atr_m1_handle);

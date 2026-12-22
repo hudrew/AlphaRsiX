@@ -242,6 +242,7 @@ class ControlPlaneIntegrationTest {
                         "POST /api/mt5/alpha-rsi/profiles",
                         "POST /api/mt5/alpha-rsi/snapshots/backfill-shadow",
                         "POST /api/mt5/alpha-rsi/snapshots/import",
+                        "POST /api/mt5/alpha-rsi/snapshots/import-from-mt5-archive",
                         "POST /api/mt5/alpha-rsi/snapshots/import-sample",
                         "POST /api/mt5/alpha-rsi/verification/monte-carlo",
                         "PUT /api/mt5/alpha-rsi/harness-config"));

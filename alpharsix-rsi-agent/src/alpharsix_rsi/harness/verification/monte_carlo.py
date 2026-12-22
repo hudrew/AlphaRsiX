@@ -12,8 +12,8 @@ def _quantile(sorted_vals: list[float], q: float) -> float:
     if len(sorted_vals) == 1:
         return round(sorted_vals[0], 4)
     pos = q * (len(sorted_vals) - 1)
-    lo = int(math.floor(pos))
-    hi = int(math.ceil(pos))
+    lo = math.floor(pos)
+    hi = math.ceil(pos)
     if lo == hi:
         return round(sorted_vals[lo], 4)
     frac = pos - lo
@@ -67,11 +67,9 @@ def run_monte_carlo_bootstrap(req: MonteCarloRequest) -> MonteCarloResponse:
 
         for idx, r in enumerate(sampled):
             equity += r
-            if equity > peak:
-                peak = equity
+            peak = max(peak, equity)
             dd = peak - equity
-            if dd > max_dd:
-                max_dd = dd
+            max_dd = max(max_dd, dd)
 
             daily_pnl += r
             if daily_pnl <= -abs(req.daily_loss_limit_pct):

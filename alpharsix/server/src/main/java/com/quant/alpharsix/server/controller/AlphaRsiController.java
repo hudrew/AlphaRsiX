@@ -64,6 +64,13 @@ public class AlphaRsiController {
         return service.importSyntheticFixture();
     }
 
+    @PostMapping("/snapshots/import-from-mt5-archive")
+    @AuditLog(module = "ALPHA_RSI", action = "importFromMt5Archive")
+    public AlphaRsiDtos.ImportSnapshotsResult importFromMt5Archive(
+            @RequestBody AlphaRsiDtos.ImportFromMt5ArchiveRequest req) {
+        return service.importFromMt5Archive(req);
+    }
+
     @PostMapping("/snapshots/backfill-shadow")
     @AuditLog(module = "ALPHA_RSI", action = "backfillShadowOutcomes")
     public AlphaRsiDtos.BackfillShadowResult backfillShadow(

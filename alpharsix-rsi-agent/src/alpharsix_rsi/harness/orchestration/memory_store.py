@@ -3,7 +3,6 @@ from __future__ import annotations
 import hashlib
 import re
 
-
 _TOKEN_RE = re.compile(r"[a-zA-Z0-9_]+|[\u4e00-\u9fff]+")
 
 

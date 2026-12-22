@@ -2,12 +2,15 @@ package com.quant.alpharsix.server.service;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.quant.alpharsix.backtest.admin.Mt5BacktestReportParser;
+import com.quant.alpharsix.backtest.admin.Mt5BacktestService;
 import com.quant.alpharsix.common.api.ErrorCode;
 import com.quant.alpharsix.common.exception.BizException;
 import com.quant.alpharsix.common.util.AtomicFileUtils;
 import com.quant.alpharsix.server.dto.AlphaRsiDtos;
 import com.quant.alpharsix.server.framework.config.AlpharsixServerProperties;
 import com.quant.alpharsix.server.framework.util.JsonYamlUtils;
+import jakarta.annotation.PreDestroy;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.http.MediaType;
@@ -31,6 +34,9 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 @Slf4j
@@ -65,6 +71,12 @@ public class AlphaRsiService {
     );
     private final Map<String, java.util.concurrent.atomic.AtomicBoolean> campaignStopFlags =
             new java.util.concurrent.ConcurrentHashMap<>();
+    private final AtomicInteger orchestratorThreadSeq = new AtomicInteger(1);
+    private final ExecutorService campaignExecutor = Executors.newFixedThreadPool(2, runnable -> {
+        Thread t = new Thread(runnable, "alpha-rsi-orchestrator-" + orchestratorThreadSeq.getAndIncrement());
+        t.setDaemon(true);
+        return t;
+    });
 
     public AlphaRsiService(
             AlphaRsiStore store,
@@ -76,6 +88,12 @@ public class AlphaRsiService {
         this.portalContext = portalContext;
         this.restClient = restClient;
         this.harnessConfig.set(loadHarnessConfigSafe());
+    }
+
+    @PreDestroy
+    public void shutdownOrchestrator() {
+        campaignStopFlags.values().forEach(flag -> flag.set(true));
+        campaignExecutor.shutdownNow();
     }
 
     public AlphaRsiDtos.AlphaRsiHealth getHealth() {
@@ -254,6 +272,116 @@ public class AlphaRsiService {
         );
     }
 
+    public AlphaRsiDtos.ImportSnapshotsResult importFromMt5Archive(AlphaRsiDtos.ImportFromMt5ArchiveRequest req) {
+        if (req == null || req.archiveId() == null || req.archiveId().isBlank()) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "archiveId 不能为空");
+        }
+        String role = (req.datasetRole() == null || req.datasetRole().isBlank())
+                ? "TRAIN" : req.datasetRole().trim().toUpperCase(Locale.ROOT);
+        if (FORBIDDEN_ROLES.contains(role)) {
+            throw new BizException(ErrorCode.FORBIDDEN,
+                    "红线拦截：严禁将 HOLDOUT 盲测数据导入归因或训练底座 (datasetRole=" + role + ")");
+        }
+        if (portalContext == null || portalContext.getMt5BacktestService() == null) {
+            throw new BizException(ErrorCode.INTERNAL_ERROR, "MT5 回测存档服务不可用");
+        }
+        String archiveId = req.archiveId().trim();
+        Mt5BacktestService bt = portalContext.getMt5BacktestService();
+        Mt5BacktestService.ArchiveSummary summary;
+        List<Mt5BacktestReportParser.TradeRecord> trades;
+        try {
+            summary = bt.getArchiveSummary(archiveId);
+            trades = bt.readAllArchiveTrades(archiveId);
+        } catch (IllegalArgumentException ex) {
+            throw new BizException(ErrorCode.NOT_FOUND, ex.getMessage());
+        }
+        if (trades == null || trades.isEmpty()) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "该 MT5 回测存档不包含逐笔平仓明细: " + archiveId);
+        }
+
+        // Estimate 1R risk unit from median losing trade magnitude (never fabricates ATR/slippage/MFE/MAE)
+        List<Double> lossMagnitudes = trades.stream()
+                .map(Mt5BacktestReportParser.TradeRecord::netProfit)
+                .filter(p -> Double.isFinite(p) && p < -1e-9)
+                .map(Math::abs)
+                .sorted()
+                .toList();
+        Double unitRiskUsd = lossMagnitudes.isEmpty()
+                ? null
+                : lossMagnitudes.get(lossMagnitudes.size() / 2);
+
+        String fallbackSym = (summary.symbol != null && !summary.symbol.isBlank())
+                ? summary.symbol.trim().toUpperCase(Locale.ROOT)
+                : "XAUUSD";
+        long magic = req.magicNumber() != null ? req.magicNumber() : 0L;
+        List<AlphaRsiDtos.SnapshotRecord> rows = new ArrayList<>(trades.size());
+        for (int i = 0; i < trades.size(); i++) {
+            Mt5BacktestReportParser.TradeRecord tr = trades.get(i);
+            long openMs = tr.openTimeUtcMs() > 0 ? tr.openTimeUtcMs() : tr.closeTimeUtcMs();
+            if (openMs <= 0) {
+                continue;
+            }
+            Long closeMs = tr.closeTimeUtcMs() > 0 ? tr.closeTimeUtcMs() : null;
+            Long holdSec = (closeMs != null && closeMs >= openMs) ? ((closeMs - openMs) / 1000L) : null;
+            var zdt = Instant.ofEpochMilli(openMs).atZone(ZoneOffset.UTC);
+            int hourUtc = zdt.getHour();
+            int weekdayUtc = zdt.getDayOfWeek().getValue();
+            String sym = (tr.symbol() != null && !tr.symbol().isBlank())
+                    ? tr.symbol().trim().toUpperCase(Locale.ROOT) : fallbackSym;
+            String dir = "SELL".equalsIgnoreCase(tr.side()) ? "SELL" : "BUY";
+            Double rMult = (unitRiskUsd != null && unitRiskUsd > 1e-9)
+                    ? round4(tr.netProfit() / unitRiskUsd) : null;
+            String uid = tr.ticket() > 0 ? ("mt5_" + archiveId + "_" + tr.ticket()) : ("mt5_" + archiveId + "_" + i);
+
+            Map<String, Object> extra = new LinkedHashMap<>();
+            extra.put("derived_from_mt5_archive", true);
+            extra.put("archive_id", archiveId);
+            if (summary.eaName != null && !summary.eaName.isBlank()) {
+                extra.put("ea_name", summary.eaName);
+            }
+            if (tr.volume() > 0) {
+                extra.put("volume", tr.volume());
+            }
+
+            rows.add(new AlphaRsiDtos.SnapshotRecord(
+                    "v1",
+                    "BACKTEST",
+                    role,
+                    archiveId,
+                    req.profileId(),
+                    uid,
+                    tr.ticket(),
+                    magic,
+                    sym,
+                    dir,
+                    "EXECUTED",
+                    openMs,
+                    closeMs,
+                    resolveSessionBucket(hourUtc),
+                    hourUtc,
+                    weekdayUtc,
+                    null, null, null, null, null, null, null, null, null,
+                    "UNKNOWN",
+                    null,
+                    round2(tr.netProfit()),
+                    rMult,
+                    null, null,
+                    holdSec,
+                    null, null,
+                    null, null, null,
+                    extra
+            ));
+        }
+
+        List<AlphaRsiDtos.SnapshotRecord> enriched = enrichWithEconomicCalendar(rows);
+        int[] counts = store.insertSnapshots(enriched, System.currentTimeMillis());
+        List<String> warnings = List.of(
+                "已从 MT5 回测存档（" + archiveId + "）零改码导入基础成交归因（时段/星期/持仓时长/财经日历距离/净盈亏）；"
+                        + "微结构因子（ATR 分位、5s 波动、点差、MFE/MAE）需嵌入 FeatureSnapshotLogger.mqh 后获取。"
+        );
+        return new AlphaRsiDtos.ImportSnapshotsResult(enriched.size(), counts[0], counts[1], warnings);
+    }
+
     public AlphaRsiDtos.AttributionSummary getSummary(
             String symbol, String runMode, Long magicNumber, String signalAction, Long fromUtcMs, Long toUtcMs) {
         List<AlphaRsiDtos.SnapshotRecord> snaps =
@@ -360,8 +488,16 @@ public class AlphaRsiService {
             pyPayload.put("symbol", symbol);
             pyPayload.put("x_factor", xFactor);
             pyPayload.put("y_factor", yFactor);
-            pyPayload.put("provider", req.provider() != null ? req.provider() : harnessConfig.get().defaultProvider());
-            if (req.model() != null && !req.model().isBlank()) pyPayload.put("model", req.model());
+            AlphaRsiDtos.HarnessConfig cfg = harnessConfig.get();
+            pyPayload.put("provider", req.provider() != null ? req.provider() : cfg.defaultProvider());
+            String resolvedModel = (req.model() != null && !req.model().isBlank())
+                    ? req.model().trim()
+                    : (cfg.roleModels() != null && cfg.roleModels().get("analyst") != null && !cfg.roleModels().get("analyst").isBlank()
+                    ? cfg.roleModels().get("analyst").trim()
+                    : cfg.defaultModel());
+            if (resolvedModel != null && !resolvedModel.isBlank()) {
+                pyPayload.put("model", resolvedModel);
+            }
             pyPayload.put("snapshots", snaps.stream().map(this::toPythonSnapshotMap).toList());
 
             var spec = restClient.post()
@@ -1656,11 +1792,8 @@ public class AlphaRsiService {
                 c.createdBy(), c.createdAtUtcMs(), now, c.datasetVersionSha256(), c.regimeFilter()
         );
         store.upsertCampaign(updated);
-        // Launch bounded asynchronous candidate orchestration via Python dual-loop (never fabricates MT5 Tester scores)
-        Thread worker = new Thread(() -> runDualLoopOrchestration(campaignId, stopFlag, actor),
-                "alpha-rsi-campaign-" + campaignId);
-        worker.setDaemon(true);
-        worker.start();
+        // Launch bounded asynchronous candidate orchestration via managed daemon pool (never fabricates MT5 Tester scores)
+        campaignExecutor.submit(() -> runDualLoopOrchestration(campaignId, stopFlag, actor));
         return new AlphaRsiDtos.CampaignControlResponse(campaignId, "RUNNING", "战役已启动 (" + actor + ")", now);
     }
 
@@ -1981,10 +2114,7 @@ public class AlphaRsiService {
 
         boolean autoAdvance = "RUNNING".equals(nextStatus);
         if (autoAdvance) {
-            Thread worker = new Thread(() -> runDualLoopOrchestration(campaignId, stopFlag, actor),
-                    "alpha-rsi-campaign-next-" + campaignId + "-g" + (nextGen + 1));
-            worker.setDaemon(true);
-            worker.start();
+            campaignExecutor.submit(() -> runDualLoopOrchestration(campaignId, stopFlag, actor));
         }
         return new AlphaRsiDtos.TesterReceiptResponse(trial, nextStatus, autoAdvance);
     }
@@ -2296,6 +2426,8 @@ public class AlphaRsiService {
         policyMap.put("trim_min_count", cfg.trimMinCount() != null ? cfg.trimMinCount() : 3);
         policyMap.put("max_correlation_existing", cfg.maxCorrelationExisting() != null ? cfg.maxCorrelationExisting() : 0.70);
         policyMap.put("min_embargo_sec", embargoSec);
+        policyMap.put("slippage_stress_multiplier", cfg.slippageStressMultiplier() != null ? cfg.slippageStressMultiplier() : 1.50);
+        policyMap.put("plateau_perturb_ratio", cfg.plateauPerturbRatio() != null ? cfg.plateauPerturbRatio() : 0.10);
 
         int defaultWallMin = cfg.maxWallTimeMin() != null ? cfg.maxWallTimeMin() : 120;
         Map<String, Object> reqBudget = req.budgetConfig() != null ? req.budgetConfig() : Map.of();
@@ -2602,12 +2734,14 @@ public class AlphaRsiService {
         if (cur == null) {
             throw new BizException(ErrorCode.NOT_FOUND, "未找到候选晋升记录: " + promotionId);
         }
-        if (!"APPROVED_FOR_LIVE_EXPORT".equals(cur.stage())
+        if (!"APPROVED_EXPORT".equals(cur.stage())
                 || !Boolean.TRUE.equals(cur.holdoutPass())
                 || cur.holdoutPreregId() == null
-                || cur.holdoutPreregId().isBlank()) {
+                || cur.holdoutPreregId().isBlank()
+                || cur.exportBundleSha256() == null
+                || cur.exportBundleSha256().isBlank()) {
             throw new BizException(ErrorCode.FORBIDDEN,
-                    "红线拦截：仅在一次性 HOLDOUT 核验通过并人工签发至 APPROVED_FOR_LIVE_EXPORT 后允许导出制品包。");
+                    "红线拦截：仅在一次性 HOLDOUT 核验通过、具备独立签发摘要并人工批准至 APPROVED_EXPORT 后允许导出制品包。");
         }
         AlphaRsiDtos.EaProfileRecord profile = store.getProfile(cur.profileId());
         String coreSha = profile != null && profile.coreManifestSha256() != null ? profile.coreManifestSha256() : "";

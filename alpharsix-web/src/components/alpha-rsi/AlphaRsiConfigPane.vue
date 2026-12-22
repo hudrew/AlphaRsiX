@@ -201,17 +201,11 @@
             <span class="floor-hint">范围 10~480 分钟</span>
           </div>
         </el-form-item>
-        <el-form-item label="Analyst 角色模型 (留空用默认)">
-          <el-input v-model="roleModelsForm.analyst" placeholder="如 deepseek-chat / qwen-plus" style="width: 220px" />
-        </el-form-item>
-        <el-form-item label="Strategist 角色模型">
-          <el-input v-model="roleModelsForm.strategist" placeholder="如 deepseek-reasoner" style="width: 220px" />
-        </el-form-item>
-        <el-form-item label="Critic 红队模型">
-          <el-input v-model="roleModelsForm.critic" placeholder="如 gpt-4o-mini / qwen-max" style="width: 220px" />
-        </el-form-item>
-        <el-form-item label="Reflector 反思模型">
-          <el-input v-model="roleModelsForm.reflector" placeholder="如 deepseek-chat" style="width: 220px" />
+        <el-form-item label="Analyst 归因诊断模型">
+          <div class="field-wrap">
+            <el-input v-model="roleModelsForm.analyst" placeholder="留空复用默认模型" style="width: 220px" />
+            <span class="floor-hint">仅归因诊断调用 LLM；变异/红队/反思当前为确定性引擎</span>
+          </div>
         </el-form-item>
       </el-form>
     </el-card>

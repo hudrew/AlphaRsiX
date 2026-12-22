@@ -36,6 +36,32 @@ export function importAlphaRsiSample(): Promise<ImportSnapshotsResult> {
   return apiRequest<ImportSnapshotsResult>('/mt5/alpha-rsi/snapshots/import-sample', 'POST');
 }
 
+export interface Mt5ArchiveLite {
+  archiveId: string;
+  name?: string;
+  eaName?: string;
+  symbol?: string;
+  timeframe?: string;
+  totalTrades?: number;
+  profitFactor?: number;
+  netProfit?: number;
+}
+
+export async function fetchMt5BacktestArchives(symbol?: string): Promise<Mt5ArchiveLite[]> {
+  const suffix = symbol ? `?symbol=${encodeURIComponent(symbol)}` : '';
+  const res = await apiRequest<{ archives?: Mt5ArchiveLite[] }>(`/mt5/backtest/archives${suffix}`);
+  return res?.archives ?? [];
+}
+
+export function importAlphaRsiFromMt5Archive(payload: {
+  archiveId: string;
+  datasetRole?: 'UNASSIGNED' | 'TRAIN' | 'VALID' | 'LIVE_OBS';
+  magicNumber?: number | null;
+  profileId?: string | null;
+}): Promise<ImportSnapshotsResult> {
+  return apiRequest<ImportSnapshotsResult>('/mt5/alpha-rsi/snapshots/import-from-mt5-archive', 'POST', payload);
+}
+
 export function fetchAttributionSummary(params: {
   symbol?: string;
   runMode?: string;

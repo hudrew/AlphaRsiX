@@ -11,7 +11,7 @@
     <el-card shadow="never">
       <template #header>
         <div class="card-hdr">
-          <span>进化战役列表 (t_rsi_campaign)</span>
+          <span>进化战役列表</span>
           <div class="hdr-actions">
             <el-button size="small" :loading="loading" @click="loadAll">刷新</el-button>
             <el-button size="small" type="primary" :disabled="!isAdmin" @click="openCreateDialog">新建战役</el-button>
@@ -161,7 +161,7 @@
         <el-table-column label="Fitness" width="95">
           <template #default="{ row }">{{ row.fitnessScore != null ? row.fitnessScore.toFixed(4) : '-' }}</template>
         </el-table-column>
-        <el-table-column label="Deflated" width="95">
+        <el-table-column label="多重检验折损" width="105">
           <template #default="{ row }">{{ row.deflatedPenalty != null ? row.deflatedPenalty.toFixed(4) : '-' }}</template>
         </el-table-column>
         <el-table-column prop="rejectDetail" label="门禁/拦截说明" min-width="200" show-overflow-tooltip />
@@ -176,7 +176,7 @@
 
     <el-card v-if="memories.length" shadow="never">
       <template #header>
-        <div class="card-hdr"><span>进化教训记忆 (t_rsi_evolution_memory)</span></div>
+        <div class="card-hdr"><span>进化教训记忆库</span></div>
       </template>
       <el-table :data="memories" size="small">
         <el-table-column prop="lessonType" label="类型" width="140" />
@@ -212,9 +212,9 @@
         </el-form-item>
         <el-form-item label="进化层级">
           <el-select v-model="form.evolutionLevel" style="width: 100%">
-            <el-option label="L1_SET（有界 .set 参数高原寻优）" value="L1_SET" />
-            <el-option label="L2_DSL（规则表达式入场过滤插槽）" value="L2_DSL" />
-            <el-option label="L3_SLOT_CODE（受控出场插槽函数）" value="L3_SLOT_CODE" />
+            <el-option label="L1_SET（推荐：有界 .set 参数高原寻优）" value="L1_SET" />
+            <el-option label="L2_DSL（进阶：规则表达式入场过滤插槽）" value="L2_DSL" />
+            <el-option label="L3_SLOT_CODE（进阶：受控出场插槽函数）" value="L3_SLOT_CODE" />
           </el-select>
         </el-form-item>
         <el-form-item label="行情五态专项 (可选)">
@@ -225,6 +225,13 @@
             <el-option label="LOW_VOL_SQUEEZE" value="LOW_VOL_SQUEEZE" />
             <el-option label="SHOCK_SPIKE" value="SHOCK_SPIKE" />
           </el-select>
+          <span
+            v-if="form.regimeFilter || form.evolutionLevel !== 'L1_SET'"
+            class="hint-txt"
+            style="display: block; margin-top: 4px"
+          >
+            提示：MT5 离线回测严守零 DLL 隔离，五态标签与宏观事件距离需在 FILE_COMMON 提供离线查表文件后才生效，建议先从 L1_SET 起步。
+          </span>
         </el-form-item>
         <el-form-item label="TRAIN 训练区间">
           <el-date-picker

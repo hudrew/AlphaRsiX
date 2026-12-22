@@ -51,20 +51,38 @@ def assert_portable_isolated(tester_dir: Path, live_dirs: Iterable[Path]) -> Non
             )
 
 
+_MS_PER_DAY = 86_400_000
+
+
+def _floor_utc_day_ms(utc_ms: int) -> int:
+    return (utc_ms // _MS_PER_DAY) * _MS_PER_DAY
+
+
+def _ceil_utc_day_ms(utc_ms: int) -> int:
+    return ((utc_ms + _MS_PER_DAY - 1) // _MS_PER_DAY) * _MS_PER_DAY
+
+
 def build_wfa_folds(
     train_start_utc_ms: int,
     valid_end_utc_ms: int,
     folds: int,
     embargo_sec: int = 3600,
+    *,
+    align_to_mt5_day: bool = False,
 ) -> list[WfaFoldWindow]:
-    """Split [train_start, valid_end] into rolling WFA folds with mandatory Purge/Embargo gap."""
+    """Split [train_start, valid_end] into rolling WFA folds with mandatory Purge/Embargo gap.
+
+    When align_to_mt5_day=True, enforces strict UTC calendar-day separation between train_end
+    and valid_start whenever embargo_sec > 0 so MT5 INI YYYY.MM.DD dates never overlap on the same day.
+    """
     if folds < 1:
         raise ValueError("folds must be >= 1")
     if embargo_sec < 0:
         raise ValueError("embargo_sec must be >= 0")
     total_span = valid_end_utc_ms - train_start_utc_ms
     embargo_ms = embargo_sec * 1000
-    if total_span <= embargo_ms * (folds + 1):
+    effective_gap_ms = max(embargo_ms, _MS_PER_DAY) if (align_to_mt5_day and embargo_sec > 0) else embargo_ms
+    if total_span <= effective_gap_ms * (folds + 1):
         raise ValueError("Time range too narrow for requested WFA folds and embargo_sec")
 
     step = total_span // (folds + 1)
@@ -72,8 +90,15 @@ def build_wfa_folds(
     for i in range(folds):
         t_start = train_start_utc_ms
         t_end = train_start_utc_ms + step * (i + 1)
-        v_start = t_end + embargo_ms
+        if align_to_mt5_day:
+            t_end = _floor_utc_day_ms(t_end)
+            min_v_start = t_end + effective_gap_ms
+            v_start = _ceil_utc_day_ms(min_v_start) if embargo_sec > 0 else t_end
+        else:
+            v_start = t_end + embargo_ms
         v_end = valid_end_utc_ms if i == folds - 1 else (train_start_utc_ms + step * (i + 2))
+        if align_to_mt5_day and i < folds - 1:
+            v_end = _floor_utc_day_ms(v_end)
         if v_end <= v_start:
             raise ValueError(f"Fold {i + 1} has empty validation window after embargo")
         windows.append(WfaFoldWindow(i + 1, t_start, t_end, v_start, v_end))

@@ -54,4 +54,26 @@ describe('config/adminMenu.ts', () => {
     });
     expect(buildMenuTarget({ path: '/dashboard' })).toEqual({ path: '/dashboard' });
   });
+
+  it('keeps α-Rsi 自进化 as a 2-level domain with direct leaves and no middle branch', () => {
+    const alphaRsi = ADMIN_MENU_TREE.find((d) => d.key === 'domain-alpha-rsi');
+    expect(alphaRsi).toBeDefined();
+    expect(alphaRsi?.branches).toBeUndefined();
+    expect(alphaRsi?.children?.map((c) => c.label)).toEqual([
+      '归因实验室',
+      '进化竞技场',
+      '策略基因库',
+      'Harness 配置'
+    ]);
+
+    const arena = resolveActiveMenu('/alpha-rsi', 'arena');
+    expect(arena?.domain.label).toBe('α-Rsi 自进化');
+    expect(arena?.branch).toBeUndefined();
+    expect(arena?.leaf.key).toBe('/alpha-rsi?tab=arena');
+
+    const fallback = resolveActiveMenu('/alpha-rsi', null);
+    expect(fallback?.domain.label).toBe('α-Rsi 自进化');
+    expect(fallback?.branch).toBeUndefined();
+    expect(fallback?.leaf.key).toBe('/alpha-rsi?tab=attribution');
+  });
 });

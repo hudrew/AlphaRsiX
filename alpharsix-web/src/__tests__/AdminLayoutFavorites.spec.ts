@@ -92,3 +92,37 @@ it('gives the chart workspace the narrow viewport and still lets the user open n
     vi.unstubAllGlobals();
   }
 }, 15_000);
+
+it('renders α-Rsi 自进化 as a 2-level submenu without a redundant middle branch', async () => {
+  localStorage.clear();
+  const pinia = createPinia();
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [{ path: '/alpha-rsi', component: { template: '<div>AlphaRsi</div>' } }],
+  });
+  await router.push({ path: '/alpha-rsi', query: { tab: 'arena' } });
+  const wrapper = mount(AdminLayout, {
+    global: {
+      plugins: [pinia, router, ElementPlus],
+      components: { Expand, Fold, Setting, Star },
+      stubs: { FavoriteMenuDialog: true, CommandPalette: true },
+    },
+  });
+  try {
+    await flushPromises();
+    const alphaSubmenu = wrapper.findAll('.el-sub-menu').find((node) => node.text().includes('α-Rsi 自进化'));
+    expect(alphaSubmenu).toBeDefined();
+    expect(alphaSubmenu!.classes()).toContain('is-opened');
+    expect(alphaSubmenu!.findAll('.el-sub-menu')).toHaveLength(0);
+    expect(alphaSubmenu!.text()).not.toContain('策略自进化');
+    expect(alphaSubmenu!.findAll('.el-menu-item').map((n) => n.text())).toEqual([
+      '归因实验室',
+      '进化竞技场',
+      '策略基因库',
+      'Harness 配置',
+    ]);
+    expect(wrapper.findAll('.el-breadcrumb__inner').map((n) => n.text())).toEqual(['α-Rsi 自进化', '进化竞技场']);
+  } finally {
+    wrapper.unmount();
+  }
+}, 15_000);

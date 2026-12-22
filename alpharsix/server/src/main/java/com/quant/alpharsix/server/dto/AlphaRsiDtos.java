@@ -56,6 +56,13 @@ public final class AlphaRsiDtos {
             String content
     ) {}
 
+    public record ImportFromMt5ArchiveRequest(
+            String archiveId,
+            String datasetRole,
+            Long magicNumber,
+            String profileId
+    ) {}
+
     public record ImportSnapshotsResult(
             int totalParsed,
             int inserted,

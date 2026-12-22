@@ -74,7 +74,13 @@ def prepare_alpha_rsi_tester_bundle(
     """Validate portable isolation, lock Core SHA-256, generate WFA folds and Model=4 tester INIs."""
     assert_portable_isolated(tester_dir, live_dirs)
     core_sha = compute_core_manifest_sha256(ea_root, core_rel_paths)
-    folds = build_wfa_folds(train_start_utc_ms, valid_end_utc_ms, wfa_folds, embargo_sec=embargo_sec)
+    folds = build_wfa_folds(
+        train_start_utc_ms,
+        valid_end_utc_ms,
+        wfa_folds,
+        embargo_sec=embargo_sec,
+        align_to_mt5_day=True,
+    )
     ini_files: List[dict] = []
     for f in folds:
         report_name = f"{report_prefix}_fold{f.fold_index}"

@@ -999,6 +999,16 @@ public final class Mt5BacktestService implements AutoCloseable {
         return Mt5BacktestDiagnosticExtractor.analyzePortfolio(archives);
     }
 
+    public ArchiveSummary getArchiveSummary(String archiveId) {
+        return requireArchive(archiveId);
+    }
+
+    public List<Mt5BacktestReportParser.TradeRecord> readAllArchiveTrades(String archiveId) {
+        requireArchive(archiveId);
+        Path tradesFile = archivesDir.resolve(archiveId).resolve("trades.json");
+        return readJsonList(tradesFile, new TypeReference<>() {});
+    }
+
     public Map<String, Object> getArchiveTrades(String archiveId, int page, int pageSize, String sideFilter, String outcomeFilter) {
         requireArchive(archiveId);
         Path tradesFile = archivesDir.resolve(archiveId).resolve("trades.json");
