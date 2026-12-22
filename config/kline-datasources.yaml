@@ -2,7 +2,7 @@
 activeSourceId: "eastmoney-direct"
 autoSwitchEnabled: true
 autoFailbackEnabled: true
-autoHealthCheckEnabled: false
+autoHealthCheckEnabled: true
 healthCheckIntervalSec: 60
 failureThreshold: 2
 recoveryThreshold: 3

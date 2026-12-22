@@ -2,9 +2,11 @@ package com.quant.alpharsix.server.controller;
 
 import com.quant.alpharsix.server.dto.AlphaRsiDtos;
 import com.quant.alpharsix.server.framework.aop.AuditLog;
+import com.quant.alpharsix.server.framework.web.SseEventGateway;
 import com.quant.alpharsix.server.service.AlphaRsiService;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -13,8 +15,11 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
+import java.io.IOException;
 import java.util.List;
+import java.util.Map;
 
 @Tag(name = "Alpha-Rsi Self-Evolution", description = "α-Rsi 特征快照归因实验室、受控进化战役与 Harness 门禁配置")
 @RestController
@@ -23,6 +28,7 @@ import java.util.List;
 public class AlphaRsiController {
 
     private final AlphaRsiService service;
+    private final SseEventGateway sseGateway;
 
     @GetMapping("/health")
     public AlphaRsiDtos.AlphaRsiHealth health() {
@@ -42,6 +48,13 @@ public class AlphaRsiController {
         return service.importSyntheticFixture();
     }
 
+    @PostMapping("/snapshots/backfill-shadow")
+    @AuditLog(module = "ALPHA_RSI", action = "backfillShadowOutcomes")
+    public AlphaRsiDtos.BackfillShadowResult backfillShadow(
+            @RequestBody AlphaRsiDtos.BackfillShadowRequest req) {
+        return service.backfillShadowOutcomes(req);
+    }
+
     @GetMapping("/attribution/summary")
     public AlphaRsiDtos.AttributionSummary summary(
             @RequestParam(required = false) String symbol,
@@ -56,6 +69,22 @@ public class AlphaRsiController {
     @PostMapping("/attribution/heatmap")
     public AlphaRsiDtos.HeatmapResponse heatmap(@RequestBody AlphaRsiDtos.HeatmapRequest req) {
         return service.computeHeatmap(req);
+    }
+
+    @PostMapping("/attribution/exit-diagnostics")
+    public AlphaRsiDtos.ExitDiagnosticsResponse exitDiagnostics(
+            @RequestBody(required = false) AlphaRsiDtos.ExitDiagnosticsRequest req) {
+        return service.computeExitDiagnostics(req != null
+                ? req
+                : new AlphaRsiDtos.ExitDiagnosticsRequest(null, null, null, null, null));
+    }
+
+    @PostMapping("/attribution/reconcile")
+    public AlphaRsiDtos.ReconcileResponse reconcile(
+            @RequestBody(required = false) AlphaRsiDtos.ReconcileRequest req) {
+        return service.reconcileLiveVsBacktest(req != null
+                ? req
+                : new AlphaRsiDtos.ReconcileRequest(null, null, null, null, null, null, 5));
     }
 
     @PostMapping("/attribution/ai-diagnose")
@@ -122,6 +151,77 @@ public class AlphaRsiController {
             @PathVariable String campaignId,
             @RequestBody AlphaRsiDtos.StepCampaignRequest req) {
         return service.stepCampaign(campaignId, req, "admin");
+    }
+
+    @PostMapping("/campaigns/{campaignId}/start")
+    @AuditLog(module = "ALPHA_RSI", action = "startCampaign")
+    public AlphaRsiDtos.CampaignControlResponse startCampaign(@PathVariable String campaignId) {
+        var res = service.startCampaign(campaignId, "admin");
+        sseGateway.broadcast(new SseEventGateway.PortalEvent("ALPHA_RSI_CAMPAIGN_STATE", Map.of(
+                "campaignId", res.campaignId(),
+                "status", res.status(),
+                "message", res.message(),
+                "updatedAtUtcMs", res.updatedAtUtcMs()
+        )));
+        return res;
+    }
+
+    @PostMapping("/campaigns/{campaignId}/stop")
+    @AuditLog(module = "ALPHA_RSI", action = "stopCampaign")
+    public AlphaRsiDtos.CampaignControlResponse stopCampaign(@PathVariable String campaignId) {
+        var res = service.stopCampaign(campaignId, "admin");
+        sseGateway.broadcast(new SseEventGateway.PortalEvent("ALPHA_RSI_CAMPAIGN_STATE", Map.of(
+                "campaignId", res.campaignId(),
+                "status", res.status(),
+                "message", res.message(),
+                "updatedAtUtcMs", res.updatedAtUtcMs()
+        )));
+        return res;
+    }
+
+    @GetMapping(value = "/campaigns/{campaignId}/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    public SseEmitter streamCampaign(@PathVariable String campaignId) throws IOException {
+        return sseGateway.registerClient();
+    }
+
+    @PostMapping("/verification/monte-carlo")
+    public AlphaRsiDtos.MonteCarloResponse monteCarlo(@RequestBody AlphaRsiDtos.MonteCarloRequest req) {
+        return service.runMonteCarlo(req);
+    }
+
+    @GetMapping("/holdout-slots")
+    public List<AlphaRsiDtos.HoldoutSlotRecord> listHoldoutSlots(
+            @RequestParam(required = false) String symbol) {
+        return service.listHoldoutSlots(symbol);
+    }
+
+    @PostMapping("/holdout-slots")
+    @AuditLog(module = "ALPHA_RSI", action = "registerHoldoutSlot")
+    public AlphaRsiDtos.HoldoutSlotRecord registerHoldoutSlot(
+            @RequestBody AlphaRsiDtos.CreateHoldoutSlotRequest req) {
+        return service.registerHoldoutSlot(req);
+    }
+
+    @PostMapping("/holdout-slots/{slotId}/consume")
+    @AuditLog(module = "ALPHA_RSI", action = "consumeHoldoutSlot")
+    public AlphaRsiDtos.HoldoutSlotRecord consumeHoldoutSlot(
+            @PathVariable String slotId,
+            @RequestBody AlphaRsiDtos.ConsumeHoldoutSlotRequest req) {
+        return service.consumeHoldoutSlot(slotId, req != null ? req.promotionId() : null);
+    }
+
+    @GetMapping("/drift-snapshots")
+    public List<AlphaRsiDtos.DriftSnapshotRecord> listDriftSnapshots(
+            @RequestParam(required = false) String promotionId,
+            @RequestParam(defaultValue = "30") int limit) {
+        return service.listDriftSnapshots(promotionId, limit);
+    }
+
+    @PostMapping("/drift-snapshots/evaluate")
+    @AuditLog(module = "ALPHA_RSI", action = "evaluateDriftRadar")
+    public AlphaRsiDtos.DriftSnapshotRecord evaluateDrift(
+            @RequestBody AlphaRsiDtos.EvaluateDriftRequest req) {
+        return service.evaluateAndSaveDrift(req);
     }
 
     @GetMapping("/candidates")

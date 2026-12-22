@@ -2,16 +2,22 @@ import { apiRequest } from '@/api/client';
 import type {
   AlphaRsiHealth,
   AttributionSummary,
+  CampaignControlResponse,
   CampaignRecord,
   CandidatePromotionRecord,
   CreateCampaignRequest,
   DiagnosisRecord,
+  DriftSnapshotRecord,
   EaProfileRecord,
   EvolutionMemoryRecord,
+  ExitDiagnosticsResponse,
   HarnessConfig,
   HeatmapResponse,
+  HoldoutSlotRecord,
   ImportSnapshotsRequest,
   ImportSnapshotsResult,
+  MonteCarloResponse,
+  ReconcileResponse,
   TransitionCandidateRequest,
   TrialRecord
 } from '@/types/alphaRsi';
@@ -33,12 +39,16 @@ export function fetchAttributionSummary(params: {
   runMode?: string;
   magicNumber?: number | null;
   signalAction?: string;
+  fromUtcMs?: number | null;
+  toUtcMs?: number | null;
 }): Promise<AttributionSummary> {
   const q = new URLSearchParams();
   if (params.symbol) q.set('symbol', params.symbol);
   if (params.runMode) q.set('runMode', params.runMode);
   if (params.magicNumber != null) q.set('magicNumber', String(params.magicNumber));
   if (params.signalAction) q.set('signalAction', params.signalAction);
+  if (params.fromUtcMs != null) q.set('fromUtcMs', String(params.fromUtcMs));
+  if (params.toUtcMs != null) q.set('toUtcMs', String(params.toUtcMs));
   const suffix = q.toString() ? `?${q.toString()}` : '';
   return apiRequest<AttributionSummary>(`/mt5/alpha-rsi/attribution/summary${suffix}`);
 }
@@ -48,6 +58,8 @@ export function fetchAttributionHeatmap(payload: {
   runMode?: string;
   magicNumber?: number | null;
   signalAction?: string;
+  fromUtcMs?: number | null;
+  toUtcMs?: number | null;
   xFactor: string;
   yFactor: string;
   bins: number;
@@ -56,11 +68,35 @@ export function fetchAttributionHeatmap(payload: {
   return apiRequest<HeatmapResponse>('/mt5/alpha-rsi/attribution/heatmap', 'POST', payload);
 }
 
+export function fetchExitDiagnostics(payload: {
+  symbol?: string;
+  runMode?: string;
+  magicNumber?: number | null;
+  fromUtcMs?: number | null;
+  toUtcMs?: number | null;
+}): Promise<ExitDiagnosticsResponse> {
+  return apiRequest<ExitDiagnosticsResponse>('/mt5/alpha-rsi/attribution/exit-diagnostics', 'POST', payload);
+}
+
+export function fetchReconcile(payload: {
+  symbol?: string;
+  liveSourceRefId?: string;
+  backtestSourceRefId?: string;
+  magicNumber?: number | null;
+  fromUtcMs?: number | null;
+  toUtcMs?: number | null;
+  toleranceSec?: number;
+}): Promise<ReconcileResponse> {
+  return apiRequest<ReconcileResponse>('/mt5/alpha-rsi/attribution/reconcile', 'POST', payload);
+}
+
 export function triggerAiDiagnosis(payload: {
   symbol?: string;
   runMode?: string;
   magicNumber?: number | null;
   signalAction?: string;
+  fromUtcMs?: number | null;
+  toUtcMs?: number | null;
   xFactor: string;
   yFactor: string;
   provider?: string;
@@ -108,6 +144,29 @@ export function createCampaign(payload: CreateCampaignRequest): Promise<Campaign
   return apiRequest<CampaignRecord>('/mt5/alpha-rsi/campaigns', 'POST', payload);
 }
 
+export function startCampaign(campaignId: string): Promise<CampaignControlResponse> {
+  return apiRequest<CampaignControlResponse>(
+    `/mt5/alpha-rsi/campaigns/${encodeURIComponent(campaignId)}/start`,
+    'POST'
+  );
+}
+
+export function stopCampaign(campaignId: string): Promise<CampaignControlResponse> {
+  return apiRequest<CampaignControlResponse>(
+    `/mt5/alpha-rsi/campaigns/${encodeURIComponent(campaignId)}/stop`,
+    'POST'
+  );
+}
+
+export function runMonteCarlo(payload: {
+  oosTradeReturnsPct: number[];
+  iterations?: number;
+  blockSize?: number;
+  missedFillProb?: number;
+}): Promise<MonteCarloResponse> {
+  return apiRequest<MonteCarloResponse>('/mt5/alpha-rsi/verification/monte-carlo', 'POST', payload);
+}
+
 export function fetchCampaignTrials(campaignId: string): Promise<TrialRecord[]> {
   return apiRequest<TrialRecord[]>(`/mt5/alpha-rsi/campaigns/${encodeURIComponent(campaignId)}/trials`);
 }
@@ -131,4 +190,24 @@ export function transitionCandidate(
     'POST',
     payload
   );
+}
+
+export function fetchHoldoutSlots(symbol?: string): Promise<HoldoutSlotRecord[]> {
+  const suffix = symbol ? `?symbol=${encodeURIComponent(symbol)}` : '';
+  return apiRequest<HoldoutSlotRecord[]>(`/mt5/alpha-rsi/holdout-slots${suffix}`);
+}
+
+export function registerHoldoutSlot(payload: {
+  symbol: string;
+  windowStartUtcMs: number;
+  windowEndUtcMs: number;
+  datasetSha256: string;
+}): Promise<HoldoutSlotRecord> {
+  return apiRequest<HoldoutSlotRecord>('/mt5/alpha-rsi/holdout-slots', 'POST', payload);
+}
+
+export function fetchDriftSnapshots(promotionId?: string, limit = 30): Promise<DriftSnapshotRecord[]> {
+  const q = new URLSearchParams({ limit: String(limit) });
+  if (promotionId) q.set('promotionId', promotionId);
+  return apiRequest<DriftSnapshotRecord[]>(`/mt5/alpha-rsi/drift-snapshots?${q.toString()}`);
 }

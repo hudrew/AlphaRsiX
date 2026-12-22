@@ -40,10 +40,13 @@
 
     <el-tabs v-model="activeTab" class="rsi-tabs" @tab-change="onTabChange">
       <el-tab-pane label="归因实验室" name="attribution">
-        <AlphaRsiAttributionPane @data-changed="store.refreshHealth()" />
+        <AlphaRsiAttributionPane
+          @data-changed="store.refreshHealth()"
+          @launch-evolution="onLaunchEvolution"
+        />
       </el-tab-pane>
       <el-tab-pane label="进化竞技场" name="arena">
-        <AlphaRsiArenaPane />
+        <AlphaRsiArenaPane :seed-draft="pendingSeedDraft" @seed-consumed="pendingSeedDraft = null" />
       </el-tab-pane>
       <el-tab-pane label="策略基因库" name="registry">
         <AlphaRsiRegistryPane />
@@ -64,11 +67,19 @@ import AlphaRsiArenaPane from '@/components/alpha-rsi/AlphaRsiArenaPane.vue';
 import AlphaRsiRegistryPane from '@/components/alpha-rsi/AlphaRsiRegistryPane.vue';
 import AlphaRsiConfigPane from '@/components/alpha-rsi/AlphaRsiConfigPane.vue';
 import { useAlphaRsiStore } from '@/stores/alphaRsiStore';
+import type { SeedCampaignDraft } from '@/types/alphaRsi';
 
 const VALID_TABS = new Set(['attribution', 'arena', 'registry', 'config']);
 const route = useRoute();
 const router = useRouter();
 const store = useAlphaRsiStore();
+const pendingSeedDraft = ref<SeedCampaignDraft | null>(null);
+
+function onLaunchEvolution(draft: SeedCampaignDraft): void {
+  pendingSeedDraft.value = draft;
+  activeTab.value = 'arena';
+  onTabChange('arena');
+}
 
 function resolveTab(raw: unknown): string {
   const s = typeof raw === 'string' ? raw : 'attribution';

@@ -43,3 +43,98 @@ def test_health_and_mock_diagnosis_endpoint() -> None:
     assert body["sample_count"] == 36
     assert body["provider"] == "mock"
     assert len(body["hypotheses"]) >= 1
+
+
+def test_exit_diagnostics_and_reconcile_endpoints() -> None:
+    client = TestClient(create_app())
+    base_ms = 1766000000000
+    snaps = [
+        {
+            "run_mode": "BACKTEST",
+            "dataset_role": "TRAIN",
+            "source_ref_id": "bt_01",
+            "signal_uid": "bt_1",
+            "symbol": "XAUUSD",
+            "direction": "BUY",
+            "signal_action": "EXECUTED",
+            "open_time_utc_ms": base_ms,
+            "session_bucket": "NY_OVERLAP",
+            "hour_utc": 14,
+            "weekday_utc": 3,
+            "expected_slippage_pips": 0.2,
+            "net_profit_usd": 80.0,
+            "r_multiple": 0.8,
+            "mfe_atr": 1.6,
+            "mae_atr": 0.4,
+            "mins_to_high_impact_event": 15,
+        },
+        {
+            "run_mode": "BACKTEST",
+            "dataset_role": "TRAIN",
+            "source_ref_id": "bt_01",
+            "signal_uid": "bt_2",
+            "symbol": "XAUUSD",
+            "direction": "SELL",
+            "signal_action": "FILTERED_BY_SLOT",
+            "open_time_utc_ms": base_ms + 60000,
+            "session_bucket": "ROLLOVER",
+            "hour_utc": 22,
+            "weekday_utc": 3,
+            "shadow_r_multiple": -0.65,
+            "shadow_mfe_atr": 0.2,
+            "shadow_mae_atr": 1.1,
+            "mins_since_high_impact_event": 20,
+        },
+    ]
+
+    diag_resp = client.post("/internal/rsi/attribution/exit-diagnostics", json={"snapshots": snaps})
+    assert diag_resp.status_code == 200
+    diag = diag_resp.json()
+    assert diag["executed_count"] == 1
+    assert diag["filtered_count"] == 1
+    assert diag["mfe_mae"]["all_mfe_atr"]["p50"] == 1.6
+    assert len(diag["scatter_points"]) == 1
+    assert diag["scatter_points"][0]["mfe_atr"] == 1.6
+    assert diag["filter_value_add"]["avoided_loss_count"] == 1
+    assert diag["filter_value_add"]["net_value_add_r"] == 0.65
+    assert any(w["window_code"] == "PRE_EVENT_30M" and w["count"] == 1 for w in diag["event_windows"])
+
+    live_snaps = [
+        {
+            "run_mode": "LIVE",
+            "dataset_role": "LIVE_OBS",
+            "source_ref_id": "live_01",
+            "signal_uid": "lv_1",
+            "symbol": "XAUUSD",
+            "direction": "BUY",
+            "signal_action": "EXECUTED",
+            "open_time_utc_ms": base_ms + 2000,
+            "session_bucket": "NY_OVERLAP",
+            "hour_utc": 14,
+            "weekday_utc": 3,
+            "expected_slippage_pips": 1.1,
+            "net_profit_usd": 65.0,
+            "r_multiple": 0.65,
+        }
+    ]
+    rec_resp = client.post(
+        "/internal/rsi/attribution/reconcile",
+        json={"live_snapshots": live_snaps, "backtest_snapshots": snaps, "tolerance_sec": 5},
+    )
+    assert rec_resp.status_code == 200
+    rec = rec_resp.json()
+    assert rec["matched_count"] == 1
+    assert rec["signal_alignment_rate"] == 1.0
+    assert rec["avg_slippage_delta_pips"] == 0.9
+    assert rec["avg_pnl_delta_usd"] == -15.0
+
+    # HOLDOUT guard must reject both endpoints
+    holdout_snap = dict(live_snaps[0], dataset_role="HOLDOUT")
+    assert client.post("/internal/rsi/attribution/exit-diagnostics", json={"snapshots": [holdout_snap]}).status_code == 403
+    assert (
+        client.post(
+            "/internal/rsi/attribution/reconcile",
+            json={"live_snapshots": [holdout_snap], "backtest_snapshots": snaps},
+        ).status_code
+        == 403
+    )

@@ -10,7 +10,33 @@
           <el-option label="回测 (BACKTEST)" value="BACKTEST" />
         </el-select>
 
-        <el-input v-model="filters.symbol" size="small" style="width: 110px" placeholder="品种" @change="refreshAll" />
+        <el-input v-model="filters.symbol" size="small" style="width: 100px" placeholder="品种" @change="refreshAll" />
+
+        <el-input-number
+          v-model="filters.magicNumber"
+          size="small"
+          :controls="false"
+          placeholder="Magic 槽位"
+          style="width: 110px"
+          @change="refreshAll"
+        />
+
+        <el-date-picker
+          v-model="filters.timeRange"
+          type="datetimerange"
+          size="small"
+          value-format="x"
+          range-separator="至"
+          start-placeholder="开始时间"
+          end-placeholder="结束时间"
+          style="width: 280px"
+          @change="refreshAll"
+        />
+
+        <el-radio-group v-model="filters.tzMode" size="small" @change="refreshAll">
+          <el-radio-button value="UTC">UTC</el-radio-button>
+          <el-radio-button value="BJT">北京时间</el-radio-button>
+        </el-radio-group>
 
         <el-select v-model="filters.signalAction" size="small" style="width: 130px" @change="refreshAll">
           <el-option label="已成交 (EXECUTED)" value="EXECUTED" />
@@ -42,6 +68,19 @@
         <el-button size="small" @click="importDialogVisible = true">导入 CSV/JSONL</el-button>
         <el-button size="small" type="primary" :loading="diagnosing" @click="runDiagnosis">
           AI 归因分析
+        </el-button>
+      </div>
+      <div class="preset-row">
+        <span class="preset-label">快捷组合：</span>
+        <el-button
+          v-for="p in heatmapPresets"
+          :key="p.label"
+          size="small"
+          link
+          type="primary"
+          @click="applyPreset(p.x, p.y)"
+        >
+          {{ p.label }}
         </el-button>
       </div>
     </el-card>
@@ -91,6 +130,9 @@
 
     <!-- 2D Heatmap + 1D Bucket Bar Chart -->
     <FactorHeatmapCard :heatmap="heatmap" />
+
+    <!-- MFE/MAE Exit Diagnostics, Filter Value-Add & Live/Backtest Reconcile -->
+    <ExitDiagnosticsCard :diagnostics="exitDiagnostics" :reconcile="reconcileResult" />
 
     <!-- Recent AI Diagnosis History -->
     <el-card v-if="diagnoses.length > 0" shadow="never">
@@ -156,7 +198,11 @@
       </template>
     </el-dialog>
 
-    <AttributionAiDrawer v-model:visible="drawerVisible" :diagnosis="activeDiagnosis" />
+    <AttributionAiDrawer
+      v-model:visible="drawerVisible"
+      :diagnosis="activeDiagnosis"
+      @launch-evolution="(draft) => emit('launch-evolution', draft)"
+    />
   </div>
 </template>
 
@@ -167,15 +213,28 @@ import {
   fetchAttributionHeatmap,
   fetchAttributionSummary,
   fetchDiagnoses,
+  fetchExitDiagnostics,
+  fetchReconcile,
   importAlphaRsiSample,
   importAlphaRsiSnapshots,
   triggerAiDiagnosis
 } from '@/api/alphaRsi';
-import type { AttributionSummary, DiagnosisRecord, HeatmapResponse } from '@/types/alphaRsi';
+import type {
+  AttributionSummary,
+  DiagnosisRecord,
+  ExitDiagnosticsResponse,
+  HeatmapResponse,
+  ReconcileResponse,
+  SeedCampaignDraft
+} from '@/types/alphaRsi';
 import FactorHeatmapCard from './FactorHeatmapCard.vue';
+import ExitDiagnosticsCard from './ExitDiagnosticsCard.vue';
 import AttributionAiDrawer from './AttributionAiDrawer.vue';
 
-const emit = defineEmits<{ (e: 'data-changed'): void }>();
+const emit = defineEmits<{
+  (e: 'data-changed'): void;
+  (e: 'launch-evolution', draft: SeedCampaignDraft): void;
+}>();
 
 const factorOptions = [
   { label: '交易盘口时段', value: 'session_bucket' },
@@ -184,14 +243,46 @@ const factorOptions = [
   { label: '5s 波动/ATR', value: 'move_5s_atr_ratio' },
   { label: '点差/ATR 比', value: 'spread_atr_ratio' },
   { label: '偏离 EMA20 (ATR)', value: 'dist_ema20_atr' },
+  { label: '持仓时长 (秒)', value: 'hold_duration_sec' },
+  { label: '事件前距离 (分)', value: 'mins_to_high_impact_event' },
+  { label: '事件后距离 (分)', value: 'mins_since_high_impact_event' },
   { label: '行情五态', value: 'regime_state' }
+];
+
+const heatmapPresets = [
+  { label: '时段 × ATR分位', x: 'session_bucket', y: 'atr_pct_rank_60m' },
+  { label: '5s波动/ATR × 点差/ATR', x: 'move_5s_atr_ratio', y: 'spread_atr_ratio' },
+  { label: '事件前距离 × ATR分位', x: 'mins_to_high_impact_event', y: 'atr_pct_rank_60m' },
+  { label: '偏离EMA20 × 持仓时长', x: 'dist_ema20_atr', y: 'hold_duration_sec' }
 ];
 
 const filters = reactive({
   symbol: 'XAUUSD',
   runMode: 'ALL',
-  signalAction: 'EXECUTED'
+  signalAction: 'EXECUTED',
+  magicNumber: undefined as number | undefined,
+  timeRange: null as [string, string] | null,
+  tzMode: 'UTC' as 'UTC' | 'BJT'
 });
+
+function resolveTimeBounds(): { fromUtcMs: number | null; toUtcMs: number | null } {
+  if (!filters.timeRange || filters.timeRange.length !== 2) {
+    return { fromUtcMs: null, toUtcMs: null };
+  }
+  const offsetMs = filters.tzMode === 'BJT' ? 8 * 3_600_000 : 0;
+  const from = Number(filters.timeRange[0]);
+  const to = Number(filters.timeRange[1]);
+  return {
+    fromUtcMs: Number.isFinite(from) ? from - offsetMs : null,
+    toUtcMs: Number.isFinite(to) ? to - offsetMs : null
+  };
+}
+
+function applyPreset(x: string, y: string): void {
+  heatmapParams.xFactor = x;
+  heatmapParams.yFactor = y;
+  void loadHeatmap();
+}
 
 const heatmapParams = reactive({
   xFactor: 'session_bucket',
@@ -202,6 +293,8 @@ const heatmapParams = reactive({
 
 const summary = ref<AttributionSummary | null>(null);
 const heatmap = ref<HeatmapResponse | null>(null);
+const exitDiagnostics = ref<ExitDiagnosticsResponse | null>(null);
+const reconcileResult = ref<ReconcileResponse | null>(null);
 const diagnoses = ref<DiagnosisRecord[]>([]);
 const activeDiagnosis = ref<DiagnosisRecord | null>(null);
 const drawerVisible = ref(false);
@@ -229,18 +322,26 @@ function valueTone(v: number | null | undefined): string {
 }
 
 async function loadSummary(): Promise<void> {
+  const { fromUtcMs, toUtcMs } = resolveTimeBounds();
   summary.value = await fetchAttributionSummary({
     symbol: filters.symbol,
     runMode: filters.runMode,
-    signalAction: filters.signalAction
+    magicNumber: filters.magicNumber ?? null,
+    signalAction: filters.signalAction,
+    fromUtcMs,
+    toUtcMs
   });
 }
 
 async function loadHeatmap(): Promise<void> {
+  const { fromUtcMs, toUtcMs } = resolveTimeBounds();
   heatmap.value = await fetchAttributionHeatmap({
     symbol: filters.symbol,
     runMode: filters.runMode,
+    magicNumber: filters.magicNumber ?? null,
     signalAction: filters.signalAction,
+    fromUtcMs,
+    toUtcMs,
     xFactor: heatmapParams.xFactor,
     yFactor: heatmapParams.yFactor,
     bins: heatmapParams.bins,
@@ -252,9 +353,31 @@ async function loadDiagnoses(): Promise<void> {
   diagnoses.value = await fetchDiagnoses(filters.symbol, 15);
 }
 
+async function loadExitDiagnostics(): Promise<void> {
+  const { fromUtcMs, toUtcMs } = resolveTimeBounds();
+  exitDiagnostics.value = await fetchExitDiagnostics({
+    symbol: filters.symbol,
+    runMode: filters.runMode,
+    magicNumber: filters.magicNumber ?? null,
+    fromUtcMs,
+    toUtcMs
+  });
+}
+
+async function loadReconcile(): Promise<void> {
+  const { fromUtcMs, toUtcMs } = resolveTimeBounds();
+  reconcileResult.value = await fetchReconcile({
+    symbol: filters.symbol,
+    magicNumber: filters.magicNumber ?? null,
+    fromUtcMs,
+    toUtcMs,
+    toleranceSec: 5
+  });
+}
+
 async function refreshAll(): Promise<void> {
   try {
-    await Promise.all([loadSummary(), loadHeatmap(), loadDiagnoses()]);
+    await Promise.all([loadSummary(), loadHeatmap(), loadExitDiagnostics(), loadReconcile(), loadDiagnoses()]);
   } catch (err: unknown) {
     ElMessage.error(err instanceof Error ? err.message : '加载归因数据失败');
   }
@@ -302,10 +425,14 @@ async function submitImport(): Promise<void> {
 async function runDiagnosis(): Promise<void> {
   diagnosing.value = true;
   try {
+    const { fromUtcMs, toUtcMs } = resolveTimeBounds();
     const rec = await triggerAiDiagnosis({
       symbol: filters.symbol,
       runMode: filters.runMode,
+      magicNumber: filters.magicNumber ?? null,
       signalAction: filters.signalAction,
+      fromUtcMs,
+      toUtcMs,
       xFactor: heatmapParams.xFactor,
       yFactor: heatmapParams.yFactor
     });
@@ -337,6 +464,17 @@ onMounted(() => {
 }
 .filter-bar-card :deep(.el-card__body) {
   padding: 10px 14px;
+}
+.preset-row {
+  margin-top: 8px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.preset-label {
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
 }
 .filter-row {
   display: flex;

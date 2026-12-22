@@ -41,7 +41,8 @@ public class AlphaRsiService {
     private static final Set<String> ALLOWED_FACTORS = Set.of(
             "session_bucket", "hour_utc", "weekday_utc", "atr_pct_rank_60m", "atr_m1_pips",
             "atr_m5_pips", "move_5s_atr_ratio", "move_30s_atr_ratio", "spread_atr_ratio",
-            "spread_pips", "dist_ema20_atr", "tick_rate_zscore_30s", "regime_state", "hold_duration_sec"
+            "spread_pips", "dist_ema20_atr", "tick_rate_zscore_30s", "regime_state", "hold_duration_sec",
+            "mins_to_high_impact_event", "mins_since_high_impact_event"
     );
 
     private final AlphaRsiStore store;
@@ -53,6 +54,8 @@ public class AlphaRsiService {
     private final AtomicReference<AlphaRsiDtos.HarnessConfig> harnessConfig = new AtomicReference<>(
             new AlphaRsiDtos.HarnessConfig(100, 0.60, 0.50, 1.15, 0.70, 3, 20, 5, 200_000, "auto", "")
     );
+    private final Map<String, java.util.concurrent.atomic.AtomicBoolean> campaignStopFlags =
+            new java.util.concurrent.ConcurrentHashMap<>();
 
     public AlphaRsiService(
             AlphaRsiStore store,
@@ -135,8 +138,9 @@ public class AlphaRsiService {
                 ? parseJsonl(req.content(), defaultMode, defaultRole, defaultSource, req.profileId(), warnings)
                 : parseCsv(req.content(), defaultMode, defaultRole, defaultSource, req.profileId(), warnings);
 
-        int[] counts = store.insertSnapshots(parsed, System.currentTimeMillis());
-        return new AlphaRsiDtos.ImportSnapshotsResult(parsed.size(), counts[0], counts[1], warnings);
+        List<AlphaRsiDtos.SnapshotRecord> enriched = enrichWithEconomicCalendar(parsed);
+        int[] counts = store.insertSnapshots(enriched, System.currentTimeMillis());
+        return new AlphaRsiDtos.ImportSnapshotsResult(enriched.size(), counts[0], counts[1], warnings);
     }
 
     public AlphaRsiDtos.ImportSnapshotsResult importSyntheticFixture() {
@@ -163,6 +167,22 @@ public class AlphaRsiService {
             double slip = isLive ? (0.95 + (i % 4) * 0.15) : 0.25;
             double adjR = round4(baseR - (isLive ? 0.06 : 0.0));
             double pnl = round2(adjR * 100.0);
+            boolean isFiltered = (i % 15 == 0);
+            long openMs = isLive ? (baseMs + (i + 1) * 3_600_000L + 1_500L) : (baseMs + i * 3_600_000L);
+            String direction = isLive ? (((i + 1) % 2 == 0) ? "BUY" : "SELL") : ((i % 2 == 0) ? "BUY" : "SELL");
+            Integer minsToEvent = switch (i % 6) {
+                case 0 -> 15;
+                case 3 -> 75;
+                default -> 240;
+            };
+            Integer minsSinceEvent = switch (i % 6) {
+                case 1 -> 18;
+                case 2 -> 65;
+                default -> 300;
+            };
+            Double shadowR = isFiltered ? round4(session.equals("ROLLOVER") || spreadAtr > 0.25 ? -0.58 : 0.22) : null;
+            Double shadowMfe = isFiltered ? round4(shadowR > 0 ? 1.15 : 0.35) : null;
+            Double shadowMae = isFiltered ? round4(shadowR < 0 ? 1.25 : 0.45) : null;
 
             rows.add(new AlphaRsiDtos.SnapshotRecord(
                     "v1",
@@ -174,10 +194,10 @@ public class AlphaRsiService {
                     100000L + i,
                     202601L,
                     "XAUUSD",
-                    (i % 2 == 0) ? "BUY" : "SELL",
-                    (i % 15 == 0) ? "FILTERED_BY_SLOT" : "EXECUTED",
-                    baseMs + i * 3_600_000L,
-                    baseMs + i * 3_600_000L + 420_000L,
+                    direction,
+                    isFiltered ? "FILTERED_BY_SLOT" : "EXECUTED",
+                    openMs,
+                    openMs + 420_000L,
                     session,
                     hours[sIdx],
                     (i % 5) + 1,
@@ -197,6 +217,11 @@ public class AlphaRsiService {
                     round4(Math.max(0.2, adjR + 0.4)),
                     round4(Math.max(0.1, 0.5 - adjR * 0.3)),
                     420L,
+                    minsToEvent,
+                    minsSinceEvent,
+                    shadowR,
+                    shadowMfe,
+                    shadowMae,
                     Map.of("fixture", true)
             ));
         }
@@ -230,6 +255,66 @@ public class AlphaRsiService {
         List<AlphaRsiDtos.SnapshotRecord> snaps = store.querySnapshots(
                 req.symbol(), req.runMode(), req.magicNumber(), req.signalAction(), req.fromUtcMs(), req.toUtcMs());
         return computeHeatmapLocally(snaps, xFactor, yFactor, bins, metric);
+    }
+
+    public AlphaRsiDtos.ExitDiagnosticsResponse computeExitDiagnostics(AlphaRsiDtos.ExitDiagnosticsRequest req) {
+        List<AlphaRsiDtos.SnapshotRecord> snaps = store.querySnapshots(
+                req.symbol(), req.runMode(), req.magicNumber(), "ALL", req.fromUtcMs(), req.toUtcMs());
+        try {
+            String baseUrl = normalizeBaseUrl(properties.getRsiAgentUrl());
+            Map<String, Object> pyPayload = Map.of(
+                    "snapshots", snaps.stream().map(this::toPythonSnapshotMap).toList()
+            );
+            var spec = restClient.post()
+                    .uri(baseUrl + "/internal/rsi/attribution/exit-diagnostics")
+                    .contentType(MediaType.APPLICATION_JSON);
+            if (properties.getRsiInternalToken() != null && !properties.getRsiInternalToken().isBlank()) {
+                spec = spec.header("X-Internal-Service-Token", properties.getRsiInternalToken().trim());
+            }
+            String respBody = spec.body(mapper.writeValueAsString(pyPayload)).retrieve().body(String.class);
+            if (respBody != null && !respBody.isBlank()) {
+                return parsePythonExitDiagnostics(mapper.readValue(respBody, new TypeReference<>() {}));
+            }
+        } catch (Exception ex) {
+            log.debug("Python AI Harness unavailable for exit-diagnostics, using local Java computation: {}", ex.getMessage());
+        }
+        return computeExitDiagnosticsLocally(snaps);
+    }
+
+    public AlphaRsiDtos.ReconcileResponse reconcileLiveVsBacktest(AlphaRsiDtos.ReconcileRequest req) {
+        int tolSec = req.toleranceSec() == null ? 5 : Math.min(60, Math.max(1, req.toleranceSec()));
+        List<AlphaRsiDtos.SnapshotRecord> liveSnaps = store.querySnapshots(
+                        req.symbol(), "LIVE", req.magicNumber(), "EXECUTED", req.fromUtcMs(), req.toUtcMs())
+                .stream()
+                .filter(s -> req.liveSourceRefId() == null || req.liveSourceRefId().isBlank()
+                        || req.liveSourceRefId().trim().equals(s.sourceRefId()))
+                .toList();
+        List<AlphaRsiDtos.SnapshotRecord> btSnaps = store.querySnapshots(
+                        req.symbol(), "BACKTEST", req.magicNumber(), "EXECUTED", req.fromUtcMs(), req.toUtcMs())
+                .stream()
+                .filter(s -> req.backtestSourceRefId() == null || req.backtestSourceRefId().isBlank()
+                        || req.backtestSourceRefId().trim().equals(s.sourceRefId()))
+                .toList();
+        try {
+            String baseUrl = normalizeBaseUrl(properties.getRsiAgentUrl());
+            Map<String, Object> pyPayload = new LinkedHashMap<>();
+            pyPayload.put("live_snapshots", liveSnaps.stream().map(this::toPythonSnapshotMap).toList());
+            pyPayload.put("backtest_snapshots", btSnaps.stream().map(this::toPythonSnapshotMap).toList());
+            pyPayload.put("tolerance_sec", tolSec);
+            var spec = restClient.post()
+                    .uri(baseUrl + "/internal/rsi/attribution/reconcile")
+                    .contentType(MediaType.APPLICATION_JSON);
+            if (properties.getRsiInternalToken() != null && !properties.getRsiInternalToken().isBlank()) {
+                spec = spec.header("X-Internal-Service-Token", properties.getRsiInternalToken().trim());
+            }
+            String respBody = spec.body(mapper.writeValueAsString(pyPayload)).retrieve().body(String.class);
+            if (respBody != null && !respBody.isBlank()) {
+                return parsePythonReconcile(mapper.readValue(respBody, new TypeReference<>() {}));
+            }
+        } catch (Exception ex) {
+            log.debug("Python AI Harness unavailable for reconcile, using local Java computation: {}", ex.getMessage());
+        }
+        return computeReconcileLocally(liveSnaps, btSnaps, tolSec);
     }
 
     public AlphaRsiDtos.DiagnosisRecord runAiDiagnosis(AlphaRsiDtos.AiDiagnoseRequest req, String actor) {
@@ -607,6 +692,8 @@ public class AlphaRsiService {
             case "tick_rate_zscore_30s" -> s.tickRateZscore30s();
             case "weekday_utc" -> (double) s.weekdayUtc();
             case "hold_duration_sec" -> s.holdDurationSec() != null ? s.holdDurationSec().doubleValue() : null;
+            case "mins_to_high_impact_event" -> s.minsToHighImpactEvent() != null ? s.minsToHighImpactEvent().doubleValue() : null;
+            case "mins_since_high_impact_event" -> s.minsSinceHighImpactEvent() != null ? s.minsSinceHighImpactEvent().doubleValue() : null;
             default -> null;
         };
     }
@@ -737,8 +824,461 @@ public class AlphaRsiService {
                 nullableDouble(m, "mfe_atr"),
                 nullableDouble(m, "mae_atr"),
                 nullableLong(m, "hold_duration_sec"),
+                nullableInteger(m, "mins_to_high_impact_event"),
+                nullableInteger(m, "mins_since_high_impact_event"),
+                nullableDouble(m, "shadow_r_multiple"),
+                nullableDouble(m, "shadow_mfe_atr"),
+                nullableDouble(m, "shadow_mae_atr"),
                 parseExtraFeatures(m.get("extra_features_json"))
         );
+    }
+
+    private static Integer nullableInteger(Map<String, Object> m, String key) {
+        Long val = nullableLong(m, key);
+        return val != null ? val.intValue() : null;
+    }
+
+    private List<AlphaRsiDtos.SnapshotRecord> enrichWithEconomicCalendar(List<AlphaRsiDtos.SnapshotRecord> records) {
+        if (records.isEmpty() || portalContext == null) return records;
+        List<com.quant.alpharsix.backtest.loader.EconomicCalendarService.CalendarItem> highEvents;
+        try {
+            var calSvc = portalContext.createCalendarService();
+            if (calSvc == null) return records;
+            var all = calSvc.listEvents(portalContext.loadRegistrySafe(), false);
+            if (all == null || all.isEmpty()) return records;
+            highEvents = all.stream()
+                    .filter(e -> "HIGH".equalsIgnoreCase(e.importance()))
+                    .sorted(Comparator.comparingLong(com.quant.alpharsix.backtest.loader.EconomicCalendarService.CalendarItem::eventUtcMs))
+                    .toList();
+            if (highEvents.isEmpty()) return records;
+        } catch (Exception ex) {
+            log.debug("Economic calendar enrichment skipped: {}", ex.getMessage());
+            return records;
+        }
+
+        List<AlphaRsiDtos.SnapshotRecord> enriched = new ArrayList<>(records.size());
+        for (AlphaRsiDtos.SnapshotRecord s : records) {
+            if (s.minsToHighImpactEvent() != null || s.minsSinceHighImpactEvent() != null) {
+                enriched.add(s);
+                continue;
+            }
+            Integer minsTo = null;
+            Integer minsSince = null;
+            for (var ev : highEvents) {
+                if (!ev.affectedSymbols().isEmpty() && !ev.affectedSymbols().contains(s.symbol())) {
+                    continue;
+                }
+                long diffMin = (ev.eventUtcMs() - s.openTimeUtcMs()) / 60_000L;
+                if (diffMin >= 0) {
+                    if (minsTo == null || diffMin < minsTo) {
+                        minsTo = (int) Math.min(Integer.MAX_VALUE, diffMin);
+                    }
+                } else {
+                    long sinceMin = -diffMin;
+                    if (minsSince == null || sinceMin < minsSince) {
+                        minsSince = (int) Math.min(Integer.MAX_VALUE, sinceMin);
+                    }
+                }
+            }
+            enriched.add(new AlphaRsiDtos.SnapshotRecord(
+                    s.schemaVersion(), s.runMode(), s.datasetRole(), s.sourceRefId(), s.profileId(), s.signalUid(),
+                    s.dealTicket(), s.magicNumber(), s.symbol(), s.direction(), s.signalAction(),
+                    s.openTimeUtcMs(), s.closeTimeUtcMs(), s.sessionBucket(), s.hourUtc(), s.weekdayUtc(),
+                    s.atrM1Pips(), s.atrM5Pips(), s.atrPctRank60m(), s.move5sAtrRatio(), s.move30sAtrRatio(),
+                    s.spreadAtrRatio(), s.spreadPips(), s.distEma20Atr(), s.tickRateZscore30s(), s.regimeState(),
+                    s.expectedSlippagePips(), s.netProfitUsd(), s.rMultiple(), s.mfeAtr(), s.maeAtr(),
+                    s.holdDurationSec(), minsTo, minsSince,
+                    s.shadowRMultiple(), s.shadowMfeAtr(), s.shadowMaeAtr(), s.extraFeatures()
+            ));
+        }
+        return enriched;
+    }
+
+    private AlphaRsiDtos.ExitDiagnosticsResponse computeExitDiagnosticsLocally(List<AlphaRsiDtos.SnapshotRecord> snaps) {
+        List<AlphaRsiDtos.SnapshotRecord> executed = snaps.stream()
+                .filter(s -> "EXECUTED".equals(s.signalAction())).toList();
+        List<AlphaRsiDtos.SnapshotRecord> filtered = snaps.stream()
+                .filter(s -> "FILTERED_BY_SLOT".equals(s.signalAction())).toList();
+
+        List<Double> allMfe = new ArrayList<>(), allMae = new ArrayList<>();
+        List<Double> winMfe = new ArrayList<>(), winMae = new ArrayList<>();
+        List<Double> lossMfe = new ArrayList<>(), lossMae = new ArrayList<>();
+        List<Double> captureRatios = new ArrayList<>();
+
+        for (var s : executed) {
+            double pnl = s.netProfitUsd() != null ? s.netProfitUsd() : 0.0;
+            if (s.mfeAtr() != null) {
+                allMfe.add(s.mfeAtr());
+                if (pnl > 0) winMfe.add(s.mfeAtr());
+                else if (pnl < 0) lossMfe.add(s.mfeAtr());
+            }
+            if (s.maeAtr() != null) {
+                allMae.add(s.maeAtr());
+                if (pnl > 0) winMae.add(s.maeAtr());
+                else if (pnl < 0) lossMae.add(s.maeAtr());
+            }
+            if (s.mfeAtr() != null && s.mfeAtr() > 1e-6 && s.rMultiple() != null && s.rMultiple() > 0) {
+                captureRatios.add(Math.min(2.0, s.rMultiple() / s.mfeAtr()));
+            }
+        }
+        Double avgCapture = captureRatios.isEmpty() ? null
+                : round4(captureRatios.stream().mapToDouble(Double::doubleValue).average().orElse(0.0));
+        AlphaRsiDtos.MfeMaeStats mfeMae = new AlphaRsiDtos.MfeMaeStats(
+                summarizePercentiles(allMfe), summarizePercentiles(allMae),
+                summarizePercentiles(winMfe), summarizePercentiles(winMae),
+                summarizePercentiles(lossMfe), summarizePercentiles(lossMae),
+                avgCapture
+        );
+
+        List<Double> shadowRs = filtered.stream().map(AlphaRsiDtos.SnapshotRecord::shadowRMultiple).filter(v -> v != null).toList();
+        List<Double> shadowMfes = filtered.stream().map(AlphaRsiDtos.SnapshotRecord::shadowMfeAtr).filter(v -> v != null).toList();
+        List<Double> shadowMaes = filtered.stream().map(AlphaRsiDtos.SnapshotRecord::shadowMaeAtr).filter(v -> v != null).toList();
+        int avoidedLosses = (int) shadowRs.stream().filter(r -> r < 0).count();
+        int missedWins = (int) shadowRs.stream().filter(r -> r > 0).count();
+        double netValueAddR = shadowRs.isEmpty() ? 0.0 : round4(-shadowRs.stream().mapToDouble(Double::doubleValue).sum());
+        AlphaRsiDtos.FilterValueAddStats fva = new AlphaRsiDtos.FilterValueAddStats(
+                filtered.size(), shadowRs.size(), avoidedLosses, missedWins,
+                shadowRs.isEmpty() ? null : round4(shadowRs.stream().mapToDouble(Double::doubleValue).average().orElse(0.0)),
+                netValueAddR,
+                shadowMfes.isEmpty() ? null : round4(shadowMfes.stream().mapToDouble(Double::doubleValue).average().orElse(0.0)),
+                shadowMaes.isEmpty() ? null : round4(shadowMaes.stream().mapToDouble(Double::doubleValue).average().orElse(0.0))
+        );
+
+        String[][] windowDefs = {
+                {"PRE_EVENT_30M", "事件前 [-30m, 0m]"},
+                {"POST_EVENT_30M", "事件后 [0m, +30m]"},
+                {"COOLDOWN_30_120M", "冷却窗 (+30m, +120m]"},
+                {"APPROACH_30_120M", "临近窗 [-120m, -30m)"},
+                {"OUTSIDE_120M", "常规时段 (>120m)"},
+                {"UNKNOWN", "未关联日历"}
+        };
+        Map<String, List<AlphaRsiDtos.SnapshotRecord>> byWindow = new LinkedHashMap<>();
+        for (String[] def : windowDefs) byWindow.put(def[0], new ArrayList<>());
+        for (var s : executed) {
+            byWindow.get(classifyEventWindow(s)).add(s);
+        }
+        List<AlphaRsiDtos.EventWindowStats> windows = new ArrayList<>();
+        for (String[] def : windowDefs) {
+            List<AlphaRsiDtos.SnapshotRecord> items = byWindow.get(def[0]);
+            if (items.isEmpty() && "UNKNOWN".equals(def[0])) continue;
+            double grossWin = 0.0, grossLoss = 0.0, sumR = 0.0;
+            int wins = 0;
+            for (var s : items) {
+                double p = s.netProfitUsd() != null ? s.netProfitUsd() : 0.0;
+                if (p > 0) { wins++; grossWin += p; }
+                else if (p < 0) { grossLoss += Math.abs(p); }
+                sumR += s.rMultiple() != null ? s.rMultiple() : 0.0;
+            }
+            int n = items.size();
+            double pf = grossLoss > 1e-9 ? round4(grossWin / grossLoss) : (grossWin > 0 ? 9.99 : 0.0);
+            double wr = n > 0 ? round4((double) wins / n) : 0.0;
+            double expR = n > 0 ? round4(sumR / n) : 0.0;
+            windows.add(new AlphaRsiDtos.EventWindowStats(def[0], def[1], n, n < LOW_SAMPLE_THRESHOLD, expR, pf, wr));
+        }
+
+        List<AlphaRsiDtos.MfeMaePoint> scatter = executed.stream()
+                .filter(s -> s.mfeAtr() != null && s.maeAtr() != null)
+                .limit(300)
+                .map(s -> new AlphaRsiDtos.MfeMaePoint(
+                        s.signalUid(),
+                        round4(s.maeAtr()),
+                        round4(s.mfeAtr()),
+                        round4(s.rMultiple() != null ? s.rMultiple() : 0.0),
+                        round2(s.netProfitUsd() != null ? s.netProfitUsd() : 0.0),
+                        (s.netProfitUsd() != null ? s.netProfitUsd() : 0.0) > 0.0
+                )).toList();
+
+        return new AlphaRsiDtos.ExitDiagnosticsResponse(
+                snaps.size(), executed.size(), filtered.size(), mfeMae, fva, windows, scatter, "java-local"
+        );
+    }
+
+    public AlphaRsiDtos.BackfillShadowResult backfillShadowOutcomes(AlphaRsiDtos.BackfillShadowRequest req) {
+        if (req == null) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "BackfillShadowRequest is required");
+        }
+        String symbol = (req.symbol() == null || req.symbol().isBlank()) ? "XAUUSD" : req.symbol().trim().toUpperCase(Locale.ROOT);
+        double tpAtr = (req.tpAtrMultiple() != null && req.tpAtrMultiple() > 0) ? req.tpAtrMultiple() : 1.5;
+        double slAtr = (req.slAtrMultiple() != null && req.slAtrMultiple() > 0) ? req.slAtrMultiple() : 1.0;
+        long horizonMs = ((req.horizonSec() != null && req.horizonSec() > 0) ? req.horizonSec() : 1800) * 1000L;
+        double pipSize = (req.pipSize() != null && req.pipSize() > 0) ? req.pipSize() : 0.1;
+
+        List<AlphaRsiDtos.SnapshotRecord> candidates = store.querySnapshots(symbol, "ALL", null, "FILTERED_BY_SLOT", null, null)
+                .stream()
+                .filter(s -> s.shadowRMultiple() == null)
+                .toList();
+        if (candidates.isEmpty()) {
+            return new AlphaRsiDtos.BackfillShadowResult(0, 0, 0, List.of());
+        }
+        if (req.bars() == null || req.bars().isEmpty()) {
+            return new AlphaRsiDtos.BackfillShadowResult(
+                    candidates.size(), 0, candidates.size(),
+                    List.of("未提供历史 M1 K 线序列（bars），无法执行确定性反事实屏障回填。")
+            );
+        }
+        List<AlphaRsiDtos.ShadowBar> sortedBars = req.bars().stream()
+                .sorted(Comparator.comparingLong(AlphaRsiDtos.ShadowBar::timeUtcMs))
+                .toList();
+
+        int updated = 0;
+        int skipped = 0;
+        List<String> warnings = new ArrayList<>();
+        for (AlphaRsiDtos.SnapshotRecord s : candidates) {
+            double atrPrice = (s.atrM1Pips() != null && s.atrM1Pips() > 0) ? s.atrM1Pips() * pipSize : 0.0;
+            if (atrPrice <= 1e-9) {
+                skipped++;
+                continue;
+            }
+            long startMs = s.openTimeUtcMs();
+            long endMs = startMs + horizonMs;
+            List<AlphaRsiDtos.ShadowBar> window = sortedBars.stream()
+                    .filter(b -> b.timeUtcMs() >= startMs && b.timeUtcMs() <= endMs)
+                    .toList();
+            if (window.isEmpty()) {
+                skipped++;
+                continue;
+            }
+            double entry = window.get(0).open();
+            boolean isBuy = "BUY".equalsIgnoreCase(s.direction());
+            double maxFav = 0.0;
+            double maxAdv = 0.0;
+            Double settledR = null;
+
+            for (var b : window) {
+                double fav = isBuy ? (b.high() - entry) : (entry - b.low());
+                double adv = isBuy ? (entry - b.low()) : (b.high() - entry);
+                if (fav > maxFav) maxFav = fav;
+                if (adv > maxAdv) maxAdv = adv;
+                if (settledR == null) {
+                    boolean hitSl = adv >= slAtr * atrPrice;
+                    boolean hitTp = fav >= tpAtr * atrPrice;
+                    if (hitSl) {
+                        settledR = -1.0;
+                    } else if (hitTp) {
+                        settledR = round4(tpAtr / slAtr);
+                    }
+                }
+            }
+            if (settledR == null) {
+                double closePrice = window.get(window.size() - 1).close();
+                double delta = isBuy ? (closePrice - entry) : (entry - closePrice);
+                settledR = round4(delta / (slAtr * atrPrice));
+            }
+            double shadowMfeAtr = round4(maxFav / atrPrice);
+            double shadowMaeAtr = round4(maxAdv / atrPrice);
+            if (store.updateShadowOutcome(s.runMode(), s.sourceRefId(), s.signalUid(), settledR, shadowMfeAtr, shadowMaeAtr)) {
+                updated++;
+            }
+        }
+        return new AlphaRsiDtos.BackfillShadowResult(candidates.size(), updated, skipped, warnings);
+    }
+
+    private AlphaRsiDtos.ReconcileResponse computeReconcileLocally(
+            List<AlphaRsiDtos.SnapshotRecord> liveSnaps,
+            List<AlphaRsiDtos.SnapshotRecord> btSnaps,
+            int tolSec) {
+        long tolMs = tolSec * 1000L;
+        List<AlphaRsiDtos.SnapshotRecord> liveSorted = liveSnaps.stream()
+                .sorted(Comparator.comparingLong(AlphaRsiDtos.SnapshotRecord::openTimeUtcMs)).toList();
+        List<AlphaRsiDtos.SnapshotRecord> btSorted = btSnaps.stream()
+                .sorted(Comparator.comparingLong(AlphaRsiDtos.SnapshotRecord::openTimeUtcMs)).toList();
+
+        boolean[] usedBt = new boolean[btSorted.size()];
+        List<AlphaRsiDtos.ReconcilePair> pairs = new ArrayList<>();
+        List<String> unmatchedLive = new ArrayList<>();
+
+        for (var lv : liveSorted) {
+            int bestIdx = -1;
+            long bestDiff = tolMs + 1;
+            for (int i = 0; i < btSorted.size(); i++) {
+                if (usedBt[i]) continue;
+                var bt = btSorted.get(i);
+                if (!lv.symbol().equalsIgnoreCase(bt.symbol()) || !lv.direction().equalsIgnoreCase(bt.direction())) continue;
+                long diff = Math.abs(lv.openTimeUtcMs() - bt.openTimeUtcMs());
+                if (diff <= tolMs && diff < bestDiff) {
+                    bestDiff = diff;
+                    bestIdx = i;
+                }
+            }
+            if (bestIdx >= 0) {
+                usedBt[bestIdx] = true;
+                var bt = btSorted.get(bestIdx);
+                Double slipDelta = (lv.expectedSlippagePips() != null && bt.expectedSlippagePips() != null)
+                        ? round4(lv.expectedSlippagePips() - bt.expectedSlippagePips()) : null;
+                Double pnlDelta = (lv.netProfitUsd() != null && bt.netProfitUsd() != null)
+                        ? round2(lv.netProfitUsd() - bt.netProfitUsd()) : null;
+                Double rDelta = (lv.rMultiple() != null && bt.rMultiple() != null)
+                        ? round4(lv.rMultiple() - bt.rMultiple()) : null;
+                pairs.add(new AlphaRsiDtos.ReconcilePair(
+                        lv.symbol(), lv.direction(), lv.signalUid(), bt.signalUid(),
+                        lv.openTimeUtcMs(), bt.openTimeUtcMs(), lv.openTimeUtcMs() - bt.openTimeUtcMs(),
+                        slipDelta, pnlDelta, rDelta
+                ));
+            } else {
+                unmatchedLive.add(lv.signalUid());
+            }
+        }
+        List<String> unmatchedBt = new ArrayList<>();
+        for (int i = 0; i < btSorted.size(); i++) {
+            if (!usedBt[i]) unmatchedBt.add(btSorted.get(i).signalUid());
+        }
+        int denom = Math.max(liveSorted.size(), btSorted.size());
+        double alignRate = denom > 0 ? round4((double) pairs.size() / denom) : 0.0;
+        List<Double> slips = pairs.stream().map(AlphaRsiDtos.ReconcilePair::slippageDeltaPips)
+                .filter(v -> v != null).sorted().toList();
+        List<Double> pnls = pairs.stream().map(AlphaRsiDtos.ReconcilePair::pnlDeltaUsd)
+                .filter(v -> v != null).toList();
+        List<Double> rs = pairs.stream().map(AlphaRsiDtos.ReconcilePair::rDelta)
+                .filter(v -> v != null).toList();
+
+        return new AlphaRsiDtos.ReconcileResponse(
+                tolSec, liveSorted.size(), btSorted.size(), pairs.size(),
+                unmatchedLive.size(), unmatchedBt.size(), alignRate,
+                slips.isEmpty() ? null : round4(slips.stream().mapToDouble(Double::doubleValue).average().orElse(0.0)),
+                slips.isEmpty() ? null : quantile(slips, 0.50),
+                slips.isEmpty() ? null : quantile(slips, 0.95),
+                pnls.isEmpty() ? null : round2(pnls.stream().mapToDouble(Double::doubleValue).average().orElse(0.0)),
+                rs.isEmpty() ? null : round4(rs.stream().mapToDouble(Double::doubleValue).average().orElse(0.0)),
+                pairs.size() > 100 ? pairs.subList(0, 100) : pairs,
+                unmatchedLive.size() > 50 ? unmatchedLive.subList(0, 50) : unmatchedLive,
+                unmatchedBt.size() > 50 ? unmatchedBt.subList(0, 50) : unmatchedBt,
+                "java-local"
+        );
+    }
+
+    private static String classifyEventWindow(AlphaRsiDtos.SnapshotRecord s) {
+        Integer to = s.minsToHighImpactEvent();
+        Integer since = s.minsSinceHighImpactEvent();
+        if (to == null && since == null) return "UNKNOWN";
+        if (to != null && to >= 0 && to <= 30) return "PRE_EVENT_30M";
+        if (since != null && since >= 0 && since <= 30) return "POST_EVENT_30M";
+        if (since != null && since > 30 && since <= 120) return "COOLDOWN_30_120M";
+        if (to != null && to > 30 && to <= 120) return "APPROACH_30_120M";
+        return "OUTSIDE_120M";
+    }
+
+    private static AlphaRsiDtos.PercentileSummary summarizePercentiles(List<Double> values) {
+        if (values.isEmpty()) return new AlphaRsiDtos.PercentileSummary(0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        List<Double> sorted = values.stream().filter(v -> v != null && Double.isFinite(v)).sorted().toList();
+        if (sorted.isEmpty()) return new AlphaRsiDtos.PercentileSummary(0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        double mean = round4(sorted.stream().mapToDouble(Double::doubleValue).average().orElse(0.0));
+        return new AlphaRsiDtos.PercentileSummary(
+                sorted.size(), mean, quantile(sorted, 0.25), quantile(sorted, 0.50), quantile(sorted, 0.75), quantile(sorted, 0.90)
+        );
+    }
+
+    private static double quantile(List<Double> sorted, double q) {
+        if (sorted.isEmpty()) return 0.0;
+        if (sorted.size() == 1) return round4(sorted.get(0));
+        double pos = q * (sorted.size() - 1);
+        int lo = (int) Math.floor(pos);
+        int hi = (int) Math.ceil(pos);
+        if (lo == hi) return round4(sorted.get(lo));
+        double frac = pos - lo;
+        return round4(sorted.get(lo) * (1.0 - frac) + sorted.get(hi) * frac);
+    }
+
+    private AlphaRsiDtos.ExitDiagnosticsResponse parsePythonExitDiagnostics(Map<String, Object> m) {
+        Map<String, Object> mm = asMap(m.get("mfe_mae"));
+        Map<String, Object> fva = asMap(m.get("filter_value_add"));
+        List<AlphaRsiDtos.EventWindowStats> windows = asListOfMaps(m.get("event_windows")).stream()
+                .map(w -> new AlphaRsiDtos.EventWindowStats(
+                        String.valueOf(w.getOrDefault("window_code", "")),
+                        String.valueOf(w.getOrDefault("label", "")),
+                        intVal(w, "count", 0),
+                        Boolean.TRUE.equals(w.get("low_sample")),
+                        nullableDouble(w, "expectancy_r") != null ? nullableDouble(w, "expectancy_r") : 0.0,
+                        nullableDouble(w, "profit_factor") != null ? nullableDouble(w, "profit_factor") : 0.0,
+                        nullableDouble(w, "win_rate") != null ? nullableDouble(w, "win_rate") : 0.0
+                )).toList();
+        List<AlphaRsiDtos.MfeMaePoint> scatter = asListOfMaps(m.get("scatter_points")).stream()
+                .map(p -> new AlphaRsiDtos.MfeMaePoint(
+                        String.valueOf(p.getOrDefault("signal_uid", "")),
+                        nullableDouble(p, "mae_atr") != null ? nullableDouble(p, "mae_atr") : 0.0,
+                        nullableDouble(p, "mfe_atr") != null ? nullableDouble(p, "mfe_atr") : 0.0,
+                        nullableDouble(p, "r_multiple") != null ? nullableDouble(p, "r_multiple") : 0.0,
+                        nullableDouble(p, "net_profit_usd") != null ? nullableDouble(p, "net_profit_usd") : 0.0,
+                        Boolean.TRUE.equals(p.get("is_win"))
+                )).toList();
+        return new AlphaRsiDtos.ExitDiagnosticsResponse(
+                intVal(m, "sample_count", 0),
+                intVal(m, "executed_count", 0),
+                intVal(m, "filtered_count", 0),
+                new AlphaRsiDtos.MfeMaeStats(
+                        parsePercentile(asMap(mm.get("all_mfe_atr"))),
+                        parsePercentile(asMap(mm.get("all_mae_atr"))),
+                        parsePercentile(asMap(mm.get("win_mfe_atr"))),
+                        parsePercentile(asMap(mm.get("win_mae_atr"))),
+                        parsePercentile(asMap(mm.get("loss_mfe_atr"))),
+                        parsePercentile(asMap(mm.get("loss_mae_atr"))),
+                        nullableDouble(mm, "avg_mfe_capture_ratio")
+                ),
+                new AlphaRsiDtos.FilterValueAddStats(
+                        intVal(fva, "filtered_count", 0),
+                        intVal(fva, "shadow_populated_count", 0),
+                        intVal(fva, "avoided_loss_count", 0),
+                        intVal(fva, "missed_win_count", 0),
+                        nullableDouble(fva, "avg_shadow_r"),
+                        nullableDouble(fva, "net_value_add_r") != null ? nullableDouble(fva, "net_value_add_r") : 0.0,
+                        nullableDouble(fva, "avg_shadow_mfe_atr"),
+                        nullableDouble(fva, "avg_shadow_mae_atr")
+                ),
+                windows,
+                scatter,
+                "python-sidecar"
+        );
+    }
+
+    private AlphaRsiDtos.PercentileSummary parsePercentile(Map<String, Object> m) {
+        return new AlphaRsiDtos.PercentileSummary(
+                intVal(m, "count", 0),
+                nullableDouble(m, "mean") != null ? nullableDouble(m, "mean") : 0.0,
+                nullableDouble(m, "p25") != null ? nullableDouble(m, "p25") : 0.0,
+                nullableDouble(m, "p50") != null ? nullableDouble(m, "p50") : 0.0,
+                nullableDouble(m, "p75") != null ? nullableDouble(m, "p75") : 0.0,
+                nullableDouble(m, "p90") != null ? nullableDouble(m, "p90") : 0.0
+        );
+    }
+
+    private AlphaRsiDtos.ReconcileResponse parsePythonReconcile(Map<String, Object> m) {
+        List<AlphaRsiDtos.ReconcilePair> pairs = asListOfMaps(m.get("matched_pairs")).stream()
+                .map(p -> new AlphaRsiDtos.ReconcilePair(
+                        String.valueOf(p.getOrDefault("symbol", "")),
+                        String.valueOf(p.getOrDefault("direction", "BUY")),
+                        String.valueOf(p.getOrDefault("live_signal_uid", "")),
+                        String.valueOf(p.getOrDefault("backtest_signal_uid", "")),
+                        longVal(p, "live_open_time_utc_ms", 0L),
+                        longVal(p, "backtest_open_time_utc_ms", 0L),
+                        longVal(p, "time_delta_ms", 0L),
+                        nullableDouble(p, "slippage_delta_pips"),
+                        nullableDouble(p, "pnl_delta_usd"),
+                        nullableDouble(p, "r_delta")
+                )).toList();
+        return new AlphaRsiDtos.ReconcileResponse(
+                intVal(m, "tolerance_sec", 5),
+                intVal(m, "live_count", 0),
+                intVal(m, "backtest_count", 0),
+                intVal(m, "matched_count", 0),
+                intVal(m, "live_only_count", 0),
+                intVal(m, "backtest_only_count", 0),
+                nullableDouble(m, "signal_alignment_rate") != null ? nullableDouble(m, "signal_alignment_rate") : 0.0,
+                nullableDouble(m, "avg_slippage_delta_pips"),
+                nullableDouble(m, "p50_slippage_delta_pips"),
+                nullableDouble(m, "p95_slippage_delta_pips"),
+                nullableDouble(m, "avg_pnl_delta_usd"),
+                nullableDouble(m, "avg_r_delta"),
+                pairs,
+                toStringList(m.get("unmatched_live_uids")),
+                toStringList(m.get("unmatched_backtest_uids")),
+                "python-sidecar"
+        );
+    }
+
+    private static List<String> toStringList(Object raw) {
+        if (raw instanceof List<?> list) {
+            return list.stream().map(String::valueOf).toList();
+        }
+        return List.of();
     }
 
     private static List<String> splitCsvLine(String line) {
@@ -821,6 +1361,11 @@ public class AlphaRsiService {
         m.put("mfe_atr", s.mfeAtr());
         m.put("mae_atr", s.maeAtr());
         m.put("hold_duration_sec", s.holdDurationSec());
+        m.put("mins_to_high_impact_event", s.minsToHighImpactEvent());
+        m.put("mins_since_high_impact_event", s.minsSinceHighImpactEvent());
+        m.put("shadow_r_multiple", s.shadowRMultiple());
+        m.put("shadow_mfe_atr", s.shadowMfeAtr());
+        m.put("shadow_mae_atr", s.shadowMaeAtr());
         return m;
     }
 
@@ -917,6 +1462,282 @@ public class AlphaRsiService {
 
     public List<AlphaRsiDtos.CampaignRecord> listCampaigns() {
         return store.listCampaigns();
+    }
+
+    public AlphaRsiDtos.CampaignControlResponse startCampaign(String campaignId, String actor) {
+        AlphaRsiDtos.CampaignRecord c = store.getCampaign(campaignId);
+        if (c == null) {
+            throw new BizException(ErrorCode.NOT_FOUND, "未找到进化战役: " + campaignId);
+        }
+        if ("COMPLETED".equals(c.status())) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "战役已完成，请创建新战役。");
+        }
+        long now = System.currentTimeMillis();
+        campaignStopFlags.computeIfAbsent(campaignId, k -> new java.util.concurrent.atomic.AtomicBoolean(false)).set(false);
+        AlphaRsiDtos.CampaignRecord updated = new AlphaRsiDtos.CampaignRecord(
+                c.campaignId(), c.campaignName(), c.profileId(), c.seedDiagnosisId(), c.symbol(),
+                c.evolutionLevel(), c.datasetRole(), c.trainStartUtcMs(), c.trainEndUtcMs(),
+                c.validStartUtcMs(), c.validEndUtcMs(), c.wfaFolds(), c.harnessPolicy(), c.budgetConfig(),
+                c.maxGenerations(), c.currentGeneration(), c.totalTrialsN(), c.tokenUsageTotal(),
+                c.bestTrialId(), c.bestFitnessScore(), "RUNNING", null,
+                c.createdBy(), c.createdAtUtcMs(), now
+        );
+        store.upsertCampaign(updated);
+        return new AlphaRsiDtos.CampaignControlResponse(campaignId, "RUNNING", "战役已启动 (" + actor + ")", now);
+    }
+
+    public AlphaRsiDtos.CampaignControlResponse stopCampaign(String campaignId, String actor) {
+        AlphaRsiDtos.CampaignRecord c = store.getCampaign(campaignId);
+        if (c == null) {
+            throw new BizException(ErrorCode.NOT_FOUND, "未找到进化战役: " + campaignId);
+        }
+        long now = System.currentTimeMillis();
+        campaignStopFlags.computeIfAbsent(campaignId, k -> new java.util.concurrent.atomic.AtomicBoolean(true)).set(true);
+        String reason = "人工中止 (" + actor + ")";
+        AlphaRsiDtos.CampaignRecord updated = new AlphaRsiDtos.CampaignRecord(
+                c.campaignId(), c.campaignName(), c.profileId(), c.seedDiagnosisId(), c.symbol(),
+                c.evolutionLevel(), c.datasetRole(), c.trainStartUtcMs(), c.trainEndUtcMs(),
+                c.validStartUtcMs(), c.validEndUtcMs(), c.wfaFolds(), c.harnessPolicy(), c.budgetConfig(),
+                c.maxGenerations(), c.currentGeneration(), c.totalTrialsN(), c.tokenUsageTotal(),
+                c.bestTrialId(), c.bestFitnessScore(), "STOPPED", reason,
+                c.createdBy(), c.createdAtUtcMs(), now
+        );
+        store.upsertCampaign(updated);
+        return new AlphaRsiDtos.CampaignControlResponse(campaignId, "STOPPED", reason, now);
+    }
+
+    public AlphaRsiDtos.MonteCarloResponse runMonteCarlo(AlphaRsiDtos.MonteCarloRequest req) {
+        if (req == null || req.oosTradeReturnsPct() == null) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "oosTradeReturnsPct is required");
+        }
+        int iterations = req.iterations() != null ? Math.min(5000, Math.max(100, req.iterations())) : 1000;
+        int blockSize = req.blockSize() != null ? Math.min(50, Math.max(1, req.blockSize())) : 5;
+        double dropProb = req.missedFillProb() != null ? Math.min(0.50, Math.max(0.0, req.missedFillProb())) : 0.05;
+        double dailyLimit = (req.dailyLossLimitPct() != null && req.dailyLossLimitPct() > 0) ? req.dailyLossLimitPct() : 3.0;
+        double baseRisk = (req.baseRiskPerTradePct() != null && req.baseRiskPerTradePct() > 0) ? req.baseRiskPerTradePct() : 1.0;
+        double targetDd99 = (req.targetDd99Pct() != null && req.targetDd99Pct() > 0) ? req.targetDd99Pct() : 12.0;
+        int tradesPerDay = req.approxTradesPerDay() != null ? Math.min(200, Math.max(1, req.approxTradesPerDay())) : 4;
+        int seed = req.seed() != null ? req.seed() : 42;
+
+        try {
+            String baseUrl = normalizeBaseUrl(properties.getRsiAgentUrl());
+            Map<String, Object> pyPayload = new LinkedHashMap<>();
+            pyPayload.put("oos_trade_returns_pct", req.oosTradeReturnsPct());
+            pyPayload.put("iterations", iterations);
+            pyPayload.put("block_size", blockSize);
+            pyPayload.put("missed_fill_prob", dropProb);
+            pyPayload.put("daily_loss_limit_pct", dailyLimit);
+            pyPayload.put("base_risk_per_trade_pct", baseRisk);
+            pyPayload.put("target_dd99_pct", targetDd99);
+            pyPayload.put("approx_trades_per_day", tradesPerDay);
+            pyPayload.put("seed", seed);
+            var spec = restClient.post()
+                    .uri(baseUrl + "/internal/rsi/verification/monte-carlo")
+                    .contentType(MediaType.APPLICATION_JSON);
+            if (properties.getRsiInternalToken() != null && !properties.getRsiInternalToken().isBlank()) {
+                spec = spec.header("X-Internal-Service-Token", properties.getRsiInternalToken().trim());
+            }
+            String respBody = spec.body(mapper.writeValueAsString(pyPayload)).retrieve().body(String.class);
+            if (respBody != null && !respBody.isBlank()) {
+                Map<String, Object> m = mapper.readValue(respBody, new TypeReference<>() {});
+                return new AlphaRsiDtos.MonteCarloResponse(
+                        intVal(m, "iterations", iterations),
+                        intVal(m, "sample_trades", req.oosTradeReturnsPct().size()),
+                        intVal(m, "block_size", blockSize),
+                        nullableDouble(m, "missed_fill_prob") != null ? nullableDouble(m, "missed_fill_prob") : dropProb,
+                        nullableDouble(m, "dd50_pct") != null ? nullableDouble(m, "dd50_pct") : 0.0,
+                        nullableDouble(m, "dd95_pct") != null ? nullableDouble(m, "dd95_pct") : 0.0,
+                        nullableDouble(m, "dd99_pct") != null ? nullableDouble(m, "dd99_pct") : 0.0,
+                        nullableDouble(m, "max_dd_pct") != null ? nullableDouble(m, "max_dd_pct") : 0.0,
+                        nullableDouble(m, "daily_loss_breach_prob") != null ? nullableDouble(m, "daily_loss_breach_prob") : 0.0,
+                        nullableDouble(m, "prob_profitable") != null ? nullableDouble(m, "prob_profitable") : 0.0,
+                        nullableDouble(m, "recommended_risk_per_trade_pct") != null ? nullableDouble(m, "recommended_risk_per_trade_pct") : 0.0,
+                        "python-sidecar"
+                );
+            }
+        } catch (Exception ex) {
+            log.debug("Python AI Harness unavailable for monte-carlo, using local Java bootstrap: {}", ex.getMessage());
+        }
+
+        List<Double> returns = req.oosTradeReturnsPct().stream().filter(v -> v != null && Double.isFinite(v)).toList();
+        int n = returns.size();
+        if (n == 0) {
+            return new AlphaRsiDtos.MonteCarloResponse(iterations, 0, blockSize, dropProb, 0, 0, 0, 0, 0, 0, 0, "java-local");
+        }
+        java.util.Random rng = new java.util.Random(seed);
+        int block = Math.min(blockSize, n);
+        int numBlocks = Math.max(1, (int) Math.ceil((double) n / block));
+        List<Double> maxDds = new ArrayList<>(iterations);
+        int breachRuns = 0;
+        int profitRuns = 0;
+
+        for (int it = 0; it < iterations; it++) {
+            double eq = 0, peak = 0, maxDd = 0, daily = 0;
+            boolean breached = false;
+            int emitted = 0;
+            for (int b = 0; b < numBlocks && emitted < n; b++) {
+                int start = rng.nextInt(n);
+                for (int off = 0; off < block && emitted < n; off++) {
+                    if (dropProb > 0 && rng.nextDouble() < dropProb) continue;
+                    double r = returns.get((start + off) % n);
+                    eq += r;
+                    if (eq > peak) peak = eq;
+                    if (peak - eq > maxDd) maxDd = peak - eq;
+                    daily += r;
+                    if (daily <= -dailyLimit) breached = true;
+                    emitted++;
+                    if (emitted % tradesPerDay == 0) daily = 0;
+                }
+            }
+            maxDds.add(maxDd);
+            if (breached) breachRuns++;
+            if (eq > 0) profitRuns++;
+        }
+        maxDds.sort(Double::compareTo);
+        double dd50 = quantile(maxDds, 0.50);
+        double dd95 = quantile(maxDds, 0.95);
+        double dd99 = quantile(maxDds, 0.99);
+        double worst = round4(maxDds.get(maxDds.size() - 1));
+        double recRisk = dd99 > 1e-6
+                ? round4(Math.min(2.0, Math.max(0.10, baseRisk * (targetDd99 / dd99))))
+                : round4(baseRisk);
+        return new AlphaRsiDtos.MonteCarloResponse(
+                iterations, n, block, dropProb, dd50, dd95, dd99, worst,
+                round4((double) breachRuns / iterations),
+                round4((double) profitRuns / iterations),
+                recRisk, "java-local"
+        );
+    }
+
+    public List<AlphaRsiDtos.HoldoutSlotRecord> listHoldoutSlots(String symbol) {
+        return store.listHoldoutSlots(symbol);
+    }
+
+    public AlphaRsiDtos.HoldoutSlotRecord registerHoldoutSlot(AlphaRsiDtos.CreateHoldoutSlotRequest req) {
+        if (req == null || req.symbol() == null || req.symbol().isBlank()) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "symbol is required");
+        }
+        if (req.windowEndUtcMs() <= req.windowStartUtcMs()) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "windowEndUtcMs must be greater than windowStartUtcMs");
+        }
+        String sha = req.datasetSha256() != null ? req.datasetSha256().trim().toLowerCase(Locale.ROOT) : "";
+        if (!sha.matches("^[0-9a-f]{64}$")) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "datasetSha256 must be a valid 64-char SHA-256 hex digest");
+        }
+        String slotId = "holdout_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+        AlphaRsiDtos.HoldoutSlotRecord rec = new AlphaRsiDtos.HoldoutSlotRecord(
+                slotId, req.symbol().trim().toUpperCase(Locale.ROOT),
+                req.windowStartUtcMs(), req.windowEndUtcMs(), sha,
+                "AVAILABLE", null, null, System.currentTimeMillis()
+        );
+        return store.insertHoldoutSlot(rec);
+    }
+
+    public AlphaRsiDtos.HoldoutSlotRecord consumeHoldoutSlot(String slotId, String promotionId) {
+        if (slotId == null || slotId.isBlank() || promotionId == null || promotionId.isBlank()) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "slotId and promotionId are required");
+        }
+        AlphaRsiDtos.HoldoutSlotRecord consumed = store.consumeHoldoutSlot(slotId.trim(), promotionId.trim(), System.currentTimeMillis());
+        if (consumed == null) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "红线拦截：该 HOLDOUT 盲测槽位不存在或已被一次性消耗锁定，禁止重复使用。");
+        }
+        return consumed;
+    }
+
+    public List<AlphaRsiDtos.DriftSnapshotRecord> listDriftSnapshots(String promotionId, int limit) {
+        return store.listDriftSnapshots(promotionId, Math.min(100, Math.max(1, limit)));
+    }
+
+    public AlphaRsiDtos.DriftSnapshotRecord evaluateAndSaveDrift(AlphaRsiDtos.EvaluateDriftRequest req) {
+        if (req == null || req.promotionId() == null || req.promotionId().isBlank()) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "promotionId is required");
+        }
+        String runMode = "LIVE".equalsIgnoreCase(req.runMode()) ? "LIVE" : "DEMO";
+        String accountId = (req.accountId() == null || req.accountId().isBlank()) ? "demo_default" : req.accountId().trim();
+        List<Double> liveRs = req.liveRMultiples() != null
+                ? req.liveRMultiples().stream().filter(v -> v != null && Double.isFinite(v)).toList()
+                : List.of();
+        int n = Math.max(1, liveRs.size());
+        double liveExp = liveRs.isEmpty() ? 0.0 : round4(liveRs.stream().mapToDouble(Double::doubleValue).average().orElse(0.0));
+        double psi = 0.0;
+        double cusum = 0.0;
+        double slipRatio = (req.expectedSlippagePips() != null && req.expectedSlippagePips() > 1e-6 && req.liveAvgSlippagePips() != null)
+                ? round4(Math.max(0.0, req.liveAvgSlippagePips() / req.expectedSlippagePips())) : 1.0;
+        String state = "HEALTHY";
+
+        boolean usedPython = false;
+        try {
+            String baseUrl = normalizeBaseUrl(properties.getRsiAgentUrl());
+            Map<String, Object> pyPayload = new LinkedHashMap<>();
+            pyPayload.put("oos_baseline_expectancy_r", req.oosBaselineExpectancyR());
+            pyPayload.put("live_r_multiples", liveRs);
+            pyPayload.put("baseline_feature_values", req.baselineFeatureValues() != null ? req.baselineFeatureValues() : List.of());
+            pyPayload.put("live_feature_values", req.liveFeatureValues() != null ? req.liveFeatureValues() : List.of());
+            pyPayload.put("expected_slippage_pips", req.expectedSlippagePips() != null ? req.expectedSlippagePips() : 0.5);
+            if (req.liveAvgSlippagePips() != null) pyPayload.put("live_avg_slippage_pips", req.liveAvgSlippagePips());
+            var spec = restClient.post()
+                    .uri(baseUrl + "/internal/rsi/monitoring/evaluate-drift")
+                    .contentType(MediaType.APPLICATION_JSON);
+            if (properties.getRsiInternalToken() != null && !properties.getRsiInternalToken().isBlank()) {
+                spec = spec.header("X-Internal-Service-Token", properties.getRsiInternalToken().trim());
+            }
+            String respBody = spec.body(mapper.writeValueAsString(pyPayload)).retrieve().body(String.class);
+            if (respBody != null && !respBody.isBlank()) {
+                Map<String, Object> m = mapper.readValue(respBody, new TypeReference<>() {});
+                psi = nullableDouble(m, "psi_score") != null ? nullableDouble(m, "psi_score") : 0.0;
+                cusum = nullableDouble(m, "cusum_stat") != null ? nullableDouble(m, "cusum_stat") : 0.0;
+                liveExp = nullableDouble(m, "live_expectancy_r") != null ? nullableDouble(m, "live_expectancy_r") : liveExp;
+                slipRatio = nullableDouble(m, "slippage_overrun_ratio") != null ? nullableDouble(m, "slippage_overrun_ratio") : slipRatio;
+                state = strVal(m, "drift_state", "HEALTHY");
+                usedPython = true;
+            }
+        } catch (Exception ex) {
+            log.debug("Python AI Harness unavailable for drift radar, using local Java PSI/CUSUM: {}", ex.getMessage());
+        }
+
+        if (!usedPython) {
+            psi = computePsiLocally(req.baselineFeatureValues(), req.liveFeatureValues());
+            double s = 0.0, maxS = 0.0;
+            for (double r : liveRs) {
+                s = Math.max(0.0, s + (req.oosBaselineExpectancyR() - r) - 0.10);
+                if (s > maxS) maxS = s;
+            }
+            cusum = round4(maxS);
+            if (psi >= 0.25 || cusum >= 4.0 || slipRatio >= 1.8 || (liveRs.size() >= 30 && req.oosBaselineExpectancyR() > 0 && liveExp < 0)) {
+                state = "RETIRE_SUGGESTED";
+            } else if (psi >= 0.10 || cusum >= 2.0 || slipRatio >= 1.3) {
+                state = "WARN";
+            }
+        }
+
+        AlphaRsiDtos.DriftSnapshotRecord rec = new AlphaRsiDtos.DriftSnapshotRecord(
+                "drift_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12),
+                req.promotionId().trim(), accountId, runMode, n,
+                psi, cusum, liveExp, req.oosBaselineExpectancyR(), slipRatio, state, System.currentTimeMillis()
+        );
+        return store.insertDriftSnapshot(rec);
+    }
+
+    private static double computePsiLocally(List<Double> expectedRaw, List<Double> actualRaw) {
+        if (expectedRaw == null || actualRaw == null) return 0.0;
+        List<Double> exp = expectedRaw.stream().filter(v -> v != null && Double.isFinite(v)).toList();
+        List<Double> act = actualRaw.stream().filter(v -> v != null && Double.isFinite(v)).toList();
+        if (exp.size() < 5 || act.size() < 5) return 0.0;
+        double lo = Math.min(exp.stream().mapToDouble(Double::doubleValue).min().orElse(0), act.stream().mapToDouble(Double::doubleValue).min().orElse(0));
+        double hi = Math.max(exp.stream().mapToDouble(Double::doubleValue).max().orElse(0), act.stream().mapToDouble(Double::doubleValue).max().orElse(0));
+        if (Math.abs(hi - lo) < 1e-9) return 0.0;
+        int k = 10;
+        double step = (hi - lo) / k;
+        int[] ec = new int[k], ac = new int[k];
+        for (double v : exp) ec[Math.min(k - 1, Math.max(0, (int) ((v - lo) / step)))]++;
+        for (double v : act) ac[Math.min(k - 1, Math.max(0, (int) ((v - lo) / step)))]++;
+        double psi = 0.0;
+        for (int i = 0; i < k; i++) {
+            double p = Math.max(1e-6, (double) ec[i] / exp.size());
+            double q = Math.max(1e-6, (double) ac[i] / act.size());
+            psi += (q - p) * Math.log(q / p);
+        }
+        return round4(Math.max(0.0, psi));
     }
 
     public AlphaRsiDtos.CampaignRecord createCampaign(AlphaRsiDtos.CreateCampaignRequest req, String actor) {

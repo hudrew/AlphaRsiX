@@ -43,20 +43,67 @@
             <el-tag size="small" :type="row.status === 'RUNNING' ? 'success' : 'info'">{{ row.status }}</el-tag>
           </template>
         </el-table-column>
+        <el-table-column label="控制" width="130" align="right">
+          <template #default="{ row }">
+            <el-button
+              v-if="row.status !== 'RUNNING' && row.status !== 'COMPLETED'"
+              link
+              type="success"
+              size="small"
+              @click.stop="handleStart(row)"
+            >
+              启动
+            </el-button>
+            <el-button
+              v-if="row.status === 'RUNNING'"
+              link
+              type="danger"
+              size="small"
+              @click.stop="handleStop(row)"
+            >
+              中止
+            </el-button>
+          </template>
+        </el-table-column>
       </el-table>
       <el-empty v-else description="暂无进化战役，请先在配置页注册 EA Profile 后点击「新建战役」" />
+    </el-card>
+
+    <HarnessPipelineStepper :campaign="selectedCampaign" :sse-connected="sseConnected" />
+
+    <el-card v-if="trials.length > 0" shadow="never">
+      <template #header>
+        <div class="card-hdr">
+          <span>代际适应度演进曲线（Fitness vs 历史最佳）</span>
+          <el-tag size="small" type="info" effect="plain">{{ trials.length }} 次试错</el-tag>
+        </div>
+      </template>
+      <div ref="fitnessChartRef" class="fitness-chart" />
     </el-card>
 
     <el-card shadow="never">
       <template #header>
         <div class="card-hdr">
           <span>不可擦除试错账本 (Trials Ledger)</span>
-          <el-tag v-if="selectedCampaign" size="small" effect="plain">
-            {{ selectedCampaign.campaignName }}
-          </el-tag>
+          <div class="hdr-actions">
+            <el-radio-group v-model="trialFilter" size="small">
+              <el-radio-button value="ALL">全部</el-radio-button>
+              <el-radio-button value="PASSED">仅通过</el-radio-button>
+              <el-radio-button value="REJECTED">仅拦截</el-radio-button>
+            </el-radio-group>
+            <el-tag v-if="selectedCampaign" size="small" effect="plain">
+              {{ selectedCampaign.campaignName }}
+            </el-tag>
+          </div>
         </div>
       </template>
-      <el-table v-if="trials.length" :data="trials" size="small">
+      <el-table
+        v-if="filteredTrials.length"
+        :data="filteredTrials"
+        size="small"
+        style="cursor: pointer"
+        @row-click="openTrialDrawer"
+      >
         <el-table-column prop="trialSeqNo" label="#" width="60" />
         <el-table-column prop="generation" label="代数" width="70" />
         <el-table-column prop="mutationType" label="变异" width="95" />
@@ -74,6 +121,11 @@
           <template #default="{ row }">{{ row.deflatedPenalty != null ? row.deflatedPenalty.toFixed(4) : '-' }}</template>
         </el-table-column>
         <el-table-column prop="rejectDetail" label="门禁/拦截说明" min-width="200" show-overflow-tooltip />
+        <el-table-column label="详情" width="80" align="right">
+          <template #default="{ row }">
+            <el-button link type="primary" size="small" @click.stop="openTrialDrawer(row)">Diff</el-button>
+          </template>
+        </el-table-column>
       </el-table>
       <el-empty v-else description="选择战役后展示不可擦除试错账本" />
     </el-card>
@@ -123,15 +175,34 @@
         <el-button type="primary" :loading="submitting" @click="submitCreate">创建</el-button>
       </template>
     </el-dialog>
+
+    <TrialDiffDrawer v-model:visible="diffDrawerVisible" :trial="activeTrial" />
   </div>
 </template>
 
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import { ElMessage } from 'element-plus';
-import { createCampaign, fetchCampaignMemories, fetchCampaignTrials } from '@/api/alphaRsi';
+import echarts from '@/utils/echarts';
+import {
+  createCampaign,
+  fetchCampaignMemories,
+  fetchCampaignTrials,
+  startCampaign,
+  stopCampaign
+} from '@/api/alphaRsi';
 import { useAlphaRsiStore } from '@/stores/alphaRsiStore';
-import type { CampaignRecord, EvolutionMemoryRecord, TrialRecord } from '@/types/alphaRsi';
+import type { CampaignRecord, EvolutionMemoryRecord, SeedCampaignDraft, TrialRecord } from '@/types/alphaRsi';
+import HarnessPipelineStepper from './HarnessPipelineStepper.vue';
+import TrialDiffDrawer from './TrialDiffDrawer.vue';
+
+const props = defineProps<{
+  seedDraft?: SeedCampaignDraft | null;
+}>();
+
+const emit = defineEmits<{
+  (e: 'seed-consumed'): void;
+}>();
 
 const store = useAlphaRsiStore();
 const loading = ref(false);
@@ -140,10 +211,88 @@ const createVisible = ref(false);
 const selectedCampaign = ref<CampaignRecord | null>(null);
 const trials = ref<TrialRecord[]>([]);
 const memories = ref<EvolutionMemoryRecord[]>([]);
+const trialFilter = ref<'ALL' | 'PASSED' | 'REJECTED'>('ALL');
+const diffDrawerVisible = ref(false);
+const activeTrial = ref<TrialRecord | null>(null);
+const sseConnected = ref(false);
+const fitnessChartRef = ref<HTMLElement | null>(null);
+let fitnessChart: ReturnType<typeof echarts.init> | null = null;
+
+const filteredTrials = computed(() => {
+  if (trialFilter.value === 'PASSED') return trials.value.filter((t) => t.finalVerdict === 'PASSED');
+  if (trialFilter.value === 'REJECTED') return trials.value.filter((t) => t.finalVerdict !== 'PASSED');
+  return trials.value;
+});
+
+function openTrialDrawer(row: TrialRecord): void {
+  activeTrial.value = row;
+  diffDrawerVisible.value = true;
+}
+
+async function handleStart(row: CampaignRecord): Promise<void> {
+  try {
+    const res = await startCampaign(row.campaignId);
+    ElMessage.success(res.message);
+    await loadAll();
+  } catch (err: unknown) {
+    ElMessage.error(err instanceof Error ? err.message : '启动战役失败');
+  }
+}
+
+async function handleStop(row: CampaignRecord): Promise<void> {
+  try {
+    const res = await stopCampaign(row.campaignId);
+    ElMessage.warning(res.message);
+    await loadAll();
+  } catch (err: unknown) {
+    ElMessage.error(err instanceof Error ? err.message : '中止战役失败');
+  }
+}
+
+function renderFitnessChart(): void {
+  if (!fitnessChartRef.value || trials.value.length === 0) return;
+  if (!fitnessChart) {
+    fitnessChart = echarts.init(fitnessChartRef.value);
+  }
+  const ordered = [...trials.value].sort((a, b) => a.trialSeqNo - b.trialSeqNo);
+  const xs = ordered.map((t) => `#${t.trialSeqNo}`);
+  const scores = ordered.map((t) => t.fitnessScore ?? 0);
+  let best = 0;
+  const bestLine = scores.map((s) => {
+    best = Math.max(best, s);
+    return Number(best.toFixed(4));
+  });
+  fitnessChart.setOption({
+    animation: false,
+    grid: { top: 28, right: 16, bottom: 28, left: 48 },
+    tooltip: { trigger: 'axis' },
+    legend: { top: 2, right: 8, textStyle: { fontSize: 11 } },
+    xAxis: { type: 'category', data: xs },
+    yAxis: { type: 'value', name: 'Fitness' },
+    series: [
+      { name: '当次 Fitness', type: 'line', data: scores, symbolSize: 6 },
+      { name: '历史最佳线', type: 'line', data: bestLine, lineStyle: { type: 'dashed', width: 2 }, symbol: 'none' }
+    ]
+  });
+}
+
+watch(
+  trials,
+  () => {
+    void nextTick(() => renderFitnessChart());
+  },
+  { deep: true }
+);
+
+onBeforeUnmount(() => {
+  fitnessChart?.dispose();
+  fitnessChart = null;
+});
 
 const form = reactive({
   campaignName: '',
   profileId: '',
+  seedDiagnosisId: null as string | null,
   evolutionLevel: 'L1_SET' as 'L1_SET' | 'L2_DSL' | 'L3_SLOT_CODE',
   wfaFolds: 4,
   maxGenerations: 20
@@ -187,6 +336,18 @@ function openCreateDialog(): void {
   createVisible.value = true;
 }
 
+watch(
+  () => props.seedDraft,
+  (draft) => {
+    if (!draft) return;
+    openCreateDialog();
+    form.campaignName = draft.campaignName;
+    form.seedDiagnosisId = draft.diagnosisId;
+    form.evolutionLevel = draft.evolutionLevel;
+    emit('seed-consumed');
+  }
+);
+
 async function submitCreate(): Promise<void> {
   if (!form.campaignName.trim() || !form.profileId) {
     ElMessage.warning('请填写战役名称并选择 EA Profile');
@@ -199,6 +360,7 @@ async function submitCreate(): Promise<void> {
     const created = await createCampaign({
       campaignName: form.campaignName.trim(),
       profileId: form.profileId,
+      seedDiagnosisId: form.seedDiagnosisId,
       evolutionLevel: form.evolutionLevel,
       datasetRole: 'TRAIN_VALID',
       trainStartUtcMs: now - 180 * day,
@@ -242,5 +404,9 @@ onMounted(() => {
 .hdr-actions {
   display: flex;
   gap: 8px;
+}
+.fitness-chart {
+  width: 100%;
+  height: 220px;
 }
 </style>

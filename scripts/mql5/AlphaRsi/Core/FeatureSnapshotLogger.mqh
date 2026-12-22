@@ -65,6 +65,18 @@ public:
       return StringFormat("%s_%I64d_%I64d_%I64d", m_run_mode, m_magic, time_utc_ms, m_seq);
    }
 
+   static string EscapeCsvField(const string raw)
+   {
+      string escaped = raw;
+      StringReplace(escaped, "\"", "\"\"");
+      if(StringFind(escaped, ",") >= 0 || StringFind(escaped, "\"") >= 0
+         || StringFind(escaped, "\n") >= 0 || StringFind(escaped, "\r") >= 0)
+      {
+         return "\"" + escaped + "\"";
+      }
+      return escaped;
+   }
+
    void LogSignal(
       const string signal_uid,
       const long deal_ticket,
@@ -112,7 +124,7 @@ public:
          DoubleToString(mfe_atr, 4),
          DoubleToString(mae_atr, 4),
          hold_duration_sec,
-         extra_json);
+         EscapeCsvField(extra_json));
       FileFlush(m_handle);
    }
 };

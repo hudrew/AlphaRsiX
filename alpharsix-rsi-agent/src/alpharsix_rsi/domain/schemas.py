@@ -109,6 +109,106 @@ class HeatmapResponse(BaseModel):
     x_series: list[BucketStats]
 
 
+class PercentileSummary(BaseModel):
+    count: int
+    mean: float
+    p25: float
+    p50: float
+    p75: float
+    p90: float
+
+
+class MfeMaeStats(BaseModel):
+    all_mfe_atr: PercentileSummary
+    all_mae_atr: PercentileSummary
+    win_mfe_atr: PercentileSummary
+    win_mae_atr: PercentileSummary
+    loss_mfe_atr: PercentileSummary
+    loss_mae_atr: PercentileSummary
+    avg_mfe_capture_ratio: float | None = None
+
+
+class FilterValueAddStats(BaseModel):
+    filtered_count: int
+    shadow_populated_count: int
+    avoided_loss_count: int
+    missed_win_count: int
+    avg_shadow_r: float | None = None
+    net_value_add_r: float
+    avg_shadow_mfe_atr: float | None = None
+    avg_shadow_mae_atr: float | None = None
+
+
+class EventWindowStats(BaseModel):
+    window_code: str
+    label: str
+    count: int
+    low_sample: bool
+    expectancy_r: float
+    profit_factor: float
+    win_rate: float
+
+
+class MfeMaePoint(BaseModel):
+    signal_uid: str
+    mae_atr: float
+    mfe_atr: float
+    r_multiple: float
+    net_profit_usd: float
+    is_win: bool
+
+
+class ExitDiagnosticsRequest(BaseModel):
+    snapshots: list[FeatureSnapshot]
+
+
+class ExitDiagnosticsResponse(BaseModel):
+    sample_count: int
+    executed_count: int
+    filtered_count: int
+    mfe_mae: MfeMaeStats
+    filter_value_add: FilterValueAddStats
+    event_windows: list[EventWindowStats]
+    scatter_points: list[MfeMaePoint] = Field(default_factory=list)
+
+
+class ReconcileMatch(BaseModel):
+    symbol: str
+    direction: Literal["BUY", "SELL"]
+    live_signal_uid: str
+    backtest_signal_uid: str
+    live_open_time_utc_ms: int
+    backtest_open_time_utc_ms: int
+    time_delta_ms: int
+    slippage_delta_pips: float | None = None
+    pnl_delta_usd: float | None = None
+    r_delta: float | None = None
+
+
+class ReconcileRequest(BaseModel):
+    live_snapshots: list[FeatureSnapshot]
+    backtest_snapshots: list[FeatureSnapshot]
+    tolerance_sec: int = Field(default=5, ge=1, le=60)
+
+
+class ReconcileResponse(BaseModel):
+    tolerance_sec: int
+    live_count: int
+    backtest_count: int
+    matched_count: int
+    live_only_count: int
+    backtest_only_count: int
+    signal_alignment_rate: float
+    avg_slippage_delta_pips: float | None = None
+    p50_slippage_delta_pips: float | None = None
+    p95_slippage_delta_pips: float | None = None
+    avg_pnl_delta_usd: float | None = None
+    avg_r_delta: float | None = None
+    matched_pairs: list[ReconcileMatch]
+    unmatched_live_uids: list[str]
+    unmatched_backtest_uids: list[str]
+
+
 class HypothesisSpec(BaseModel):
     title: str
     target_slot: Literal["L1_SET", "L2_DSL", "L3_SLOT_CODE"] = "L1_SET"
@@ -238,3 +338,134 @@ class L1MutationProposalResponse(BaseModel):
     mutated_set_content: str
     artifact_sha256: str
     rationale: str
+
+
+class PlateauNeighborSet(BaseModel):
+    label: str
+    param_values: dict[str, float]
+    set_content: str
+
+
+class FunnelDecideRequest(BaseModel):
+    stage: Literal["STAGE1_SCREEN", "STAGE2_WFA_STRESS"] = "STAGE1_SCREEN"
+    oos_trades: int = Field(default=0, ge=0)
+    oos_expectancy: float = 0.0
+    candidate_fitness: float = 0.0
+    best_fitness_score: float | None = None
+    top_k_floor_fitness: float | None = None
+    candidate_set_content: str | None = None
+    mutated_params: dict[str, float] = Field(default_factory=dict)
+    param_bounds: dict[str, Any] = Field(default_factory=dict)
+    delta_ratio: float = Field(default=0.10, ge=0.01, le=0.50)
+    max_neighbor_points: int = Field(default=6, ge=2, le=12)
+    seed: int = 42
+    policy: HarnessPolicy | None = None
+
+
+class FunnelDecideResponse(BaseModel):
+    stage: str
+    proceed: bool
+    next_stage: str
+    reason: str
+    neighbor_sets: list[PlateauNeighborSet] = Field(default_factory=list)
+
+
+class MonteCarloRequest(BaseModel):
+    oos_trade_returns_pct: list[float]
+    iterations: int = Field(default=1000, ge=100, le=5000)
+    block_size: int = Field(default=5, ge=1, le=50)
+    missed_fill_prob: float = Field(default=0.05, ge=0.0, le=0.50)
+    daily_loss_limit_pct: float = Field(default=3.0, gt=0.0)
+    base_risk_per_trade_pct: float = Field(default=1.0, gt=0.0)
+    target_dd99_pct: float = Field(default=12.0, gt=0.0)
+    approx_trades_per_day: int = Field(default=4, ge=1, le=200)
+    seed: int = 42
+
+
+class MonteCarloResponse(BaseModel):
+    iterations: int
+    sample_trades: int
+    block_size: int
+    missed_fill_prob: float
+    dd50_pct: float
+    dd95_pct: float
+    dd99_pct: float
+    max_dd_pct: float
+    daily_loss_breach_prob: float
+    prob_profitable: float
+    recommended_risk_per_trade_pct: float
+
+
+class BudgetCheckRequest(BaseModel):
+    current_generation: int = Field(ge=0)
+    max_generations: int = Field(default=20, ge=1)
+    token_usage_total: int = Field(default=0, ge=0)
+    max_total_tokens: int = Field(default=200000, ge=1)
+    elapsed_min: float = Field(default=0.0, ge=0.0)
+    max_wall_time_min: int = Field(default=120, ge=0)
+    consecutive_no_improve: int = Field(default=0, ge=0)
+    early_stop_patience: int = Field(default=5, ge=1)
+
+
+class BudgetCheckResponse(BaseModel):
+    should_stop: bool
+    status: Literal["RUNNING", "COMPLETED", "EARLY_STOPPED", "BUDGET_EXCEEDED"]
+    reason: str
+
+
+class L2DslRule(BaseModel):
+    feature: str
+    op: Literal["<", "<=", ">", ">=", "==", "!="]
+    threshold: float
+    action: Literal["ALLOW", "BLOCK"] = "BLOCK"
+
+
+class L2DslRenderRequest(BaseModel):
+    blocked_sessions: list[str] = Field(default_factory=list)
+    allowed_regimes: list[str] = Field(default_factory=list)
+    event_cooldown_before_min: int | None = Field(default=None, ge=0, le=240)
+    event_cooldown_after_min: int | None = Field(default=None, ge=0, le=240)
+    rules: list[L2DslRule] = Field(default_factory=list)
+
+
+class L2DslRenderResponse(BaseModel):
+    slot_file: str
+    rendered_source: str
+    artifact_sha256: str
+    audit_report: Mql5AuditReport
+
+
+class CriticReviewRequest(BaseModel):
+    hypothesis: HypothesisSpec
+    mutated_param_count: int = Field(default=1, ge=0)
+    max_mutated_params: int = Field(default=3, ge=1)
+    failed_lessons: list[dict[str, str]] = Field(default_factory=list)
+
+
+class CriticReviewResponse(BaseModel):
+    verdict: Literal["APPROVED", "REJECTED"]
+    fingerprint: str
+    duplicate_similarity: float
+    reasons: list[str] = Field(default_factory=list)
+
+
+class DriftEvaluateRequest(BaseModel):
+    oos_baseline_expectancy_r: float
+    live_r_multiples: list[float]
+    baseline_feature_values: list[float] = Field(default_factory=list)
+    live_feature_values: list[float] = Field(default_factory=list)
+    expected_slippage_pips: float = Field(default=0.5, ge=0.0)
+    live_avg_slippage_pips: float | None = None
+
+
+class DriftEvaluateResponse(BaseModel):
+    window_trades: int
+    psi_score: float
+    cusum_stat: float
+    live_expectancy_r: float
+    oos_baseline_expectancy_r: float
+    slippage_overrun_ratio: float
+    drift_state: Literal["HEALTHY", "WARN", "RETIRE_SUGGESTED"]
+    reasons: list[str] = Field(default_factory=list)
+    recommended_action: str
+    auto_live_change_allowed: bool = False

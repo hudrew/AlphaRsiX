@@ -88,6 +88,154 @@ export interface HeatmapResponse {
   computedBy: string;
 }
 
+export interface PercentileSummary {
+  count: number;
+  mean: number;
+  p25: number;
+  p50: number;
+  p75: number;
+  p90: number;
+}
+
+export interface MfeMaeStats {
+  allMfeAtr: PercentileSummary;
+  allMaeAtr: PercentileSummary;
+  winMfeAtr: PercentileSummary;
+  winMaeAtr: PercentileSummary;
+  lossMfeAtr: PercentileSummary;
+  lossMaeAtr: PercentileSummary;
+  avgMfeCaptureRatio: number | null;
+}
+
+export interface FilterValueAddStats {
+  filteredCount: number;
+  shadowPopulatedCount: number;
+  avoidedLossCount: number;
+  missedWinCount: number;
+  avgShadowR: number | null;
+  netValueAddR: number;
+  avgShadowMfeAtr: number | null;
+  avgShadowMaeAtr: number | null;
+}
+
+export interface EventWindowStats {
+  windowCode: string;
+  label: string;
+  count: number;
+  lowSample: boolean;
+  expectancyR: number;
+  profitFactor: number;
+  winRate: number;
+}
+
+export interface MfeMaePoint {
+  signalUid: string;
+  maeAtr: number;
+  mfeAtr: number;
+  rMultiple: number;
+  netProfitUsd: number;
+  isWin: boolean;
+}
+
+export interface ExitDiagnosticsResponse {
+  sampleCount: number;
+  executedCount: number;
+  filteredCount: number;
+  mfeMae: MfeMaeStats;
+  filterValueAdd: FilterValueAddStats;
+  eventWindows: EventWindowStats[];
+  scatterPoints: MfeMaePoint[];
+  computedBy: string;
+}
+
+export interface SeedCampaignDraft {
+  diagnosisId: string;
+  campaignName: string;
+  evolutionLevel: 'L1_SET' | 'L2_DSL' | 'L3_SLOT_CODE';
+  symbol: string;
+}
+
+export interface CampaignControlResponse {
+  campaignId: string;
+  status: string;
+  message: string;
+  updatedAtUtcMs: number;
+}
+
+export interface MonteCarloResponse {
+  iterations: number;
+  sampleTrades: number;
+  blockSize: number;
+  missedFillProb: number;
+  dd50Pct: number;
+  dd95Pct: number;
+  dd99Pct: number;
+  maxDdPct: number;
+  dailyLossBreachProb: number;
+  probProfitable: number;
+  recommendedRiskPerTradePct: number;
+  computedBy: string;
+}
+
+export interface HoldoutSlotRecord {
+  holdoutSlotId: string;
+  symbol: string;
+  windowStartUtcMs: number;
+  windowEndUtcMs: number;
+  datasetSha256: string;
+  status: 'AVAILABLE' | 'CONSUMED' | string;
+  consumedByPromotionId: string | null;
+  consumedAtUtcMs: number | null;
+  createdAtUtcMs: number;
+}
+
+export interface DriftSnapshotRecord {
+  driftId: string;
+  promotionId: string;
+  accountId: string;
+  runMode: 'DEMO' | 'LIVE' | string;
+  windowTrades: number;
+  psiScore: number;
+  cusumStat: number;
+  liveExpectancyR: number;
+  oosBaselineExpectancyR: number;
+  slippageOverrunRatio: number;
+  driftState: 'HEALTHY' | 'WARN' | 'RETIRE_SUGGESTED' | string;
+  evaluatedAtUtcMs: number;
+}
+
+export interface ReconcilePair {
+  symbol: string;
+  direction: 'BUY' | 'SELL' | string;
+  liveSignalUid: string;
+  backtestSignalUid: string;
+  liveOpenTimeUtcMs: number;
+  backtestOpenTimeUtcMs: number;
+  timeDeltaMs: number;
+  slippageDeltaPips: number | null;
+  pnlDeltaUsd: number | null;
+  rDelta: number | null;
+}
+
+export interface ReconcileResponse {
+  toleranceSec: number;
+  liveCount: number;
+  backtestCount: number;
+  matchedCount: number;
+  liveOnlyCount: number;
+  backtestOnlyCount: number;
+  signalAlignmentRate: number;
+  avgSlippageDeltaPips: number | null;
+  p50SlippageDeltaPips: number | null;
+  p95SlippageDeltaPips: number | null;
+  avgPnlDeltaUsd: number | null;
+  avgRDelta: number | null;
+  matchedPairs: ReconcilePair[];
+  unmatchedLiveUids: string[];
+  unmatchedBacktestUids: string[];
+  computedBy: string;
+}
+
 export interface DiagnosisFindings {
   top_edge_zones?: string[];
   top_bleed_zones?: string[];

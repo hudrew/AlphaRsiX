@@ -1,7 +1,7 @@
 # AlphaRsiX α-Rsi 策略自进化总体架构与 Phase 1 规格说明书
 
 > 文档编号：`docs/v3.0/18-AlphaRsiX-AlphaRsi自进化总体架构与Phase1规格说明书.md`\
-> 状态：**Phase 1 离线工作台底座已落地（`591d395`），独立盲测与真实 MT5 Tester 验收待完成** · 日期：2026-12-20\
+> 状态：**Phase 1 代码闭环已补齐（含 V8 快照扩展字段、财经日历自动关联、MFE/MAE 出场效率与 Filter Value-Add 诊断、实盘-回测逐单 Reconcile），独立盲测与真实 MT5 Tester 验收待完成** · 日期：2026-12-22\
 > 关联文档：
 > - [AGENTS.md（开发与验收红线）](../../AGENTS.md)
 > - [09 受控自进化研究与自适应策略方案](09-AlphaRsiX-受控自进化研究与自适应策略方案.md)

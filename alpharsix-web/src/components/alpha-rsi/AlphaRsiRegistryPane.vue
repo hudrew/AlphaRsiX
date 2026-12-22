@@ -48,6 +48,77 @@
       <el-empty v-else description="暂无历史候选" />
     </el-card>
 
+    <!-- One-Time HOLDOUT Blind-Test Slots -->
+    <el-card shadow="never">
+      <template #header>
+        <div class="card-hdr">
+          <span>一次性 HOLDOUT 盲测槽位锁 (t_rsi_holdout_slot)</span>
+          <el-tag size="small" type="info" effect="plain">
+            可用 {{ availableSlotCount }} / 总计 {{ holdoutSlots.length }}
+          </el-tag>
+        </div>
+      </template>
+      <el-table v-if="holdoutSlots.length" :data="holdoutSlots" size="small" stripe>
+        <el-table-column prop="holdoutSlotId" label="槽位 ID" width="150" />
+        <el-table-column prop="symbol" label="品种" width="85" />
+        <el-table-column label="盲测区间 (UTC)" min-width="190">
+          <template #default="{ row }">
+            {{ fmtDate(row.windowStartUtcMs) }} ~ {{ fmtDate(row.windowEndUtcMs) }}
+          </template>
+        </el-table-column>
+        <el-table-column label="数据指纹" width="140">
+          <template #default="{ row }">
+            <span class="mono">{{ row.datasetSha256.slice(0, 12) }}...</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="状态" width="110">
+          <template #default="{ row }">
+            <el-tag size="small" :type="row.status === 'AVAILABLE' ? 'success' : 'danger'">
+              {{ row.status }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column prop="consumedByPromotionId" label="消耗候选 ID" min-width="130" />
+      </el-table>
+      <el-empty v-else description="尚未登记封存的 HOLDOUT 盲测槽位（一次性消耗即废）" />
+    </el-card>
+
+    <!-- Online Drift & Alpha Decay Radar -->
+    <el-card shadow="never">
+      <template #header>
+        <div class="card-hdr">
+          <span>在线漂移与衰退雷达 (PSI + CUSUM · 只读告警，不自动改实盘)</span>
+          <el-tag size="small" type="info" effect="plain">{{ driftSnapshots.length }} 条</el-tag>
+        </div>
+      </template>
+      <el-table v-if="driftSnapshots.length" :data="driftSnapshots" size="small" stripe>
+        <el-table-column prop="promotionId" label="候选 ID" width="140" />
+        <el-table-column prop="accountId" label="账户" width="115" />
+        <el-table-column prop="runMode" label="模式" width="75" />
+        <el-table-column prop="windowTrades" label="窗口笔数" width="80" align="right" />
+        <el-table-column label="PSI" width="76" align="right">
+          <template #default="{ row }"><span class="mono">{{ row.psiScore.toFixed(3) }}</span></template>
+        </el-table-column>
+        <el-table-column label="CUSUM" width="80" align="right">
+          <template #default="{ row }"><span class="mono">{{ row.cusumStat.toFixed(2) }}</span></template>
+        </el-table-column>
+        <el-table-column label="实盘 / 基准 R" width="135" align="right">
+          <template #default="{ row }">
+            <span class="mono">{{ row.liveExpectancyR.toFixed(2) }}R / {{ row.oosBaselineExpectancyR.toFixed(2) }}R</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="滑点超限" width="86" align="right">
+          <template #default="{ row }"><span class="mono">{{ row.slippageOverrunRatio.toFixed(2) }}x</span></template>
+        </el-table-column>
+        <el-table-column label="健康态" width="145">
+          <template #default="{ row }">
+            <el-tag size="small" :type="driftTagType(row.driftState)">{{ row.driftState }}</el-tag>
+          </template>
+        </el-table-column>
+      </el-table>
+      <el-empty v-else description="暂无 Demo/实盘在线漂移评估记录" />
+    </el-card>
+
     <el-dialog v-model="dialogVisible" title="退役候选" width="460px">
       <el-form label-width="120px" size="small">
         <el-form-item label="审核说明">
@@ -63,17 +134,32 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue';
+import { computed, onMounted, reactive, ref } from 'vue';
 import { ElMessage } from 'element-plus';
-import { transitionCandidate } from '@/api/alphaRsi';
+import { fetchDriftSnapshots, fetchHoldoutSlots, transitionCandidate } from '@/api/alphaRsi';
 import { useAlphaRsiStore } from '@/stores/alphaRsiStore';
-import type { CandidatePromotionRecord } from '@/types/alphaRsi';
+import type { CandidatePromotionRecord, DriftSnapshotRecord, HoldoutSlotRecord } from '@/types/alphaRsi';
 
 const store = useAlphaRsiStore();
 const loading = ref(false);
 const submitting = ref(false);
 const dialogVisible = ref(false);
 const activePromotionId = ref('');
+const holdoutSlots = ref<HoldoutSlotRecord[]>([]);
+const driftSnapshots = ref<DriftSnapshotRecord[]>([]);
+
+const availableSlotCount = computed(() => holdoutSlots.value.filter((s) => s.status === 'AVAILABLE').length);
+
+function fmtDate(utcMs: number): string {
+  return utcMs ? new Date(utcMs).toISOString().slice(0, 10) : '--';
+}
+
+function driftTagType(state: string): 'success' | 'warning' | 'danger' | 'info' {
+  if (state === 'HEALTHY') return 'success';
+  if (state === 'WARN') return 'warning';
+  if (state === 'RETIRE_SUGGESTED') return 'danger';
+  return 'info';
+}
 
 const form = reactive({
   reviewerNote: ''
@@ -89,7 +175,13 @@ function stageTagType(stage: string): 'success' | 'warning' | 'danger' | 'info' 
 async function loadCandidates(): Promise<void> {
   loading.value = true;
   try {
-    await store.refreshCandidates();
+    const [, slots, drifts] = await Promise.all([
+      store.refreshCandidates(),
+      fetchHoldoutSlots(),
+      fetchDriftSnapshots(undefined, 30)
+    ]);
+    holdoutSlots.value = slots;
+    driftSnapshots.value = drifts;
   } finally {
     loading.value = false;
   }

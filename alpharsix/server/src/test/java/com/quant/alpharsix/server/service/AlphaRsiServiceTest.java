@@ -79,6 +79,66 @@ class AlphaRsiServiceTest {
         assertEquals(64, diag.inputStatsSha256().length());
         assertEquals("java-deterministic-fallback", diag.provider());
         assertFalse(service.listDiagnoses("XAUUSD", 10).isEmpty());
+
+        var exitDiag = service.computeExitDiagnostics(new AlphaRsiDtos.ExitDiagnosticsRequest(
+                "XAUUSD", "ALL", null, null, null));
+        assertEquals(180, exitDiag.sampleCount());
+        assertTrue(exitDiag.mfeMae().allMfeAtr().count() > 100);
+        assertFalse(exitDiag.scatterPoints().isEmpty());
+        assertTrue(exitDiag.filterValueAdd().filteredCount() > 0);
+        assertTrue(exitDiag.filterValueAdd().shadowPopulatedCount() > 0);
+        assertFalse(exitDiag.eventWindows().isEmpty());
+
+        var eventHm = service.computeHeatmap(new AlphaRsiDtos.HeatmapRequest(
+                "XAUUSD", "ALL", null, "EXECUTED", null, null,
+                "mins_to_high_impact_event", "atr_pct_rank_60m", 4, "expectancy_r"));
+        assertFalse(eventHm.cells().isEmpty());
+
+        String filteredCsv = "signal_uid,symbol,direction,signal_action,open_time_utc_ms,atr_m1_pips\n"
+                + "flt_shadow_1,XAUUSD,BUY,FILTERED_BY_SLOT,1767000000000,10.0\n";
+        service.importSnapshots(new AlphaRsiDtos.ImportSnapshotsRequest(
+                "BACKTEST", "TRAIN", "shadow_src", null, "CSV", filteredCsv));
+        var bf = service.backfillShadowOutcomes(new AlphaRsiDtos.BackfillShadowRequest(
+                "XAUUSD", 1.5, 1.0, 600, 0.1,
+                List.of(
+                        new AlphaRsiDtos.ShadowBar(1767000000000L, 2650.0, 2650.4, 2648.8, 2649.0),
+                        new AlphaRsiDtos.ShadowBar(1767000060000L, 2649.0, 2649.2, 2648.5, 2648.7)
+                )));
+        assertEquals(1, bf.candidatesFound());
+        assertEquals(1, bf.updated());
+
+        List<Double> mcReturns = List.of(0.8, -0.5, 1.1, -0.7, 0.6, -0.4, 0.9, -0.6, 0.7, -0.5);
+        var mc1 = service.runMonteCarlo(new AlphaRsiDtos.MonteCarloRequest(
+                mcReturns, 500, 3, 0.05, 3.0, 1.0, 12.0, 4, 77));
+        var mc2 = service.runMonteCarlo(new AlphaRsiDtos.MonteCarloRequest(
+                mcReturns, 500, 3, 0.05, 3.0, 1.0, 12.0, 4, 77));
+        assertEquals(mc1, mc2);
+        assertTrue(mc1.dd50Pct() <= mc1.dd95Pct() && mc1.dd95Pct() <= mc1.dd99Pct());
+        assertTrue(mc1.recommendedRiskPerTradePct() > 0.0);
+
+        var slot = service.registerHoldoutSlot(new AlphaRsiDtos.CreateHoldoutSlotRequest(
+                "XAUUSD", 1760000000000L, 1765000000000L, "a".repeat(64)));
+        assertEquals("AVAILABLE", slot.status());
+        var consumed = service.consumeHoldoutSlot(slot.holdoutSlotId(), "promo_01");
+        assertEquals("CONSUMED", consumed.status());
+        assertThrows(BizException.class, () -> service.consumeHoldoutSlot(slot.holdoutSlotId(), "promo_02"));
+
+        var drift = service.evaluateAndSaveDrift(new AlphaRsiDtos.EvaluateDriftRequest(
+                "promo_01", "demo_acc_1", "DEMO", 0.30,
+                List.of(-0.5, -0.4, -0.6, -0.5, -0.4, -0.6, -0.5, -0.4, -0.6, -0.5, -0.4, -0.6),
+                List.of(0.1, 0.2, 0.25, 0.3, 0.35),
+                List.of(0.75, 0.80, 0.85, 0.90, 0.95),
+                0.4, 0.95));
+        assertEquals("RETIRE_SUGGESTED", drift.driftState());
+        assertFalse(service.listDriftSnapshots("promo_01", 10).isEmpty());
+
+        var reconcile = service.reconcileLiveVsBacktest(new AlphaRsiDtos.ReconcileRequest(
+                "XAUUSD", null, null, null, null, null, 5));
+        assertTrue(reconcile.liveCount() > 0);
+        assertTrue(reconcile.backtestCount() > 0);
+        assertTrue(reconcile.matchedCount() > 0);
+        assertTrue(reconcile.signalAlignmentRate() > 0.0);
+        assertNotNull(reconcile.avgSlippageDeltaPips());
     }
 
     @Test

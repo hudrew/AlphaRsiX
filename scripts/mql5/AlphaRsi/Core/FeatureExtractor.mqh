@@ -108,9 +108,12 @@ public:
       double atr1_buf[61];
       double atr5_buf[2];
       double ema5_buf[2];
-      // Strictly shift >= 1 (closed bars only, zero lookahead)
-      if(CopyBuffer(m_atr_m1_handle, 0, 1, 60, atr1_buf) < 1) return false;
-      if(CopyBuffer(m_atr_m5_handle, 0, 1, 1, atr5_buf) < 1)  return false;
+      ArraySetAsSeries(atr1_buf, true);
+      ArraySetAsSeries(atr5_buf, true);
+      ArraySetAsSeries(ema5_buf, true);
+      // Strictly shift >= 1 (closed bars only, zero lookahead) and require full 60-bar window
+      if(CopyBuffer(m_atr_m1_handle, 0, 1, 60, atr1_buf) < 60) return false;
+      if(CopyBuffer(m_atr_m5_handle, 0, 1, 1, atr5_buf) < 1)   return false;
       if(CopyBuffer(m_ema20_m5_handle, 0, 1, 1, ema5_buf) < 1) return false;
 
       double atr_m1 = atr1_buf[0];

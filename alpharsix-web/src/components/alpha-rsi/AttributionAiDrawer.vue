@@ -50,6 +50,11 @@
           <div class="hyp-row"><b>依据：</b>{{ hyp.evidence_summary }}</div>
           <div class="hyp-row"><b>建议：</b>{{ hyp.proposed_change }}</div>
           <div class="hyp-row"><b>证伪标准：</b>{{ hyp.falsification_criteria }}</div>
+          <div class="hyp-actions">
+            <el-button size="small" type="primary" plain @click="launchFromHypothesis(hyp)">
+              以此假设发起进化
+            </el-button>
+          </div>
         </div>
       </el-card>
 
@@ -67,16 +72,31 @@
 </template>
 
 <script setup lang="ts">
-import type { DiagnosisRecord } from '@/types/alphaRsi';
+import type { DiagnosisHypothesis, DiagnosisRecord, SeedCampaignDraft } from '@/types/alphaRsi';
 
-defineProps<{
+const props = defineProps<{
   visible: boolean;
   diagnosis: DiagnosisRecord | null;
 }>();
 
-defineEmits<{
+const emit = defineEmits<{
   (e: 'update:visible', value: boolean): void;
+  (e: 'launch-evolution', draft: SeedCampaignDraft): void;
 }>();
+
+function launchFromHypothesis(hyp: DiagnosisHypothesis): void {
+  if (!props.diagnosis) return;
+  const level = hyp.target_slot === 'L2_DSL' || hyp.target_slot === 'L3_SLOT_CODE'
+    ? hyp.target_slot
+    : 'L1_SET';
+  emit('launch-evolution', {
+    diagnosisId: props.diagnosis.diagnosisId,
+    campaignName: `${props.diagnosis.symbol} · ${hyp.title}`.slice(0, 80),
+    evolutionLevel: level,
+    symbol: props.diagnosis.symbol
+  });
+  emit('update:visible', false);
+}
 </script>
 
 <style scoped>
@@ -126,6 +146,11 @@ defineEmits<{
   font-size: 12px;
   color: var(--text-secondary);
   line-height: 1.5;
+}
+.hyp-actions {
+  margin-top: 8px;
+  display: flex;
+  justify-content: flex-end;
 }
 .empty-tip {
   color: var(--text-tertiary);

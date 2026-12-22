@@ -9,7 +9,7 @@
 | 变更域 | 当前主分支实现现状 | 下一道验收门槛 |
 |---|---|---|
 | 旧盈利因子研究退场（`b645107`） | 已移除 `alpharsix-research/`、Java `backtest/research` 包、`ResearchController`/`DialogueResearchController`/`DialogueDevController`、`ResearchView.vue`、`server/src/main/resources/research/` 迁移及 `.github/workflows/isolated-verification.yml`；保留行情、回测与 MT5 核心工作台，拆分前端 Store 模块并抽出 `BacktestTaskRecord` | 历史文档（`06`–`13` 与 `alpha-p0-acceptance.md`）统一保留为历史归档，不再作为现行运行入口 |
-| α-Rsi 离线工作台落地（`591d395`） | 已落地 `alpharsix-rsi-agent/`（FastAPI + 归因分桶 + `HOLDOUT` 守卫 + MQL5 静态安检 + 门禁单测）、Java `AlphaRsiController`/`AlphaRsiService`/`AlphaRsiStore`、普通库增量迁移 `V7__alpha_rsi_evolution.sql`、前端 `/alpha-rsi` 工作台（6 个子组件）及 `scripts/mql5/AlphaRsi/` 插槽规范 | 独立盲测隔离、真实 MT5 Strategy Tester 逐事件比对、实盘人工晋升审批与生产环境验收仍待执行 |
+| α-Rsi 离线工作台落地（`591d395` / 2026-12-22 补齐） | 已落地 `alpharsix-rsi-agent/`（FastAPI + 归因分桶 + MFE/MAE 与影子诊断 + 逐单 Reconcile + `HOLDOUT` 守卫 + MQL5 静态安检 + 门禁单测）、Java `AlphaRsiController`/`AlphaRsiService`/`AlphaRsiStore`（含 V8 快照扩展字段与财经日历自动关联）、普通库增量迁移 `V7`/`V8`、前端 `/alpha-rsi` 工作台（7 个子组件）及 `scripts/mql5/AlphaRsi/` 插槽规范 | 独立盲测隔离、真实 MT5 Strategy Tester 逐事件比对、实盘人工晋升审批与生产环境验收仍待执行 |
 | 行情链路、资讯、跨资产与图表 | 6 个 Maven 模块、17 个控制面 Controller、19 条前端有效路由（含 `/alpha-rsi`）与只读跨资产/黄金资讯/分时图表均在主分支维护 | 真实付费行情授权、独立探活与真实通知通道验收仍按现场环境单独执行 |
 
 ## 2026-12-18 主分支验收状态（历史快照）

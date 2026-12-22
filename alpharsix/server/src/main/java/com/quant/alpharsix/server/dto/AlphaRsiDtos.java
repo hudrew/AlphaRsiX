@@ -39,6 +39,11 @@ public final class AlphaRsiDtos {
             Double mfeAtr,
             Double maeAtr,
             Long holdDurationSec,
+            Integer minsToHighImpactEvent,
+            Integer minsSinceHighImpactEvent,
+            Double shadowRMultiple,
+            Double shadowMfeAtr,
+            Double shadowMaeAtr,
             Map<String, Object> extraFeatures
     ) {}
 
@@ -126,6 +131,140 @@ public final class AlphaRsiDtos {
             List<String> yLabels,
             List<HeatmapCell> cells,
             List<BucketStats> xSeries,
+            String computedBy
+    ) {}
+
+    public record PercentileSummary(
+            int count,
+            double mean,
+            double p25,
+            double p50,
+            double p75,
+            double p90
+    ) {}
+
+    public record MfeMaeStats(
+            PercentileSummary allMfeAtr,
+            PercentileSummary allMaeAtr,
+            PercentileSummary winMfeAtr,
+            PercentileSummary winMaeAtr,
+            PercentileSummary lossMfeAtr,
+            PercentileSummary lossMaeAtr,
+            Double avgMfeCaptureRatio
+    ) {}
+
+    public record FilterValueAddStats(
+            int filteredCount,
+            int shadowPopulatedCount,
+            int avoidedLossCount,
+            int missedWinCount,
+            Double avgShadowR,
+            double netValueAddR,
+            Double avgShadowMfeAtr,
+            Double avgShadowMaeAtr
+    ) {}
+
+    public record EventWindowStats(
+            String windowCode,
+            String label,
+            int count,
+            boolean lowSample,
+            double expectancyR,
+            double profitFactor,
+            double winRate
+    ) {}
+
+    public record ExitDiagnosticsRequest(
+            String symbol,
+            String runMode,
+            Long magicNumber,
+            Long fromUtcMs,
+            Long toUtcMs
+    ) {}
+
+    public record MfeMaePoint(
+            String signalUid,
+            double maeAtr,
+            double mfeAtr,
+            double rMultiple,
+            double netProfitUsd,
+            boolean isWin
+    ) {}
+
+    public record ExitDiagnosticsResponse(
+            int sampleCount,
+            int executedCount,
+            int filteredCount,
+            MfeMaeStats mfeMae,
+            FilterValueAddStats filterValueAdd,
+            List<EventWindowStats> eventWindows,
+            List<MfeMaePoint> scatterPoints,
+            String computedBy
+    ) {}
+
+    public record ShadowBar(
+            long timeUtcMs,
+            double open,
+            double high,
+            double low,
+            double close
+    ) {}
+
+    public record BackfillShadowRequest(
+            String symbol,
+            Double tpAtrMultiple,
+            Double slAtrMultiple,
+            Integer horizonSec,
+            Double pipSize,
+            List<ShadowBar> bars
+    ) {}
+
+    public record BackfillShadowResult(
+            int candidatesFound,
+            int updated,
+            int skippedNoBars,
+            List<String> warnings
+    ) {}
+
+    public record ReconcileRequest(
+            String symbol,
+            String liveSourceRefId,
+            String backtestSourceRefId,
+            Long magicNumber,
+            Long fromUtcMs,
+            Long toUtcMs,
+            Integer toleranceSec
+    ) {}
+
+    public record ReconcilePair(
+            String symbol,
+            String direction,
+            String liveSignalUid,
+            String backtestSignalUid,
+            long liveOpenTimeUtcMs,
+            long backtestOpenTimeUtcMs,
+            long timeDeltaMs,
+            Double slippageDeltaPips,
+            Double pnlDeltaUsd,
+            Double rDelta
+    ) {}
+
+    public record ReconcileResponse(
+            int toleranceSec,
+            int liveCount,
+            int backtestCount,
+            int matchedCount,
+            int liveOnlyCount,
+            int backtestOnlyCount,
+            double signalAlignmentRate,
+            Double avgSlippageDeltaPips,
+            Double p50SlippageDeltaPips,
+            Double p95SlippageDeltaPips,
+            Double avgPnlDeltaUsd,
+            Double avgRDelta,
+            List<ReconcilePair> matchedPairs,
+            List<String> unmatchedLiveUids,
+            List<String> unmatchedBacktestUids,
             String computedBy
     ) {}
 
@@ -261,6 +400,90 @@ public final class AlphaRsiDtos {
             String createdBy,
             long createdAtUtcMs,
             long updatedAtUtcMs
+    ) {}
+
+    public record CampaignControlResponse(
+            String campaignId,
+            String status,
+            String message,
+            long updatedAtUtcMs
+    ) {}
+
+    public record MonteCarloRequest(
+            List<Double> oosTradeReturnsPct,
+            Integer iterations,
+            Integer blockSize,
+            Double missedFillProb,
+            Double dailyLossLimitPct,
+            Double baseRiskPerTradePct,
+            Double targetDd99Pct,
+            Integer approxTradesPerDay,
+            Integer seed
+    ) {}
+
+    public record MonteCarloResponse(
+            int iterations,
+            int sampleTrades,
+            int blockSize,
+            double missedFillProb,
+            double dd50Pct,
+            double dd95Pct,
+            double dd99Pct,
+            double maxDdPct,
+            double dailyLossBreachProb,
+            double probProfitable,
+            double recommendedRiskPerTradePct,
+            String computedBy
+    ) {}
+
+    public record HoldoutSlotRecord(
+            String holdoutSlotId,
+            String symbol,
+            long windowStartUtcMs,
+            long windowEndUtcMs,
+            String datasetSha256,
+            String status,
+            String consumedByPromotionId,
+            Long consumedAtUtcMs,
+            long createdAtUtcMs
+    ) {}
+
+    public record CreateHoldoutSlotRequest(
+            String symbol,
+            long windowStartUtcMs,
+            long windowEndUtcMs,
+            String datasetSha256
+    ) {}
+
+    public record ConsumeHoldoutSlotRequest(
+            String promotionId
+    ) {}
+
+    public record DriftSnapshotRecord(
+            String driftId,
+            String promotionId,
+            String accountId,
+            String runMode,
+            int windowTrades,
+            double psiScore,
+            double cusumStat,
+            double liveExpectancyR,
+            double oosBaselineExpectancyR,
+            double slippageOverrunRatio,
+            String driftState,
+            long evaluatedAtUtcMs
+    ) {}
+
+    public record EvaluateDriftRequest(
+            String promotionId,
+            String accountId,
+            String runMode,
+            double oosBaselineExpectancyR,
+            List<Double> liveRMultiples,
+            List<Double> baselineFeatureValues,
+            List<Double> liveFeatureValues,
+            Double expectedSlippagePips,
+            Double liveAvgSlippagePips
     ) {}
 
     public record StepCampaignRequest(
