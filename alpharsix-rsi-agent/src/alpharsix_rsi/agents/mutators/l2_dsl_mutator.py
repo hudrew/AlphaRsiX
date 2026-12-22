@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from typing import Literal
 
 from alpharsix_rsi.domain.schemas import L2DslRenderRequest, L2DslRenderResponse
 from alpharsix_rsi.harness.guardrails.mql5_auditor import audit_mql5_slot_source
+
+_SAFE_ENUM_RE = re.compile(r"^[A-Z0-9_]{1,32}$")
 
 _FIELD_MAP: dict[str, str] = {
     "atr_pct_rank_60m": "f.atr_pct_rank_60m",
@@ -38,12 +41,28 @@ def render_l2_entry_filter_mqh(req: L2DslRenderRequest) -> L2DslRenderResponse:
     clauses: list[str] = []
 
     if req.blocked_sessions:
-        checks = " || ".join(f'f.session_bucket == "{s.strip().upper()}"' for s in req.blocked_sessions if s.strip())
+        clean_sessions: list[str] = []
+        for s in req.blocked_sessions:
+            tok = s.strip().upper()
+            if not tok:
+                continue
+            if not _SAFE_ENUM_RE.match(tok):
+                raise ValueError(f"Invalid session enum identifier: {s}")
+            clean_sessions.append(tok)
+        checks = " || ".join(f'f.session_bucket == "{tok}"' for tok in clean_sessions)
         if checks:
             clauses.append(f"   if({checks}) return false;")
 
     if req.allowed_regimes:
-        checks = " && ".join(f'f.regime_state != "{r.strip().upper()}"' for r in req.allowed_regimes if r.strip())
+        clean_regimes: list[str] = []
+        for r in req.allowed_regimes:
+            tok = r.strip().upper()
+            if not tok:
+                continue
+            if not _SAFE_ENUM_RE.match(tok):
+                raise ValueError(f"Invalid regime enum identifier: {r}")
+            clean_regimes.append(tok)
+        checks = " && ".join(f'f.regime_state != "{tok}"' for tok in clean_regimes)
         if checks:
             clauses.append(f"   if({checks}) return false;")
 

@@ -45,7 +45,14 @@
         <template #header>
           <div class="sec-hdr">
             <span>蒙特卡洛 1,000 次路径重排体检</span>
-            <el-button size="small" type="primary" plain :loading="mcLoading" @click="triggerMonteCarlo">
+            <el-button
+              size="small"
+              type="primary"
+              plain
+              :loading="mcLoading"
+              :disabled="!hasRealOosReturns"
+              @click="triggerMonteCarlo"
+            >
               运行体检
             </el-button>
           </div>
@@ -64,7 +71,10 @@
             <span class="mc-val mono">{{ mcResult.recommendedRiskPerTradePct.toFixed(2) }}%</span>
           </div>
         </div>
-        <div v-else class="empty-tip">点击“运行体检”基于 OOS 收益分布执行 1,000 次块状 Bootstrap 重排。</div>
+        <div v-else-if="!hasRealOosReturns" class="empty-tip">
+          该 Trial 缺少真实逐笔 OOS 收益序列（trade_returns_pct），严禁使用合成数据替代。
+        </div>
+        <div v-else class="empty-tip">点击“运行体检”基于真实 OOS 收益序列执行 1,000 次块状 Bootstrap 重排。</div>
       </el-card>
 
       <el-card shadow="never" class="sec-card">
@@ -105,17 +115,21 @@ const gateChecks = computed(() => {
   return Array.isArray(raw) ? raw : [];
 });
 
-async function triggerMonteCarlo(): Promise<void> {
-  if (!props.trial) return;
-  const oosMap = props.trial.oosMetrics || {};
+const oosReturns = computed<number[]>(() => {
+  const oosMap = props.trial?.oosMetrics || {};
   const rawReturns = oosMap.trade_returns_pct ?? oosMap.tradeReturnsPct;
-  const returns = Array.isArray(rawReturns) && rawReturns.length > 0
-    ? rawReturns.map(Number).filter(Number.isFinite)
-    : [0.8, -0.5, 1.1, -0.7, 0.6, -0.4, 0.9, -0.6, 0.7, -0.5, 1.0, -0.6];
+  if (!Array.isArray(rawReturns)) return [];
+  return rawReturns.map(Number).filter(Number.isFinite);
+});
+
+const hasRealOosReturns = computed(() => oosReturns.value.length > 0);
+
+async function triggerMonteCarlo(): Promise<void> {
+  if (!props.trial || !hasRealOosReturns.value) return;
   mcLoading.value = true;
   try {
     mcResult.value = await runMonteCarlo({
-      oosTradeReturnsPct: returns,
+      oosTradeReturnsPct: oosReturns.value,
       iterations: 1000,
       blockSize: 5,
       missedFillProb: 0.05

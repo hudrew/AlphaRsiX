@@ -53,9 +53,14 @@
       <template #header>
         <div class="card-hdr">
           <span>一次性 HOLDOUT 盲测槽位锁 (t_rsi_holdout_slot)</span>
-          <el-tag size="small" type="info" effect="plain">
-            可用 {{ availableSlotCount }} / 总计 {{ holdoutSlots.length }}
-          </el-tag>
+          <div class="hdr-actions">
+            <el-tag size="small" type="info" effect="plain">
+              可用 {{ availableSlotCount }} / 总计 {{ holdoutSlots.length }}
+            </el-tag>
+            <el-button size="small" type="primary" plain @click="slotDialogVisible = true">
+              登记封存槽位
+            </el-button>
+          </div>
         </div>
       </template>
       <el-table v-if="holdoutSlots.length" :data="holdoutSlots" size="small" stripe>
@@ -130,13 +135,39 @@
         <el-button type="primary" :loading="submitting" @click="submitTransition">确认退役</el-button>
       </template>
     </el-dialog>
+
+    <el-dialog v-model="slotDialogVisible" title="登记一次性 HOLDOUT 封存槽位" width="480px">
+      <el-form label-width="115px" size="small">
+        <el-form-item label="品种">
+          <el-input v-model="slotForm.symbol" placeholder="例如 XAUUSD" />
+        </el-form-item>
+        <el-form-item label="盲测区间 (UTC)">
+          <el-date-picker
+            v-model="slotForm.range"
+            type="daterange"
+            value-format="YYYY-MM-DD"
+            range-separator="至"
+            start-placeholder="开始日期"
+            end-placeholder="结束日期"
+            style="width: 100%"
+          />
+        </el-form-item>
+        <el-form-item label="数据 SHA-256">
+          <el-input v-model="slotForm.datasetSha256" placeholder="64 位十六进制 SHA-256 摘要" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="slotDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="slotSubmitting" @click="submitRegisterSlot">确认封存</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue';
 import { ElMessage } from 'element-plus';
-import { fetchDriftSnapshots, fetchHoldoutSlots, transitionCandidate } from '@/api/alphaRsi';
+import { fetchDriftSnapshots, fetchHoldoutSlots, registerHoldoutSlot, transitionCandidate } from '@/api/alphaRsi';
 import { useAlphaRsiStore } from '@/stores/alphaRsiStore';
 import type { CandidatePromotionRecord, DriftSnapshotRecord, HoldoutSlotRecord } from '@/types/alphaRsi';
 
@@ -144,9 +175,48 @@ const store = useAlphaRsiStore();
 const loading = ref(false);
 const submitting = ref(false);
 const dialogVisible = ref(false);
+const slotDialogVisible = ref(false);
+const slotSubmitting = ref(false);
 const activePromotionId = ref('');
 const holdoutSlots = ref<HoldoutSlotRecord[]>([]);
 const driftSnapshots = ref<DriftSnapshotRecord[]>([]);
+
+const slotForm = reactive({
+  symbol: 'XAUUSD',
+  range: null as [string, string] | null,
+  datasetSha256: ''
+});
+
+async function submitRegisterSlot(): Promise<void> {
+  if (!slotForm.symbol.trim() || !slotForm.range || slotForm.range.length !== 2) {
+    ElMessage.warning('请填写品种并选择盲测日期区间');
+    return;
+  }
+  const sha = slotForm.datasetSha256.trim().toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(sha)) {
+    ElMessage.warning('请输入有效的 64 位 SHA-256 十六进制摘要');
+    return;
+  }
+  const startMs = Date.parse(`${slotForm.range[0]}T00:00:00Z`);
+  const endMs = Date.parse(`${slotForm.range[1]}T23:59:59Z`);
+  slotSubmitting.value = true;
+  try {
+    await registerHoldoutSlot({
+      symbol: slotForm.symbol.trim().toUpperCase(),
+      windowStartUtcMs: startMs,
+      windowEndUtcMs: endMs,
+      datasetSha256: sha
+    });
+    slotDialogVisible.value = false;
+    slotForm.datasetSha256 = '';
+    ElMessage.success('HOLDOUT 封存槽位已登记');
+    await loadCandidates();
+  } catch (err: unknown) {
+    ElMessage.error(err instanceof Error ? err.message : '登记槽位失败');
+  } finally {
+    slotSubmitting.value = false;
+  }
+}
 
 const availableSlotCount = computed(() => holdoutSlots.value.filter((s) => s.status === 'AVAILABLE').length);
 

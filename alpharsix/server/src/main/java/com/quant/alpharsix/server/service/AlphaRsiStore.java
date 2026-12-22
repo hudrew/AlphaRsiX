@@ -859,20 +859,31 @@ public class AlphaRsiStore {
 
     public AlphaRsiDtos.HoldoutSlotRecord consumeHoldoutSlot(String slotId, String promotionId, long nowMs) {
         if (jdbc != null) {
-            int updated = jdbc.sql("""
+            var rows = jdbc.sql("""
                     UPDATE t_rsi_holdout_slot
                     SET status = 'CONSUMED',
                         consumed_by_promotion_id = :promotionId,
                         consumed_at_utc_ms = :nowMs
                     WHERE holdout_slot_id = :slotId
                       AND status = 'AVAILABLE'
+                    RETURNING holdout_slot_id, symbol, window_start_utc_ms, window_end_utc_ms,
+                              dataset_sha256, status, consumed_by_promotion_id, consumed_at_utc_ms, created_at_utc_ms
                     """)
                     .param("promotionId", promotionId)
                     .param("nowMs", nowMs)
                     .param("slotId", slotId)
-                    .update();
-            if (updated == 0) return null;
-            return listHoldoutSlots(null).stream().filter(s -> slotId.equals(s.holdoutSlotId())).findFirst().orElse(null);
+                    .query((rs, rowNum) -> new AlphaRsiDtos.HoldoutSlotRecord(
+                            rs.getString("holdout_slot_id"),
+                            rs.getString("symbol"),
+                            rs.getLong("window_start_utc_ms"),
+                            rs.getLong("window_end_utc_ms"),
+                            rs.getString("dataset_sha256"),
+                            rs.getString("status"),
+                            rs.getString("consumed_by_promotion_id"),
+                            rs.getObject("consumed_at_utc_ms") != null ? rs.getLong("consumed_at_utc_ms") : null,
+                            rs.getLong("created_at_utc_ms")
+                    )).list();
+            return rows.isEmpty() ? null : rows.get(0);
         }
         synchronized (memHoldoutSlots) {
             AlphaRsiDtos.HoldoutSlotRecord cur = memHoldoutSlots.get(slotId);

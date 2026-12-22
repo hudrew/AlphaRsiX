@@ -217,6 +217,43 @@ const activeTrial = ref<TrialRecord | null>(null);
 const sseConnected = ref(false);
 const fitnessChartRef = ref<HTMLElement | null>(null);
 let fitnessChart: ReturnType<typeof echarts.init> | null = null;
+let eventSource: EventSource | null = null;
+
+function closeSse(): void {
+  if (eventSource) {
+    eventSource.close();
+    eventSource = null;
+  }
+  sseConnected.value = false;
+}
+
+function connectCampaignSse(campaignId: string | undefined): void {
+  closeSse();
+  if (!campaignId || typeof EventSource === 'undefined') return;
+  try {
+    const es = new EventSource(`/api/mt5/alpha-rsi/campaigns/${encodeURIComponent(campaignId)}/stream`);
+    es.onopen = () => {
+      sseConnected.value = true;
+    };
+    es.addEventListener('ALPHA_RSI_CAMPAIGN_STATE', (ev: MessageEvent) => {
+      try {
+        const parsed = JSON.parse(String(ev.data || '{}'));
+        const targetId = parsed?.payload?.campaignId;
+        if (!targetId || targetId === campaignId) {
+          void loadAll();
+        }
+      } catch {
+        void loadAll();
+      }
+    });
+    es.onerror = () => {
+      sseConnected.value = false;
+    };
+    eventSource = es;
+  } catch {
+    sseConnected.value = false;
+  }
+}
 
 const filteredTrials = computed(() => {
   if (trialFilter.value === 'PASSED') return trials.value.filter((t) => t.finalVerdict === 'PASSED');
@@ -284,7 +321,15 @@ watch(
   { deep: true }
 );
 
+watch(
+  () => selectedCampaign.value?.campaignId,
+  (id) => {
+    connectCampaignSse(id);
+  }
+);
+
 onBeforeUnmount(() => {
+  closeSse();
   fitnessChart?.dispose();
   fitnessChart = null;
 });

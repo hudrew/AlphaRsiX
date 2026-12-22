@@ -1031,9 +1031,18 @@ public class AlphaRsiService {
             }
             long startMs = s.openTimeUtcMs();
             long endMs = startMs + horizonMs;
-            List<AlphaRsiDtos.ShadowBar> window = sortedBars.stream()
-                    .filter(b -> b.timeUtcMs() >= startMs && b.timeUtcMs() <= endMs)
-                    .toList();
+            int lo = 0, hi = sortedBars.size();
+            while (lo < hi) {
+                int mid = (lo + hi) >>> 1;
+                if (sortedBars.get(mid).timeUtcMs() < startMs) lo = mid + 1;
+                else hi = mid;
+            }
+            List<AlphaRsiDtos.ShadowBar> window = new ArrayList<>();
+            for (int bi = lo; bi < sortedBars.size(); bi++) {
+                var bar = sortedBars.get(bi);
+                if (bar.timeUtcMs() > endMs) break;
+                window.add(bar);
+            }
             if (window.isEmpty()) {
                 skipped++;
                 continue;
@@ -1086,16 +1095,21 @@ public class AlphaRsiService {
         boolean[] usedBt = new boolean[btSorted.size()];
         List<AlphaRsiDtos.ReconcilePair> pairs = new ArrayList<>();
         List<String> unmatchedLive = new ArrayList<>();
+        int btLeft = 0;
 
         for (var lv : liveSorted) {
+            long lvTs = lv.openTimeUtcMs();
+            while (btLeft < btSorted.size() && btSorted.get(btLeft).openTimeUtcMs() < lvTs - tolMs) {
+                btLeft++;
+            }
             int bestIdx = -1;
             long bestDiff = tolMs + 1;
-            for (int i = 0; i < btSorted.size(); i++) {
+            for (int i = btLeft; i < btSorted.size() && btSorted.get(i).openTimeUtcMs() <= lvTs + tolMs; i++) {
                 if (usedBt[i]) continue;
                 var bt = btSorted.get(i);
                 if (!lv.symbol().equalsIgnoreCase(bt.symbol()) || !lv.direction().equalsIgnoreCase(bt.direction())) continue;
-                long diff = Math.abs(lv.openTimeUtcMs() - bt.openTimeUtcMs());
-                if (diff <= tolMs && diff < bestDiff) {
+                long diff = Math.abs(lvTs - bt.openTimeUtcMs());
+                if (diff < bestDiff) {
                     bestDiff = diff;
                     bestIdx = i;
                 }

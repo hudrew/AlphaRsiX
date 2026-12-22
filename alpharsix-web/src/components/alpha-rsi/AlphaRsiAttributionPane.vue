@@ -25,7 +25,7 @@
           v-model="filters.timeRange"
           type="datetimerange"
           size="small"
-          value-format="x"
+          value-format="YYYY-MM-DD HH:mm:ss"
           range-separator="至"
           start-placeholder="开始时间"
           end-placeholder="结束时间"
@@ -269,12 +269,15 @@ function resolveTimeBounds(): { fromUtcMs: number | null; toUtcMs: number | null
   if (!filters.timeRange || filters.timeRange.length !== 2) {
     return { fromUtcMs: null, toUtcMs: null };
   }
-  const offsetMs = filters.tzMode === 'BJT' ? 8 * 3_600_000 : 0;
-  const from = Number(filters.timeRange[0]);
-  const to = Number(filters.timeRange[1]);
+  const suffix = filters.tzMode === 'BJT' ? '+08:00' : 'Z';
+  const parseTs = (raw: string): number | null => {
+    const iso = raw.trim().replace(' ', 'T') + suffix;
+    const ms = Date.parse(iso);
+    return Number.isFinite(ms) ? ms : null;
+  };
   return {
-    fromUtcMs: Number.isFinite(from) ? from - offsetMs : null,
-    toUtcMs: Number.isFinite(to) ? to - offsetMs : null
+    fromUtcMs: parseTs(filters.timeRange[0]),
+    toUtcMs: parseTs(filters.timeRange[1])
   };
 }
 

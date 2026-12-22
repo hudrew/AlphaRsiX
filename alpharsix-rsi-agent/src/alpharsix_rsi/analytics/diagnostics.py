@@ -202,19 +202,25 @@ def compute_reconcile(
     used_bt: set[int] = set()
     matches: list[ReconcileMatch] = []
     unmatched_live: list[str] = []
+    bt_left = 0
+    bt_len = len(bt_exec)
 
     for lv in live_exec:
+        lv_ts = lv.open_time_utc_ms
+        while bt_left < bt_len and bt_exec[bt_left].open_time_utc_ms < lv_ts - tol_ms:
+            bt_left += 1
         best_idx: int | None = None
         best_abs_diff = tol_ms + 1
-        for idx, bt in enumerate(bt_exec):
-            if idx in used_bt:
-                continue
-            if bt.symbol.upper() != lv.symbol.upper() or bt.direction != lv.direction:
-                continue
-            diff = abs(lv.open_time_utc_ms - bt.open_time_utc_ms)
-            if diff <= tol_ms and diff < best_abs_diff:
-                best_abs_diff = diff
-                best_idx = idx
+        idx = bt_left
+        while idx < bt_len and bt_exec[idx].open_time_utc_ms <= lv_ts + tol_ms:
+            if idx not in used_bt:
+                bt = bt_exec[idx]
+                if bt.symbol.upper() == lv.symbol.upper() and bt.direction == lv.direction:
+                    diff = abs(lv_ts - bt.open_time_utc_ms)
+                    if diff < best_abs_diff:
+                        best_abs_diff = diff
+                        best_idx = idx
+            idx += 1
         if best_idx is not None:
             used_bt.add(best_idx)
             bt = bt_exec[best_idx]
