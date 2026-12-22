@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.quant.alpharsix.common.api.ErrorCode;
 import com.quant.alpharsix.common.exception.BizException;
+import com.quant.alpharsix.common.util.AtomicFileUtils;
 import com.quant.alpharsix.server.dto.AlphaRsiDtos;
 import com.quant.alpharsix.server.framework.config.AlpharsixServerProperties;
 import com.quant.alpharsix.server.framework.util.JsonYamlUtils;
@@ -15,6 +16,8 @@ import org.springframework.web.client.RestClient;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -35,7 +38,12 @@ import java.util.concurrent.atomic.AtomicReference;
 public class AlphaRsiService {
 
     private static final int LOW_SAMPLE_THRESHOLD = 15;
+    private static final String HARNESS_CONFIG_FILE = "alpha-rsi-harness.yaml";
+    private static final String HARNESS_CONFIG_KEY = "alpha_rsi_harness";
     private static final Set<String> FORBIDDEN_ROLES = Set.of("HOLDOUT", "BLIND", "TEST_HOLDOUT");
+    private static final Set<String> ALLOWED_PROVIDERS = Set.of(
+            "auto", "deepseek", "dashscope", "openai", "openrouter", "ollama", "mock"
+    );
     private static final List<String> SESSION_ORDER =
             List.of("ASIA", "LONDON_OPEN", "LONDON_CORE", "NY_OVERLAP", "NY_LATE", "ROLLOVER");
     private static final Set<String> ALLOWED_FACTORS = Set.of(
@@ -50,9 +58,10 @@ public class AlphaRsiService {
     private final AlpharsixPortalContext portalContext;
     private final RestClient restClient;
     private final ObjectMapper mapper = JsonYamlUtils.jsonMapper();
+    private final ObjectMapper yamlMapper = JsonYamlUtils.yamlMapper();
 
     private final AtomicReference<AlphaRsiDtos.HarnessConfig> harnessConfig = new AtomicReference<>(
-            new AlphaRsiDtos.HarnessConfig(100, 0.60, 0.50, 1.15, 0.70, 3, 20, 5, 200_000, "auto", "")
+            AlphaRsiDtos.HarnessConfig.defaults()
     );
     private final Map<String, java.util.concurrent.atomic.AtomicBoolean> campaignStopFlags =
             new java.util.concurrent.ConcurrentHashMap<>();
@@ -66,6 +75,7 @@ public class AlphaRsiService {
         this.properties = properties;
         this.portalContext = portalContext;
         this.restClient = restClient;
+        this.harnessConfig.set(loadHarnessConfigSafe());
     }
 
     public AlphaRsiDtos.AlphaRsiHealth getHealth() {
@@ -74,6 +84,7 @@ public class AlphaRsiService {
         String pyProvider = "";
         String pyModel = "";
         String pyError = null;
+        List<Map<String, Object>> configuredProviders = List.of();
         try {
             String baseUrl = normalizeBaseUrl(properties.getRsiAgentUrl());
             String body = restClient.get()
@@ -86,6 +97,7 @@ public class AlphaRsiService {
                 pyStatus = pyOnline ? "UP" : "DEGRADED";
                 pyProvider = String.valueOf(parsed.getOrDefault("activeProvider", ""));
                 pyModel = String.valueOf(parsed.getOrDefault("activeModel", ""));
+                configuredProviders = asListOfMaps(parsed.get("configuredProviders"));
             }
         } catch (Exception ex) {
             pyOnline = false;
@@ -116,7 +128,8 @@ public class AlphaRsiService {
                 store.countRunningCampaigns(),
                 store.countPendingApprovals(),
                 true,
-                System.currentTimeMillis()
+                System.currentTimeMillis(),
+                configuredProviders
         );
     }
 
@@ -463,16 +476,39 @@ public class AlphaRsiService {
         String id = (req.profileId() != null && !req.profileId().isBlank())
                 ? req.profileId().trim()
                 : "ea_" + UUID.randomUUID().toString().replace("-", "").substring(0, 10);
-        String symbol = (req.symbol() == null || req.symbol().isBlank()) ? "XAUUSD" : req.symbol().trim().toUpperCase();
+        AlphaRsiDtos.EaProfileRecord existing = store.getProfile(id);
+        long createdAt = existing != null ? existing.createdAtUtcMs() : now;
+
+        String symbol = (req.symbol() == null || req.symbol().isBlank()) ? "XAUUSD" : req.symbol().trim().toUpperCase(Locale.ROOT);
         String basePath = (req.baseMq5Path() == null) ? "" : req.baseMq5Path().trim();
+        validateNoPathTraversal(basePath, "baseMq5Path");
+
         List<String> coreFiles = (req.coreFiles() == null || req.coreFiles().isEmpty())
                 ? List.of("Core/FeatureExtractor.mqh", "Core/FeatureSnapshotLogger.mqh")
-                : req.coreFiles();
+                : req.coreFiles().stream().map(String::trim).filter(s -> !s.isEmpty()).toList();
+        for (String cf : coreFiles) {
+            validateNoPathTraversal(cf, "coreFiles");
+        }
+
         List<String> slots = (req.evolvableSlots() == null || req.evolvableSlots().isEmpty())
                 ? List.of("Slots/AlphaParams.mqh", "Slots/AlphaEntryFilter.mqh", "Slots/AlphaExitRule.mqh")
-                : req.evolvableSlots();
-        Map<String, Object> bounds = req.paramBounds() != null ? req.paramBounds() : Map.of();
+                : req.evolvableSlots().stream().map(String::trim).filter(s -> !s.isEmpty()).toList();
+        for (String sl : slots) {
+            validateNoPathTraversal(sl, "evolvableSlots");
+            String norm = sl.replace('\\', '/').toLowerCase(Locale.ROOT);
+            if (norm.startsWith("core/") || norm.contains("/core/")) {
+                throw new BizException(ErrorCode.FORBIDDEN, "红线拦截：Core/ 只读底座文件严禁加入可进化插槽白名单: " + sl);
+            }
+        }
+
+        Map<String, Object> bounds = sanitizeParamBounds(req.paramBounds());
         String setContent = req.baseSetContent() != null ? req.baseSetContent() : "";
+        String status = (req.status() == null || req.status().isBlank())
+                ? (existing != null ? existing.status() : "ACTIVE")
+                : req.status().trim().toUpperCase(Locale.ROOT);
+        if (!Set.of("ACTIVE", "ARCHIVED").contains(status)) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "不支持的 EA 状态: " + status);
+        }
 
         AlphaRsiDtos.EaProfileRecord rec = new AlphaRsiDtos.EaProfileRecord(
                 id,
@@ -486,8 +522,8 @@ public class AlphaRsiService {
                 bounds,
                 setContent,
                 sha256Hex(setContent),
-                "ACTIVE",
-                now,
+                status,
+                createdAt,
                 now
         );
         return store.upsertProfile(rec);
@@ -501,21 +537,122 @@ public class AlphaRsiService {
         if (cfg == null) {
             throw new BizException(ErrorCode.BAD_REQUEST, "Harness 配置不能为空");
         }
-        AlphaRsiDtos.HarnessConfig sanitized = new AlphaRsiDtos.HarnessConfig(
-                Math.max(20, cfg.minOosTrades()),
-                Math.min(1.0, Math.max(0.1, cfg.minWfaProfitableFoldRatio())),
-                Math.min(1.0, Math.max(0.1, cfg.minOosIsExpectancyRatio())),
-                Math.max(1.0, cfg.minStressPf()),
-                Math.min(1.0, Math.max(0.1, cfg.minPlateauRetention())),
-                Math.min(10, Math.max(1, cfg.maxMutatedParams())),
-                Math.min(200, Math.max(1, cfg.maxGenerations())),
-                Math.min(50, Math.max(1, cfg.earlyStopPatience())),
-                Math.max(10_000, cfg.maxTotalTokens()),
-                (cfg.defaultProvider() == null || cfg.defaultProvider().isBlank()) ? "auto" : cfg.defaultProvider().trim(),
-                cfg.defaultModel() == null ? "" : cfg.defaultModel().trim()
-        );
+        AlphaRsiDtos.HarnessConfig sanitized = sanitizeHarnessConfig(cfg);
+        persistHarnessConfig(sanitized);
         harnessConfig.set(sanitized);
         return sanitized;
+    }
+
+    private AlphaRsiDtos.HarnessConfig loadHarnessConfigSafe() {
+        Path path = properties.resolveSiblingConfig(HARNESS_CONFIG_FILE);
+        if (!Files.isRegularFile(path)) {
+            return AlphaRsiDtos.HarnessConfig.defaults();
+        }
+        try {
+            AlphaRsiDtos.HarnessConfig loaded = yamlMapper.readValue(path.toFile(), AlphaRsiDtos.HarnessConfig.class);
+            return loaded != null ? sanitizeHarnessConfig(loaded) : AlphaRsiDtos.HarnessConfig.defaults();
+        } catch (Exception ex) {
+            AtomicFileUtils.backupCorruptFileQuietly(path);
+            log.warn("Failed to load {}, falling back to defaults: {}", path, ex.getMessage());
+            return AlphaRsiDtos.HarnessConfig.defaults();
+        }
+    }
+
+    private void persistHarnessConfig(AlphaRsiDtos.HarnessConfig cfg) {
+        Path path = properties.resolveSiblingConfig(HARNESS_CONFIG_FILE);
+        try {
+            if (portalContext != null && portalContext.getConfigHistoryService() != null) {
+                portalContext.getConfigHistoryService().snapshotBeforeWrite(HARNESS_CONFIG_KEY, "ui_save");
+            }
+            AtomicFileUtils.writeStringAtomic(path, yamlMapper.writeValueAsString(cfg));
+        } catch (Exception ex) {
+            throw new BizException(ErrorCode.INTERNAL_ERROR, "持久化 Harness 配置失败: " + ex.getMessage());
+        }
+    }
+
+    private static AlphaRsiDtos.HarnessConfig sanitizeHarnessConfig(AlphaRsiDtos.HarnessConfig cfg) {
+        AlphaRsiDtos.HarnessConfig def = AlphaRsiDtos.HarnessConfig.defaults();
+        String provider = (cfg.defaultProvider() == null || cfg.defaultProvider().isBlank())
+                ? def.defaultProvider()
+                : cfg.defaultProvider().trim().toLowerCase(Locale.ROOT);
+        if (!ALLOWED_PROVIDERS.contains(provider)) {
+            provider = def.defaultProvider();
+        }
+        double trimFraction = cfg.trimTopFraction() != null ? cfg.trimTopFraction() : def.trimTopFraction();
+        int trimMin = cfg.trimMinCount() != null ? cfg.trimMinCount() : def.trimMinCount();
+        double maxCorr = cfg.maxCorrelationExisting() != null ? cfg.maxCorrelationExisting() : def.maxCorrelationExisting();
+        int minEmbargo = cfg.minEmbargoSec() != null ? cfg.minEmbargoSec() : def.minEmbargoSec();
+        int maxWallMin = cfg.maxWallTimeMin() != null ? cfg.maxWallTimeMin() : def.maxWallTimeMin();
+
+        // Enforce quantitative hard floors (never weaken gates below safety floor)
+        return new AlphaRsiDtos.HarnessConfig(
+                Math.min(1000, Math.max(50, cfg.minOosTrades())),
+                round4(Math.min(1.0, Math.max(0.50, cfg.minWfaProfitableFoldRatio()))),
+                round4(Math.min(1.0, Math.max(0.40, cfg.minOosIsExpectancyRatio()))),
+                round4(Math.min(5.0, Math.max(1.10, cfg.minStressPf()))),
+                round4(Math.min(1.0, Math.max(0.60, cfg.minPlateauRetention()))),
+                Math.min(5, Math.max(1, cfg.maxMutatedParams())),
+                Math.min(100, Math.max(1, cfg.maxGenerations())),
+                Math.min(20, Math.max(2, cfg.earlyStopPatience())),
+                Math.min(2_000_000, Math.max(10_000, cfg.maxTotalTokens())),
+                provider,
+                cfg.defaultModel() == null ? "" : cfg.defaultModel().trim(),
+                round4(Math.min(0.10, Math.max(0.01, trimFraction))),
+                Math.min(20, Math.max(2, trimMin)),
+                round4(Math.min(0.80, Math.max(0.30, maxCorr))),
+                Math.min(86_400, Math.max(1800, minEmbargo)),
+                Math.min(480, Math.max(10, maxWallMin))
+        );
+    }
+
+    private static void validateNoPathTraversal(String raw, String field) {
+        if (raw == null || raw.isBlank()) return;
+        String norm = raw.replace('\\', '/');
+        if (norm.contains("..")) {
+            throw new BizException(ErrorCode.BAD_REQUEST, field + " 严禁包含路径穿越片段 (..): " + raw);
+        }
+    }
+
+    private static Map<String, Object> sanitizeParamBounds(Map<String, Object> rawBounds) {
+        if (rawBounds == null || rawBounds.isEmpty()) return Map.of();
+        Map<String, Object> out = new LinkedHashMap<>();
+        for (var entry : rawBounds.entrySet()) {
+            String key = entry.getKey() == null ? "" : entry.getKey().trim();
+            if (key.isEmpty()) continue;
+            if (!(entry.getValue() instanceof Map<?, ?> m)) {
+                throw new BizException(ErrorCode.BAD_REQUEST, "参数边界配置格式错误: " + key);
+            }
+            Double minVal = toFiniteDouble(m.get("min"));
+            Double maxVal = toFiniteDouble(m.get("max"));
+            if (minVal == null || maxVal == null || maxVal <= minVal) {
+                throw new BizException(ErrorCode.BAD_REQUEST, "参数 " + key + " 边界非法：必须满足 min < max");
+            }
+            Double stepVal = toFiniteDouble(m.get("step"));
+            if (stepVal != null && stepVal <= 0.0) {
+                throw new BizException(ErrorCode.BAD_REQUEST, "参数 " + key + " 步长必须大于 0");
+            }
+            Map<String, Object> clean = new LinkedHashMap<>();
+            clean.put("min", minVal);
+            clean.put("max", maxVal);
+            if (stepVal != null) clean.put("step", stepVal);
+            if (m.get("integer") instanceof Boolean b) clean.put("integer", b);
+            out.put(key, clean);
+        }
+        return out;
+    }
+
+    private static Double toFiniteDouble(Object val) {
+        if (val == null) return null;
+        if (val instanceof Number n) {
+            double d = n.doubleValue();
+            return Double.isFinite(d) ? d : null;
+        }
+        try {
+            double d = Double.parseDouble(String.valueOf(val).trim());
+            return Double.isFinite(d) ? d : null;
+        } catch (Exception ignored) {
+            return null;
+        }
     }
 
     private AlphaRsiDtos.AttributionSummary computeSummaryLocally(List<AlphaRsiDtos.SnapshotRecord> snaps) {
@@ -1765,15 +1902,28 @@ public class AlphaRsiService {
         if (profile == null) {
             throw new BizException(ErrorCode.BAD_REQUEST, "未找到对应的 EA Profile: " + req.profileId());
         }
+        if (!"ACTIVE".equalsIgnoreCase(profile.status())) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "该 EA Profile 已归档，无法发起新战役: " + profile.eaName());
+        }
         String role = (req.datasetRole() == null || req.datasetRole().isBlank())
                 ? "TRAIN_VALID" : req.datasetRole().trim().toUpperCase(Locale.ROOT);
         if (FORBIDDEN_ROLES.contains(role) || !"TRAIN_VALID".equals(role)) {
             throw new BizException(ErrorCode.FORBIDDEN, "红线拦截：进化战役仅允许在 TRAIN_VALID 区间执行，严禁触碰 HOLDOUT。");
         }
+        AlphaRsiDtos.HarnessConfig cfg = harnessConfig.get();
+        int minEmbargo = cfg.minEmbargoSec() != null ? cfg.minEmbargoSec() : 3600;
+        int embargoSec = req.embargoSec() != null ? req.embargoSec() : minEmbargo;
+        if (embargoSec < minEmbargo) {
+            throw new BizException(ErrorCode.BAD_REQUEST,
+                    "隔断期 embargoSec=" + embargoSec + "s 不得低于全局安全下限 " + minEmbargo + "s");
+        }
+        long embargoMs = (long) embargoSec * 1000L;
         if (req.trainEndUtcMs() <= req.trainStartUtcMs()
-                || req.validStartUtcMs() < req.trainEndUtcMs()
-                || req.validEndUtcMs() <= req.validStartUtcMs()) {
-            throw new BizException(ErrorCode.BAD_REQUEST, "时间切分非法：需满足 trainStart < trainEnd <= validStart < validEnd");
+                || req.validEndUtcMs() <= req.validStartUtcMs()
+                || req.validStartUtcMs() < req.trainEndUtcMs() + embargoMs) {
+            throw new BizException(ErrorCode.BAD_REQUEST,
+                    "时间切分非法：需满足 trainStart < trainEnd，validEnd > validStart，且 validStart >= trainEnd + "
+                            + embargoSec + "s (Purge/Embargo 隔断期)");
         }
         String level = (req.evolutionLevel() == null || req.evolutionLevel().isBlank())
                 ? "L1_SET" : req.evolutionLevel().trim().toUpperCase(Locale.ROOT);
@@ -1781,7 +1931,7 @@ public class AlphaRsiService {
             throw new BizException(ErrorCode.BAD_REQUEST, "不支持的进化层级: " + level);
         }
 
-        AlphaRsiDtos.HarnessConfig cfg = harnessConfig.get();
+        // Freeze campaign-level Harness Policy snapshot at creation (prevents lowering gates mid-campaign)
         Map<String, Object> policyMap = new LinkedHashMap<>();
         policyMap.put("min_oos_trades", cfg.minOosTrades());
         policyMap.put("min_wfa_profitable_fold_ratio", cfg.minWfaProfitableFoldRatio());
@@ -1789,16 +1939,29 @@ public class AlphaRsiService {
         policyMap.put("min_stress_pf", cfg.minStressPf());
         policyMap.put("min_plateau_retention", cfg.minPlateauRetention());
         policyMap.put("max_mutated_params", cfg.maxMutatedParams());
+        policyMap.put("trim_top_fraction", cfg.trimTopFraction() != null ? cfg.trimTopFraction() : 0.02);
+        policyMap.put("trim_min_count", cfg.trimMinCount() != null ? cfg.trimMinCount() : 3);
+        policyMap.put("max_correlation_existing", cfg.maxCorrelationExisting() != null ? cfg.maxCorrelationExisting() : 0.70);
+        policyMap.put("min_embargo_sec", embargoSec);
 
-        Map<String, Object> budgetMap = (req.budgetConfig() != null && !req.budgetConfig().isEmpty())
-                ? req.budgetConfig()
-                : Map.of("maxTotalTokens", cfg.maxTotalTokens(), "earlyStopPatience", cfg.earlyStopPatience());
+        int defaultWallMin = cfg.maxWallTimeMin() != null ? cfg.maxWallTimeMin() : 120;
+        Map<String, Object> reqBudget = req.budgetConfig() != null ? req.budgetConfig() : Map.of();
+        int capTokens = Math.min(2_000_000, Math.max(10_000,
+                intVal(reqBudget, "maxTotalTokens", cfg.maxTotalTokens())));
+        int capPatience = Math.min(20, Math.max(2,
+                intVal(reqBudget, "earlyStopPatience", cfg.earlyStopPatience())));
+        int capWallMin = Math.min(480, Math.max(10,
+                intVal(reqBudget, "maxWallTimeMin", defaultWallMin)));
+        Map<String, Object> budgetMap = new LinkedHashMap<>();
+        budgetMap.put("maxTotalTokens", capTokens);
+        budgetMap.put("earlyStopPatience", capPatience);
+        budgetMap.put("maxWallTimeMin", capWallMin);
 
         long now = System.currentTimeMillis();
         String symbol = (req.symbol() == null || req.symbol().isBlank())
                 ? profile.symbol() : req.symbol().trim().toUpperCase(Locale.ROOT);
         int wfaFolds = req.wfaFolds() == null ? 4 : Math.max(1, Math.min(12, req.wfaFolds()));
-        int maxGen = req.maxGenerations() == null ? cfg.maxGenerations() : Math.max(1, Math.min(200, req.maxGenerations()));
+        int maxGen = req.maxGenerations() == null ? cfg.maxGenerations() : Math.max(1, Math.min(100, req.maxGenerations()));
 
         AlphaRsiDtos.CampaignRecord rec = new AlphaRsiDtos.CampaignRecord(
                 "camp_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12),
@@ -1812,6 +1975,7 @@ public class AlphaRsiService {
                 req.trainEndUtcMs(),
                 req.validStartUtcMs(),
                 req.validEndUtcMs(),
+                embargoSec,
                 wfaFolds,
                 policyMap,
                 budgetMap,
@@ -1855,7 +2019,8 @@ public class AlphaRsiService {
         int nextGen = campaign.currentGeneration() + 1;
         int nextSeq = campaign.totalTrialsN() + 1;
         int profileCumulativeN = store.countProfileCumulativeTrials(profile.profileId()) + 1;
-        AlphaRsiDtos.HarnessConfig cfg = harnessConfig.get();
+        // Always evaluate using the campaign's frozen policy snapshot (never allow mid-campaign gate weakening)
+        AlphaRsiDtos.HarnessConfig cfg = effectiveCampaignPolicy(campaign);
 
         // Step 1: L1 bounded mutation proposal (Python sidecar with deterministic Java fallback)
         Map<String, Object> mutation = proposeL1Mutation(campaign, profile, nextGen, cfg.maxMutatedParams(), req.hypothesis());
@@ -1998,6 +2163,7 @@ public class AlphaRsiService {
                 campaign.trainEndUtcMs(),
                 campaign.validStartUtcMs(),
                 campaign.validEndUtcMs(),
+                campaign.embargoSec(),
                 campaign.wfaFolds(),
                 campaign.harnessPolicy(),
                 campaign.budgetConfig(),
@@ -2148,14 +2314,18 @@ public class AlphaRsiService {
             if (req.oosTradeReturns() != null) pyPayload.put("oos_trade_returns", req.oosTradeReturns());
             if (req.maxCorrExisting() != null) pyPayload.put("max_corr_existing", req.maxCorrExisting());
             if (req.skipPlateau() != null) pyPayload.put("skip_plateau", req.skipPlateau());
-            pyPayload.put("policy", Map.of(
-                    "min_oos_trades", cfg.minOosTrades(),
-                    "min_wfa_profitable_fold_ratio", cfg.minWfaProfitableFoldRatio(),
-                    "min_oos_is_expectancy_ratio", cfg.minOosIsExpectancyRatio(),
-                    "min_stress_pf", cfg.minStressPf(),
-                    "min_plateau_retention", cfg.minPlateauRetention(),
-                    "max_mutated_params", cfg.maxMutatedParams()
-            ));
+            Map<String, Object> policyPayload = new LinkedHashMap<>();
+            policyPayload.put("min_oos_trades", cfg.minOosTrades());
+            policyPayload.put("min_wfa_profitable_fold_ratio", cfg.minWfaProfitableFoldRatio());
+            policyPayload.put("min_oos_is_expectancy_ratio", cfg.minOosIsExpectancyRatio());
+            policyPayload.put("min_stress_pf", cfg.minStressPf());
+            policyPayload.put("min_plateau_retention", cfg.minPlateauRetention());
+            policyPayload.put("max_mutated_params", cfg.maxMutatedParams());
+            policyPayload.put("trim_top_fraction", cfg.trimTopFraction() != null ? cfg.trimTopFraction() : 0.02);
+            policyPayload.put("trim_min_count", cfg.trimMinCount() != null ? cfg.trimMinCount() : 3);
+            policyPayload.put("max_correlation_existing", cfg.maxCorrelationExisting() != null ? cfg.maxCorrelationExisting() : 0.70);
+            policyPayload.put("min_embargo_sec", cfg.minEmbargoSec() != null ? cfg.minEmbargoSec() : 3600);
+            pyPayload.put("policy", policyPayload);
 
             var spec = restClient.post()
                     .uri(baseUrl + "/internal/rsi/verification/evaluate-gates")
@@ -2178,6 +2348,15 @@ public class AlphaRsiService {
             rejectCode = "GATE_MIN_TRADES";
             rejectDetail = "Insufficient OOS trades: " + req.oosTrades() + " < " + cfg.minOosTrades();
         }
+        if (rejectCode == null && req.oosTradeReturns() != null) {
+            double trimFrac = cfg.trimTopFraction() != null ? cfg.trimTopFraction() : 0.02;
+            int trimMin = cfg.trimMinCount() != null ? cfg.trimMinCount() : 3;
+            double trimmed = computeTrimmedExpectancy(req.oosTradeReturns(), trimFrac, trimMin);
+            if (trimmed <= 0.0) {
+                rejectCode = "GATE_TRIMMED_EXPECTANCY";
+                rejectDetail = "Outlier-dependent OOS returns: trimmed expectancy=" + round4(trimmed) + " <= 0";
+            }
+        }
         double decay = req.isExpectancy() > 1e-9 ? (req.oosExpectancy() / req.isExpectancy()) : 0.0;
         if (rejectCode == null && (req.wfaProfitableFoldRatio() < cfg.minWfaProfitableFoldRatio()
                 || decay < cfg.minOosIsExpectancyRatio())) {
@@ -2194,6 +2373,11 @@ public class AlphaRsiService {
             rejectCode = "GATE_PLATEAU";
             rejectDetail = "Parameter plateau check failed";
         }
+        double maxAllowedCorr = cfg.maxCorrelationExisting() != null ? cfg.maxCorrelationExisting() : 0.70;
+        if (rejectCode == null && req.maxCorrExisting() != null && req.maxCorrExisting() > maxAllowedCorr) {
+            rejectCode = "GATE_CORRELATION";
+            rejectDetail = "Excessive correlation with active strategies: " + round4(req.maxCorrExisting()) + " > " + maxAllowedCorr;
+        }
         int effN = Math.max(1, Math.max(totalTrialsN, profileCumulativeN));
         double deflated = Math.round((1.0 / (1.0 + 0.15 * Math.log(effN))) * 1_000_000.0) / 1_000_000.0;
         double ddPen = req.ddPenalty() != null ? Math.max(0.0, req.ddPenalty()) : 1.0;
@@ -2209,6 +2393,47 @@ public class AlphaRsiService {
         out.put("deflated_penalty", deflated);
         out.put("computed_by", "java-deterministic-fallback");
         return out;
+    }
+
+    private AlphaRsiDtos.HarnessConfig effectiveCampaignPolicy(AlphaRsiDtos.CampaignRecord campaign) {
+        AlphaRsiDtos.HarnessConfig live = harnessConfig.get();
+        Map<String, Object> p = campaign.harnessPolicy();
+        if (p == null || p.isEmpty()) return live;
+        return sanitizeHarnessConfig(new AlphaRsiDtos.HarnessConfig(
+                intVal(p, "min_oos_trades", live.minOosTrades()),
+                doubleVal(p, "min_wfa_profitable_fold_ratio", live.minWfaProfitableFoldRatio()),
+                doubleVal(p, "min_oos_is_expectancy_ratio", live.minOosIsExpectancyRatio()),
+                doubleVal(p, "min_stress_pf", live.minStressPf()),
+                doubleVal(p, "min_plateau_retention", live.minPlateauRetention()),
+                intVal(p, "max_mutated_params", live.maxMutatedParams()),
+                campaign.maxGenerations(),
+                live.earlyStopPatience(),
+                live.maxTotalTokens(),
+                live.defaultProvider(),
+                live.defaultModel(),
+                doubleVal(p, "trim_top_fraction", live.trimTopFraction() != null ? live.trimTopFraction() : 0.02),
+                intVal(p, "trim_min_count", live.trimMinCount() != null ? live.trimMinCount() : 3),
+                doubleVal(p, "max_correlation_existing", live.maxCorrelationExisting() != null ? live.maxCorrelationExisting() : 0.70),
+                intVal(p, "min_embargo_sec", campaign.embargoSec() > 0 ? campaign.embargoSec() : (live.minEmbargoSec() != null ? live.minEmbargoSec() : 3600)),
+                live.maxWallTimeMin()
+        ));
+    }
+
+    private static double doubleVal(Map<String, Object> m, String k, double def) {
+        Double v = nullableDouble(m, k);
+        return v != null ? v : def;
+    }
+
+    private static double computeTrimmedExpectancy(List<Double> returns, double trimFraction, int minTrimCount) {
+        if (returns == null || returns.isEmpty()) return 0.0;
+        int trimK = Math.max(minTrimCount, (int) Math.ceil(returns.size() * trimFraction));
+        if (trimK >= returns.size()) return 0.0;
+        List<Double> sorted = new ArrayList<>(returns);
+        sorted.sort(Double::compareTo);
+        double sum = 0.0;
+        int kept = sorted.size() - trimK;
+        for (int i = 0; i < kept; i++) sum += sorted.get(i);
+        return sum / kept;
     }
 
     private static double round2(double v) { return Math.round(v * 100.0) / 100.0; }

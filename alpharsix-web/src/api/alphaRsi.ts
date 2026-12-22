@@ -17,6 +17,7 @@ import type {
   ImportSnapshotsRequest,
   ImportSnapshotsResult,
   MonteCarloResponse,
+  ParamBoundSpec,
   ReconcileResponse,
   TransitionCandidateRequest,
   TrialRecord
@@ -123,7 +124,9 @@ export function saveEaProfile(payload: {
   baseMq5Path: string;
   coreFiles?: string[];
   evolvableSlots?: string[];
+  paramBounds?: Record<string, ParamBoundSpec>;
   baseSetContent?: string;
+  status?: 'ACTIVE' | 'ARCHIVED';
 }): Promise<EaProfileRecord> {
   return apiRequest<EaProfileRecord>('/mt5/alpha-rsi/profiles', 'POST', payload);
 }

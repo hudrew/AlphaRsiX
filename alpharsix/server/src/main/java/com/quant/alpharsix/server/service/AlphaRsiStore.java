@@ -494,14 +494,14 @@ public class AlphaRsiStore {
                     INSERT INTO t_rsi_campaign (
                         campaign_id, campaign_name, profile_id, seed_diagnosis_id, symbol,
                         evolution_level, dataset_role, train_start_utc_ms, train_end_utc_ms,
-                        valid_start_utc_ms, valid_end_utc_ms, wfa_folds, harness_policy_json,
+                        valid_start_utc_ms, valid_end_utc_ms, embargo_sec, wfa_folds, harness_policy_json,
                         budget_config_json, max_generations, current_generation, total_trials_n,
                         token_usage_total, best_trial_id, best_fitness_score, status, stop_reason,
                         created_by, created_at_utc_ms, updated_at_utc_ms
                     ) VALUES (
                         :id, :name, :profileId, :seedDiagId, :symbol,
                         :level, :role, :trainStart, :trainEnd,
-                        :validStart, :validEnd, :wfaFolds, CAST(:policyJson AS jsonb),
+                        :validStart, :validEnd, :embargoSec, :wfaFolds, CAST(:policyJson AS jsonb),
                         CAST(:budgetJson AS jsonb), :maxGen, :curGen, :totalTrials,
                         :tokenTotal, :bestTrialId, :bestFitness, :status, :stopReason,
                         :createdBy, :createdAt, :updatedAt
@@ -526,6 +526,7 @@ public class AlphaRsiStore {
                     .param("trainEnd", rec.trainEndUtcMs())
                     .param("validStart", rec.validStartUtcMs())
                     .param("validEnd", rec.validEndUtcMs())
+                    .param("embargoSec", rec.embargoSec())
                     .param("wfaFolds", rec.wfaFolds())
                     .param("policyJson", toJson(rec.harnessPolicy() != null ? rec.harnessPolicy() : Map.of()))
                     .param("budgetJson", toJson(rec.budgetConfig() != null ? rec.budgetConfig() : Map.of()))
@@ -553,7 +554,7 @@ public class AlphaRsiStore {
             var rows = jdbc.sql("""
                     SELECT campaign_id, campaign_name, profile_id, seed_diagnosis_id, symbol,
                            evolution_level, dataset_role, train_start_utc_ms, train_end_utc_ms,
-                           valid_start_utc_ms, valid_end_utc_ms, wfa_folds, harness_policy_json::text,
+                           valid_start_utc_ms, valid_end_utc_ms, embargo_sec, wfa_folds, harness_policy_json::text,
                            budget_config_json::text, max_generations, current_generation, total_trials_n,
                            token_usage_total, best_trial_id, best_fitness_score, status, stop_reason,
                            created_by, created_at_utc_ms, updated_at_utc_ms
@@ -569,7 +570,7 @@ public class AlphaRsiStore {
             return jdbc.sql("""
                     SELECT campaign_id, campaign_name, profile_id, seed_diagnosis_id, symbol,
                            evolution_level, dataset_role, train_start_utc_ms, train_end_utc_ms,
-                           valid_start_utc_ms, valid_end_utc_ms, wfa_folds, harness_policy_json::text,
+                           valid_start_utc_ms, valid_end_utc_ms, embargo_sec, wfa_folds, harness_policy_json::text,
                            budget_config_json::text, max_generations, current_generation, total_trials_n,
                            token_usage_total, best_trial_id, best_fitness_score, status, stop_reason,
                            created_by, created_at_utc_ms, updated_at_utc_ms
@@ -594,6 +595,7 @@ public class AlphaRsiStore {
                 rs.getLong("train_end_utc_ms"),
                 rs.getLong("valid_start_utc_ms"),
                 rs.getLong("valid_end_utc_ms"),
+                rs.getInt("embargo_sec"),
                 rs.getInt("wfa_folds"),
                 fromJsonMap(rs.getString("harness_policy_json")),
                 fromJsonMap(rs.getString("budget_config_json")),

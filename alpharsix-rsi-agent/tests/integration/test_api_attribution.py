@@ -7,8 +7,14 @@ def test_health_and_mock_diagnosis_endpoint() -> None:
     client = TestClient(create_app())
     h = client.get("/internal/rsi/health")
     assert h.status_code == 200
-    assert h.json()["status"] == "UP"
-    assert h.json()["holdoutIsolated"] is True
+    health_body = h.json()
+    assert health_body["status"] == "UP"
+    assert health_body["holdoutIsolated"] is True
+    providers = health_body["configuredProviders"]
+    assert isinstance(providers, list)
+    assert any(p["id"] == "mock" and p["configured"] is True for p in providers)
+    for p in providers:
+        assert "apiKey" not in p and "api_key" not in p
 
     snaps = [
         {
