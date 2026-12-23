@@ -4,8 +4,8 @@
       <div class="card-hdr">
         <span>Harness 进化流水线与实时预算</span>
         <div class="hdr-tags">
-          <el-tag size="small" :type="sseConnected ? 'success' : 'warning'" effect="plain">
-            {{ sseConnected ? 'SSE 实时流在线' : '轮询模式' }}
+          <el-tag size="small" :type="connectionTagType" effect="plain">
+            {{ connectionLabel }}
           </el-tag>
           <el-tag v-if="campaign" size="small" :type="statusTagType(campaign.status)" effect="plain">
             {{ campaign.status }}
@@ -72,8 +72,33 @@ import type { CampaignRecord, TrialRecord } from '@/types/alphaRsi';
 const props = defineProps<{
   campaign: CampaignRecord | null;
   sseConnected: boolean;
+  connectionState?: 'sse' | 'polling' | 'error';
+  lastSyncAtUtcMs?: number | null;
+  pollError?: string | null;
   trials?: TrialRecord[];
 }>();
+
+const effectiveConnection = computed<'sse' | 'polling' | 'error'>(() => {
+  if (props.connectionState) return props.connectionState;
+  return props.sseConnected ? 'sse' : 'polling';
+});
+
+const connectionTagType = computed<'success' | 'warning' | 'danger'>(() => {
+  if (effectiveConnection.value === 'sse') return 'success';
+  if (effectiveConnection.value === 'error') return 'danger';
+  return 'warning';
+});
+
+const connectionLabel = computed(() => {
+  const ts = props.lastSyncAtUtcMs
+    ? new Date(props.lastSyncAtUtcMs).toISOString().slice(11, 19) + ' UTC'
+    : '未同步';
+  if (effectiveConnection.value === 'sse') return 'SSE 实时流在线';
+  if (effectiveConnection.value === 'error') {
+    return `连接断开 / 拉取失败（快照 ${ts}）`;
+  }
+  return `轮询降级 5s（同步 ${ts}）`;
+});
 
 const maxTokens = computed(() => {
   const raw = props.campaign?.budgetConfig?.maxTotalTokens ?? props.campaign?.budgetConfig?.max_total_tokens;

@@ -26,6 +26,41 @@
       </div>
 
       <el-card shadow="never" class="sec-card">
+        <template #header><div class="sec-hdr">假设与红队 / 静态安检审计</div></template>
+        <div class="audit-meta">
+          <div>
+            <b>Critic 审校：</b>
+            <el-tag size="small" :type="trial.criticVerdict === 'APPROVED' ? 'success' : 'warning'" effect="plain">
+              {{ trial.criticVerdict }}
+            </el-tag>
+            <span class="audit-note">{{ trial.criticReason || '--' }}</span>
+          </div>
+          <div>
+            <b>静态安检：</b>
+            <el-tag size="small" :type="trial.guardrailPassed ? 'success' : 'danger'" effect="plain">
+              {{ trial.guardrailPassed ? 'PASS' : 'REJECTED' }}
+            </el-tag>
+            <span v-if="guardrailViolations.length" class="audit-note">
+              违规项: {{ guardrailViolations.join(', ') }}
+            </span>
+          </div>
+          <div v-if="hypothesisEntries.length" class="hyp-kv">
+            <div v-for="item in hypothesisEntries" :key="item.key" class="hyp-kv-row">
+              <b>{{ item.key }}：</b><span>{{ item.value }}</span>
+            </div>
+          </div>
+        </div>
+      </el-card>
+
+      <el-card shadow="never" class="sec-card">
+        <template #header><div class="sec-hdr">IS / OOS / Stress / Plateau 四组实测明细</div></template>
+        <el-table :data="stageMetricsRows" size="small" stripe>
+          <el-table-column prop="stage" label="评估阶段" width="110" />
+          <el-table-column prop="summary" label="关键指标" min-width="260" />
+        </el-table>
+      </el-card>
+
+      <el-card shadow="never" class="sec-card">
         <template #header><div class="sec-hdr">四道硬裁判门明细</div></template>
         <el-table v-if="gateChecks.length" :data="gateChecks" size="small" stripe>
           <el-table-column prop="gate" label="闸门" min-width="140" />
@@ -113,6 +148,38 @@ watch(
 const gateChecks = computed(() => {
   const raw = props.trial?.gatesVerdict?.checks;
   return Array.isArray(raw) ? raw : [];
+});
+
+const guardrailViolations = computed<string[]>(() => {
+  const raw = props.trial?.guardrailReport?.violations;
+  if (!Array.isArray(raw)) return [];
+  return raw.map((v) => (typeof v === 'string' ? v : String((v as Record<string, unknown>)?.rule_id ?? JSON.stringify(v))));
+});
+
+const hypothesisEntries = computed(() => {
+  const h = props.trial?.hypothesis;
+  if (!h || typeof h !== 'object') return [];
+  return Object.entries(h)
+    .filter(([, v]) => v != null && String(v).trim() !== '')
+    .map(([key, v]) => ({ key, value: typeof v === 'string' ? v : JSON.stringify(v) }));
+});
+
+const stageMetricsRows = computed(() => {
+  const t = props.trial;
+  if (!t) return [];
+  const fmt = (m?: Record<string, unknown>) => {
+    if (!m || !Object.keys(m).length) return '--';
+    return Object.entries(m)
+      .filter(([k]) => k !== 'trade_returns_pct' && k !== 'tradeReturnsPct')
+      .map(([k, v]) => `${k}=${typeof v === 'number' ? Number(v.toFixed(4)) : String(v)}`)
+      .join(' · ');
+  };
+  return [
+    { stage: 'IS 训练期', summary: fmt(t.isMetrics) },
+    { stage: 'WFA OOS', summary: fmt(t.oosMetrics) },
+    { stage: '滑点压力', summary: fmt(t.stressMetrics) },
+    { stage: '参数高原', summary: fmt(t.plateauMetrics) }
+  ];
 });
 
 const oosReturns = computed<number[]>(() => {
@@ -203,5 +270,27 @@ async function triggerMonteCarlo(): Promise<void> {
 .mono {
   font-variant-numeric: tabular-nums;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.audit-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+}
+.audit-note {
+  margin-left: 8px;
+  color: var(--el-text-color-secondary);
+}
+.hyp-kv {
+  margin-top: 4px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--el-fill-color-lighter);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.hyp-kv-row {
+  word-break: break-word;
 }
 </style>

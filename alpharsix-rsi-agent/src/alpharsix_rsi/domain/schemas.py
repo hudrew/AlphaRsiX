@@ -107,6 +107,7 @@ class HeatmapResponse(BaseModel):
     y_labels: list[str]
     cells: list[HeatmapCell]
     x_series: list[BucketStats]
+    value_source: Literal["EXECUTED", "SHADOW"] = "EXECUTED"
 
 
 class PercentileSummary(BaseModel):
@@ -126,6 +127,7 @@ class MfeMaeStats(BaseModel):
     loss_mfe_atr: PercentileSummary
     loss_mae_atr: PercentileSummary
     avg_mfe_capture_ratio: float | None = None
+    mfe_capture_unit: Literal["ATR_NORMALIZED", "R_NORMALIZED", "UNAVAILABLE"] = "UNAVAILABLE"
 
 
 class FilterValueAddStats(BaseModel):
@@ -496,8 +498,13 @@ class DualLoopRunRequest(BaseModel):
     max_mutated_params: int = Field(default=3, ge=1, le=10)
     l2_dsl: L2DslRenderRequest | None = None
     l3_exit: L3SlotRenderRequest | None = None
+    l2_dsl_context: dict[str, Any] | None = None
+    l3_slot_context: dict[str, Any] | None = None
     hypothesis: HypothesisSpec | None = None
     failed_lessons: list[dict[str, str]] = Field(default_factory=list)
+    past_trials: list[dict[str, Any]] = Field(default_factory=list)
+    seed_diagnosis: dict[str, Any] | None = None
+    budget_remaining: dict[str, Any] | None = None
 
 
 class DualLoopRunResponse(BaseModel):
@@ -508,6 +515,11 @@ class DualLoopRunResponse(BaseModel):
     proposed_artifact_content: str
     proposed_diff_text: str
     artifact_sha256: str
+    mutated_param_keys: list[str] = Field(default_factory=list)
+    hypothesis: dict[str, Any] = Field(default_factory=dict)
+    token_usage: int = 0
+    llm_trace_sha256: str = ""
+    search_engine: str = "deterministic-local-fallback"
     awaiting_mt5_harness: bool = True
     steps: list[DualLoopTraceItem] = Field(default_factory=list)
 

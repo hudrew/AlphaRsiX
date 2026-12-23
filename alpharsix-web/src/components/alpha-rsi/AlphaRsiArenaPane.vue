@@ -13,7 +13,7 @@
         <div class="card-hdr">
           <span>进化战役列表</span>
           <div class="hdr-actions">
-            <el-button size="small" :loading="loading" @click="loadAll">刷新</el-button>
+            <el-button size="small" :loading="loading" @click="loadAll(false)">刷新</el-button>
             <el-button size="small" type="primary" :disabled="!isAdmin" @click="openCreateDialog">新建战役</el-button>
           </div>
         </div>
@@ -111,9 +111,38 @@
           {{ item.label }}: {{ item.value }}
         </el-tag>
       </div>
+      <div v-if="selectedCampaign.stopReason || selectedCampaign.activeMt5JobId" class="campaign-status-line">
+        <el-tag
+          v-if="selectedCampaign.activeMt5JobId"
+          size="small"
+          type="primary"
+          effect="plain"
+          style="cursor: pointer"
+          @click="copyJobId(selectedCampaign.activeMt5JobId)"
+        >
+          挂起 MT5 Job: {{ selectedCampaign.activeMt5JobId }}（点击复制）
+        </el-tag>
+        <span v-if="selectedCampaign.stopReason" class="hint-txt">
+          状态说明：{{ selectedCampaign.stopReason }}
+        </span>
+      </div>
     </el-card>
 
-    <HarnessPipelineStepper :campaign="selectedCampaign" :sse-connected="sseConnected" :trials="trials" />
+    <HarnessPipelineStepper
+      :campaign="selectedCampaign"
+      :sse-connected="sseConnected"
+      :connection-state="connectionState"
+      :last-sync-at-utc-ms="lastSyncAtUtcMs"
+      :poll-error="pollError"
+      :trials="trials"
+    />
+    <el-alert
+      v-if="pollError"
+      :title="`实时同步异常：${pollError}（当前展示为最后成功时刻快照）`"
+      type="error"
+      show-icon
+      :closable="false"
+    />
 
     <el-card v-if="trials.length > 0" shadow="never">
       <template #header>
@@ -185,131 +214,39 @@
       </el-table>
     </el-card>
 
-    <el-dialog v-model="createVisible" title="新建受控进化战役 (TRAIN_VALID · 创建即冻结)" width="min(600px, calc(100vw - 24px))">
-      <el-form label-width="135px" size="small">
-        <el-form-item label="战役名称">
-          <el-input v-model="form.campaignName" placeholder="例如：XAUUSD L1 参数高原寻优" />
-        </el-form-item>
-        <el-form-item label="EA Profile">
-          <el-select v-model="form.profileId" style="width: 100%" placeholder="选择已激活的 EA Profile">
-            <el-option
-              v-for="p in activeProfiles"
-              :key="p.profileId"
-              :label="`${p.eaName} (${p.symbol} · ${Object.keys(p.paramBounds || {}).length} 项 L1 参数)`"
-              :value="p.profileId"
-            />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="种子归因报告 (可选)">
-          <el-select v-model="form.seedDiagnosisId" clearable style="width: 100%" placeholder="不绑定或选择近期 AI 归因诊断">
-            <el-option
-              v-for="d in diagnoses"
-              :key="d.diagnosisId"
-              :label="`${d.symbol} · ${d.diagnosisId} (n=${d.sampleCount}, ${d.provider})`"
-              :value="d.diagnosisId"
-            />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="进化层级">
-          <el-select v-model="form.evolutionLevel" style="width: 100%">
-            <el-option label="L1_SET（推荐：有界 .set 参数高原寻优）" value="L1_SET" />
-            <el-option label="L2_DSL（进阶：规则表达式入场过滤插槽）" value="L2_DSL" />
-            <el-option label="L3_SLOT_CODE（进阶：受控出场插槽函数）" value="L3_SLOT_CODE" />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="行情五态专项 (可选)">
-          <el-select v-model="form.regimeFilter" clearable style="width: 100%" placeholder="全部五态（默认）或指定单一五态专项进化">
-            <el-option label="HIGH_VOL_TREND" value="HIGH_VOL_TREND" />
-            <el-option label="NORMAL_MOMENTUM" value="NORMAL_MOMENTUM" />
-            <el-option label="RANGE_CHOP" value="RANGE_CHOP" />
-            <el-option label="LOW_VOL_SQUEEZE" value="LOW_VOL_SQUEEZE" />
-            <el-option label="SHOCK_SPIKE" value="SHOCK_SPIKE" />
-          </el-select>
-          <span
-            v-if="form.regimeFilter || form.evolutionLevel !== 'L1_SET'"
-            class="hint-txt"
-            style="display: block; margin-top: 4px"
-          >
-            提示：MT5 离线回测严守零 DLL 隔离，五态标签与宏观事件距离需在 FILE_COMMON 提供离线查表文件后才生效，建议先从 L1_SET 起步。
-          </span>
-        </el-form-item>
-        <el-form-item label="TRAIN 训练区间">
-          <el-date-picker
-            v-model="form.trainRange"
-            type="daterange"
-            value-format="x"
-            range-separator="至"
-            start-placeholder="训练开始"
-            end-placeholder="训练结束"
-            style="width: 100%"
-          />
-        </el-form-item>
-        <el-form-item label="VALID 验证区间">
-          <el-date-picker
-            v-model="form.validRange"
-            type="daterange"
-            value-format="x"
-            range-separator="至"
-            start-placeholder="验证开始"
-            end-placeholder="验证结束"
-            style="width: 100%"
-          />
-        </el-form-item>
-        <el-form-item label="持仓隔断期 (Embargo)">
-          <div class="inline-hint">
-            <el-input-number v-model="form.embargoSec" :min="minEmbargoFloor" :max="86400" :step="1800" />
-            <span class="hint-txt">秒（要求 VALID 开始 ≥ TRAIN 结束 + Embargo，底线 {{ minEmbargoFloor }}s）</span>
-          </div>
-        </el-form-item>
-        <div class="two-col">
-          <el-form-item label="WFA 折数">
-            <el-input-number v-model="form.wfaFolds" :min="1" :max="12" />
-          </el-form-item>
-          <el-form-item label="最大代数">
-            <el-input-number v-model="form.maxGenerations" :min="1" :max="100" />
-          </el-form-item>
-          <el-form-item label="Token 预算上限">
-            <el-input-number v-model="form.maxTotalTokens" :min="10000" :max="2000000" :step="20000" />
-          </el-form-item>
-          <el-form-item label="早停耐心值">
-            <el-input-number v-model="form.earlyStopPatience" :min="2" :max="20" />
-          </el-form-item>
-        </div>
-      </el-form>
-      <template #footer>
-        <el-button size="small" @click="createVisible = false">取消</el-button>
-        <el-button size="small" type="primary" :loading="submitting" @click="submitCreate">创建并冻结规格</el-button>
-      </template>
-    </el-dialog>
+    <CreateCampaignDialog
+      v-model:visible="createVisible"
+      :seed-draft="activeSeedDraft"
+      @created="onCampaignCreated"
+    />
 
     <TrialDiffDrawer v-model:visible="diffDrawerVisible" :trial="activeTrial" />
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { ElMessage } from 'element-plus';
 import echarts from '@/utils/echarts';
+import { usePolling } from '@/composables/usePolling';
 import {
-  createCampaign,
   fetchCampaignMemories,
   fetchCampaignTrials,
-  fetchDiagnoses,
   startCampaign,
   stopCampaign
 } from '@/api/alphaRsi';
 import { useAlphaRsiStore } from '@/stores/alphaRsiStore';
+import { useThemeStore } from '@/stores/themeStore';
+import { getChartPalette } from '@/styles/chartTheme';
 import type {
   CampaignRecord,
-  DiagnosisRecord,
   EvolutionMemoryRecord,
   SeedCampaignDraft,
   TrialRecord
 } from '@/types/alphaRsi';
+import CreateCampaignDialog from './CreateCampaignDialog.vue';
 import HarnessPipelineStepper from './HarnessPipelineStepper.vue';
 import TrialDiffDrawer from './TrialDiffDrawer.vue';
-
-const DAY_MS = 86_400_000;
 
 const props = defineProps<{
   seedDraft?: SeedCampaignDraft | null;
@@ -320,33 +257,37 @@ const emit = defineEmits<{
 }>();
 
 const store = useAlphaRsiStore();
-const isAdmin = computed(() => store.health?.currentRole !== 'VIEWER');
+const themeStore = useThemeStore();
+const isAdmin = computed(() => store.isAdmin);
 const loading = ref(false);
-const submitting = ref(false);
 const createVisible = ref(false);
-const selectedCampaign = ref<CampaignRecord | null>(null);
+const activeSeedDraft = ref<SeedCampaignDraft | null>(null);
+const selectedCampaignId = ref<string | null>(null);
+const selectedCampaign = computed<CampaignRecord | null>(
+  () => store.campaigns.find((c) => c.campaignId === selectedCampaignId.value) ?? null
+);
 const trials = ref<TrialRecord[]>([]);
 const memories = ref<EvolutionMemoryRecord[]>([]);
-const diagnoses = ref<DiagnosisRecord[]>([]);
 const trialFilter = ref<'ALL' | 'PASSED' | 'REJECTED'>('ALL');
 const diffDrawerVisible = ref(false);
 const activeTrial = ref<TrialRecord | null>(null);
 const sseConnected = ref(false);
+const connectionState = ref<'sse' | 'polling' | 'error'>('polling');
+const lastSyncAtUtcMs = ref<number | null>(null);
+const pollError = ref<string | null>(null);
 const fitnessChartRef = ref<HTMLElement | null>(null);
 let fitnessChart: ReturnType<typeof echarts.init> | null = null;
 let fitnessResizeObserver: ResizeObserver | null = null;
 let eventSource: EventSource | null = null;
 
-function resolveChartTheme(): { textColor: string; splitColor: string } {
-  if (typeof window === 'undefined') {
-    return { textColor: '#94a3b8', splitColor: 'rgba(148,163,184,0.22)' };
-  }
-  const styles = getComputedStyle(document.documentElement);
-  return {
-    textColor: styles.getPropertyValue('--el-text-color-secondary').trim() || '#94a3b8',
-    splitColor: styles.getPropertyValue('--el-border-color-lighter').trim() || 'rgba(148,163,184,0.22)'
-  };
-}
+const fallbackPolling = usePolling(
+  async () => {
+    if (sseConnected.value) return;
+    await loadAll(true);
+  },
+  5000,
+  { immediate: false, preventOverlap: true }
+);
 
 function closeSse(): void {
   if (eventSource) {
@@ -358,31 +299,47 @@ function closeSse(): void {
 
 function connectCampaignSse(campaignId: string | undefined): void {
   closeSse();
-  if (!campaignId || typeof EventSource === 'undefined') return;
+  if (!campaignId) {
+    fallbackPolling.stop();
+    return;
+  }
+  if (typeof EventSource === 'undefined') {
+    connectionState.value = pollError.value ? 'error' : 'polling';
+    fallbackPolling.start();
+    return;
+  }
   try {
     const es = new EventSource(`/api/mt5/alpha-rsi/campaigns/${encodeURIComponent(campaignId)}/stream`);
     es.onopen = () => {
       sseConnected.value = true;
+      pollError.value = null;
+      connectionState.value = 'sse';
+      lastSyncAtUtcMs.value = Date.now();
+      fallbackPolling.stop();
     };
     const handleSseEvent = (ev: MessageEvent) => {
       try {
         const parsed = JSON.parse(String(ev.data || '{}'));
         const targetId = parsed?.payload?.campaignId ?? parsed?.campaignId;
         if (!targetId || targetId === campaignId) {
-          void loadAll();
+          void loadAll(true);
         }
       } catch {
-        void loadAll();
+        void loadAll(true);
       }
     };
     es.addEventListener('ALPHA_RSI_CAMPAIGN_STATE', handleSseEvent);
     es.addEventListener('ALPHA_RSI_TRIAL_EVALUATED', handleSseEvent);
     es.onerror = () => {
       sseConnected.value = false;
+      connectionState.value = pollError.value ? 'error' : 'polling';
+      fallbackPolling.start();
     };
     eventSource = es;
   } catch {
     sseConnected.value = false;
+    connectionState.value = 'polling';
+    fallbackPolling.start();
   }
 }
 
@@ -432,7 +389,7 @@ function renderFitnessChart(): void {
   if (!fitnessChart) {
     fitnessChart = echarts.init(fitnessChartRef.value);
   }
-  const theme = resolveChartTheme();
+  const palette = getChartPalette(themeStore.isDark);
   const ordered = [...trials.value].sort((a, b) => a.trialSeqNo - b.trialSeqNo);
   const xs = ordered.map((t) => `#${t.trialSeqNo}`);
   const scores = ordered.map((t) => t.fitnessScore ?? 0);
@@ -448,20 +405,25 @@ function renderFitnessChart(): void {
   fitnessChart.setOption({
     animation: false,
     grid: { top: 28, right: 16, bottom: 28, left: 48 },
-    tooltip: { trigger: 'axis' },
-    legend: { top: 2, right: 8, textStyle: { fontSize: 11, color: theme.textColor } },
-    xAxis: { type: 'category', data: xs, axisLabel: { color: theme.textColor } },
+    tooltip: {
+      trigger: 'axis',
+      backgroundColor: palette.tooltipBg,
+      borderColor: palette.tooltipBorder,
+      textStyle: { color: palette.tooltipText }
+    },
+    legend: { top: 2, right: 8, textStyle: { fontSize: 11, color: palette.axisLabel } },
+    xAxis: { type: 'category', data: xs, axisLabel: { color: palette.axisLabel } },
     yAxis: {
       type: 'value',
       name: 'Fitness / IS',
-      nameTextStyle: { color: theme.textColor },
-      axisLabel: { color: theme.textColor },
-      splitLine: { lineStyle: { color: theme.splitColor, opacity: 0.45 } }
+      nameTextStyle: { color: palette.axisLabel },
+      axisLabel: { color: palette.axisLabel },
+      splitLine: { lineStyle: { color: palette.splitLine } }
     },
     series: [
-      { name: 'WFA OOS Fitness', type: 'line', data: scores, symbolSize: 6 },
-      { name: 'IS 期望参考', type: 'line', data: isExpSeries, symbolSize: 4, lineStyle: { type: 'dotted', width: 1.5 } },
-      { name: '历史最佳线', type: 'line', data: bestLine, lineStyle: { type: 'dashed', width: 2 }, symbol: 'none' }
+      { name: 'WFA OOS Fitness', type: 'line', data: scores, symbolSize: 6, itemStyle: { color: palette.accentBlue } },
+      { name: 'IS 期望参考', type: 'line', data: isExpSeries, symbolSize: 4, lineStyle: { type: 'dotted', width: 1.5 }, itemStyle: { color: palette.accentOrange } },
+      { name: '历史最佳线', type: 'line', data: bestLine, lineStyle: { type: 'dashed', width: 2 }, symbol: 'none', itemStyle: { color: palette.up } }
     ]
   });
 
@@ -476,7 +438,7 @@ function renderFitnessChart(): void {
 }
 
 watch(
-  trials,
+  [trials, () => themeStore.isDark],
   () => {
     void nextTick(() => renderFitnessChart());
   },
@@ -492,14 +454,12 @@ watch(
 
 onBeforeUnmount(() => {
   closeSse();
+  fallbackPolling.stop();
   fitnessResizeObserver?.disconnect();
   fitnessResizeObserver = null;
   fitnessChart?.dispose();
   fitnessChart = null;
 });
-
-const activeProfiles = computed(() => store.profiles.filter((p) => p.status === 'ACTIVE'));
-const minEmbargoFloor = computed(() => store.harnessConfig?.minEmbargoSec ?? 3600);
 
 const frozenPolicyTags = computed(() => {
   const p = selectedCampaign.value?.harnessPolicy;
@@ -515,54 +475,49 @@ const frozenPolicyTags = computed(() => {
   return entries;
 });
 
-function defaultRanges(): { train: [string, string]; valid: [string, string] } {
-  const todayUtc = Math.floor(Date.now() / DAY_MS) * DAY_MS;
-  const trainStart = todayUtc - 181 * DAY_MS;
-  const trainEnd = todayUtc - 61 * DAY_MS;
-  const validStart = todayUtc - 60 * DAY_MS; // 24h gap >= default 3600s embargo
-  const validEnd = todayUtc;
-  return {
-    train: [String(trainStart), String(trainEnd)],
-    valid: [String(validStart), String(validEnd)]
-  };
-}
-
-const initialRanges = defaultRanges();
-const form = reactive({
-  campaignName: '',
-  profileId: '',
-  seedDiagnosisId: '' as string,
-  evolutionLevel: 'L1_SET' as 'L1_SET' | 'L2_DSL' | 'L3_SLOT_CODE',
-  regimeFilter: '' as string,
-  trainRange: initialRanges.train as [string, string] | null,
-  validRange: initialRanges.valid as [string, string] | null,
-  embargoSec: 3600,
-  wfaFolds: 4,
-  maxGenerations: 20,
-  maxTotalTokens: 200_000,
-  earlyStopPatience: 5
-});
-
 function fmtDate(utcMs: number): string {
   if (!utcMs) return '-';
   return new Date(utcMs).toISOString().slice(0, 10);
 }
 
-async function loadAll(): Promise<void> {
-  loading.value = true;
+async function copyJobId(jobId: string): Promise<void> {
+  try {
+    if (typeof navigator !== 'undefined' && navigator.clipboard) {
+      await navigator.clipboard.writeText(jobId);
+      ElMessage.success(`已复制 MT5 Job ID: ${jobId}`);
+    }
+  } catch {
+    ElMessage.info(`MT5 Job ID: ${jobId}`);
+  }
+}
+
+async function loadAll(silent = false): Promise<void> {
+  if (!silent) loading.value = true;
   try {
     await Promise.all([
       store.refreshArenaData(),
       store.harnessConfig ? Promise.resolve() : store.refreshConfigData()
     ]);
-    if (selectedCampaign.value) {
-      await loadCampaignDetail(selectedCampaign.value.campaignId);
+    if (selectedCampaignId.value && store.campaigns.some((c) => c.campaignId === selectedCampaignId.value)) {
+      await loadCampaignDetail(selectedCampaignId.value);
     } else if (store.campaigns.length > 0) {
-      selectedCampaign.value = store.campaigns[0];
+      selectedCampaignId.value = store.campaigns[0].campaignId;
       await loadCampaignDetail(store.campaigns[0].campaignId);
     }
+    pollError.value = null;
+    lastSyncAtUtcMs.value = Date.now();
+    connectionState.value = sseConnected.value ? 'sse' : 'polling';
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : '拉取战役数据失败';
+    pollError.value = msg;
+    if (!sseConnected.value) {
+      connectionState.value = 'error';
+    }
+    if (!silent) {
+      ElMessage.error(msg);
+    }
   } finally {
-    loading.value = false;
+    if (!silent) loading.value = false;
   }
 }
 
@@ -573,7 +528,7 @@ async function loadCampaignDetail(campaignId: string): Promise<void> {
 }
 
 function onSelectCampaign(row: CampaignRecord | null): void {
-  selectedCampaign.value = row;
+  selectedCampaignId.value = row?.campaignId ?? null;
   if (row) {
     void loadCampaignDetail(row.campaignId);
   } else {
@@ -582,99 +537,26 @@ function onSelectCampaign(row: CampaignRecord | null): void {
   }
 }
 
-async function openCreateDialog(): Promise<void> {
-  if (!form.profileId && activeProfiles.value.length > 0) {
-    form.profileId = activeProfiles.value[0].profileId;
-  }
-  const cfg = store.harnessConfig;
-  if (cfg) {
-    form.embargoSec = cfg.minEmbargoSec ?? 3600;
-    form.maxGenerations = cfg.maxGenerations ?? 20;
-    form.maxTotalTokens = cfg.maxTotalTokens ?? 200_000;
-    form.earlyStopPatience = cfg.earlyStopPatience ?? 5;
-  }
-  const ranges = defaultRanges();
-  form.trainRange = ranges.train;
-  form.validRange = ranges.valid;
+function openCreateDialog(): void {
+  activeSeedDraft.value = null;
   createVisible.value = true;
-  try {
-    diagnoses.value = await fetchDiagnoses(undefined, 20);
-  } catch {
-    diagnoses.value = [];
-  }
 }
 
 watch(
   () => props.seedDraft,
   (draft) => {
     if (!draft) return;
-    openCreateDialog();
-    form.campaignName = draft.campaignName;
-    form.seedDiagnosisId = draft.diagnosisId;
-    form.evolutionLevel = draft.evolutionLevel;
+    activeSeedDraft.value = { ...draft };
+    createVisible.value = true;
     emit('seed-consumed');
   }
 );
 
-async function submitCreate(): Promise<void> {
-  if (!form.campaignName.trim() || !form.profileId) {
-    ElMessage.warning('请填写战役名称并选择已激活的 EA Profile');
-    return;
-  }
-  if (!form.trainRange || !form.validRange) {
-    ElMessage.warning('请选择 TRAIN 与 VALID 起止日期');
-    return;
-  }
-  const trainStartUtcMs = Number(form.trainRange[0]);
-  const trainEndUtcMs = Number(form.trainRange[1]);
-  const validStartUtcMs = Number(form.validRange[0]);
-  const validEndUtcMs = Number(form.validRange[1]);
-  const embargoMs = form.embargoSec * 1000;
-
-  if (trainEndUtcMs <= trainStartUtcMs || validEndUtcMs <= validStartUtcMs) {
-    ElMessage.warning('TRAIN 与 VALID 区间结束日期必须晚于开始日期');
-    return;
-  }
-  if (validStartUtcMs < trainEndUtcMs + embargoMs) {
-    ElMessage.warning(`VALID 开始时间必须晚于 TRAIN 结束时间至少 ${form.embargoSec} 秒（Purge/Embargo 隔断期）`);
-    return;
-  }
-
-  submitting.value = true;
-  try {
-    const created = await createCampaign({
-      campaignName: form.campaignName.trim(),
-      profileId: form.profileId,
-      seedDiagnosisId: form.seedDiagnosisId || null,
-      evolutionLevel: form.evolutionLevel,
-      datasetRole: 'TRAIN_VALID',
-      trainStartUtcMs,
-      trainEndUtcMs,
-      validStartUtcMs,
-      validEndUtcMs,
-      embargoSec: form.embargoSec,
-      wfaFolds: form.wfaFolds,
-      maxGenerations: form.maxGenerations,
-      regimeFilter: form.regimeFilter || null,
-      budgetConfig: {
-        maxTotalTokens: form.maxTotalTokens,
-        earlyStopPatience: form.earlyStopPatience,
-        maxWallTimeMin: store.harnessConfig?.maxWallTimeMin ?? 120
-      }
-    });
-    createVisible.value = false;
-    form.campaignName = '';
-    form.seedDiagnosisId = '';
-    ElMessage.success('战役已创建并冻结门禁快照');
-    await store.refreshArenaData();
-    await store.refreshHealth();
-    selectedCampaign.value = created;
-    await loadCampaignDetail(created.campaignId);
-  } catch (err: unknown) {
-    ElMessage.error(err instanceof Error ? err.message : '创建战役失败');
-  } finally {
-    submitting.value = false;
-  }
+async function onCampaignCreated(created: CampaignRecord): Promise<void> {
+  await store.refreshArenaData();
+  await store.refreshHealth(true);
+  selectedCampaignId.value = created.campaignId;
+  await loadCampaignDetail(created.campaignId);
 }
 
 onMounted(() => {
@@ -706,6 +588,13 @@ onMounted(() => {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
+}
+.campaign-status-line {
+  margin-top: 8px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 .inline-hint {
   display: flex;

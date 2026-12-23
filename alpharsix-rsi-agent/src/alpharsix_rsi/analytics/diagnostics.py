@@ -77,14 +77,14 @@ def _group_metrics(items: list[FeatureSnapshot]) -> tuple[float, float, float]:
     if n == 0:
         return 0.0, 0.0, 0.0
     profits = [float(s.net_profit_usd or 0.0) for s in items]
-    rs = [float(s.r_multiple or 0.0) for s in items]
+    rs = [float(s.r_multiple) for s in items if s.r_multiple is not None and math.isfinite(float(s.r_multiple))]
     wins = [p for p in profits if p > 0]
     losses = [p for p in profits if p < 0]
     gross_win = sum(wins)
     gross_loss = abs(sum(losses))
     pf = round(gross_win / gross_loss, 4) if gross_loss > 1e-9 else (9.99 if gross_win > 0 else 0.0)
     win_rate = round(len(wins) / n, 4)
-    exp_r = round(sum(rs) / n, 4)
+    exp_r = round(sum(rs) / len(rs), 4) if rs else 0.0
     return exp_r, pf, win_rate
 
 
@@ -102,10 +102,29 @@ def compute_exit_diagnostics(snapshots: list[FeatureSnapshot]) -> ExitDiagnostic
     loss_mae = [s.mae_atr for s in executed if (s.net_profit_usd or 0.0) < 0 and s.mae_atr is not None]
 
     capture_ratios: list[float] = []
+    capture_unit: str = "UNAVAILABLE"
     for s in executed:
-        if s.mfe_atr is not None and s.mfe_atr > 1e-6 and s.r_multiple is not None and s.r_multiple > 0:
-            capture_ratios.append(min(2.0, s.r_multiple / s.mfe_atr))
+        if s.r_multiple is None or not math.isfinite(float(s.r_multiple)):
+            continue
+        extra = s.extra_features_json or {}
+        raw_sl_atr = extra.get("sl_atr")
+        raw_mfe_r = extra.get("mfe_r")
+        sl_atr = float(raw_sl_atr) if isinstance(raw_sl_atr, (int, float)) and math.isfinite(float(raw_sl_atr)) else None
+        mfe_r = float(raw_mfe_r) if isinstance(raw_mfe_r, (int, float)) and math.isfinite(float(raw_mfe_r)) else None
+
+        if sl_atr is not None and sl_atr > 1e-6 and s.mfe_atr is not None and s.mfe_atr > 1e-6:
+            realized_atr = float(s.r_multiple) * sl_atr
+            ratio = max(-1.0, min(1.0, realized_atr / float(s.mfe_atr)))
+            capture_ratios.append(ratio)
+            capture_unit = "ATR_NORMALIZED"
+        elif mfe_r is not None and mfe_r > 1e-6:
+            ratio = max(-1.0, min(1.0, float(s.r_multiple) / mfe_r))
+            capture_ratios.append(ratio)
+            if capture_unit == "UNAVAILABLE":
+                capture_unit = "R_NORMALIZED"
+
     avg_capture = round(sum(capture_ratios) / len(capture_ratios), 4) if capture_ratios else None
+    resolved_unit: str = capture_unit if capture_ratios else "UNAVAILABLE"
 
     mfe_mae = MfeMaeStats(
         all_mfe_atr=_summarize_percentiles(all_mfe),
@@ -115,6 +134,7 @@ def compute_exit_diagnostics(snapshots: list[FeatureSnapshot]) -> ExitDiagnostic
         loss_mfe_atr=_summarize_percentiles(loss_mfe),
         loss_mae_atr=_summarize_percentiles(loss_mae),
         avg_mfe_capture_ratio=avg_capture,
+        mfe_capture_unit=resolved_unit,  # type: ignore[arg-type]
     )
 
     shadow_rs = [s.shadow_r_multiple for s in filtered if s.shadow_r_multiple is not None]

@@ -32,8 +32,61 @@ void OnTick()
    // AlphaMarketFeatures f;
    // if(g_feat.Capture(f)) {
    //    bool ok = AlphaAllowEntry(f, "BUY");
-   //    g_snap.LogSignal(g_snap.NextSignalUid(f.time_utc_ms), dealTicket, "BUY",
-   //                     ok ? "EXECUTED" : "FILTERED_BY_SLOT", f, ...);
+   //    if(!ok) {
+   //       g_snap.LogSignal(g_snap.NextSignalUid(f.time_utc_ms), 0, "BUY", "FILTERED_BY_SLOT", f);
+   //    }
    // }
+}
+```
+
+## 开平仓配对与 MFE/MAE 跟踪（`OnTradeTransaction` 示例）
+
+为避免实盘或回测漏填平仓盈亏、`r_multiple`、`sl_atr` 及 `mfe_atr`/`mae_atr`，建议使用内置 `CAlphaDealLifecycleTracker` 在已收盘 M1 K 线更新浮盈/浮亏极值，并在 `OnTradeTransaction` 完成平仓配对落盘：
+
+```mql5
+CAlphaDealLifecycleTracker g_tracker;
+datetime                   g_last_m1_bar = 0;
+
+void OnTick()
+{
+   g_feat.OnTickSample();
+   datetime cur_m1 = iTime(_Symbol, PERIOD_M1, 0);
+   if(cur_m1 != g_last_m1_bar)
+   {
+      g_last_m1_bar = cur_m1;
+      g_tracker.OnAlphaClosedBar(_Symbol); // 仅读取 shift=1 已收盘 K 线
+   }
+}
+
+void OnTradeTransaction(
+   const MqlTradeTransaction &trans,
+   const MqlTradeRequest     &request,
+   const MqlTradeResult      &result)
+{
+   if(trans.type != TRADE_TRANSACTION_DEAL_ADD) return;
+   if(!HistoryDealSelect(trans.deal)) return;
+   if(HistoryDealGetInteger(trans.deal, DEAL_MAGIC) != MagicNumber) return;
+
+   long entry_type = HistoryDealGetInteger(trans.deal, DEAL_ENTRY);
+   ulong pos_id    = (ulong)HistoryDealGetInteger(trans.deal, DEAL_POSITION_ID);
+   long utc_ms     = (long)HistoryDealGetInteger(trans.deal, DEAL_TIME_MSC) - (long)g_feat.GetBrokerUtcOffsetSec() * 1000;
+
+   if(entry_type == DEAL_ENTRY_IN)
+   {
+      AlphaMarketFeatures f;
+      if(g_feat.Capture(f))
+      {
+         string dir = (HistoryDealGetInteger(trans.deal, DEAL_TYPE) == DEAL_TYPE_BUY) ? "BUY" : "SELL";
+         g_tracker.OnAlphaDealOpened(pos_id, g_snap.NextSignalUid(utc_ms), dir,
+                                     trans.price, trans.price_sl, 0.1, 0.0, f);
+      }
+   }
+   else if(entry_type == DEAL_ENTRY_OUT || entry_type == DEAL_ENTRY_INOUT)
+   {
+      double pnl = HistoryDealGetDouble(trans.deal, DEAL_PROFIT)
+                 + HistoryDealGetDouble(trans.deal, DEAL_COMMISSION)
+                 + HistoryDealGetDouble(trans.deal, DEAL_SWAP);
+      g_tracker.OnAlphaDealClosed(g_snap, pos_id, (long)trans.deal, utc_ms, pnl, RiskUsdPerTrade);
+   }
 }
 ```

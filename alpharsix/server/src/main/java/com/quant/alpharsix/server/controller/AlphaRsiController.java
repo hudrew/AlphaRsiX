@@ -20,6 +20,7 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.io.IOException;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -187,12 +188,12 @@ public class AlphaRsiController {
             @PathVariable String campaignId,
             HttpServletRequest request) {
         var res = service.startCampaign(campaignId, resolveActor(request));
-        sseGateway.broadcast(new SseEventGateway.PortalEvent("ALPHA_RSI_CAMPAIGN_STATE", Map.of(
-                "campaignId", res.campaignId(),
-                "status", res.status(),
-                "message", res.message(),
-                "updatedAtUtcMs", res.updatedAtUtcMs()
-        )));
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("campaignId", res.campaignId());
+        payload.put("status", res.status());
+        payload.put("message", res.message());
+        payload.put("updatedAtUtcMs", res.updatedAtUtcMs());
+        sseGateway.broadcast(new SseEventGateway.PortalEvent("ALPHA_RSI_CAMPAIGN_STATE", payload));
         return res;
     }
 
@@ -202,18 +203,25 @@ public class AlphaRsiController {
             @PathVariable String campaignId,
             HttpServletRequest request) {
         var res = service.stopCampaign(campaignId, resolveActor(request));
-        sseGateway.broadcast(new SseEventGateway.PortalEvent("ALPHA_RSI_CAMPAIGN_STATE", Map.of(
-                "campaignId", res.campaignId(),
-                "status", res.status(),
-                "message", res.message(),
-                "updatedAtUtcMs", res.updatedAtUtcMs()
-        )));
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("campaignId", res.campaignId());
+        payload.put("status", res.status());
+        payload.put("message", res.message());
+        payload.put("updatedAtUtcMs", res.updatedAtUtcMs());
+        sseGateway.broadcast(new SseEventGateway.PortalEvent("ALPHA_RSI_CAMPAIGN_STATE", payload));
         return res;
     }
 
     @GetMapping(value = "/campaigns/{campaignId}/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter streamCampaign(@PathVariable String campaignId) throws IOException {
-        return sseGateway.registerClient();
+        return sseGateway.registerClient(event -> {
+            if (event == null || event.type() == null || !event.type().startsWith("ALPHA_RSI_")) {
+                return false;
+            }
+            Map<String, Object> payload = event.payload();
+            Object targetId = payload != null ? payload.get("campaignId") : null;
+            return targetId != null && campaignId.equals(String.valueOf(targetId));
+        });
     }
 
     @PostMapping("/campaigns/{campaignId}/receipt")
@@ -222,15 +230,15 @@ public class AlphaRsiController {
             @PathVariable String campaignId,
             @RequestBody AlphaRsiDtos.TesterReceiptRequest req) {
         var res = service.ingestTesterReceiptAndAdvance(campaignId, req, "mt5-tester-agent");
-        sseGateway.broadcast(new SseEventGateway.PortalEvent("ALPHA_RSI_TRIAL_EVALUATED", Map.of(
-                "campaignId", campaignId,
-                "trialId", res.trial().trialId(),
-                "generation", res.trial().generation(),
-                "finalVerdict", res.trial().finalVerdict(),
-                "fitnessScore", res.trial().fitnessScore(),
-                "campaignStatus", res.campaignStatus(),
-                "autoAdvancedNextGen", res.autoAdvancedNextGen()
-        )));
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("campaignId", campaignId);
+        payload.put("trialId", res.trial().trialId());
+        payload.put("generation", res.trial().generation());
+        payload.put("finalVerdict", res.trial().finalVerdict());
+        payload.put("fitnessScore", res.trial().fitnessScore());
+        payload.put("campaignStatus", res.campaignStatus());
+        payload.put("autoAdvancedNextGen", res.autoAdvancedNextGen());
+        sseGateway.broadcast(new SseEventGateway.PortalEvent("ALPHA_RSI_TRIAL_EVALUATED", payload));
         return res;
     }
 

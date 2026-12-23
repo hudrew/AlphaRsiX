@@ -59,7 +59,7 @@
         :closable="false"
         class="cfg-alert"
       />
-      <el-form v-if="cfgForm" label-width="195px" size="small" class="cfg-grid">
+      <el-form v-if="cfgForm" :disabled="!isAdmin" label-width="195px" size="small" class="cfg-grid">
         <el-form-item label="最小 OOS 交易笔数">
           <div class="field-wrap">
             <el-input-number v-model="cfgForm.minOosTrades" :min="50" :max="1000" :step="10" />
@@ -156,7 +156,7 @@
         </el-tag>
       </div>
 
-      <el-form v-if="cfgForm" label-width="195px" size="small" class="cfg-grid">
+      <el-form v-if="cfgForm" :disabled="!isAdmin" label-width="195px" size="small" class="cfg-grid">
         <el-form-item label="默认 LLM Provider">
           <el-select v-model="cfgForm.defaultProvider" style="width: 220px">
             <el-option label="自动路由 (按已配置 Key 优先)" value="auto" />
@@ -271,8 +271,15 @@
           </el-form-item>
         </div>
 
-        <el-form-item label=".mq5 相对/隔离路径">
-          <el-input v-model="profileForm.baseMq5Path" placeholder="例如 Experts/AlphaRsi/Core/AlphaRsiMain.mq5（禁止包含 ..）" />
+        <el-form-item label=".mq5 相对路径">
+          <el-input v-model="profileForm.baseMq5Path" placeholder="例如 Core/AlphaRsiMain.mq5（禁止绝对路径或 ..）" />
+        </el-form-item>
+
+        <el-form-item label="Core SHA-256 (跨主机)">
+          <el-input
+            v-model="profileForm.coreManifestSha256"
+            placeholder="64 位 SHA-256（跨主机部署请在 MT5 主机执行 alpha_rsi_harness.py --print-core-sha 获取）"
+          />
         </el-form-item>
 
         <el-form-item label="Core 只读底座">
@@ -292,6 +299,10 @@
 
         <el-form-item label="基线 .set 内容">
           <div class="set-box">
+            <div class="set-actions">
+              <input type="file" accept=".set,.txt" @change="onSetFileSelected" />
+              <span class="floor-hint">支持自动识别 MT5 UTF-16 LE BOM .set 文件上传或下方粘贴</span>
+            </div>
             <el-input
               v-model="profileForm.baseSetContent"
               type="textarea"
@@ -370,12 +381,13 @@ import {
   serializeParamBoundRows,
   type ParamBoundRow
 } from '@/utils/alphaRsiSetParser';
+import { readTextFileAutoEncoding } from '@/utils/fileEncoding';
 
 const DEFAULT_CORE_FILES = ['Core/FeatureExtractor.mqh', 'Core/FeatureSnapshotLogger.mqh'];
 const DEFAULT_SLOTS = ['Slots/AlphaParams.mqh', 'Slots/AlphaEntryFilter.mqh', 'Slots/AlphaExitRule.mqh'];
 
 const store = useAlphaRsiStore();
-const isAdmin = computed(() => store.health?.currentRole !== 'VIEWER');
+const isAdmin = computed(() => store.isAdmin);
 const profiles = ref<EaProfileRecord[]>([]);
 const cfgForm = ref<HarnessConfig | null>(null);
 const roleModelsForm = reactive({
@@ -395,6 +407,7 @@ const profileForm = reactive({
   symbol: 'XAUUSD',
   magicNumber: 202601 as number | null,
   baseMq5Path: '',
+  coreManifestSha256: '',
   coreFiles: [...DEFAULT_CORE_FILES],
   evolvableSlots: [...DEFAULT_SLOTS],
   baseSetContent: '',
@@ -434,6 +447,7 @@ function openCreateProfile(): void {
   profileForm.symbol = 'XAUUSD';
   profileForm.magicNumber = 202601;
   profileForm.baseMq5Path = '';
+  profileForm.coreManifestSha256 = '';
   profileForm.coreFiles = [...DEFAULT_CORE_FILES];
   profileForm.evolvableSlots = [...DEFAULT_SLOTS];
   profileForm.baseSetContent = '';
@@ -448,12 +462,27 @@ function openEditProfile(row: EaProfileRecord): void {
   profileForm.symbol = row.symbol;
   profileForm.magicNumber = row.magicNumber;
   profileForm.baseMq5Path = row.baseMq5Path;
+  profileForm.coreManifestSha256 = row.coreManifestSha256 || '';
   profileForm.coreFiles = row.coreFiles?.length ? [...row.coreFiles] : [...DEFAULT_CORE_FILES];
   profileForm.evolvableSlots = row.evolvableSlots?.length ? [...row.evolvableSlots] : [...DEFAULT_SLOTS];
   profileForm.baseSetContent = row.baseSetContent || '';
   profileForm.status = row.status === 'ARCHIVED' ? 'ARCHIVED' : 'ACTIVE';
   boundRows.value = parseSetToParamBoundRows(profileForm.baseSetContent, row.paramBounds);
   profileDialogVisible.value = true;
+}
+
+async function onSetFileSelected(ev: Event): Promise<void> {
+  const input = ev.target as HTMLInputElement;
+  const file = input.files?.[0];
+  if (!file) return;
+  try {
+    profileForm.baseSetContent = await readTextFileAutoEncoding(file);
+    onParseSet();
+  } catch (err: unknown) {
+    ElMessage.error(err instanceof Error ? err.message : '读取 .set 文件失败');
+  } finally {
+    input.value = '';
+  }
 }
 
 function onParseSet(): void {
@@ -534,7 +563,8 @@ async function onSaveProfile(): Promise<void> {
       evolvableSlots: profileForm.evolvableSlots,
       paramBounds: bounds,
       baseSetContent: profileForm.baseSetContent,
-      status: profileForm.status
+      status: profileForm.status,
+      coreManifestSha256: profileForm.coreManifestSha256.trim() || undefined
     });
     ElMessage.success(profileForm.profileId ? 'EA 档案与参数边界已更新' : 'EA 基线登记成功');
     profileDialogVisible.value = false;

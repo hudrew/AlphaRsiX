@@ -144,3 +144,80 @@ def test_run_dual_loop_l3_exit_and_graph_early_stop() -> None:
     assert res.generations_run == 3
     assert res.steps[1].final_status == "PASSED"
     assert res.steps[2].final_status == "REJECTED_GATES"
+
+
+def test_run_dual_loop_preserves_l2_l3_context_and_accounts_tokens() -> None:
+    client = _client()
+    # L2_DSL without explicit l2_dsl must NOT fall back to L1_SET when l2_dsl_context is passed
+    r_l2 = client.post(
+        "/internal/rsi/evolution/run-dual-loop",
+        json={
+            "symbol": "XAUUSD",
+            "dataset_role": "TRAIN_VALID",
+            "evolution_level": "L2_DSL",
+            "current_generation": 1,
+            "max_generations": 1,
+            "l2_dsl_context": {"blocked_sessions": ["ROLLOVER", "ASIA"]},
+            "seed_diagnosis": {
+                "hypotheses": [
+                    {
+                        "title": "Block rollover spikes",
+                        "target_slot": "L2_DSL",
+                        "rationale": "Rollover spread widens sharply.",
+                        "evidence_summary": "n=40, expectancy_r=-0.42",
+                        "proposed_change": "Block ROLLOVER and spread_atr_ratio > 0.29",
+                        "falsification_criteria": "WFA OOS PF improves >= 0.10 with >= 100 trades",
+                    }
+                ]
+            },
+        },
+    )
+    assert r_l2.status_code == 200
+    b_l2 = r_l2.json()
+    assert b_l2["proposed_mutation_type"] == "L2_DSL"
+    assert b_l2["token_usage"] > 0
+    assert len(b_l2["llm_trace_sha256"]) == 64
+    assert "AlphaAllowEntry" in b_l2["proposed_artifact_content"]
+
+    # L3_SLOT_CODE with l3_slot_context must generate audited exit rule without collapsing to L1
+    r_l3 = client.post(
+        "/internal/rsi/evolution/run-dual-loop",
+        json={
+            "symbol": "XAUUSD",
+            "dataset_role": "TRAIN_VALID",
+            "evolution_level": "L3_SLOT_CODE",
+            "current_generation": 2,
+            "max_generations": 1,
+            "l3_slot_context": {"max_hold_duration_sec": 1800},
+        },
+    )
+    assert r_l3.status_code == 200
+    b_l3 = r_l3.json()
+    assert b_l3["proposed_mutation_type"] == "L3_SLOT_CODE"
+    assert "AlphaEvalExit" in b_l3["proposed_artifact_content"]
+
+    # L1 with past_trials returns mutated_param_keys and search_engine
+    r_l1 = client.post(
+        "/internal/rsi/evolution/run-dual-loop",
+        json={
+            "symbol": "XAUUSD",
+            "dataset_role": "TRAIN_VALID",
+            "evolution_level": "L1_SET",
+            "current_generation": 3,
+            "max_generations": 1,
+            "base_set_content": "StopLoss=200\nTakeProfit=400\n",
+            "param_bounds": {
+                "StopLoss": {"min": 100, "max": 500, "step": 10, "integer": True},
+                "TakeProfit": {"min": 200, "max": 800, "step": 20, "integer": True},
+            },
+            "past_trials": [
+                {"params": {"StopLoss": 180, "TakeProfit": 420}, "fitness_score": 1.35},
+                {"params": {"StopLoss": 250, "TakeProfit": 360}, "fitness_score": 0.92},
+            ],
+        },
+    )
+    assert r_l1.status_code == 200
+    b_l1 = r_l1.json()
+    assert b_l1["proposed_mutation_type"] == "L1_SET"
+    assert len(b_l1["mutated_param_keys"]) >= 1
+    assert b_l1["search_engine"] in ("optuna-tpe", "deterministic-local-fallback")

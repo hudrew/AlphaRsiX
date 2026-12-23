@@ -34,6 +34,39 @@ def test_holdout_snapshot_is_physically_blocked() -> None:
         compute_heatmap(snaps, "session_bucket", "atr_pct_rank_60m")
 
 
+@pytest.mark.parametrize(
+    "bad_role",
+    ["HOLDOUT", "HOLDOUT_2026", "BLIND_Q4", "final_test_set", "UNRECOGNIZED_ROLE"],
+)
+def test_holdout_guard_fail_closed_variants(bad_role: str) -> None:
+    from alpharsix_rsi.harness.context.holdout_guard import assert_not_holdout
+
+    with pytest.raises(HoldoutAccessDenied):
+        assert_not_holdout(bad_role)
+
+
+def test_holdout_guard_blocks_forbidden_source_ref_id() -> None:
+    from alpharsix_rsi.harness.context.holdout_guard import assert_no_holdout
+
+    snaps = [
+        FeatureSnapshot(
+            run_mode="BACKTEST",
+            dataset_role="TRAIN",
+            source_ref_id="data/blind_q4/xauusd.csv",
+            signal_uid="s_sneaky",
+            symbol="XAUUSD",
+            direction="BUY",
+            signal_action="EXECUTED",
+            open_time_utc_ms=1766000000000,
+            session_bucket="NY_OVERLAP",
+            hour_utc=14,
+            weekday_utc=3,
+        )
+    ]
+    with pytest.raises(HoldoutAccessDenied):
+        assert_no_holdout(snaps)
+
+
 def test_low_sample_mask_threshold() -> None:
     snaps = [_make_snap(f"s{i}", session="NY_OVERLAP", r=0.4) for i in range(16)]
     snaps.append(_make_snap("s_asia", session="ASIA", r=-0.5))

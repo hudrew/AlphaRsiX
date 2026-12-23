@@ -16,9 +16,12 @@ from alpharsix_rsi.agents.nodes.analyst import (
 )
 from alpharsix_rsi.agents.nodes.critic import evaluate_hypothesis_critic
 from alpharsix_rsi.agents.nodes.mutator import propose_l1_set_mutation
+from alpharsix_rsi.agents.nodes.reflector import reflect_trial_outcome
+from alpharsix_rsi.agents.nodes.strategist import propose_strategy_hypothesis
 from alpharsix_rsi.analytics.bucketing import compute_heatmap, compute_summary
 from alpharsix_rsi.analytics.diagnostics import compute_exit_diagnostics, compute_reconcile
 from alpharsix_rsi.analytics.drift import evaluate_drift_radar
+from alpharsix_rsi.analytics.optuna_search import suggest_l1_params_with_engine
 from alpharsix_rsi.config import Settings, get_settings
 from alpharsix_rsi.domain.exceptions import HoldoutAccessDenied, UnsupportedFactorError
 from alpharsix_rsi.domain.schemas import (
@@ -300,9 +303,9 @@ def create_app() -> FastAPI:
 
         level_norm = req.evolution_level.upper()
         proposal_type: Literal["L1_SET", "L2_DSL", "L3_SLOT_CODE"]
-        if level_norm in ("L2", "L2_DSL") and req.l2_dsl is not None:
+        if level_norm in ("L2", "L2_DSL"):
             proposal_type = "L2_DSL"
-        elif level_norm in ("L3", "L3_SLOT_CODE") and req.l3_exit is not None:
+        elif level_norm in ("L3", "L3_SLOT_CODE"):
             proposal_type = "L3_SLOT_CODE"
         else:
             proposal_type = "L1_SET"
@@ -311,46 +314,79 @@ def create_app() -> FastAPI:
         latest_diff = "; no diff"
         latest_sha = ""
         latest_mutated_count = 1
+        latest_mutated_keys: list[str] = []
+        latest_hypothesis: dict[str, object] = {}
+        latest_trace_sha = ""
+        total_tokens = 0
+        search_engine = "deterministic-sweep"
 
         def _propose(gen: int, retry_idx: int, feedback: str | None) -> tuple[HypothesisSpec, str]:
             nonlocal latest_content, latest_diff, latest_sha, latest_mutated_count
-            hyp = req.hypothesis or HypothesisSpec(
-                title=f"Gen {req.current_generation + gen} {proposal_type} candidate",
-                target_slot=proposal_type,
-                rationale=f"Bounded {proposal_type} candidate exploration on {req.symbol} within declared guardrails.",
-                evidence_summary="Deterministic bounded mutation candidate prepared for isolated MT5 Tester WFA.",
-                proposed_change=feedback or f"Apply bounded {proposal_type} mutation for generation {req.current_generation + gen}",
-                falsification_criteria="WFA OOS expectancy > 0, profitable folds >= 60%, stress PF >= 1.15, plateau >= 70%.",
+            nonlocal latest_mutated_keys, latest_hypothesis, latest_trace_sha, total_tokens, search_engine
+            eff_gen = req.current_generation + gen + retry_idx
+            strat = propose_strategy_hypothesis(
+                symbol=req.symbol,
+                evolution_level=proposal_type,
+                generation=eff_gen,
+                feedback=feedback,
+                seed_diagnosis=req.seed_diagnosis,
+                past_trials=req.past_trials,
+                failed_lessons=req.failed_lessons,
+                l2_dsl_context=req.l2_dsl_context,
+                l3_slot_context=req.l3_slot_context,
+                explicit_hypothesis=req.hypothesis,
+                explicit_l2_dsl=req.l2_dsl,
+                explicit_l3_exit=req.l3_exit,
             )
-            if proposal_type == "L2_DSL" and req.l2_dsl is not None:
-                rendered_l2 = render_l2_entry_filter_mqh(req.l2_dsl)
+            hyp = strat.hypothesis
+            latest_hypothesis = hyp.model_dump()
+            latest_trace_sha = strat.trace_sha256
+            total_tokens += strat.token_usage
+
+            if proposal_type == "L2_DSL" and strat.l2_dsl is not None:
+                rendered_l2 = render_l2_entry_filter_mqh(strat.l2_dsl)
                 latest_content = rendered_l2.rendered_source
                 latest_diff = rendered_l2.rendered_source
                 latest_sha = rendered_l2.artifact_sha256
-                latest_mutated_count = max(1, len(req.l2_dsl.rules))
+                latest_mutated_count = max(1, len(strat.l2_dsl.rules))
+                latest_mutated_keys = [r.feature for r in strat.l2_dsl.rules[:3]]
+                search_engine = "l2-dsl-strategist"
                 return hyp, rendered_l2.rendered_source
-            if proposal_type == "L3_SLOT_CODE" and req.l3_exit is not None:
-                rendered_l3 = render_l3_exit_rule_mqh(req.l3_exit)
+            if proposal_type == "L3_SLOT_CODE" and strat.l3_exit is not None:
+                rendered_l3 = render_l3_exit_rule_mqh(strat.l3_exit)
                 latest_content = rendered_l3.rendered_source
                 latest_diff = rendered_l3.rendered_source
                 latest_sha = rendered_l3.artifact_sha256
-                latest_mutated_count = max(1, len(req.l3_exit.rules))
+                latest_mutated_count = max(1, len(strat.l3_exit.rules))
+                latest_mutated_keys = [
+                    c.feature for r in strat.l3_exit.rules for c in r.conditions
+                ][:3]
+                search_engine = "l3-slot-strategist"
                 return hyp, rendered_l3.rendered_source
+            if req.past_trials:
+                _, search_engine = suggest_l1_params_with_engine(
+                    req.param_bounds,
+                    req.past_trials,
+                    max_mutated_params=req.max_mutated_params,
+                    seed=42 + eff_gen,
+                )
             mut = propose_l1_set_mutation(
                 L1MutationProposalRequest(
                     symbol=req.symbol,
                     dataset_role=req.dataset_role,
-                    generation=req.current_generation + gen + retry_idx,
+                    generation=eff_gen,
                     base_set_content=req.base_set_content,
                     param_bounds=req.param_bounds,
                     max_mutated_params=req.max_mutated_params,
                     hypothesis=hyp.model_dump(),
+                    past_trials=req.past_trials,
                 )
             )
             latest_content = mut.mutated_set_content
             latest_diff = mut.mutation_diff_text
             latest_sha = mut.artifact_sha256
             latest_mutated_count = len(mut.mutated_params)
+            latest_mutated_keys = [ch.param for ch in mut.mutated_params]
             return hyp, "// L1 parameter mutation only (no executable MQL5 logic)\n"
 
         def _compile_stub(_source: str, _retry_idx: int) -> tuple[bool, str]:
@@ -371,6 +407,16 @@ def create_app() -> FastAPI:
             max_mutated_params=req.max_mutated_params,
             mutated_param_count_fn=lambda: latest_mutated_count,
         )
+        for s in result.steps:
+            if s.final_status in ("REJECTED_GUARDRAIL", "REJECTED_CRITIC", "FAILED_COMPILE"):
+                reflected = reflect_trial_outcome(
+                    target_slot=proposal_type,
+                    final_verdict=s.final_status,
+                    reject_code=s.final_status,
+                    reject_detail=s.note,
+                    proposed_change=str(latest_hypothesis.get("proposed_change", "")),
+                )
+                total_tokens += reflected.token_usage
         trace = [
             DualLoopTraceItem(
                 generation=req.current_generation + s.generation,
@@ -393,6 +439,11 @@ def create_app() -> FastAPI:
             proposed_artifact_content=latest_content,
             proposed_diff_text=latest_diff,
             artifact_sha256=latest_sha,
+            mutated_param_keys=latest_mutated_keys,
+            hypothesis=latest_hypothesis,
+            token_usage=total_tokens,
+            llm_trace_sha256=latest_trace_sha,
+            search_engine=search_engine,
             awaiting_mt5_harness=has_candidate,
             steps=trace,
         )

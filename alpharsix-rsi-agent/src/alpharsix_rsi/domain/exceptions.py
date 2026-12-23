@@ -9,6 +9,9 @@ class HoldoutAccessDenied(AlphaRsiError):
     """Raised whenever any component attempts to read or feed HOLDOUT data."""
 
 
+HoldoutIsolationViolationError = HoldoutAccessDenied
+
+
 class GuardrailViolation(AlphaRsiError):
     """Raised when generated parameters or MQL5 code violate static safety guardrails."""
 

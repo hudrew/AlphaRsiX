@@ -85,8 +85,30 @@ public final class AlphaRsiDtos {
             double payoffRatio,
             Double avgSlippagePips,
             Double liveVsBacktestSlippageDeltaPips,
-            String computedBy
-    ) {}
+            String computedBy,
+            Map<String, Map<String, Object>> breakdownByRunMode
+    ) {
+        public AttributionSummary(
+                int sampleCount,
+                int executedCount,
+                int filteredCount,
+                double winRate,
+                double profitFactor,
+                double netProfitUsd,
+                double expectancyUsd,
+                double expectancyR,
+                double maxDrawdownUsd,
+                double avgWinUsd,
+                double avgLossUsd,
+                double payoffRatio,
+                Double avgSlippagePips,
+                Double liveVsBacktestSlippageDeltaPips,
+                String computedBy) {
+            this(sampleCount, executedCount, filteredCount, winRate, profitFactor, netProfitUsd,
+                    expectancyUsd, expectancyR, maxDrawdownUsd, avgWinUsd, avgLossUsd, payoffRatio,
+                    avgSlippagePips, liveVsBacktestSlippageDeltaPips, computedBy, Map.of());
+        }
+    }
 
     public record HeatmapRequest(
             String symbol,
@@ -138,8 +160,22 @@ public final class AlphaRsiDtos {
             List<String> yLabels,
             List<HeatmapCell> cells,
             List<BucketStats> xSeries,
-            String computedBy
-    ) {}
+            String computedBy,
+            String valueSource
+    ) {
+        public HeatmapResponse(
+                String xFactor,
+                String yFactor,
+                String metric,
+                int lowSampleThreshold,
+                List<String> xLabels,
+                List<String> yLabels,
+                List<HeatmapCell> cells,
+                List<BucketStats> xSeries,
+                String computedBy) {
+            this(xFactor, yFactor, metric, lowSampleThreshold, xLabels, yLabels, cells, xSeries, computedBy, "EXECUTED");
+        }
+    }
 
     public record PercentileSummary(
             int count,
@@ -157,8 +193,20 @@ public final class AlphaRsiDtos {
             PercentileSummary winMaeAtr,
             PercentileSummary lossMfeAtr,
             PercentileSummary lossMaeAtr,
-            Double avgMfeCaptureRatio
-    ) {}
+            Double avgMfeCaptureRatio,
+            String mfeCaptureUnit
+    ) {
+        public MfeMaeStats(
+                PercentileSummary allMfeAtr,
+                PercentileSummary allMaeAtr,
+                PercentileSummary winMfeAtr,
+                PercentileSummary winMaeAtr,
+                PercentileSummary lossMfeAtr,
+                PercentileSummary lossMaeAtr,
+                Double avgMfeCaptureRatio) {
+            this(allMfeAtr, allMaeAtr, winMfeAtr, winMaeAtr, lossMfeAtr, lossMaeAtr, avgMfeCaptureRatio, "UNAVAILABLE");
+        }
+    }
 
     public record FilterValueAddStats(
             int filteredCount,
@@ -316,7 +364,8 @@ public final class AlphaRsiDtos {
             List<String> evolvableSlots,
             Map<String, Object> paramBounds,
             String baseSetContent,
-            String status
+            String status,
+            String coreManifestSha256
     ) {
         public EaProfileRequest(
                 String profileId,
@@ -329,7 +378,22 @@ public final class AlphaRsiDtos {
                 Map<String, Object> paramBounds,
                 String baseSetContent) {
             this(profileId, eaName, symbol, magicNumber, baseMq5Path,
-                    coreFiles, evolvableSlots, paramBounds, baseSetContent, "ACTIVE");
+                    coreFiles, evolvableSlots, paramBounds, baseSetContent, "ACTIVE", null);
+        }
+
+        public EaProfileRequest(
+                String profileId,
+                String eaName,
+                String symbol,
+                Long magicNumber,
+                String baseMq5Path,
+                List<String> coreFiles,
+                List<String> evolvableSlots,
+                Map<String, Object> paramBounds,
+                String baseSetContent,
+                String status) {
+            this(profileId, eaName, symbol, magicNumber, baseMq5Path,
+                    coreFiles, evolvableSlots, paramBounds, baseSetContent, status, null);
         }
     }
 
@@ -458,7 +522,8 @@ public final class AlphaRsiDtos {
             Map<String, Object> budgetConfig,
             Integer embargoSec,
             String datasetVersionSha256,
-            String regimeFilter
+            String regimeFilter,
+            Boolean autoStart
     ) {
         public CreateCampaignRequest(
                 String campaignName,
@@ -476,7 +541,7 @@ public final class AlphaRsiDtos {
                 Map<String, Object> budgetConfig) {
             this(campaignName, profileId, seedDiagnosisId, symbol, evolutionLevel, datasetRole,
                     trainStartUtcMs, trainEndUtcMs, validStartUtcMs, validEndUtcMs,
-                    wfaFolds, maxGenerations, budgetConfig, null, null, null);
+                    wfaFolds, maxGenerations, budgetConfig, null, null, null, false);
         }
 
         public CreateCampaignRequest(
@@ -496,7 +561,29 @@ public final class AlphaRsiDtos {
                 Integer embargoSec) {
             this(campaignName, profileId, seedDiagnosisId, symbol, evolutionLevel, datasetRole,
                     trainStartUtcMs, trainEndUtcMs, validStartUtcMs, validEndUtcMs,
-                    wfaFolds, maxGenerations, budgetConfig, embargoSec, null, null);
+                    wfaFolds, maxGenerations, budgetConfig, embargoSec, null, null, false);
+        }
+
+        public CreateCampaignRequest(
+                String campaignName,
+                String profileId,
+                String seedDiagnosisId,
+                String symbol,
+                String evolutionLevel,
+                String datasetRole,
+                long trainStartUtcMs,
+                long trainEndUtcMs,
+                long validStartUtcMs,
+                long validEndUtcMs,
+                Integer wfaFolds,
+                Integer maxGenerations,
+                Map<String, Object> budgetConfig,
+                Integer embargoSec,
+                String datasetVersionSha256,
+                String regimeFilter) {
+            this(campaignName, profileId, seedDiagnosisId, symbol, evolutionLevel, datasetRole,
+                    trainStartUtcMs, trainEndUtcMs, validStartUtcMs, validEndUtcMs,
+                    wfaFolds, maxGenerations, budgetConfig, embargoSec, datasetVersionSha256, regimeFilter, false);
         }
     }
 
@@ -528,7 +615,8 @@ public final class AlphaRsiDtos {
             long createdAtUtcMs,
             long updatedAtUtcMs,
             String datasetVersionSha256,
-            String regimeFilter
+            String regimeFilter,
+            String activeMt5JobId
     ) {
         public CampaignRecord(
                 String campaignId,
@@ -561,7 +649,43 @@ public final class AlphaRsiDtos {
                     trainStartUtcMs, trainEndUtcMs, validStartUtcMs, validEndUtcMs, embargoSec, wfaFolds,
                     harnessPolicy, budgetConfig, maxGenerations, currentGeneration, totalTrialsN, tokenUsageTotal,
                     bestTrialId, bestFitnessScore, status, stopReason, createdBy, createdAtUtcMs, updatedAtUtcMs,
-                    null, null);
+                    null, null, null);
+        }
+
+        public CampaignRecord(
+                String campaignId,
+                String campaignName,
+                String profileId,
+                String seedDiagnosisId,
+                String symbol,
+                String evolutionLevel,
+                String datasetRole,
+                long trainStartUtcMs,
+                long trainEndUtcMs,
+                long validStartUtcMs,
+                long validEndUtcMs,
+                int embargoSec,
+                int wfaFolds,
+                Map<String, Object> harnessPolicy,
+                Map<String, Object> budgetConfig,
+                int maxGenerations,
+                int currentGeneration,
+                int totalTrialsN,
+                long tokenUsageTotal,
+                String bestTrialId,
+                Double bestFitnessScore,
+                String status,
+                String stopReason,
+                String createdBy,
+                long createdAtUtcMs,
+                long updatedAtUtcMs,
+                String datasetVersionSha256,
+                String regimeFilter) {
+            this(campaignId, campaignName, profileId, seedDiagnosisId, symbol, evolutionLevel, datasetRole,
+                    trainStartUtcMs, trainEndUtcMs, validStartUtcMs, validEndUtcMs, embargoSec, wfaFolds,
+                    harnessPolicy, budgetConfig, maxGenerations, currentGeneration, totalTrialsN, tokenUsageTotal,
+                    bestTrialId, bestFitnessScore, status, stopReason, createdBy, createdAtUtcMs, updatedAtUtcMs,
+                    datasetVersionSha256, regimeFilter, null);
         }
     }
 
@@ -786,8 +910,33 @@ public final class AlphaRsiDtos {
             String approvedBy,
             Long approvedAtUtcMs,
             long createdAtUtcMs,
-            long updatedAtUtcMs
-    ) {}
+            long updatedAtUtcMs,
+            String holdoutSlotId,
+            String exportManifestJson
+    ) {
+        public CandidatePromotionRecord(
+                String promotionId,
+                String trialId,
+                String profileId,
+                String symbol,
+                String stage,
+                String holdoutPreregId,
+                Boolean holdoutPass,
+                Map<String, Object> holdoutSummary,
+                String demoAccountId,
+                Long demoStartUtcMs,
+                int demoTradesCount,
+                String exportBundleSha256,
+                String reviewerNote,
+                String approvedBy,
+                Long approvedAtUtcMs,
+                long createdAtUtcMs,
+                long updatedAtUtcMs) {
+            this(promotionId, trialId, profileId, symbol, stage, holdoutPreregId, holdoutPass, holdoutSummary,
+                    demoAccountId, demoStartUtcMs, demoTradesCount, exportBundleSha256, reviewerNote,
+                    approvedBy, approvedAtUtcMs, createdAtUtcMs, updatedAtUtcMs, null, null);
+        }
+    }
 
     public record TransitionCandidateRequest(
             String targetStage,
@@ -797,6 +946,22 @@ public final class AlphaRsiDtos {
             String demoAccountId,
             Integer demoTradesCount,
             String exportBundleSha256,
-            String reviewerNote
-    ) {}
+            String reviewerNote,
+            String holdoutSlotId,
+            String holdoutReportSha256,
+            Long demoStartUtcMs
+    ) {
+        public TransitionCandidateRequest(
+                String targetStage,
+                String holdoutPreregId,
+                Boolean holdoutPass,
+                Map<String, Object> holdoutSummary,
+                String demoAccountId,
+                Integer demoTradesCount,
+                String exportBundleSha256,
+                String reviewerNote) {
+            this(targetStage, holdoutPreregId, holdoutPass, holdoutSummary, demoAccountId,
+                    demoTradesCount, exportBundleSha256, reviewerNote, null, null, null);
+        }
+    }
 }

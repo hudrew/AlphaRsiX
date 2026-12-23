@@ -4,9 +4,14 @@
       <template #header>
         <div class="card-hdr">
           <span>2D 因子交叉归因热力图（灰格 = 低样本 n &lt; {{ heatmap?.lowSampleThreshold ?? 15 }}）</span>
-          <el-tag size="small" type="info" effect="plain">
-            {{ heatmap?.xFactor || '--' }} × {{ heatmap?.yFactor || '--' }}
-          </el-tag>
+          <div style="display: flex; gap: 6px; align-items: center">
+            <el-tag v-if="heatmap?.valueSource === 'SHADOW'" size="small" type="warning" effect="plain">
+              影子反事实归因 (Shadow R)
+            </el-tag>
+            <el-tag size="small" type="info" effect="plain">
+              {{ heatmap?.xFactor || '--' }} × {{ heatmap?.yFactor || '--' }}
+            </el-tag>
+          </div>
         </div>
       </template>
       <div v-if="!heatmap || heatmap.cells.length === 0" class="chart-empty">
@@ -35,29 +40,27 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import echarts from '@/utils/echarts';
+import { useThemeStore } from '@/stores/themeStore';
+import { getChartPalette } from '@/styles/chartTheme';
 import type { HeatmapResponse } from '@/types/alphaRsi';
-import { buildHeatmapSeriesData, formatHeatmapCellLabel } from './heatmapUtils';
+import {
+  buildHeatmapSeriesData,
+  extractBucketMetricValue,
+  formatHeatmapCellLabel,
+  resolveHeatmapVisualScale,
+  resolveMetricAxisMeta
+} from './heatmapUtils';
 
 const props = defineProps<{
   heatmap: HeatmapResponse | null;
 }>();
 
+const themeStore = useThemeStore();
 const heatmapRef = ref<HTMLElement | null>(null);
 const barRef = ref<HTMLElement | null>(null);
 let hmChart: echarts.ECharts | null = null;
 let barChart: echarts.ECharts | null = null;
 let resizeObserver: ResizeObserver | null = null;
-
-function resolveChartTheme(): { textColor: string; splitColor: string } {
-  if (typeof window === 'undefined') {
-    return { textColor: '#94a3b8', splitColor: 'rgba(148,163,184,0.22)' };
-  }
-  const styles = getComputedStyle(document.documentElement);
-  return {
-    textColor: styles.getPropertyValue('--el-text-color-secondary').trim() || '#94a3b8',
-    splitColor: styles.getPropertyValue('--el-border-color-lighter').trim() || 'rgba(148,163,184,0.22)'
-  };
-}
 
 function observeChartElements(): void {
   if (typeof ResizeObserver === 'undefined') return;
@@ -84,7 +87,8 @@ function renderCharts(): void {
     return;
   }
 
-  const theme = resolveChartTheme();
+  const palette = getChartPalette(themeStore.isDark);
+  const scale = resolveHeatmapVisualScale(hm);
 
   if (heatmapRef.value) {
     if (hmChart && hmChart.getDom() !== heatmapRef.value) {
@@ -93,12 +97,13 @@ function renderCharts(): void {
     }
     if (!hmChart) hmChart = echarts.init(heatmapRef.value);
     const data = buildHeatmapSeriesData(hm);
-    const validVals = hm.cells.filter((c) => !c.lowSample && c.count > 0).map((c) => c.metricValue);
-    const maxAbs = validVals.length > 0 ? Math.max(0.2, ...validVals.map((v) => Math.abs(v))) : 1;
 
     hmChart.setOption({
       tooltip: {
         position: 'top',
+        backgroundColor: palette.tooltipBg,
+        borderColor: palette.tooltipBorder,
+        textStyle: { color: palette.tooltipText },
         formatter: (params: any) => {
           const c = params?.data?.cell;
           if (!c) return '';
@@ -121,24 +126,24 @@ function renderCharts(): void {
         type: 'category',
         data: hm.xLabels,
         splitArea: { show: true },
-        axisLabel: { interval: 0, fontSize: 11, color: theme.textColor }
+        axisLabel: { interval: 0, fontSize: 11, color: palette.axisLabel }
       },
       yAxis: {
         type: 'category',
         data: hm.yLabels,
         splitArea: { show: true },
-        axisLabel: { fontSize: 11, color: theme.textColor }
+        axisLabel: { fontSize: 11, color: palette.axisLabel }
       },
       visualMap: {
-        min: hm.metric === 'win_rate' ? 0 : hm.metric === 'count' ? 0 : -maxAbs,
-        max: hm.metric === 'win_rate' ? 100 : maxAbs,
+        min: scale.min,
+        max: scale.max,
         calculable: true,
         orient: 'horizontal',
         left: 'center',
         bottom: 4,
-        textStyle: { color: theme.textColor },
+        textStyle: { color: palette.axisLabel },
         inRange: {
-          color: ['#dc2626', '#f87171', '#f3f4f6', '#34d399', '#059669']
+          color: scale.colors
         }
       },
       series: [
@@ -162,38 +167,49 @@ function renderCharts(): void {
       barChart = null;
     }
     if (!barChart) barChart = echarts.init(barRef.value);
+    const meta = resolveMetricAxisMeta(hm.metric);
     const labels = hm.xSeries.map((s) => s.label);
-    const expData = hm.xSeries.map((s) => ({
-      value: s.expectancyR,
-      itemStyle: {
-        color: s.lowSample ? 'rgba(148,163,184,0.45)' : s.expectancyR >= 0 ? '#10b981' : '#ef4444'
-      }
-    }));
+    const barData = hm.xSeries.map((s) => {
+      const val = extractBucketMetricValue(s, hm.metric);
+      const color = s.lowSample
+        ? 'rgba(148,163,184,0.45)'
+        : hm.metric === 'count'
+          ? palette.accentBlue
+          : val >= meta.neutral
+            ? palette.up
+            : palette.down;
+      return { value: val, itemStyle: { color } };
+    });
     const countData = hm.xSeries.map((s) => s.count);
 
     barChart.setOption({
-      tooltip: { trigger: 'axis' },
-      legend: { data: ['净期望 (R)', '样本笔数 (n)'], bottom: 4, textStyle: { color: theme.textColor } },
+      tooltip: {
+        trigger: 'axis',
+        backgroundColor: palette.tooltipBg,
+        borderColor: palette.tooltipBorder,
+        textStyle: { color: palette.tooltipText }
+      },
+      legend: { data: [meta.seriesName, '样本笔数 (n)'], bottom: 4, textStyle: { color: palette.axisLabel } },
       grid: { top: 24, right: 48, bottom: 44, left: 52 },
-      xAxis: { type: 'category', data: labels, axisLabel: { interval: 0, fontSize: 11, color: theme.textColor } },
+      xAxis: { type: 'category', data: labels, axisLabel: { interval: 0, fontSize: 11, color: palette.axisLabel } },
       yAxis: [
         {
           type: 'value',
-          name: 'R 倍数',
-          nameTextStyle: { color: theme.textColor },
-          axisLabel: { color: theme.textColor },
-          splitLine: { lineStyle: { color: theme.splitColor } }
+          name: meta.yAxisName,
+          nameTextStyle: { color: palette.axisLabel },
+          axisLabel: { color: palette.axisLabel },
+          splitLine: { lineStyle: { color: palette.splitLine } }
         },
         {
           type: 'value',
           name: '样本 n',
-          nameTextStyle: { color: theme.textColor },
-          axisLabel: { color: theme.textColor },
+          nameTextStyle: { color: palette.axisLabel },
+          axisLabel: { color: palette.axisLabel },
           splitLine: { show: false }
         }
       ],
       series: [
-        { name: '净期望 (R)', type: 'bar', data: expData, barMaxWidth: 34 },
+        { name: meta.seriesName, type: 'bar', data: barData, barMaxWidth: 34 },
         { name: '样本笔数 (n)', type: 'line', yAxisIndex: 1, data: countData, smooth: true, symbolSize: 6 }
       ]
     });
@@ -207,7 +223,7 @@ function handleResize(): void {
 }
 
 watch(
-  () => props.heatmap,
+  [() => props.heatmap, () => themeStore.isDark],
   async () => {
     await nextTick();
     renderCharts();

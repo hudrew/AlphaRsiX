@@ -21,6 +21,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Predicate;
 
 @Slf4j
 @Component
@@ -42,9 +43,14 @@ public class SseEventGateway {
     }
 
     public SseEmitter registerClient() throws IOException {
+        return registerClient(event -> true);
+    }
+
+    public SseEmitter registerClient(Predicate<PortalEvent> filter) throws IOException {
         if (closed.get() || writers.isShutdown()) throw new IOException("SSE gateway is closing");
+        Predicate<PortalEvent> effectiveFilter = filter != null ? filter : event -> true;
         SseEmitter emitter = new SseEmitter(0L);
-        Client client = new Client(emitter);
+        Client client = new Client(emitter, effectiveFilter);
         emitter.onCompletion(() -> removeClient(client));
         emitter.onTimeout(() -> removeClient(client));
         emitter.onError(error -> removeClient(client));
@@ -80,6 +86,16 @@ public class SseEventGateway {
             return;
         }
         for (Client client : clients) {
+            boolean matches;
+            try {
+                matches = client.filter.test(event);
+            } catch (RuntimeException ex) {
+                log.debug("SSE client filter threw exception for {}: {}", event.type(), ex.getMessage());
+                matches = false;
+            }
+            if (!matches) {
+                continue;
+            }
             if (!client.frames.offer(frame)) {
                 removeClient(client);
                 try {
@@ -137,10 +153,12 @@ public class SseEventGateway {
 
     private static final class Client {
         private final SseEmitter emitter;
+        private final Predicate<PortalEvent> filter;
         private final ArrayBlockingQueue<Frame> frames = new ArrayBlockingQueue<>(64);
 
-        private Client(SseEmitter emitter) {
+        private Client(SseEmitter emitter, Predicate<PortalEvent> filter) {
             this.emitter = emitter;
+            this.filter = filter;
         }
     }
 }

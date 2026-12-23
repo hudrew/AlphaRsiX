@@ -2,7 +2,7 @@
   <div class="registry-pane">
     <el-alert
       title="安全红线：AI 仅产候选，严禁自动直推或热改实盘"
-      description="候选晋升暂停，待接通独立 Tester、一次性 HOLDOUT 和 Demo 证据核验。"
+      description="严格执行 6 阶段人工审批晋升：BACKTEST_PASS → 一次性 HOLDOUT 盲测 (OOS_REQUESTED → OOS_PASS) → DEMO 观察 (≥30 笔) → ADMIN 人工签发导出清单 (APPROVED_EXPORT)。"
       type="warning"
       show-icon
       :closable="false"
@@ -41,8 +41,59 @@
         <el-table-column prop="demoAccountId" label="模拟盘账户" width="120" />
         <el-table-column prop="demoTradesCount" label="Demo 笔数" width="85" align="right" />
         <el-table-column prop="reviewerNote" label="审核备注" min-width="180" show-overflow-tooltip />
-        <el-table-column label="操作" width="210" fixed="right">
+        <el-table-column label="操作" width="330" fixed="right">
           <template #default="{ row }">
+            <el-button size="small" type="primary" link @click="openDetail(row)">详情</el-button>
+            <el-button
+              v-if="row.stage === 'BACKTEST_PASS'"
+              size="small"
+              type="primary"
+              link
+              :disabled="!isAdmin"
+              @click="openStageDialog(row, 'OOS_REQUESTED')"
+            >
+              绑定 HOLDOUT
+            </el-button>
+            <el-button
+              v-if="row.stage === 'OOS_REQUESTED'"
+              size="small"
+              type="warning"
+              link
+              :disabled="!isAdmin"
+              @click="openStageDialog(row, 'OOS_PASS')"
+            >
+              录入盲测结果
+            </el-button>
+            <el-button
+              v-if="row.stage === 'OOS_PASS'"
+              size="small"
+              type="primary"
+              link
+              :disabled="!isAdmin"
+              @click="openStageDialog(row, 'DEMO_OBSERVE')"
+            >
+              进入 DEMO
+            </el-button>
+            <el-button
+              v-if="row.stage === 'DEMO_OBSERVE'"
+              size="small"
+              type="success"
+              link
+              :disabled="!isAdmin"
+              @click="openStageDialog(row, 'APPROVED_EXPORT')"
+            >
+              人工签发
+            </el-button>
+            <el-button
+              v-if="row.stage === 'DEMO_OBSERVE' || row.stage === 'APPROVED_EXPORT'"
+              size="small"
+              type="info"
+              link
+              :disabled="!isAdmin"
+              @click="handleEvaluateDrift(row)"
+            >
+              漂移评估
+            </el-button>
             <el-button
               v-if="row.stage === 'APPROVED_EXPORT' && row.holdoutPass && Boolean(row.exportBundleSha256)"
               size="small"
@@ -59,7 +110,7 @@
               type="danger"
               link
               :disabled="!isAdmin"
-              @click="openRetirement(row)"
+              @click="openStageDialog(row, 'RETIRED')"
             >
               退役
             </el-button>
@@ -69,131 +120,69 @@
       <el-empty v-else description="暂无匹配的候选记录" />
     </el-card>
 
-    <!-- One-Time HOLDOUT Blind-Test Slots -->
-    <el-card shadow="never">
-      <template #header>
-        <div class="card-hdr">
-          <span>一次性盲测槽位锁 (HOLDOUT)</span>
-          <div class="hdr-actions">
-            <el-tag size="small" type="info" effect="plain">
-              可用 {{ availableSlotCount }} / 总计 {{ holdoutSlots.length }}
-            </el-tag>
-            <el-button size="small" type="primary" plain :disabled="!isAdmin" @click="slotDialogVisible = true">
-              登记封存槽位
-            </el-button>
-          </div>
-        </div>
-      </template>
-      <el-table v-if="holdoutSlots.length" :data="holdoutSlots" size="small" stripe>
-        <el-table-column prop="holdoutSlotId" label="槽位 ID" width="150" />
-        <el-table-column prop="symbol" label="品种" width="85" />
-        <el-table-column label="盲测区间 (UTC)" min-width="190">
-          <template #default="{ row }">
-            {{ fmtDate(row.windowStartUtcMs) }} ~ {{ fmtDate(row.windowEndUtcMs) }}
-          </template>
-        </el-table-column>
-        <el-table-column label="数据指纹" width="140">
-          <template #default="{ row }">
-            <span class="mono">{{ row.datasetSha256.slice(0, 12) }}...</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="状态" width="110">
-          <template #default="{ row }">
-            <el-tag size="small" :type="row.status === 'AVAILABLE' ? 'success' : 'danger'">
-              {{ row.status }}
-            </el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column prop="consumedByPromotionId" label="消耗候选 ID" min-width="130" />
-      </el-table>
-      <el-empty v-else description="尚未登记封存的 HOLDOUT 盲测槽位（一次性消耗即废）" />
-    </el-card>
+    <HoldoutSlotPanel :slots="holdoutSlots" :is-admin="isAdmin" @registered="loadCandidates" />
 
-    <!-- Online Drift & Alpha Decay Radar -->
-    <el-card shadow="never">
-      <template #header>
-        <div class="card-hdr">
-          <span>在线漂移与衰退雷达 (PSI + CUSUM · 只读告警，不自动改实盘)</span>
-          <el-tag size="small" type="info" effect="plain">{{ driftSnapshots.length }} 条</el-tag>
-        </div>
-      </template>
-      <el-table v-if="driftSnapshots.length" :data="driftSnapshots" size="small" stripe>
-        <el-table-column prop="promotionId" label="候选 ID" width="140" />
-        <el-table-column prop="accountId" label="账户" width="115" />
-        <el-table-column prop="runMode" label="模式" width="75" />
-        <el-table-column prop="windowTrades" label="窗口笔数" width="80" align="right" />
-        <el-table-column label="PSI" width="76" align="right">
-          <template #default="{ row }"><span class="mono">{{ row.psiScore.toFixed(3) }}</span></template>
-        </el-table-column>
-        <el-table-column label="CUSUM" width="80" align="right">
-          <template #default="{ row }"><span class="mono">{{ row.cusumStat.toFixed(2) }}</span></template>
-        </el-table-column>
-        <el-table-column label="实盘 / 基准 R" width="135" align="right">
-          <template #default="{ row }">
-            <span class="mono">{{ row.liveExpectancyR.toFixed(2) }}R / {{ row.oosBaselineExpectancyR.toFixed(2) }}R</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="滑点超限" width="86" align="right">
-          <template #default="{ row }"><span class="mono">{{ row.slippageOverrunRatio.toFixed(2) }}x</span></template>
-        </el-table-column>
-        <el-table-column label="健康态" width="145">
-          <template #default="{ row }">
-            <el-tag size="small" :type="driftTagType(row.driftState)">{{ row.driftState }}</el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column label="离线处置" width="140" align="right">
-          <template #default="{ row }">
-            <el-button
-              v-if="row.driftState === 'WARN' || row.driftState === 'RETIRE_SUGGESTED'"
-              size="small"
-              type="warning"
-              link
-              :disabled="!isAdmin"
-              @click="queueOfflineReEvolution(row)"
-            >
-              排队离线再进化
-            </el-button>
-          </template>
-        </el-table-column>
-      </el-table>
-      <el-empty v-else description="暂无 Demo/实盘在线漂移评估记录" />
-    </el-card>
+    <DriftRadarPanel
+      :snapshots="driftSnapshots"
+      :is-admin="isAdmin"
+      @queue-re-evolution="queueOfflineReEvolution"
+    />
 
-    <el-dialog v-model="dialogVisible" title="退役候选" width="min(460px, calc(100vw - 24px))">
-      <el-form label-width="120px" size="small">
+    <CandidateDetailDrawer
+      v-model:visible="detailVisible"
+      :candidate="detailCandidate"
+      :is-admin="isAdmin"
+      @export-manifest="handleExportManifest"
+    />
+
+    <el-dialog v-model="dialogVisible" :title="stageDialogTitle" width="min(520px, calc(100vw - 24px))">
+      <el-form label-width="130px" size="small">
+        <template v-if="targetStage === 'OOS_REQUESTED'">
+          <el-form-item label="一次性 HOLDOUT 槽位">
+            <el-select v-model="form.holdoutSlotId" style="width: 100%" placeholder="选择同品种 AVAILABLE 槽位（消耗即废）">
+              <el-option
+                v-for="s in matchingAvailableSlots"
+                :key="s.holdoutSlotId"
+                :label="`${s.holdoutSlotId} (${s.symbol} · ${fmtDate(s.windowStartUtcMs)}~${fmtDate(s.windowEndUtcMs)})`"
+                :value="s.holdoutSlotId"
+              />
+            </el-select>
+          </el-form-item>
+        </template>
+        <template v-if="targetStage === 'OOS_PASS' || targetStage === 'OOS_FAILED'">
+          <el-form-item label="盲测结论">
+            <el-radio-group v-model="targetStage">
+              <el-radio-button value="OOS_PASS">通过 (OOS_PASS)</el-radio-button>
+              <el-radio-button value="OOS_FAILED">未通过 (OOS_FAILED)</el-radio-button>
+            </el-radio-group>
+          </el-form-item>
+          <el-form-item label="报告 SHA-256">
+            <el-input v-model="form.holdoutReportSha256" placeholder="64 位不可篡改 MT5 盲测报告 SHA-256" />
+          </el-form-item>
+          <el-form-item label="盲测 OOS PF">
+            <el-input-number v-model="form.holdoutPf" :min="0" :max="20" :step="0.05" :precision="2" />
+          </el-form-item>
+        </template>
+        <template v-if="targetStage === 'DEMO_OBSERVE'">
+          <el-form-item label="模拟盘账户 ID">
+            <el-input v-model="form.demoAccountId" placeholder="例如 MT5_DEMO_88001" />
+          </el-form-item>
+          <el-form-item label="当前 Demo 笔数">
+            <el-input-number v-model="form.demoTradesCount" :min="0" :max="10000" />
+          </el-form-item>
+        </template>
+        <template v-if="targetStage === 'APPROVED_EXPORT'">
+          <el-form-item label="核验 Demo 笔数">
+            <el-input-number v-model="form.demoTradesCount" :min="30" :max="10000" />
+          </el-form-item>
+        </template>
         <el-form-item label="审核说明">
-          <el-input v-model="form.reviewerNote" type="textarea" :rows="2" placeholder="记录退役原因" />
+          <el-input v-model="form.reviewerNote" type="textarea" :rows="2" placeholder="记录签发、核验或退役原因（签发时必填）" />
         </el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="dialogVisible = false">取消</el-button>
-        <el-button type="primary" :loading="submitting" @click="submitTransition">确认退役</el-button>
-      </template>
-    </el-dialog>
-
-    <el-dialog v-model="slotDialogVisible" title="登记一次性 HOLDOUT 封存槽位" width="480px">
-      <el-form label-width="115px" size="small">
-        <el-form-item label="品种">
-          <el-input v-model="slotForm.symbol" placeholder="例如 XAUUSD" />
-        </el-form-item>
-        <el-form-item label="盲测区间 (UTC)">
-          <el-date-picker
-            v-model="slotForm.range"
-            type="daterange"
-            value-format="YYYY-MM-DD"
-            range-separator="至"
-            start-placeholder="开始日期"
-            end-placeholder="结束日期"
-            style="width: 100%"
-          />
-        </el-form-item>
-        <el-form-item label="数据 SHA-256">
-          <el-input v-model="slotForm.datasetSha256" placeholder="64 位十六进制 SHA-256 摘要" />
-        </el-form-item>
-      </el-form>
-      <template #footer>
-        <el-button @click="slotDialogVisible = false">取消</el-button>
-        <el-button type="primary" :loading="slotSubmitting" @click="submitRegisterSlot">确认封存</el-button>
+        <el-button type="primary" :loading="submitting" @click="submitTransition">确认提交</el-button>
       </template>
     </el-dialog>
   </div>
@@ -203,10 +192,10 @@
 import { computed, onMounted, reactive, ref } from 'vue';
 import { ElMessage } from 'element-plus';
 import {
+  evaluateDrift,
   fetchCandidateExportManifest,
   fetchDriftSnapshots,
   fetchHoldoutSlots,
-  registerHoldoutSlot,
   transitionCandidate
 } from '@/api/alphaRsi';
 import { useAlphaRsiStore } from '@/stores/alphaRsiStore';
@@ -216,19 +205,81 @@ import type {
   HoldoutSlotRecord,
   SeedCampaignDraft
 } from '@/types/alphaRsi';
+import CandidateDetailDrawer from './CandidateDetailDrawer.vue';
+import DriftRadarPanel from './DriftRadarPanel.vue';
+import HoldoutSlotPanel from './HoldoutSlotPanel.vue';
 
 const emit = defineEmits<{
   (e: 'launch-evolution', draft: SeedCampaignDraft): void;
 }>();
 
 const store = useAlphaRsiStore();
-const isAdmin = computed(() => store.health?.currentRole !== 'VIEWER');
+const isAdmin = computed(() => store.isAdmin);
 const stageFilter = ref('ALL');
+const loading = ref(false);
+const submitting = ref(false);
+const dialogVisible = ref(false);
+const detailVisible = ref(false);
+const detailCandidate = ref<CandidatePromotionRecord | null>(null);
+const activePromotionId = ref('');
+const activePromotionSymbol = ref('');
+const targetStage = ref('RETIRED');
+const holdoutSlots = ref<HoldoutSlotRecord[]>([]);
+const driftSnapshots = ref<DriftSnapshotRecord[]>([]);
 
 const filteredCandidates = computed(() => {
   if (stageFilter.value === 'ALL') return store.candidates;
   return store.candidates.filter((c) => c.stage === stageFilter.value);
 });
+
+const matchingAvailableSlots = computed(() =>
+  holdoutSlots.value.filter(
+    (s) =>
+      s.status === 'AVAILABLE' &&
+      (!activePromotionSymbol.value || s.symbol.toUpperCase() === activePromotionSymbol.value.toUpperCase())
+  )
+);
+
+const stageDialogTitle = computed(() => {
+  switch (targetStage.value) {
+    case 'OOS_REQUESTED':
+      return '绑定一次性 HOLDOUT 槽位并请求盲测';
+    case 'OOS_PASS':
+    case 'OOS_FAILED':
+      return '录入一次性 HOLDOUT 盲测核验结果';
+    case 'DEMO_OBSERVE':
+      return '推进至模拟盘观察期 (DEMO_OBSERVE)';
+    case 'APPROVED_EXPORT':
+      return 'ADMIN 人工签发导出清单 (APPROVED_EXPORT)';
+    default:
+      return '退役候选';
+  }
+});
+
+const form = reactive({
+  holdoutSlotId: '',
+  holdoutReportSha256: '',
+  holdoutPf: 1.35,
+  demoAccountId: '',
+  demoTradesCount: 30,
+  reviewerNote: ''
+});
+
+function fmtDate(utcMs: number): string {
+  return utcMs ? new Date(utcMs).toISOString().slice(0, 10) : '--';
+}
+
+function stageTagType(stage: string): 'success' | 'warning' | 'danger' | 'info' {
+  if (stage === 'APPROVED_EXPORT' || stage === 'OOS_PASS') return 'success';
+  if (stage === 'OOS_FAILED' || stage === 'RETIRED') return 'danger';
+  if (stage === 'DEMO_OBSERVE' || stage === 'OOS_REQUESTED') return 'warning';
+  return 'info';
+}
+
+function openDetail(row: CandidatePromotionRecord): void {
+  detailCandidate.value = row;
+  detailVisible.value = true;
+}
 
 async function handleExportManifest(row: CandidatePromotionRecord): Promise<void> {
   try {
@@ -244,76 +295,6 @@ async function handleExportManifest(row: CandidatePromotionRecord): Promise<void
   } catch (err: unknown) {
     ElMessage.error(err instanceof Error ? err.message : '导出清单失败');
   }
-}
-const loading = ref(false);
-const submitting = ref(false);
-const dialogVisible = ref(false);
-const slotDialogVisible = ref(false);
-const slotSubmitting = ref(false);
-const activePromotionId = ref('');
-const holdoutSlots = ref<HoldoutSlotRecord[]>([]);
-const driftSnapshots = ref<DriftSnapshotRecord[]>([]);
-
-const slotForm = reactive({
-  symbol: 'XAUUSD',
-  range: null as [string, string] | null,
-  datasetSha256: ''
-});
-
-async function submitRegisterSlot(): Promise<void> {
-  if (!slotForm.symbol.trim() || !slotForm.range || slotForm.range.length !== 2) {
-    ElMessage.warning('请填写品种并选择盲测日期区间');
-    return;
-  }
-  const sha = slotForm.datasetSha256.trim().toLowerCase();
-  if (!/^[0-9a-f]{64}$/.test(sha)) {
-    ElMessage.warning('请输入有效的 64 位 SHA-256 十六进制摘要');
-    return;
-  }
-  const startMs = Date.parse(`${slotForm.range[0]}T00:00:00Z`);
-  const endMs = Date.parse(`${slotForm.range[1]}T23:59:59Z`);
-  slotSubmitting.value = true;
-  try {
-    await registerHoldoutSlot({
-      symbol: slotForm.symbol.trim().toUpperCase(),
-      windowStartUtcMs: startMs,
-      windowEndUtcMs: endMs,
-      datasetSha256: sha
-    });
-    slotDialogVisible.value = false;
-    slotForm.datasetSha256 = '';
-    ElMessage.success('HOLDOUT 封存槽位已登记');
-    await loadCandidates();
-  } catch (err: unknown) {
-    ElMessage.error(err instanceof Error ? err.message : '登记槽位失败');
-  } finally {
-    slotSubmitting.value = false;
-  }
-}
-
-const availableHoldoutSlots = computed(() => holdoutSlots.value.filter((s) => s.status === 'AVAILABLE'));
-const availableSlotCount = computed(() => availableHoldoutSlots.value.length);
-
-function fmtDate(utcMs: number): string {
-  return utcMs ? new Date(utcMs).toISOString().slice(0, 10) : '--';
-}
-
-function driftTagType(state: string): 'success' | 'warning' | 'danger' | 'info' {
-  if (state === 'HEALTHY') return 'success';
-  if (state === 'WARN') return 'warning';
-  if (state === 'RETIRE_SUGGESTED') return 'danger';
-  return 'info';
-}
-
-const form = reactive({
-  reviewerNote: ''
-});
-
-function stageTagType(stage: string): 'success' | 'warning' | 'danger' | 'info' {
-  if (stage === 'APPROVED_EXPORT' || stage === 'OOS_PASS') return 'success';
-  if (stage === 'OOS_FAILED' || stage === 'RETIRED') return 'danger';
-  if (stage === 'DEMO_OBSERVE' || stage === 'OOS_REQUESTED') return 'warning';
-  return 'info';
 }
 
 async function loadCandidates(): Promise<void> {
@@ -331,10 +312,33 @@ async function loadCandidates(): Promise<void> {
   }
 }
 
-function openRetirement(row: CandidatePromotionRecord): void {
+function openStageDialog(row: CandidatePromotionRecord, nextStage: string): void {
   activePromotionId.value = row.promotionId;
+  activePromotionSymbol.value = row.symbol;
+  targetStage.value = nextStage;
+  form.holdoutSlotId = '';
+  form.holdoutReportSha256 = '';
+  form.holdoutPf = 1.35;
+  form.demoAccountId = row.demoAccountId || '';
+  form.demoTradesCount = Math.max(row.demoTradesCount || 0, nextStage === 'APPROVED_EXPORT' ? 30 : 0);
   form.reviewerNote = '';
   dialogVisible.value = true;
+}
+
+async function handleEvaluateDrift(row: CandidatePromotionRecord): Promise<void> {
+  try {
+    const res = await evaluateDrift({
+      promotionId: row.promotionId,
+      accountId: row.demoAccountId || 'demo_default',
+      runMode: row.stage === 'APPROVED_EXPORT' ? 'LIVE' : 'DEMO'
+    });
+    ElMessage.success(
+      `漂移雷达评估完成：${res.driftState} (PSI=${res.psiScore.toFixed(3)}, CUSUM=${res.cusumStat.toFixed(2)})`
+    );
+    await loadCandidates();
+  } catch (err: unknown) {
+    ElMessage.error(err instanceof Error ? err.message : '漂移评估失败');
+  }
 }
 
 function queueOfflineReEvolution(drift: DriftSnapshotRecord): void {
@@ -352,14 +356,29 @@ async function submitTransition(): Promise<void> {
   submitting.value = true;
   try {
     await transitionCandidate(activePromotionId.value, {
-      targetStage: 'RETIRED',
+      targetStage: targetStage.value,
+      holdoutSlotId: targetStage.value === 'OOS_REQUESTED' ? form.holdoutSlotId : undefined,
+      holdoutReportSha256:
+        targetStage.value === 'OOS_PASS' || targetStage.value === 'OOS_FAILED'
+          ? form.holdoutReportSha256.trim()
+          : undefined,
+      holdoutSummary:
+        targetStage.value === 'OOS_PASS' || targetStage.value === 'OOS_FAILED'
+          ? { pf: form.holdoutPf }
+          : undefined,
+      demoAccountId: targetStage.value === 'DEMO_OBSERVE' ? form.demoAccountId.trim() : undefined,
+      demoTradesCount:
+        targetStage.value === 'DEMO_OBSERVE' || targetStage.value === 'APPROVED_EXPORT'
+          ? form.demoTradesCount
+          : undefined,
       reviewerNote: form.reviewerNote || undefined
     });
     dialogVisible.value = false;
-    ElMessage.success('候选已退役');
-    await Promise.all([store.refreshCandidates(), store.refreshHealth()]);
+    ElMessage.success(`候选已推进至 ${targetStage.value}`);
+    await Promise.all([store.refreshCandidates(), store.refreshHealth(true)]);
+    await loadCandidates();
   } catch (err: unknown) {
-    ElMessage.error(err instanceof Error ? err.message : '退役失败');
+    ElMessage.error(err instanceof Error ? err.message : '状态推进失败');
   } finally {
     submitting.value = false;
   }

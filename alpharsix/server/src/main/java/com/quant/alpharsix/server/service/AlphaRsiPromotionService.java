@@ -1,0 +1,530 @@
+package com.quant.alpharsix.server.service;
+
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.quant.alpharsix.common.api.ErrorCode;
+import com.quant.alpharsix.common.exception.BizException;
+import com.quant.alpharsix.server.dto.AlphaRsiDtos;
+import com.quant.alpharsix.server.framework.config.AlpharsixServerProperties;
+import com.quant.alpharsix.server.framework.util.JsonYamlUtils;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.http.MediaType;
+import org.springframework.stereotype.Service;
+import org.springframework.web.client.RestClient;
+
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+
+import static com.quant.alpharsix.server.service.AlphaRsiPolicyGuard.*;
+
+@Slf4j
+@Service
+public class AlphaRsiPromotionService {
+
+    private final AlphaRsiStore store;
+    private final AlpharsixServerProperties properties;
+    private final AlpharsixPortalContext portalContext;
+    private final RestClient restClient;
+    private final ObjectMapper mapper = JsonYamlUtils.jsonMapper();
+
+    @Autowired
+    public AlphaRsiPromotionService(
+            AlphaRsiStore store,
+            AlpharsixServerProperties properties,
+            AlpharsixPortalContext portalContext,
+            @Qualifier("alphaRsiLoopbackClient") RestClient restClient) {
+        this.store = store;
+        this.properties = properties;
+        this.portalContext = portalContext;
+        this.restClient = restClient;
+    }
+
+    public List<AlphaRsiDtos.HoldoutSlotRecord> listHoldoutSlots(String symbol) {
+        return store.listHoldoutSlots(symbol);
+    }
+
+    public AlphaRsiDtos.HoldoutSlotRecord registerHoldoutSlot(AlphaRsiDtos.CreateHoldoutSlotRequest req) {
+        if (req == null || req.symbol() == null || req.symbol().isBlank()) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "symbol is required");
+        }
+        if (req.windowEndUtcMs() <= req.windowStartUtcMs()) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "windowEndUtcMs must be greater than windowStartUtcMs");
+        }
+        String sha = req.datasetSha256() != null ? req.datasetSha256().trim().toLowerCase(Locale.ROOT) : "";
+        if (!sha.matches("^[0-9a-f]{64}$")) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "datasetSha256 must be a valid 64-char SHA-256 hex digest");
+        }
+        String slotId = "holdout_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+        AlphaRsiDtos.HoldoutSlotRecord rec = new AlphaRsiDtos.HoldoutSlotRecord(
+                slotId, req.symbol().trim().toUpperCase(Locale.ROOT),
+                req.windowStartUtcMs(), req.windowEndUtcMs(), sha,
+                "AVAILABLE", null, null, System.currentTimeMillis()
+        );
+        return store.insertHoldoutSlot(rec);
+    }
+
+
+    public AlphaRsiDtos.HoldoutSlotRecord consumeHoldoutSlot(String slotId, String promotionId) {
+        if (slotId == null || slotId.isBlank() || promotionId == null || promotionId.isBlank()) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "slotId and promotionId are required");
+        }
+        String trimmedSlotId = slotId.trim();
+        String trimmedPromoId = promotionId.trim();
+        long now = System.currentTimeMillis();
+        return store.inTransaction(() -> {
+            AlphaRsiDtos.HoldoutSlotRecord existingSlot = store.getHoldoutSlot(trimmedSlotId);
+            if (existingSlot == null) {
+                throw new BizException(ErrorCode.NOT_FOUND, "未找到 HOLDOUT 封存槽位: " + trimmedSlotId);
+            }
+            if (!"AVAILABLE".equals(existingSlot.status())) {
+                throw new BizException(ErrorCode.CONFLICT, "红线拦截：该 HOLDOUT 盲测槽位已被一次性消耗锁定，严禁二次消费。");
+            }
+            AlphaRsiDtos.CandidatePromotionRecord promo = store.getPromotion(trimmedPromoId);
+            if (promo != null) {
+                if (!"BACKTEST_PASS".equals(promo.stage())) {
+                    throw new BizException(ErrorCode.BAD_REQUEST,
+                            "仅 BACKTEST_PASS 阶段候选允许消耗 HOLDOUT 槽位，当前阶段: " + promo.stage());
+                }
+                if (!promo.symbol().equalsIgnoreCase(existingSlot.symbol())) {
+                    throw new BizException(ErrorCode.BAD_REQUEST,
+                            "HOLDOUT 槽位品种 (" + existingSlot.symbol() + ") 与候选策略品种 (" + promo.symbol() + ") 不匹配");
+                }
+            }
+            AlphaRsiDtos.HoldoutSlotRecord consumed = store.consumeHoldoutSlot(trimmedSlotId, trimmedPromoId, now);
+            if (consumed == null) {
+                throw new BizException(ErrorCode.CONFLICT, "红线拦截：该 HOLDOUT 盲测槽位并发消耗冲突，已被锁定。");
+            }
+            if (promo != null) {
+                String preregId = "prereg_" + trimmedSlotId;
+                store.upsertPromotion(new AlphaRsiDtos.CandidatePromotionRecord(
+                        promo.promotionId(), promo.trialId(), promo.profileId(), promo.symbol(),
+                        "OOS_REQUESTED", preregId, null, promo.holdoutSummary(),
+                        promo.demoAccountId(), promo.demoStartUtcMs(), promo.demoTradesCount(),
+                        promo.exportBundleSha256(),
+                        "已绑定一次性 HOLDOUT 槽位 " + trimmedSlotId + "，等待隔离盲测结果",
+                        promo.approvedBy(), promo.approvedAtUtcMs(),
+                        promo.createdAtUtcMs(), now, trimmedSlotId, promo.exportManifestJson()
+                ));
+                if (portalContext != null && portalContext.getMt5BacktestService() != null) {
+                    AlphaRsiDtos.EaProfileRecord profile = store.getProfile(promo.profileId());
+                    if (profile != null) {
+                        portalContext.getMt5BacktestService().enqueueAlphaRsiHoldoutJob(
+                                promo.promotionId(),
+                                trimmedSlotId,
+                                profile.eaName(),
+                                profile.baseMq5Path(),
+                                promo.symbol(),
+                                consumed.windowStartUtcMs(),
+                                consumed.windowEndUtcMs(),
+                                profile.coreFiles(),
+                                profile.baseSetContent()
+                        );
+                    }
+                }
+            }
+            return consumed;
+        });
+    }
+
+    public List<AlphaRsiDtos.DriftSnapshotRecord> listDriftSnapshots(String promotionId, int limit) {
+        return store.listDriftSnapshots(promotionId, Math.min(100, Math.max(1, limit)));
+    }
+
+    public AlphaRsiDtos.DriftSnapshotRecord evaluateAndSaveDrift(AlphaRsiDtos.EvaluateDriftRequest req) {
+        if (req == null || req.promotionId() == null || req.promotionId().isBlank()) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "promotionId is required");
+        }
+        String promoId = req.promotionId().trim();
+        String runMode = "LIVE".equalsIgnoreCase(req.runMode()) ? "LIVE" : "DEMO";
+        String accountId = (req.accountId() == null || req.accountId().isBlank()) ? "demo_default" : req.accountId().trim();
+
+        List<Double> liveRs = req.liveRMultiples() != null
+                ? req.liveRMultiples().stream().filter(v -> v != null && Double.isFinite(v)).toList()
+                : List.of();
+        List<Double> baselineFeatures = req.baselineFeatureValues() != null ? req.baselineFeatureValues() : List.of();
+        List<Double> liveFeatures = req.liveFeatureValues() != null ? req.liveFeatureValues() : List.of();
+        double oosBaselineExp = req.oosBaselineExpectancyR();
+        Double expectedSlip = req.expectedSlippagePips();
+        Double liveAvgSlip = req.liveAvgSlippagePips();
+
+        // WP-2.4 auto-query mode: pull recent LIVE/DEMO EXECUTED snapshots & trial OOS baseline when arrays omitted
+        if (liveRs.isEmpty()) {
+            AlphaRsiDtos.CandidatePromotionRecord promo = store.getPromotion(promoId);
+            if (promo != null) {
+                AlphaRsiDtos.EaProfileRecord profile = store.getProfile(promo.profileId());
+                Long magic = profile != null ? profile.magicNumber() : null;
+                List<AlphaRsiDtos.SnapshotRecord> recent = store.querySnapshots(
+                        promo.symbol(), runMode, magic, "EXECUTED", null, null);
+                int windowSize = Math.min(30, recent.size());
+                List<AlphaRsiDtos.SnapshotRecord> tail = windowSize > 0
+                        ? recent.subList(recent.size() - windowSize, recent.size())
+                        : List.of();
+                liveRs = tail.stream()
+                        .map(AlphaRsiDtos.SnapshotRecord::rMultiple)
+                        .filter(v -> v != null && Double.isFinite(v))
+                        .toList();
+                if (liveFeatures.isEmpty()) {
+                    liveFeatures = tail.stream()
+                            .map(AlphaRsiDtos.SnapshotRecord::atrPctRank60m)
+                            .filter(v -> v != null && Double.isFinite(v))
+                            .toList();
+                }
+                if (liveAvgSlip == null) {
+                    var slips = tail.stream()
+                            .map(AlphaRsiDtos.SnapshotRecord::expectedSlippagePips)
+                            .filter(v -> v != null && Double.isFinite(v))
+                            .toList();
+                    if (!slips.isEmpty()) {
+                        liveAvgSlip = round4(slips.stream().mapToDouble(Double::doubleValue).average().orElse(0.0));
+                    }
+                }
+                if (baselineFeatures.isEmpty()) {
+                    List<AlphaRsiDtos.SnapshotRecord> btSnaps = store.querySnapshots(
+                            promo.symbol(), "BACKTEST", magic, "EXECUTED", null, null);
+                    baselineFeatures = btSnaps.stream()
+                            .map(AlphaRsiDtos.SnapshotRecord::atrPctRank60m)
+                            .filter(v -> v != null && Double.isFinite(v))
+                            .toList();
+                    if (expectedSlip == null) {
+                        var btSlips = btSnaps.stream()
+                                .map(AlphaRsiDtos.SnapshotRecord::expectedSlippagePips)
+                                .filter(v -> v != null && Double.isFinite(v))
+                                .toList();
+                        if (!btSlips.isEmpty()) {
+                            expectedSlip = round4(btSlips.stream().mapToDouble(Double::doubleValue).average().orElse(0.5));
+                        }
+                    }
+                }
+                AlphaRsiDtos.TrialRecord trial = store.getTrial(promo.trialId());
+                if (Math.abs(oosBaselineExp) < 1e-9 && trial != null && trial.oosMetrics() != null) {
+                    Double expVal = nullableDouble(trial.oosMetrics(), "expectancy");
+                    if (expVal != null) oosBaselineExp = expVal;
+                }
+            }
+        }
+
+        int n = Math.max(1, liveRs.size());
+        double liveExp = liveRs.isEmpty() ? 0.0 : round4(liveRs.stream().mapToDouble(Double::doubleValue).average().orElse(0.0));
+        double psi = 0.0;
+        double cusum = 0.0;
+        double slipRatio = (expectedSlip != null && expectedSlip > 1e-6 && liveAvgSlip != null)
+                ? round4(Math.max(0.0, liveAvgSlip / expectedSlip)) : 1.0;
+        String state = "HEALTHY";
+
+        boolean usedPython = false;
+        try {
+            String baseUrl = normalizeBaseUrl(properties.getRsiAgentUrl());
+            Map<String, Object> pyPayload = new LinkedHashMap<>();
+            pyPayload.put("oos_baseline_expectancy_r", oosBaselineExp);
+            pyPayload.put("live_r_multiples", liveRs);
+            pyPayload.put("baseline_feature_values", baselineFeatures);
+            pyPayload.put("live_feature_values", liveFeatures);
+            pyPayload.put("expected_slippage_pips", expectedSlip != null ? expectedSlip : 0.5);
+            if (liveAvgSlip != null) pyPayload.put("live_avg_slippage_pips", liveAvgSlip);
+            var spec = restClient.post()
+                    .uri(baseUrl + "/internal/rsi/monitoring/evaluate-drift")
+                    .contentType(MediaType.APPLICATION_JSON);
+            if (properties.getRsiInternalToken() != null && !properties.getRsiInternalToken().isBlank()) {
+                spec = spec.header("X-Internal-Service-Token", properties.getRsiInternalToken().trim());
+            }
+            String respBody = spec.body(mapper.writeValueAsString(pyPayload)).retrieve().body(String.class);
+            if (respBody != null && !respBody.isBlank()) {
+                Map<String, Object> m = mapper.readValue(respBody, new TypeReference<>() {});
+                psi = nullableDouble(m, "psi_score") != null ? nullableDouble(m, "psi_score") : 0.0;
+                cusum = nullableDouble(m, "cusum_stat") != null ? nullableDouble(m, "cusum_stat") : 0.0;
+                liveExp = nullableDouble(m, "live_expectancy_r") != null ? nullableDouble(m, "live_expectancy_r") : liveExp;
+                slipRatio = nullableDouble(m, "slippage_overrun_ratio") != null ? nullableDouble(m, "slippage_overrun_ratio") : slipRatio;
+                state = strVal(m, "drift_state", "HEALTHY");
+                usedPython = true;
+            }
+        } catch (Exception ex) {
+            log.debug("Python AI Harness unavailable for drift radar, using local Java PSI/CUSUM: {}", ex.getMessage());
+        }
+
+        if (!usedPython) {
+            psi = computePsiLocally(baselineFeatures, liveFeatures);
+            double s = 0.0, maxS = 0.0;
+            for (double r : liveRs) {
+                s = Math.max(0.0, s + (oosBaselineExp - r) - 0.10);
+                if (s > maxS) maxS = s;
+            }
+            cusum = round4(maxS);
+            if (psi >= 0.25 || cusum >= 4.0 || slipRatio >= 1.8 || (liveRs.size() >= 30 && oosBaselineExp > 0 && liveExp < 0)) {
+                state = "RETIRE_SUGGESTED";
+            } else if (psi >= 0.10 || cusum >= 2.0 || slipRatio >= 1.3) {
+                state = "WARN";
+            }
+        }
+
+        AlphaRsiDtos.DriftSnapshotRecord rec = new AlphaRsiDtos.DriftSnapshotRecord(
+                "drift_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12),
+                promoId, accountId, runMode, n,
+                psi, cusum, liveExp, oosBaselineExp, slipRatio, state, System.currentTimeMillis()
+        );
+        AlphaRsiDtos.DriftSnapshotRecord saved = store.insertDriftSnapshot(rec);
+
+        // Read-only drift alert notification via AdminEventBus (NEVER modifies live parameters or disables trading)
+        if (("WARN".equals(state) || "RETIRE_SUGGESTED".equals(state)) && portalContext != null) {
+            Map<String, Object> alertPayload = new LinkedHashMap<>();
+            alertPayload.put("driftId", saved.driftId());
+            alertPayload.put("promotionId", saved.promotionId());
+            alertPayload.put("accountId", saved.accountId());
+            alertPayload.put("runMode", saved.runMode());
+            alertPayload.put("driftState", saved.driftState());
+            alertPayload.put("psiScore", saved.psiScore());
+            alertPayload.put("cusumStat", saved.cusumStat());
+            alertPayload.put("slippageOverrunRatio", saved.slippageOverrunRatio());
+            alertPayload.put("autoLiveChangeAllowed", false);
+            portalContext.publishEvent("ALPHA_RSI_DRIFT_ALERT", alertPayload);
+        }
+        return saved;
+    }
+
+    private static double computePsiLocally(List<Double> expectedRaw, List<Double> actualRaw) {
+        if (expectedRaw == null || actualRaw == null) return 0.0;
+        List<Double> exp = expectedRaw.stream().filter(v -> v != null && Double.isFinite(v)).toList();
+        List<Double> act = actualRaw.stream().filter(v -> v != null && Double.isFinite(v)).toList();
+        if (exp.size() < 5 || act.size() < 5) return 0.0;
+        double lo = Math.min(exp.stream().mapToDouble(Double::doubleValue).min().orElse(0), act.stream().mapToDouble(Double::doubleValue).min().orElse(0));
+        double hi = Math.max(exp.stream().mapToDouble(Double::doubleValue).max().orElse(0), act.stream().mapToDouble(Double::doubleValue).max().orElse(0));
+        if (Math.abs(hi - lo) < 1e-9) return 0.0;
+        int distinctExp = (int) exp.stream().distinct().count();
+        int k = Math.max(2, Math.min(10, Math.max(2, distinctExp / 2)));
+        double step = (hi - lo) / k;
+        int[] ec = new int[k], ac = new int[k];
+        for (double v : exp) ec[Math.min(k - 1, Math.max(0, (int) ((v - lo) / step)))]++;
+        for (double v : act) ac[Math.min(k - 1, Math.max(0, (int) ((v - lo) / step)))]++;
+        double psi = 0.0;
+        for (int i = 0; i < k; i++) {
+            double p = Math.max(1e-6, (double) ec[i] / exp.size());
+            double q = Math.max(1e-6, (double) ac[i] / act.size());
+            psi += (q - p) * Math.log(q / p);
+        }
+        return round4(Math.max(0.0, psi));
+    }
+
+
+    public List<AlphaRsiDtos.CandidatePromotionRecord> listCandidates() {
+        return store.listPromotions();
+    }
+
+    private static final int MIN_DEMO_TRADES_FOR_APPROVAL = 30;
+
+    public AlphaRsiDtos.CandidatePromotionRecord transitionCandidate(
+            String promotionId, AlphaRsiDtos.TransitionCandidateRequest req, String actor) {
+        if (req == null || req.targetStage() == null || req.targetStage().isBlank()) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "targetStage 不能为空");
+        }
+        String target = req.targetStage().trim().toUpperCase(Locale.ROOT);
+        long now = System.currentTimeMillis();
+
+        return store.inTransaction(() -> {
+            AlphaRsiDtos.CandidatePromotionRecord cur = store.getPromotion(promotionId);
+            if (cur == null) {
+                throw new BizException(ErrorCode.NOT_FOUND, "未找到候选晋升记录: " + promotionId);
+            }
+            if ("RETIRED".equals(cur.stage())) {
+                if ("RETIRED".equals(target)) return cur;
+                throw new BizException(ErrorCode.FORBIDDEN, "已退役候选不可恢复或重新晋升");
+            }
+
+            // RETIRED allowed from any non-terminal state; preserves all prior evidence
+            if ("RETIRED".equals(target)) {
+                return store.upsertPromotion(new AlphaRsiDtos.CandidatePromotionRecord(
+                        cur.promotionId(), cur.trialId(), cur.profileId(), cur.symbol(),
+                        "RETIRED", cur.holdoutPreregId(), cur.holdoutPass(), cur.holdoutSummary(),
+                        cur.demoAccountId(), cur.demoStartUtcMs(), cur.demoTradesCount(),
+                        cur.exportBundleSha256(),
+                        req.reviewerNote() != null ? req.reviewerNote().trim() : cur.reviewerNote(),
+                        cur.approvedBy(), cur.approvedAtUtcMs(),
+                        cur.createdAtUtcMs(), now, cur.holdoutSlotId(), cur.exportManifestJson()
+                ));
+            }
+
+            // Stage 1 -> 2: BACKTEST_PASS -> OOS_REQUESTED (binds & atomically consumes AVAILABLE HOLDOUT slot)
+            if ("BACKTEST_PASS".equals(cur.stage()) && "OOS_REQUESTED".equals(target)) {
+                String slotId = req.holdoutSlotId() != null ? req.holdoutSlotId().trim() : "";
+                if (slotId.isEmpty()) {
+                    throw new BizException(ErrorCode.BAD_REQUEST, "推进至 OOS_REQUESTED 必须指定有效的 holdoutSlotId");
+                }
+                consumeHoldoutSlot(slotId, cur.promotionId());
+                AlphaRsiDtos.CandidatePromotionRecord updated = store.getPromotion(cur.promotionId());
+                if (updated != null && req.holdoutPreregId() != null && !req.holdoutPreregId().isBlank()) {
+                    updated = store.upsertPromotion(new AlphaRsiDtos.CandidatePromotionRecord(
+                            updated.promotionId(), updated.trialId(), updated.profileId(), updated.symbol(),
+                            updated.stage(), req.holdoutPreregId().trim(), updated.holdoutPass(), updated.holdoutSummary(),
+                            updated.demoAccountId(), updated.demoStartUtcMs(), updated.demoTradesCount(),
+                            updated.exportBundleSha256(),
+                            req.reviewerNote() != null ? req.reviewerNote().trim() : updated.reviewerNote(),
+                            updated.approvedBy(), updated.approvedAtUtcMs(),
+                            updated.createdAtUtcMs(), now, updated.holdoutSlotId(), updated.exportManifestJson()
+                    ));
+                }
+                return updated != null ? updated : cur;
+            }
+
+            // Stage 2 -> 3: OOS_REQUESTED -> OOS_PASS | OOS_FAILED (requires immutable report SHA-256 & consumed slot)
+            if ("OOS_REQUESTED".equals(cur.stage()) && ("OOS_PASS".equals(target) || "OOS_FAILED".equals(target))) {
+                String repSha = req.holdoutReportSha256() != null ? req.holdoutReportSha256().trim().toLowerCase(Locale.ROOT) : "";
+                if (!repSha.matches("^[0-9a-f]{64}$")) {
+                    throw new BizException(ErrorCode.BAD_REQUEST, "盲测核验必须携带 64 位不可篡改报告摘要 holdoutReportSha256");
+                }
+                if (req.holdoutSummary() == null || req.holdoutSummary().isEmpty()) {
+                    throw new BizException(ErrorCode.BAD_REQUEST, "盲测核验必须附带 holdoutSummary 指标摘要");
+                }
+                if (cur.holdoutSlotId() != null && !cur.holdoutSlotId().isBlank()) {
+                    AlphaRsiDtos.HoldoutSlotRecord slot = store.getHoldoutSlot(cur.holdoutSlotId());
+                    if (slot == null || !"CONSUMED".equals(slot.status())) {
+                        throw new BizException(ErrorCode.CONFLICT, "关联 HOLDOUT 槽位未处于已消耗锁定态");
+                    }
+                }
+                Map<String, Object> mergedSummary = new LinkedHashMap<>(req.holdoutSummary());
+                mergedSummary.put("holdoutReportSha256", repSha);
+                boolean passed = "OOS_PASS".equals(target);
+                return store.upsertPromotion(new AlphaRsiDtos.CandidatePromotionRecord(
+                        cur.promotionId(), cur.trialId(), cur.profileId(), cur.symbol(),
+                        target, cur.holdoutPreregId(), passed, mergedSummary,
+                        cur.demoAccountId(), cur.demoStartUtcMs(), cur.demoTradesCount(),
+                        cur.exportBundleSha256(),
+                        req.reviewerNote() != null ? req.reviewerNote().trim() : cur.reviewerNote(),
+                        cur.approvedBy(), cur.approvedAtUtcMs(),
+                        cur.createdAtUtcMs(), now, cur.holdoutSlotId(), cur.exportManifestJson()
+                ));
+            }
+
+            // Stage 3 -> 4: OOS_PASS -> DEMO_OBSERVE (requires demoAccountId)
+            if ("OOS_PASS".equals(cur.stage()) && "DEMO_OBSERVE".equals(target)) {
+                if (!Boolean.TRUE.equals(cur.holdoutPass())) {
+                    throw new BizException(ErrorCode.FORBIDDEN, "未通过一次性 HOLDOUT 盲测，禁止进入模拟盘观察");
+                }
+                String demoAcc = req.demoAccountId() != null ? req.demoAccountId().trim() : "";
+                if (demoAcc.isEmpty()) {
+                    throw new BizException(ErrorCode.BAD_REQUEST, "进入 DEMO_OBSERVE 必须填写模拟盘账户 demoAccountId");
+                }
+                long demoStart = (req.demoStartUtcMs() != null && req.demoStartUtcMs() > 0) ? req.demoStartUtcMs() : now;
+                int demoTrades = req.demoTradesCount() != null ? Math.max(0, req.demoTradesCount()) : cur.demoTradesCount();
+                return store.upsertPromotion(new AlphaRsiDtos.CandidatePromotionRecord(
+                        cur.promotionId(), cur.trialId(), cur.profileId(), cur.symbol(),
+                        "DEMO_OBSERVE", cur.holdoutPreregId(), cur.holdoutPass(), cur.holdoutSummary(),
+                        demoAcc, demoStart, demoTrades,
+                        cur.exportBundleSha256(),
+                        req.reviewerNote() != null ? req.reviewerNote().trim() : cur.reviewerNote(),
+                        cur.approvedBy(), cur.approvedAtUtcMs(),
+                        cur.createdAtUtcMs(), now, cur.holdoutSlotId(), cur.exportManifestJson()
+                ));
+            }
+
+            // Stage 4 -> 5: DEMO_OBSERVE -> APPROVED_EXPORT (ADMIN manual sign-off, 4 hard gates + frozen manifest hash)
+            if ("DEMO_OBSERVE".equals(cur.stage()) && "APPROVED_EXPORT".equals(target)) {
+                if (actor == null || actor.isBlank() || "viewer".equalsIgnoreCase(actor.trim())) {
+                    throw new BizException(ErrorCode.FORBIDDEN, "红线拦截：仅 ADMIN 角色允许人工签发 APPROVED_EXPORT");
+                }
+                if (!Boolean.TRUE.equals(cur.holdoutPass())
+                        || cur.holdoutPreregId() == null || cur.holdoutPreregId().isBlank()) {
+                    throw new BizException(ErrorCode.FORBIDDEN, "红线拦截：缺少已通过的一次性 HOLDOUT 盲测证据，禁止签发");
+                }
+                int effectiveDemoTrades = req.demoTradesCount() != null
+                        ? Math.max(cur.demoTradesCount(), req.demoTradesCount())
+                        : cur.demoTradesCount();
+                if (effectiveDemoTrades < MIN_DEMO_TRADES_FOR_APPROVAL) {
+                    throw new BizException(ErrorCode.BAD_REQUEST,
+                            "模拟盘观察样本不足：" + effectiveDemoTrades + " < " + MIN_DEMO_TRADES_FOR_APPROVAL + " 笔，禁止人工签发");
+                }
+                List<AlphaRsiDtos.DriftSnapshotRecord> recentDrifts = store.listDriftSnapshots(cur.promotionId(), 1);
+                if (!recentDrifts.isEmpty() && "RETIRE_SUGGESTED".equals(recentDrifts.get(0).driftState())) {
+                    throw new BizException(ErrorCode.FORBIDDEN, "红线拦截：该候选最新漂移雷达状态为 RETIRE_SUGGESTED，禁止签发");
+                }
+                String note = req.reviewerNote() != null ? req.reviewerNote().trim() : "";
+                if (note.isEmpty()) {
+                    throw new BizException(ErrorCode.BAD_REQUEST, "人工签发 APPROVED_EXPORT 必须填写审核说明 reviewerNote");
+                }
+
+                AlphaRsiDtos.TrialRecord trial = store.getTrial(cur.trialId());
+                AlphaRsiDtos.EaProfileRecord profile = store.getProfile(cur.profileId());
+                AlphaRsiDtos.CampaignRecord camp = trial != null ? store.getCampaign(trial.campaignId()) : null;
+                AlphaRsiDtos.HoldoutSlotRecord slot = (cur.holdoutSlotId() != null && !cur.holdoutSlotId().isBlank())
+                        ? store.getHoldoutSlot(cur.holdoutSlotId()) : null;
+
+                Map<String, Object> manifest = new LinkedHashMap<>();
+                manifest.put("promotionId", cur.promotionId());
+                manifest.put("trialId", cur.trialId());
+                manifest.put("profileId", cur.profileId());
+                manifest.put("symbol", cur.symbol());
+                manifest.put("stage", "APPROVED_EXPORT");
+                manifest.put("holdoutPreregId", cur.holdoutPreregId());
+                manifest.put("holdoutSlotId", cur.holdoutSlotId());
+                manifest.put("holdoutDatasetSha256", slot != null ? slot.datasetSha256() : null);
+                manifest.put("trialArtifactSha256", trial != null ? trial.artifactSha256() : null);
+                manifest.put("coreManifestSha256", profile != null ? profile.coreManifestSha256() : "");
+                manifest.put("baseSetSha256", profile != null ? profile.baseSetSha256() : "");
+                manifest.put("datasetVersionSha256", camp != null ? camp.datasetVersionSha256() : null);
+                manifest.put("demoAccountId", cur.demoAccountId());
+                manifest.put("demoTradesCount", effectiveDemoTrades);
+                manifest.put("reviewerNote", note);
+                manifest.put("approvedBy", actor);
+                manifest.put("approvedAtUtcMs", now);
+                manifest.put("autoLiveDeployAllowed", false);
+
+                String manifestJson;
+                try {
+                    manifestJson = mapper.writeValueAsString(manifest);
+                } catch (Exception ex) {
+                    throw new BizException(ErrorCode.INTERNAL_ERROR, "无法序列化冻结签发清单: " + ex.getMessage());
+                }
+                String frozenBundleSha = sha256Hex(manifestJson);
+
+                return store.upsertPromotion(new AlphaRsiDtos.CandidatePromotionRecord(
+                        cur.promotionId(), cur.trialId(), cur.profileId(), cur.symbol(),
+                        "APPROVED_EXPORT", cur.holdoutPreregId(), cur.holdoutPass(), cur.holdoutSummary(),
+                        cur.demoAccountId(), cur.demoStartUtcMs(), effectiveDemoTrades,
+                        frozenBundleSha, note, actor, now,
+                        cur.createdAtUtcMs(), now, cur.holdoutSlotId(), manifestJson
+                ));
+            }
+
+            throw new BizException(ErrorCode.FORBIDDEN,
+                    "非法晋升状态转移: " + cur.stage() + " -> " + target + "（必须严格遵循 BACKTEST_PASS → OOS_REQUESTED → OOS_PASS → DEMO_OBSERVE → APPROVED_EXPORT）");
+        });
+    }
+
+    public AlphaRsiDtos.ExportBundleManifest buildExportBundleManifest(String promotionId, String actor) {
+        AlphaRsiDtos.CandidatePromotionRecord cur = store.getPromotion(promotionId);
+        if (cur == null) {
+            throw new BizException(ErrorCode.NOT_FOUND, "未找到候选晋升记录: " + promotionId);
+        }
+        if (!"APPROVED_EXPORT".equals(cur.stage())
+                || !Boolean.TRUE.equals(cur.holdoutPass())
+                || cur.holdoutPreregId() == null
+                || cur.holdoutPreregId().isBlank()
+                || cur.exportBundleSha256() == null
+                || cur.exportBundleSha256().isBlank()
+                || cur.exportManifestJson() == null
+                || cur.exportManifestJson().isBlank()) {
+            throw new BizException(ErrorCode.FORBIDDEN,
+                    "红线拦截：仅在一次性 HOLDOUT 核验通过、具备冻结签发清单与摘要并人工批准至 APPROVED_EXPORT 后允许导出制品包。");
+        }
+        String verifiedSha = sha256Hex(cur.exportManifestJson());
+        if (!verifiedSha.equalsIgnoreCase(cur.exportBundleSha256())) {
+            throw new BizException(ErrorCode.CONFLICT,
+                    "防篡改告警：落库签发清单 export_manifest_json 计算摘要与锁定 export_bundle_sha256 不一致，已拒绝导出。");
+        }
+        AlphaRsiDtos.EaProfileRecord profile = store.getProfile(cur.profileId());
+        String coreSha = profile != null && profile.coreManifestSha256() != null ? profile.coreManifestSha256() : "";
+        String setSha = profile != null && profile.baseSetSha256() != null ? profile.baseSetSha256() : "";
+        long approvedAt = cur.approvedAtUtcMs() != null ? cur.approvedAtUtcMs() : cur.updatedAtUtcMs();
+        String approvedBy = (cur.approvedBy() != null && !cur.approvedBy().isBlank()) ? cur.approvedBy() : actor;
+        return new AlphaRsiDtos.ExportBundleManifest(
+                cur.promotionId(), cur.trialId(), cur.profileId(), cur.symbol(),
+                cur.stage(), cur.holdoutPreregId(), coreSha, setSha, cur.exportBundleSha256(),
+                false, approvedAt, approvedBy, cur.exportManifestJson()
+        );
+    }
+
+
+}

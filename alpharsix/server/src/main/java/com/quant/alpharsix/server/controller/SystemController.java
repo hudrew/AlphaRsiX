@@ -10,6 +10,7 @@ import com.quant.alpharsix.server.dto.ControlPlaneDtos;
 import com.quant.alpharsix.server.framework.aop.AuditLog;
 import com.quant.alpharsix.server.framework.util.JsonYamlUtils;
 import com.quant.alpharsix.server.framework.util.SecretMaskUtils;
+import com.quant.alpharsix.server.service.AlphaRsiService;
 import com.quant.alpharsix.server.service.AlpharsixPortalContext;
 import com.quant.alpharsix.server.service.ResilientMarketOpsService;
 import io.swagger.v3.oas.annotations.Operation;
@@ -57,6 +58,7 @@ public class SystemController {
     private final AlpharsixPortalContext ctx;
     private final ResilientMarketOpsService resilientOps;
     private final ObjectProvider<JdbcClient> jdbcClient;
+    private final ObjectProvider<AlphaRsiService> alphaRsiService;
 
     @Value("${server.address:127.0.0.1}")
     private String bindHost;
@@ -110,6 +112,9 @@ public class SystemController {
         String configKey = String.valueOf(res.getOrDefault("configKey", ""));
         if (ctx.getNotificationConfigService() != null) {
             ctx.getNotificationConfigService().syncAfterConfigRollback(configKey);
+        }
+        if ("alpha_rsi_harness".equals(configKey)) {
+            alphaRsiService.ifAvailable(AlphaRsiService::reloadHarnessConfigFromDisk);
         }
         ctx.invalidateLiveRefreshFingerprint();
         ctx.publishEvent("CONFIG_CHANGED", Map.of(

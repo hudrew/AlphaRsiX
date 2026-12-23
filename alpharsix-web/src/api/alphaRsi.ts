@@ -154,6 +154,7 @@ export function saveEaProfile(payload: {
   paramBounds?: Record<string, ParamBoundSpec>;
   baseSetContent?: string;
   status?: 'ACTIVE' | 'ARCHIVED';
+  coreManifestSha256?: string;
 }): Promise<EaProfileRecord> {
   return apiRequest<EaProfileRecord>('/mt5/alpha-rsi/profiles', 'POST', payload);
 }
@@ -236,10 +237,35 @@ export function registerHoldoutSlot(payload: {
   return apiRequest<HoldoutSlotRecord>('/mt5/alpha-rsi/holdout-slots', 'POST', payload);
 }
 
+export function consumeHoldoutSlot(
+  slotId: string,
+  promotionId: string
+): Promise<HoldoutSlotRecord> {
+  return apiRequest<HoldoutSlotRecord>(
+    `/mt5/alpha-rsi/holdout-slots/${encodeURIComponent(slotId)}/consume`,
+    'POST',
+    { promotionId }
+  );
+}
+
 export function fetchDriftSnapshots(promotionId?: string, limit = 30): Promise<DriftSnapshotRecord[]> {
   const q = new URLSearchParams({ limit: String(limit) });
   if (promotionId) q.set('promotionId', promotionId);
   return apiRequest<DriftSnapshotRecord[]>(`/mt5/alpha-rsi/drift-snapshots?${q.toString()}`);
+}
+
+export function evaluateDrift(payload: {
+  promotionId: string;
+  accountId?: string;
+  runMode?: 'DEMO' | 'LIVE';
+  oosBaselineExpectancyR?: number;
+  liveRMultiples?: number[];
+  baselineFeatureValues?: number[];
+  liveFeatureValues?: number[];
+  expectedSlippagePips?: number | null;
+  liveAvgSlippagePips?: number | null;
+}): Promise<DriftSnapshotRecord> {
+  return apiRequest<DriftSnapshotRecord>('/mt5/alpha-rsi/drift-snapshots/evaluate', 'POST', payload);
 }
 
 export function fetchCandidateExportManifest(promotionId: string): Promise<ExportBundleManifest> {

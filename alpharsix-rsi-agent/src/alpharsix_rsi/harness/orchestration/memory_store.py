@@ -3,11 +3,24 @@ from __future__ import annotations
 import hashlib
 import re
 
-_TOKEN_RE = re.compile(r"[a-zA-Z0-9_]+|[\u4e00-\u9fff]+")
+_LATIN_RE = re.compile(r"[a-zA-Z0-9_]+")
+_CJK_RE = re.compile(r"[\u4e00-\u9fff]+")
 
 
 def _tokenize(text: str) -> set[str]:
-    return {t.lower() for t in _TOKEN_RE.findall(text or "") if len(t) >= 2}
+    """Tokenize mixed English/numeric words + Chinese character 2-grams and 3-grams."""
+    raw = text or ""
+    tokens: set[str] = {t.lower() for t in _LATIN_RE.findall(raw) if len(t) >= 2}
+    for run in _CJK_RE.findall(raw):
+        n = len(run)
+        if n == 1:
+            tokens.add(run)
+            continue
+        for i in range(n - 1):
+            tokens.add(run[i : i + 2])
+        for i in range(n - 2):
+            tokens.add(run[i : i + 3])
+    return tokens
 
 
 def compute_hypothesis_fingerprint(target_slot: str, title: str, proposed_change: str) -> str:

@@ -18,7 +18,10 @@
       <template v-else>
         <div class="mini-kpi-row">
           <div class="mini-kpi">
-            <span class="mini-label">MFE 捕获率</span>
+            <span class="mini-label">
+              MFE 捕获率
+              <template v-if="diagnostics.mfeMae.mfeCaptureUnit === 'UNAVAILABLE'"> (缺 sl_atr)</template>
+            </span>
             <span class="mini-val mono">
               {{
                 diagnostics.mfeMae.avgMfeCaptureRatio != null
@@ -155,6 +158,37 @@
             </template>
           </el-table-column>
         </el-table>
+
+        <div v-if="reconcile.unmatchedLiveUids.length || reconcile.unmatchedBacktestUids.length" class="unmatched-grid">
+          <div v-if="reconcile.unmatchedLiveUids.length" class="unmatched-box">
+            <div class="section-sub">实盘多单 / 回测未触发 ({{ reconcile.liveOnlyCount }})</div>
+            <div class="uid-tags">
+              <el-tag
+                v-for="uid in reconcile.unmatchedLiveUids.slice(0, 12)"
+                :key="uid"
+                size="small"
+                type="danger"
+                effect="plain"
+              >
+                {{ uid }}
+              </el-tag>
+            </div>
+          </div>
+          <div v-if="reconcile.unmatchedBacktestUids.length" class="unmatched-box">
+            <div class="section-sub">回测幽灵单 / 实盘漏单 ({{ reconcile.backtestOnlyCount }})</div>
+            <div class="uid-tags">
+              <el-tag
+                v-for="uid in reconcile.unmatchedBacktestUids.slice(0, 12)"
+                :key="uid"
+                size="small"
+                type="warning"
+                effect="plain"
+              >
+                {{ uid }}
+              </el-tag>
+            </div>
+          </div>
+        </div>
       </template>
     </el-card>
   </div>
@@ -163,6 +197,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import echarts from '@/utils/echarts';
+import { useThemeStore } from '@/stores/themeStore';
+import { getChartPalette } from '@/styles/chartTheme';
 import type { ExitDiagnosticsResponse, ReconcileResponse } from '@/types/alphaRsi';
 
 const props = defineProps<{
@@ -170,20 +206,10 @@ const props = defineProps<{
   reconcile: ReconcileResponse | null;
 }>();
 
+const themeStore = useThemeStore();
 const scatterRef = ref<HTMLElement | null>(null);
 let scatterChart: ReturnType<typeof echarts.init> | null = null;
 let resizeObserver: ResizeObserver | null = null;
-
-function resolveChartTheme(): { textColor: string; splitColor: string } {
-  if (typeof window === 'undefined') {
-    return { textColor: '#94a3b8', splitColor: 'rgba(148,163,184,0.22)' };
-  }
-  const styles = getComputedStyle(document.documentElement);
-  return {
-    textColor: styles.getPropertyValue('--el-text-color-secondary').trim() || '#94a3b8',
-    splitColor: styles.getPropertyValue('--el-border-color-lighter').trim() || 'rgba(148,163,184,0.22)'
-  };
-}
 
 function formatSigned(v: number | null | undefined, digits: number): string {
   if (v == null || Number.isNaN(v)) return '--';
@@ -219,7 +245,7 @@ function renderScatter(): void {
   if (!scatterChart) {
     scatterChart = echarts.init(scatterRef.value);
   }
-  const theme = resolveChartTheme();
+  const palette = getChartPalette(themeStore.isDark);
   const winPts = pts.filter((p) => p.isWin).map((p) => [p.maeAtr, p.mfeAtr, p.rMultiple, p.signalUid]);
   const lossPts = pts.filter((p) => !p.isWin).map((p) => [p.maeAtr, p.mfeAtr, p.rMultiple, p.signalUid]);
   const winP90Mae = props.diagnostics?.mfeMae.winMaeAtr.p90 ?? 0;
@@ -227,9 +253,12 @@ function renderScatter(): void {
   scatterChart.setOption({
     animation: false,
     grid: { top: 28, right: 16, bottom: 32, left: 42 },
-    legend: { top: 2, right: 8, itemWidth: 10, itemHeight: 10, textStyle: { fontSize: 11, color: theme.textColor } },
+    legend: { top: 2, right: 8, itemWidth: 10, itemHeight: 10, textStyle: { fontSize: 11, color: palette.axisLabel } },
     tooltip: {
       trigger: 'item',
+      backgroundColor: palette.tooltipBg,
+      borderColor: palette.tooltipBorder,
+      textStyle: { color: palette.tooltipText },
       formatter: (params: { data: [number, number, number, string]; seriesName: string }) => {
         const [mae, mfe, r, uid] = params.data;
         return `${params.seriesName} (${uid})<br/>MAE: ${mae.toFixed(2)} ATR<br/>MFE: ${mfe.toFixed(2)} ATR<br/>实现 R: ${r >= 0 ? '+' : ''}${r.toFixed(2)}R`;
@@ -240,30 +269,30 @@ function renderScatter(): void {
       name: 'MAE (ATR)',
       nameLocation: 'middle',
       nameGap: 20,
-      nameTextStyle: { color: theme.textColor },
-      axisLabel: { color: theme.textColor },
-      splitLine: { lineStyle: { color: theme.splitColor, opacity: 0.45 } }
+      nameTextStyle: { color: palette.axisLabel },
+      axisLabel: { color: palette.axisLabel },
+      splitLine: { lineStyle: { color: palette.splitLine } }
     },
     yAxis: {
       type: 'value',
       name: 'MFE (ATR)',
-      nameTextStyle: { color: theme.textColor },
-      axisLabel: { color: theme.textColor },
-      splitLine: { lineStyle: { color: theme.splitColor, opacity: 0.45 } }
+      nameTextStyle: { color: palette.axisLabel },
+      axisLabel: { color: palette.axisLabel },
+      splitLine: { lineStyle: { color: palette.splitLine } }
     },
     series: [
       {
         name: '盈利单',
         type: 'scatter',
         symbolSize: 7,
-        itemStyle: { color: '#22c55e', opacity: 0.8 },
+        itemStyle: { color: palette.up, opacity: 0.85 },
         data: winPts,
         markLine: winP90Mae > 0
           ? {
               silent: true,
               symbol: 'none',
-              lineStyle: { type: 'dashed', color: '#f59e0b', width: 1.5 },
-              label: { formatter: `P90 MAE: ${winP90Mae.toFixed(2)}`, fontSize: 10, color: theme.textColor },
+              lineStyle: { type: 'dashed', color: palette.accentOrange, width: 1.5 },
+              label: { formatter: `P90 MAE: ${winP90Mae.toFixed(2)}`, fontSize: 10, color: palette.axisLabel },
               data: [{ xAxis: winP90Mae }]
             }
           : undefined
@@ -272,7 +301,7 @@ function renderScatter(): void {
         name: '亏损单',
         type: 'scatter',
         symbolSize: 7,
-        itemStyle: { color: '#ef4444', opacity: 0.75 },
+        itemStyle: { color: palette.down, opacity: 0.8 },
         data: lossPts
       }
     ]
@@ -290,7 +319,7 @@ function handleResize(): void {
 }
 
 watch(
-  () => props.diagnostics,
+  [() => props.diagnostics, () => themeStore.isDark],
   () => {
     void nextTick(() => renderScatter());
   },
@@ -376,5 +405,16 @@ onBeforeUnmount(() => {
 }
 .neg {
   color: var(--el-color-danger);
+}
+.unmatched-grid {
+  margin-top: 10px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 8px;
+}
+.uid-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
 }
 </style>

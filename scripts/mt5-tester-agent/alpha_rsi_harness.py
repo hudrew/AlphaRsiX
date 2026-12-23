@@ -27,10 +27,15 @@ def sha256_file(path: Path) -> str:
 
 
 def compute_core_manifest_sha256(ea_root: Path, core_rel_paths: Iterable[str]) -> str:
-    """Compute deterministic manifest SHA-256 across immutable Core/ files."""
+    """Compute deterministic manifest SHA-256 across immutable Core/ files with path boundary enforcement."""
+    resolved_root = ea_root.resolve()
     h = hashlib.sha256()
     for rel in sorted(str(p).replace("\\", "/") for p in core_rel_paths):
-        full = (ea_root / rel).resolve()
+        if rel.startswith("/") or ".." in rel.split("/") or (len(rel) >= 2 and rel[1] == ":"):
+            raise ValueError(f"Redline violation: illegal relative Core path '{rel}'")
+        full = (resolved_root / rel).resolve()
+        if not full.is_relative_to(resolved_root):
+            raise ValueError(f"Redline violation: Core path '{rel}' escapes EA root {resolved_root}")
         if not full.is_file():
             raise FileNotFoundError(f"Immutable Core file missing: {rel}")
         h.update(rel.encode("utf-8"))
@@ -307,3 +312,303 @@ def parse_snapshot_csv_returns(csv_path: Path) -> list[float]:
             if math.isfinite(val):
                 returns.append(val)
     return returns
+
+
+def _parse_set_key_values(set_content: str) -> tuple[list[str], dict[str, tuple[int, str]]]:
+    lines = set_content.splitlines()
+    index: dict[str, tuple[int, str]] = {}
+    for i, raw in enumerate(lines):
+        stripped = raw.strip()
+        if not stripped or stripped.startswith(";") or "=" not in stripped:
+            continue
+        k, v = stripped.split("=", 1)
+        key = k.strip()
+        if key:
+            index[key] = (i, v.strip())
+    return lines, index
+
+
+def _replace_set_param(set_content: str, key: str, new_value: float, *, is_int: bool = False) -> str:
+    lines, index = _parse_set_key_values(set_content)
+    formatted = str(round(new_value)) if is_int else (f"{new_value:.6f}".rstrip("0").rstrip(".") or "0")
+    if key in index:
+        idx, old_raw = index[key]
+        if "||" in old_raw:
+            parts = old_raw.split("||")
+            parts[0] = formatted
+            lines[idx] = f"{key}={'||'.join(parts)}"
+        else:
+            lines[idx] = f"{key}={formatted}"
+    else:
+        lines.append(f"{key}={formatted}")
+    return "\n".join(lines) + "\n"
+
+
+def build_plateau_neighbor_sets(
+    set_content: str,
+    mutated_param_keys: Iterable[str],
+    param_bounds: dict | None = None,
+    perturb_ratio: float = 0.10,
+    max_params: int = 3,
+) -> list[tuple[str, str]]:
+    """Build ±perturb_ratio neighbor .set variants for at most max_params mutated keys (2..6 neighbors)."""
+    _, index = _parse_set_key_values(set_content)
+    bounds = param_bounds or {}
+    keys = [k.strip() for k in mutated_param_keys if k and k.strip()][: max(1, min(3, max_params))]
+    if not keys:
+        keys = [k for k in sorted(bounds.keys()) if k in index][: max(1, min(3, max_params))]
+
+    neighbors: list[tuple[str, str]] = []
+    ratio = max(0.01, min(0.50, float(perturb_ratio)))
+    for key in keys:
+        raw_val = index[key][1].split("||", 1)[0].strip() if key in index else None
+        if raw_val is None:
+            continue
+        try:
+            center = float(raw_val)
+        except ValueError:
+            continue
+        b = bounds.get(key) if isinstance(bounds.get(key), dict) else {}
+        lo = float(b["min"]) if "min" in b else None
+        hi = float(b["max"]) if "max" in b else None
+        is_int = bool(b.get("integer", False))
+        delta = abs(center) * ratio if abs(center) > 1e-9 else (
+            ((hi - lo) * ratio) if (lo is not None and hi is not None and hi > lo) else ratio
+        )
+        for sign, tag in ((-1.0, "minus"), (1.0, "plus")):
+            candidate = center + sign * delta
+            if lo is not None:
+                candidate = max(lo, candidate)
+            if hi is not None:
+                candidate = min(hi, candidate)
+            neighbors.append((f"{key}_{tag}", _replace_set_param(set_content, key, candidate, is_int=is_int)))
+    return neighbors
+
+
+def execute_alpha_rsi_funnel(
+    *,
+    tester_dir: Path,
+    live_dirs: Iterable[Path],
+    ea_root: Path,
+    core_rel_paths: Iterable[str],
+    expert_rel_path: str,
+    symbol: str,
+    period: str,
+    train_start_utc_ms: int,
+    valid_end_utc_ms: int,
+    wfa_folds: int,
+    embargo_sec: int,
+    set_content: str,
+    set_filename: str,
+    report_prefix: str,
+    run_tester_fn,
+    deposit: float = 10000.0,
+    min_oos_trades: int = 100,
+    base_execution_mode_ms: int = 50,
+    slippage_stress_multiplier: float = 1.5,
+    plateau_perturb_ratio: float = 0.10,
+    mutated_param_keys: Iterable[str] = (),
+    param_bounds: dict | None = None,
+    require_live_dir_guards: bool = False,
+) -> dict:
+    """Execute isolated 3-stage MT5 Model=4 funnel:
+    Stage A: IS + OOS WFA (with fast early-exit on insufficient trades or non-positive OOS expectancy)
+    Stage B: Slippage/execution stress test (multiplier * base latency + stress spread/slippage)
+    Stage C: ±plateau_perturb_ratio neighborhood plateau test across mutated_param_keys (<=3 params).
+    """
+    live_list = list(live_dirs)
+    if require_live_dir_guards and not live_list:
+        raise ValueError("Redline violation: liveDirs guard list must not be empty for isolated MT5 Tester runs")
+    assert_portable_isolated(tester_dir, live_list)
+    core_sha = compute_core_manifest_sha256(ea_root, core_rel_paths)
+    folds = build_wfa_folds(
+        train_start_utc_ms,
+        valid_end_utc_ms,
+        max(1, int(wfa_folds)),
+        embargo_sec=max(0, int(embargo_sec)),
+        align_to_mt5_day=True,
+    )
+
+    is_fold_metrics: list[dict[str, float | int]] = []
+    oos_fold_metrics: list[dict[str, float | int]] = []
+    oos_trade_returns: list[float] = []
+    stage_report_hashes: dict[str, str] = {}
+    last_report_path: Path | None = None
+    last_snapshot_path: Path | None = None
+
+    # Stage A: IS + OOS WFA
+    for f in folds:
+        is_report_name = f"{report_prefix}_is_fold{f.fold_index}"
+        is_ini = render_tester_ini(
+            expert_rel_path=expert_rel_path,
+            symbol=symbol,
+            period=period,
+            from_utc_ms=f.train_start_utc_ms,
+            to_utc_ms=f.train_end_utc_ms,
+            set_filename=set_filename,
+            report_name=is_report_name,
+            deposit=int(deposit),
+            execution_mode_ms=base_execution_mode_ms,
+        )
+        is_rep, _ = run_tester_fn(is_ini, set_content, is_report_name, f"IS_FOLD_{f.fold_index}")
+        if is_rep and is_rep.is_file():
+            stage_report_hashes[f"is_fold_{f.fold_index}"] = sha256_file(is_rep)
+            parsed_is = parse_mt5_html_report_metrics(is_rep, deposit=deposit)
+            if parsed_is:
+                is_fold_metrics.append(parsed_is)
+
+        oos_report_name = f"{report_prefix}_oos_fold{f.fold_index}"
+        oos_ini = render_tester_ini(
+            expert_rel_path=expert_rel_path,
+            symbol=symbol,
+            period=period,
+            from_utc_ms=f.valid_start_utc_ms,
+            to_utc_ms=f.valid_end_utc_ms,
+            set_filename=set_filename,
+            report_name=oos_report_name,
+            deposit=int(deposit),
+            execution_mode_ms=base_execution_mode_ms,
+        )
+        oos_rep, snap_csv = run_tester_fn(oos_ini, set_content, oos_report_name, f"OOS_FOLD_{f.fold_index}")
+        if oos_rep and oos_rep.is_file():
+            last_report_path = oos_rep
+            stage_report_hashes[f"oos_fold_{f.fold_index}"] = sha256_file(oos_rep)
+            parsed_oos = parse_mt5_html_report_metrics(oos_rep, deposit=deposit)
+            if parsed_oos:
+                oos_fold_metrics.append(parsed_oos)
+        if snap_csv and snap_csv.is_file():
+            last_snapshot_path = snap_csv
+            oos_trade_returns.extend(parse_snapshot_csv_returns(snap_csv))
+
+    is_agg = aggregate_wfa_fold_metrics(is_fold_metrics, deposit=deposit)
+    oos_agg = aggregate_wfa_fold_metrics(oos_fold_metrics, deposit=deposit)
+    is_expectancy = float(is_agg.get("oosExpectancy", 0.0))
+    oos_trades = int(oos_agg.get("oosTrades", 0))
+    oos_expectancy = float(oos_agg.get("oosExpectancy", 0.0))
+    oos_pf = float(oos_agg.get("oosPf", 0.0))
+    oos_calmar = float(oos_agg.get("oosCalmar", 0.0))
+    wfa_ratio = float(oos_agg.get("wfaProfitableFoldRatio", 0.0))
+
+    result: dict = {
+        "coreManifestSha256": core_sha,
+        "wfaFoldCount": len(folds),
+        "stageReached": "WFA_OOS",
+        "earlyExited": False,
+        "isExpectancy": round(is_expectancy, 4),
+        "oosTrades": oos_trades,
+        "oosExpectancy": round(oos_expectancy, 4),
+        "oosPf": round(oos_pf, 4),
+        "oosCalmar": round(oos_calmar, 4),
+        "wfaProfitableFoldRatio": round(wfa_ratio, 4),
+        "stressExpectancy": 0.0,
+        "stressPf": 0.0,
+        "centerFitness": 0.0,
+        "plateauNeighborAvgFitness": 0.0,
+        "plateauHasCliffLoss": False,
+        "oosTradeReturns": oos_trade_returns,
+        "stageReportHashes": stage_report_hashes,
+        "lastReportPath": last_report_path,
+        "lastSnapshotPath": last_snapshot_path,
+    }
+
+    # Fast early exit before Stage B/C if Stage A already fails Gate 1 or non-positive OOS expectancy
+    if oos_trades < max(1, int(min_oos_trades)) or oos_expectancy <= 0.0:
+        result["earlyExited"] = True
+        return result
+
+    # Stage B: Slippage & latency stress test on full OOS span
+    oos_span_start = folds[0].valid_start_utc_ms
+    oos_span_end = folds[-1].valid_end_utc_ms
+    stress_exec_ms = max(100, int(round(max(base_execution_mode_ms, 50) * max(1.0, float(slippage_stress_multiplier)))))
+    stress_report_name = f"{report_prefix}_stress"
+    stress_ini = render_tester_ini(
+        expert_rel_path=expert_rel_path,
+        symbol=symbol,
+        period=period,
+        from_utc_ms=oos_span_start,
+        to_utc_ms=oos_span_end,
+        set_filename=set_filename,
+        report_name=stress_report_name,
+        deposit=int(deposit),
+        execution_mode_ms=stress_exec_ms,
+    )
+    stress_set = _replace_set_param(set_content, "AlphaStressSlippageMult", float(slippage_stress_multiplier))
+    stress_rep, _ = run_tester_fn(stress_ini, stress_set, stress_report_name, "STRESS")
+    result["stageReached"] = "STRESS"
+    if stress_rep and stress_rep.is_file():
+        last_report_path = stress_rep
+        stage_report_hashes["stress"] = sha256_file(stress_rep)
+        parsed_stress = parse_mt5_html_report_metrics(stress_rep, deposit=deposit)
+        result["stressExpectancy"] = round(float(parsed_stress.get("oosExpectancy", 0.0)), 4)
+        result["stressPf"] = round(float(parsed_stress.get("oosPf", 0.0)), 4)
+
+    # Stage C: ±plateau_perturb_ratio neighborhood plateau test across mutated_param_keys
+    center_fitness = round(max(0.0, oos_calmar) * min(max(0.0, oos_pf), 3.0) * max(0.0, wfa_ratio), 6)
+    neighbors = build_plateau_neighbor_sets(
+        set_content,
+        mutated_param_keys=mutated_param_keys,
+        param_bounds=param_bounds,
+        perturb_ratio=plateau_perturb_ratio,
+    )
+    neighbor_fitnesses: list[float] = []
+    has_cliff_loss = False
+    for label, n_set in neighbors:
+        n_rep_name = f"{report_prefix}_plateau_{label}"
+        n_ini = render_tester_ini(
+            expert_rel_path=expert_rel_path,
+            symbol=symbol,
+            period=period,
+            from_utc_ms=oos_span_start,
+            to_utc_ms=oos_span_end,
+            set_filename=f"n_{label}_{set_filename}",
+            report_name=n_rep_name,
+            deposit=int(deposit),
+            execution_mode_ms=base_execution_mode_ms,
+        )
+        n_rep, _ = run_tester_fn(n_ini, n_set, n_rep_name, f"PLATEAU_{label}")
+        if n_rep and n_rep.is_file():
+            stage_report_hashes[f"plateau_{label}"] = sha256_file(n_rep)
+            parsed_n = parse_mt5_html_report_metrics(n_rep, deposit=deposit)
+            n_exp = float(parsed_n.get("oosExpectancy", 0.0))
+            n_pf = float(parsed_n.get("oosPf", 0.0))
+            n_calmar = float(parsed_n.get("oosCalmar", 0.0))
+            if n_exp <= 0.0 or n_pf < 1.0:
+                has_cliff_loss = True
+            neighbor_fitnesses.append(max(0.0, n_calmar) * min(max(0.0, n_pf), 3.0) * max(0.0, wfa_ratio))
+
+    result["stageReached"] = "PLATEAU"
+    result["centerFitness"] = center_fitness
+    result["plateauNeighborAvgFitness"] = (
+        round(sum(neighbor_fitnesses) / len(neighbor_fitnesses), 6) if neighbor_fitnesses else 0.0
+    )
+    result["plateauHasCliffLoss"] = has_cliff_loss
+    result["lastReportPath"] = last_report_path
+    result["lastSnapshotPath"] = last_snapshot_path
+    return result
+
+
+if __name__ == "__main__":
+    import argparse
+
+    parser = argparse.ArgumentParser(description="α-Rsi MT5 Headless Harness helper CLI")
+    parser.add_argument(
+        "--print-core-sha",
+        action="store_true",
+        help="Compute and print the canonical 64-char SHA-256 manifest digest for Core/ files",
+    )
+    parser.add_argument(
+        "--ea-root",
+        type=str,
+        default=".",
+        help="Path to the EA root directory containing Core/ and Slots/",
+    )
+    parser.add_argument(
+        "--core-files",
+        type=str,
+        default="Core/FeatureExtractor.mqh,Core/FeatureSnapshotLogger.mqh",
+        help="Comma-separated POSIX relative paths under Core/",
+    )
+    args = parser.parse_args()
+    if args.print_core_sha:
+        files = [f.strip() for f in args.core_files.split(",") if f.strip()]
+        print(compute_core_manifest_sha256(Path(args.ea_root), files))

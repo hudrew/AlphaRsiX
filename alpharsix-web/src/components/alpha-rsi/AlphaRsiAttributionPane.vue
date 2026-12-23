@@ -86,7 +86,54 @@
           {{ p.label }}
         </el-button>
       </div>
+
+      <!-- COMPARE Mode Controls -->
+      <div v-if="filters.runMode === 'COMPARE'" class="compare-bar">
+        <el-tag size="small" type="primary" effect="plain">实盘 vs 回测逐单对照</el-tag>
+        <el-input
+          v-model="compareParams.liveSourceRefId"
+          size="small"
+          clearable
+          placeholder="实盘 sourceRefId（留空匹配全部 LIVE）"
+          style="width: 210px"
+          @change="loadReconcile"
+        />
+        <el-input
+          v-model="compareParams.backtestSourceRefId"
+          size="small"
+          clearable
+          placeholder="回测 sourceRefId（留空匹配全部 BACKTEST）"
+          style="width: 225px"
+          @change="loadReconcile"
+        />
+        <span class="preset-label">时间容差 (秒):</span>
+        <el-input-number
+          v-model="compareParams.toleranceSec"
+          size="small"
+          :min="1"
+          :max="60"
+          style="width: 90px"
+          @change="loadReconcile"
+        />
+        <el-button size="small" type="primary" plain @click="loadReconcile">执行对照</el-button>
+      </div>
     </el-card>
+
+    <el-alert
+      v-if="filters.signalAction === 'FILTERED_BY_SLOT'"
+      title="当前展示为被拦截信号的反事实影子归因（Shadow R），用于评估过滤插槽的净救回价值。"
+      type="warning"
+      show-icon
+      :closable="false"
+    />
+
+    <el-alert
+      v-if="filters.runMode === 'ALL' && mixedModeBreakdownText"
+      :title="`当前为全模式混合统计（请勿将实盘与回测盈亏混算决策）：${mixedModeBreakdownText}`"
+      type="info"
+      show-icon
+      :closable="false"
+    />
 
     <!-- 6 KPI Cards -->
     <div class="kpi-grid">
@@ -241,12 +288,22 @@
           <el-input v-model="importForm.sourceRefId" placeholder="例如 account_12345 或 archive_id" />
         </el-form-item>
         <el-form-item label="快照内容">
-          <el-input
-            v-model="importForm.content"
-            type="textarea"
-            :rows="8"
-            placeholder="粘贴 FeatureSnapshotLogger.mqh 导出的 CSV 或 JSONL 内容..."
-          />
+          <div style="width: 100%; display: flex; flex-direction: column; gap: 6px">
+            <div style="display: flex; align-items: center; gap: 8px">
+              <input
+                type="file"
+                accept=".csv,.jsonl,.txt"
+                @change="onSnapshotFileSelected"
+              />
+              <span class="role-hint">支持自动识别 UTF-8 / UTF-16 LE BOM 文件上传或下方粘贴</span>
+            </div>
+            <el-input
+              v-model="importForm.content"
+              type="textarea"
+              :rows="8"
+              placeholder="粘贴 FeatureSnapshotLogger.mqh 导出的 CSV 或 JSONL 内容..."
+            />
+          </div>
         </el-form-item>
       </el-form>
       <template #footer>
@@ -288,6 +345,7 @@ import type {
   ReconcileResponse,
   SeedCampaignDraft
 } from '@/types/alphaRsi';
+import { readTextFileAutoEncoding } from '@/utils/fileEncoding';
 import FactorHeatmapCard from './FactorHeatmapCard.vue';
 import ExitDiagnosticsCard from './ExitDiagnosticsCard.vue';
 import AttributionAiDrawer from './AttributionAiDrawer.vue';
@@ -298,15 +356,17 @@ const emit = defineEmits<{
 }>();
 
 const alphaStore = useAlphaRsiStore();
-const isAdmin = computed(() => alphaStore.health?.currentRole !== 'VIEWER');
+const isAdmin = computed(() => alphaStore.isAdmin);
 const effectiveRunMode = computed(() => (filters.runMode === 'COMPARE' ? 'ALL' : filters.runMode));
 
 const factorOptions = [
   { label: '交易盘口时段', value: 'session_bucket' },
   { label: 'UTC 小时', value: 'hour_utc' },
+  { label: '星期 (UTC)', value: 'weekday_utc' },
   { label: '60m ATR 分位', value: 'atr_pct_rank_60m' },
   { label: '5s 波动/ATR', value: 'move_5s_atr_ratio' },
   { label: '点差/ATR 比', value: 'spread_atr_ratio' },
+  { label: '点差 (pips)', value: 'spread_pips' },
   { label: '偏离 EMA20 (ATR)', value: 'dist_ema20_atr' },
   { label: '持仓时长 (秒)', value: 'hold_duration_sec' },
   { label: '事件前距离 (分)', value: 'mins_to_high_impact_event' },
@@ -489,14 +549,52 @@ async function loadExitDiagnostics(): Promise<void> {
   });
 }
 
+const compareParams = reactive({
+  liveSourceRefId: '',
+  backtestSourceRefId: '',
+  toleranceSec: 5
+});
+
+const mixedModeBreakdownText = computed(() => {
+  const bd = summary.value?.breakdownByRunMode;
+  if (!bd) return '';
+  const keys = Object.keys(bd);
+  if (keys.length <= 1) return '';
+  return keys
+    .map((k) => {
+      const m = bd[k];
+      return `${k}: n=${m.executedCount}, 净利 $${m.netProfitUsd.toFixed(2)}, 期望 ${m.expectancyR >= 0 ? '+' : ''}${m.expectancyR.toFixed(3)}R`;
+    })
+    .join(' ｜ ');
+});
+
+async function onSnapshotFileSelected(ev: Event): Promise<void> {
+  const input = ev.target as HTMLInputElement;
+  const file = input.files?.[0];
+  if (!file) return;
+  try {
+    importForm.content = await readTextFileAutoEncoding(file);
+    if (!importForm.sourceRefId || importForm.sourceRefId === 'manual_import') {
+      importForm.sourceRefId = file.name.replace(/\.[^.]+$/, '');
+    }
+    ElMessage.success(`已读取文件 ${file.name} (${importForm.content.length} 字符)`);
+  } catch (err: unknown) {
+    ElMessage.error(err instanceof Error ? err.message : '读取快照文件失败');
+  } finally {
+    input.value = '';
+  }
+}
+
 async function loadReconcile(): Promise<void> {
   const { fromUtcMs, toUtcMs } = resolveTimeBounds();
   reconcileResult.value = await fetchReconcile({
     symbol: filters.symbol,
+    liveSourceRefId: compareParams.liveSourceRefId.trim() || undefined,
+    backtestSourceRefId: compareParams.backtestSourceRefId.trim() || undefined,
     magicNumber: filters.magicNumber ?? null,
     fromUtcMs,
     toUtcMs,
-    toleranceSec: 5
+    toleranceSec: compareParams.toleranceSec
   });
 }
 
@@ -535,10 +633,12 @@ async function refreshAll(): Promise<void> {
       }),
       fetchReconcile({
         symbol: filters.symbol,
+        liveSourceRefId: compareParams.liveSourceRefId.trim() || undefined,
+        backtestSourceRefId: compareParams.backtestSourceRefId.trim() || undefined,
         magicNumber: filters.magicNumber ?? null,
         fromUtcMs,
         toUtcMs,
-        toleranceSec: 5
+        toleranceSec: compareParams.toleranceSec
       }),
       fetchDiagnoses(filters.symbol, 15)
     ]);
@@ -643,6 +743,15 @@ onMounted(() => {
 }
 .preset-row {
   margin-top: 8px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.compare-bar {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border-hairline);
   display: flex;
   align-items: center;
   flex-wrap: wrap;

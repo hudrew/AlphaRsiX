@@ -1,7 +1,11 @@
 from __future__ import annotations
 
 # Immutable safety & statistical redline constants (aligned with Docs 18 & 19)
-FORBIDDEN_DATASET_ROLES: frozenset[str] = frozenset({"HOLDOUT", "BLIND", "TEST_HOLDOUT"})
+FORBIDDEN_DATASET_ROLES: frozenset[str] = frozenset({"HOLDOUT", "BLIND", "TEST_HOLDOUT", "FINAL_TEST"})
+FORBIDDEN_ROLE_SUBSTRINGS: tuple[str, ...] = ("HOLDOUT", "BLIND", "FINAL_TEST")
+ALLOWED_DATASET_ROLES: frozenset[str] = frozenset(
+    {"TRAIN", "VALID", "TRAIN_VALID", "LIVE_OBS", "UNASSIGNED"}
+)
 LOW_SAMPLE_CELL_THRESHOLD: int = 15
 DEFAULT_MIN_OOS_TRADES: int = 100
 DEFAULT_MIN_WFA_PROFITABLE_FOLD_RATIO: float = 0.60

@@ -162,27 +162,39 @@ class AlphaRsiServiceTest {
 
     @Test
     void shouldSaveEaProfileAndPersistHardenedHarnessConfig() {
+        String validCoreSha = "1".repeat(64);
         var profile = service.saveProfile(new AlphaRsiDtos.EaProfileRequest(
-                null, "MyGoldBreakoutEA", "XAUUSD", 202601L, "D:/MT5/Experts/MyGoldBreakoutEA.mq5",
+                null, "MyGoldBreakoutEA", "XAUUSD", 202601L, "Core/MyGoldBreakoutEA.mq5",
                 List.of("Core/FeatureExtractor.mqh"), List.of("Slots/AlphaParams.mqh"),
                 Map.of("InpMaxSpreadAtrRatio", Map.of("min", 0.1, "max", 0.5, "step", 0.05)),
-                "InpMaxSpreadAtrRatio=0.35"));
-        assertEquals(64, profile.coreManifestSha256().length());
+                "InpMaxSpreadAtrRatio=0.35", "ACTIVE", validCoreSha));
+        assertEquals(validCoreSha, profile.coreManifestSha256());
         assertEquals(1, service.listProfiles().size());
+
+        // Missing coreManifestSha256 without local EA root must be rejected (no fake path-string SHA)
+        assertThrows(BizException.class, () -> service.saveProfile(new AlphaRsiDtos.EaProfileRequest(
+                null, "NoHashEA", "XAUUSD", 1L, "Core/EA.mq5",
+                List.of("Core/FeatureExtractor.mqh"), List.of("Slots/AlphaParams.mqh"),
+                Map.of(), "")));
+        // Absolute path in baseMq5Path must be rejected
+        assertThrows(BizException.class, () -> service.saveProfile(new AlphaRsiDtos.EaProfileRequest(
+                null, "AbsPathEA", "XAUUSD", 1L, "D:/MT5/Experts/EA.mq5",
+                List.of("Core/FeatureExtractor.mqh"), List.of("Slots/AlphaParams.mqh"),
+                Map.of(), "", "ACTIVE", validCoreSha)));
 
         // Core/ files must never be allowed in evolvableSlots; path traversal & invalid bounds must be rejected
         assertThrows(BizException.class, () -> service.saveProfile(new AlphaRsiDtos.EaProfileRequest(
-                null, "BadSlotEA", "XAUUSD", 1L, "EA.mq5",
+                null, "BadSlotEA", "XAUUSD", 1L, "Core/EA.mq5",
                 List.of("Core/FeatureExtractor.mqh"), List.of("Core/AlphaRsiMain.mq5"),
-                Map.of(), "")));
+                Map.of(), "", "ACTIVE", validCoreSha)));
         assertThrows(BizException.class, () -> service.saveProfile(new AlphaRsiDtos.EaProfileRequest(
                 null, "BadPathEA", "XAUUSD", 1L, "../escape.mq5",
                 List.of("Core/FeatureExtractor.mqh"), List.of("Slots/AlphaParams.mqh"),
-                Map.of(), "")));
+                Map.of(), "", "ACTIVE", validCoreSha)));
         assertThrows(BizException.class, () -> service.saveProfile(new AlphaRsiDtos.EaProfileRequest(
-                null, "BadBoundEA", "XAUUSD", 1L, "EA.mq5",
+                null, "BadBoundEA", "XAUUSD", 1L, "Core/EA.mq5",
                 List.of("Core/FeatureExtractor.mqh"), List.of("Slots/AlphaParams.mqh"),
-                Map.of("InpX", Map.of("min", 10, "max", 5)), "")));
+                Map.of("InpX", Map.of("min", 10, "max", 5)), "", "ACTIVE", validCoreSha)));
 
         // Attempt to weaken gates below hard floors -> clamped to safety floors and persisted to YAML
         var clamped = service.updateHarnessConfig(new AlphaRsiDtos.HarnessConfig(
@@ -234,10 +246,10 @@ class AlphaRsiServiceTest {
     @Test
     void shouldRecordOfflineTrialsWithoutCreatingUnverifiedCandidates() {
         var profile = service.saveProfile(new AlphaRsiDtos.EaProfileRequest(
-                null, "XauBreakoutEA", "XAUUSD", 1001L, "D:/MT5/Experts/XauBreakoutEA.mq5",
+                null, "XauBreakoutEA", "XAUUSD", 1001L, "Core/XauBreakoutEA.mq5",
                 List.of("Core/FeatureExtractor.mqh"), List.of("Slots/AlphaParams.mqh"),
                 Map.of("InpMaxSpreadAtrRatio", Map.of("min", 0.10, "max", 0.50, "step", 0.05)),
-                "InpMaxSpreadAtrRatio=0.30\n"));
+                "InpMaxSpreadAtrRatio=0.30\n", "ACTIVE", "2".repeat(64)));
 
         long t0 = 1750000000000L;
         long day = 86_400_000L;
@@ -254,9 +266,9 @@ class AlphaRsiServiceTest {
         var camp = service.createCampaign(new AlphaRsiDtos.CreateCampaignRequest(
                 "XAUUSD L1 Sprint", profile.profileId(), null, "XAUUSD", "L1_SET", "TRAIN_VALID",
                 t0, t0 + 10 * day, t0 + 11 * day, t0 + 20 * day, 4, 5, Map.of(), 3600), "admin");
-        assertEquals("RUNNING", camp.status());
+        assertEquals("CREATED", camp.status());
         assertEquals(3600, camp.embargoSec());
-        assertEquals(1, service.getHealth().runningCampaigns());
+        assertEquals(0, service.getHealth().runningCampaigns());
 
         // Weakening global config AFTER campaign creation must NOT weaken the campaign's frozen minOosTrades=100
         service.updateHarnessConfig(new AlphaRsiDtos.HarnessConfig(
@@ -270,6 +282,8 @@ class AlphaRsiServiceTest {
         assertEquals("REJECTED_GATES", rejectedTrial.finalVerdict());
         assertEquals("GATE_MIN_TRADES", rejectedTrial.rejectCode());
         assertTrue(service.listCandidates().isEmpty());
+        // Offline /step dry-run must NOT pollute profile cumulative_trials_n
+        assertEquals(0, store.countProfileCumulativeTrials(profile.profileId()));
 
         // Step 2: metrics pass in isolation but are not verified Tester evidence
         var passedTrial = service.stepCampaign(camp.campaignId(), new AlphaRsiDtos.StepCampaignRequest(
@@ -288,16 +302,23 @@ class AlphaRsiServiceTest {
     }
 
     @Test
-    void shouldRejectUnverifiedPromotionAndPreserveEvidenceOnRetirement() {
+    void shouldEnforceSixStagePromotionFlowAndPreserveEvidenceOnRetirement() {
         store.upsertPromotion(new AlphaRsiDtos.CandidatePromotionRecord(
                 "fixture", "trial", "profile", "XAUUSD", "DEMO_OBSERVE", "prereg", true,
                 Map.of("pf", 1.38), "demo", 1L, 20, null, null, null, null, 1L, 1L));
 
-        for (String target : List.of("OOS_REQUESTED", "OOS_PASS", "DEMO_OBSERVE", "APPROVED_EXPORT")) {
+        // Skipping stages or signing off with < 30 demo trades / missing reviewerNote must be rejected
+        for (String target : List.of("OOS_REQUESTED", "OOS_PASS", "DEMO_OBSERVE")) {
             assertThrows(BizException.class, () -> service.transitionCandidate("fixture",
                     new AlphaRsiDtos.TransitionCandidateRequest(target, "new", true, Map.of("pf", 100),
                             "other-demo", 100, "a".repeat(64), "unverified"), "admin"));
         }
+        assertThrows(BizException.class, () -> service.transitionCandidate("fixture",
+                new AlphaRsiDtos.TransitionCandidateRequest("APPROVED_EXPORT", null, null, null,
+                        null, 20, null, "too few demo trades"), "admin"));
+        assertThrows(BizException.class, () -> service.transitionCandidate("fixture",
+                new AlphaRsiDtos.TransitionCandidateRequest("APPROVED_EXPORT", null, null, null,
+                        null, 35, null, ""), "admin"));
         assertEquals("DEMO_OBSERVE", store.getPromotion("fixture").stage());
 
         var retired = service.transitionCandidate("fixture", new AlphaRsiDtos.TransitionCandidateRequest(
@@ -310,14 +331,15 @@ class AlphaRsiServiceTest {
 
     @Test
     void shouldHandleReceiptLoopCoreIntegrityEarlyStopAndExportManifest() throws Exception {
-        // Real local Core/ directory so saveProfile computes content SHA-256 matching alpha_rsi_harness.py
+        // Real local Core/ directory configured via rsiEaRootDir so saveProfile computes content SHA-256 matching alpha_rsi_harness.py
         Path eaRoot = tempDir.resolve("AlphaRsi");
         Path coreDir = eaRoot.resolve("Core");
         Files.createDirectories(coreDir);
         Files.writeString(coreDir.resolve("FeatureExtractor.mqh"), "// core v1\n");
+        props.setRsiEaRootDir(eaRoot.toString());
 
         var profile = service.saveProfile(new AlphaRsiDtos.EaProfileRequest(
-                null, "LocalCoreEA", "XAUUSD", 202609L, coreDir.resolve("AlphaRsiMain.mq5").toString(),
+                null, "LocalCoreEA", "XAUUSD", 202609L, "Core/AlphaRsiMain.mq5",
                 List.of("Core/FeatureExtractor.mqh"), List.of("Slots/AlphaParams.mqh"),
                 Map.of("InpMaxSpreadAtrRatio", Map.of("min", 0.10, "max", 0.50, "step", 0.05)),
                 "InpMaxSpreadAtrRatio=0.30\n"));
@@ -360,6 +382,19 @@ class AlphaRsiServiceTest {
         assertEquals(Boolean.TRUE, r1.trial().compilePassed());
         assertEquals(returns, r1.trial().oosMetrics().get("trade_returns_pct"));
         assertEquals("SUCCESS_PATTERN", service.listMemories(camp.campaignId(), 5).get(0).lessonType());
+        assertEquals(1, store.countProfileCumulativeTrials(profile.profileId()));
+
+        // Duplicate receipt with identical jobId must be idempotent (no duplicate trial or N increment)
+        var r1Dup = service.ingestTesterReceiptAndAdvance(
+                camp.campaignId(),
+                new AlphaRsiDtos.TesterReceiptRequest(
+                        "job_ok_1", null, null, "b".repeat(64), profile.coreManifestSha256(), "d".repeat(64),
+                        true, "", 4, 140, 0.40, 0.30, 0.75, 0.20, 1.35, 1.20, 0.95, false,
+                        2.0, 1.55, 0.9, returns, 0.2, false, Map.of("note", "gen1-retry")),
+                "mt5-tester-agent");
+        assertEquals(r1.trial().trialId(), r1Dup.trial().trialId());
+        assertFalse(r1Dup.autoAdvancedNextGen());
+        assertEquals(1, store.countProfileCumulativeTrials(profile.profileId()));
 
         // Two consecutive non-improving receipts must trigger EARLY_STOPPED (patience = 2)
         service.ingestTesterReceiptAndAdvance(
@@ -392,24 +427,22 @@ class AlphaRsiServiceTest {
         assertTrue(viols.contains("NO_UNCLOSED_BAR_SHIFT_ZERO"));
         assertTrue(viols.contains("NO_ABSOLUTE_PRICE_HARDCODE"));
 
-        // A canonical stage without an independently signed export remains blocked,
-        // while one carrying a verified exportBundleSha256 + holdout proof builds the manifest cleanly.
+        // Legacy/tampered records without matching frozen manifest JSON remain blocked
         store.upsertPromotion(new AlphaRsiDtos.CandidatePromotionRecord(
                 "promo_approved", r1.trial().trialId(), profile.profileId(), "XAUUSD", "APPROVED_EXPORT",
                 "prereg_01", true, Map.of("pf", 1.4), "demo_1", 1L, 50, null, "approved", "admin", 2L, 1L, 2L));
         assertThrows(BizException.class, () -> service.buildExportBundleManifest("promo_approved", "admin"));
 
+        // Tampered exportManifestJson must trigger hash mismatch conflict
         store.upsertPromotion(new AlphaRsiDtos.CandidatePromotionRecord(
-                "promo_signed", r1.trial().trialId(), profile.profileId(), "XAUUSD", "APPROVED_EXPORT",
-                "prereg_02", true, Map.of("pf", 1.45), "demo_1", 1L, 60, "f".repeat(64), "signed", "admin", 3L, 1L, 3L));
-        var manifest = service.buildExportBundleManifest("promo_signed", "admin");
-        assertEquals("APPROVED_EXPORT", manifest.stage());
-        assertFalse(manifest.autoLiveDeployAllowed());
-        assertEquals(64, manifest.exportBundleSha256().length());
+                "promo_tampered", r1.trial().trialId(), profile.profileId(), "XAUUSD", "APPROVED_EXPORT",
+                "prereg_02", true, Map.of("pf", 1.45), "demo_1", 1L, 60, "f".repeat(64), "signed", "admin", 3L, 1L, 3L,
+                null, "{\"tampered\":true}"));
+        assertThrows(BizException.class, () -> service.buildExportBundleManifest("promo_tampered", "admin"));
     }
 
     @Test
-    void shouldPersistV8ConfigAndKeepTesterReceiptsOutOfPromotion() throws Exception {
+    void shouldCompleteEndToEndSixStagePromotionHoldoutAndTamperEvidentManifest() throws Exception {
         // 1. Role-aware health & extended HarnessConfig round-trip
         assertEquals("VIEWER", service.getHealth("VIEWER").currentRole());
         assertEquals("ADMIN", service.getHealth("ADMIN").currentRole());
@@ -428,9 +461,10 @@ class AlphaRsiServiceTest {
         Path coreDir = eaRoot.resolve("Core");
         Files.createDirectories(coreDir);
         Files.writeString(coreDir.resolve("FeatureExtractor.mqh"), "// core p2\n");
+        props.setRsiEaRootDir(eaRoot.toString());
 
         var profile = service.saveProfile(new AlphaRsiDtos.EaProfileRequest(
-                null, "P2PromoEA", "XAUUSD", 202611L, coreDir.resolve("AlphaRsiMain.mq5").toString(),
+                null, "P2PromoEA", "XAUUSD", 202611L, "Core/AlphaRsiMain.mq5",
                 List.of("Core/FeatureExtractor.mqh"), List.of("Slots/AlphaParams.mqh"),
                 Map.of("InpMaxSpreadAtrRatio", Map.of("min", 0.10, "max", 0.50, "step", 0.05)),
                 "InpMaxSpreadAtrRatio=0.30\n"));
@@ -439,11 +473,12 @@ class AlphaRsiServiceTest {
         long day = 86_400_000L;
         String datasetSha = "9".repeat(64);
         var camp = service.createCampaign(new AlphaRsiDtos.CreateCampaignRequest(
-                "P2 Offline Receipt", profile.profileId(), null, "XAUUSD", "L1_SET", "TRAIN_VALID",
+                "P2 End-to-End Promotion", profile.profileId(), null, "XAUUSD", "L1_SET", "TRAIN_VALID",
                 t0, t0 + 10 * day, t0 + 11 * day, t0 + 20 * day, 4, 5, Map.of(), 3600,
-                datasetSha, "LONDON_NY"), "admin");
+                datasetSha, "HIGH_VOL_TREND"), "admin");
+        assertEquals("CREATED", camp.status());
         assertEquals(datasetSha, camp.datasetVersionSha256());
-        assertEquals("LONDON_NY", camp.regimeFilter());
+        assertEquals("HIGH_VOL_TREND", camp.regimeFilter());
         assertEquals(2.0, ((Number) camp.harnessPolicy().get("slippage_stress_multiplier")).doubleValue());
         assertEquals(0.15, ((Number) camp.harnessPolicy().get("plateau_perturb_ratio")).doubleValue());
 
@@ -451,12 +486,7 @@ class AlphaRsiServiceTest {
         assertThrows(BizException.class, () -> service.importFromMt5Archive(
                 new AlphaRsiDtos.ImportFromMt5ArchiveRequest("arch_01", "HOLDOUT", 0L, null)));
 
-        service.stopCampaign(camp.campaignId(), "admin");
-        service.startCampaign(camp.campaignId(), "admin");
-        assertEquals(datasetSha, service.listCampaigns().get(0).datasetVersionSha256());
-        assertEquals("LONDON_NY", service.listCampaigns().get(0).regimeFilter());
-
-        // 3. A Tester receipt can pass statistical gates without becoming a candidate
+        // 3. Real Tester receipt passes 4 gates -> automatically creates BACKTEST_PASS candidate
         var r1 = service.ingestTesterReceiptAndAdvance(
                 camp.campaignId(),
                 new AlphaRsiDtos.TesterReceiptRequest(
@@ -466,7 +496,84 @@ class AlphaRsiServiceTest {
                         0.2, false, Map.of("note", "fixture")),
                 "mt5-tester-agent");
         assertEquals("PASSED", r1.trial().finalVerdict());
-        assertTrue(service.listCandidates().isEmpty());
-        assertEquals(datasetSha, service.listCampaigns().get(0).datasetVersionSha256());
+        assertEquals(1, service.listCandidates().size());
+        var promo = service.listCandidates().get(0);
+        assertEquals("BACKTEST_PASS", promo.stage());
+        assertEquals(r1.trial().trialId(), promo.trialId());
+
+        // 4. Register single-use HOLDOUT slot -> BACKTEST_PASS -> OOS_REQUESTED (consumes slot atomically)
+        var slot = service.registerHoldoutSlot(new AlphaRsiDtos.CreateHoldoutSlotRequest(
+                "XAUUSD", t0 + 25 * day, t0 + 40 * day, "c".repeat(64)));
+        var oosReq = service.transitionCandidate(promo.promotionId(), new AlphaRsiDtos.TransitionCandidateRequest(
+                "OOS_REQUESTED", null, null, null, null, null, null, "request blind test",
+                slot.holdoutSlotId(), null, null), "admin");
+        assertEquals("OOS_REQUESTED", oosReq.stage());
+        assertEquals("CONSUMED", store.getHoldoutSlot(slot.holdoutSlotId()).status());
+        // Second consumption of same HOLDOUT slot must fail with 409 CONFLICT
+        assertThrows(BizException.class, () -> service.consumeHoldoutSlot(slot.holdoutSlotId(), promo.promotionId()));
+
+        // 5. OOS_REQUESTED -> OOS_PASS (requires 64-char report SHA-256 & summary)
+        var oosPass = service.transitionCandidate(promo.promotionId(), new AlphaRsiDtos.TransitionCandidateRequest(
+                "OOS_PASS", null, true, Map.of("pf", 1.42, "trades", 112), null, null, null, "blind test passed",
+                null, "d".repeat(64), null), "admin");
+        assertEquals("OOS_PASS", oosPass.stage());
+        assertEquals(Boolean.TRUE, oosPass.holdoutPass());
+
+        // 6. OOS_PASS -> DEMO_OBSERVE -> APPROVED_EXPORT (ADMIN sign-off with frozen manifest hash)
+        var demoObs = service.transitionCandidate(promo.promotionId(), new AlphaRsiDtos.TransitionCandidateRequest(
+                "DEMO_OBSERVE", null, null, null, "MT5_DEMO_9901", 35, null, "start demo",
+                null, null, t0 + 41 * day), "admin");
+        assertEquals("DEMO_OBSERVE", demoObs.stage());
+
+        // VIEWER cannot sign off APPROVED_EXPORT
+        assertThrows(BizException.class, () -> service.transitionCandidate(promo.promotionId(),
+                new AlphaRsiDtos.TransitionCandidateRequest("APPROVED_EXPORT", null, null, null,
+                        null, 35, null, "viewer attempt"), "viewer"));
+
+        var approved = service.transitionCandidate(promo.promotionId(), new AlphaRsiDtos.TransitionCandidateRequest(
+                "APPROVED_EXPORT", null, null, null, null, 35, null, "Admin verified demo & holdout"), "admin");
+        assertEquals("APPROVED_EXPORT", approved.stage());
+        assertNotNull(approved.exportBundleSha256());
+        assertNotNull(approved.exportManifestJson());
+
+        // Export manifest returns exact frozen JSON and matches stored exportBundleSha256 byte-for-byte
+        var m1 = service.buildExportBundleManifest(promo.promotionId(), "admin");
+        var m2 = service.buildExportBundleManifest(promo.promotionId(), "admin");
+        assertEquals(approved.exportBundleSha256(), m1.exportBundleSha256());
+        assertEquals(m1.exportBundleSha256(), m2.exportBundleSha256());
+        assertEquals(m1.manifestJson(), m2.manifestJson());
+        assertFalse(m1.autoLiveDeployAllowed());
+    }
+
+    @Test
+    void shouldEnforceStrictPipSizeShadowHeatmapAndMixedModeBreakdown() {
+        // 1. Unregistered symbol without explicit pipSize must fail fast instead of defaulting to gold 0.1
+        String unknownSymCsv = "signal_uid,symbol,direction,signal_action,open_time_utc_ms,atr_m1_pips\n"
+                + "flt_eur_1,EURUSD,BUY,FILTERED_BY_SLOT,1767000000000,10.0\n";
+        service.importSnapshots(new AlphaRsiDtos.ImportSnapshotsRequest(
+                "BACKTEST", "TRAIN", "eur_shadow", null, "CSV", unknownSymCsv));
+        assertThrows(BizException.class, () -> service.backfillShadowOutcomes(new AlphaRsiDtos.BackfillShadowRequest(
+                "EURUSD", 1.5, 1.0, 600, null,
+                List.of(new AlphaRsiDtos.ShadowBar(1767000000000L, 1.1000, 1.1020, 1.0990, 1.1010)))));
+
+        // 2. FILTERED_BY_SLOT-only heatmap must aggregate shadow_r_multiple and mark valueSource=SHADOW
+        String shadowCsv = "signal_uid,symbol,direction,signal_action,open_time_utc_ms,session_bucket,atr_pct_rank_60m,shadow_r_multiple\n"
+                + "sh1,XAUUSD,BUY,FILTERED_BY_SLOT,1767001000000,NY_OVERLAP,0.3,-0.8\n"
+                + "sh2,XAUUSD,SELL,FILTERED_BY_SLOT,1767002000000,NY_OVERLAP,0.4,-0.6\n";
+        service.importSnapshots(new AlphaRsiDtos.ImportSnapshotsRequest(
+                "BACKTEST", "TRAIN", "shadow_hm", null, "CSV", shadowCsv));
+        var shadowHm = service.computeHeatmap(new AlphaRsiDtos.HeatmapRequest(
+                "XAUUSD", "BACKTEST", null, "FILTERED_BY_SLOT", null, null,
+                "session_bucket", "atr_pct_rank_60m", 3, "expectancy_r"));
+        assertEquals("SHADOW", shadowHm.valueSource());
+        assertFalse(shadowHm.cells().isEmpty());
+        assertTrue(shadowHm.cells().stream().anyMatch(c -> c.count() > 0 && c.expectancyR() < 0));
+
+        // 3. Mixed LIVE + BACKTEST summary must include breakdownByRunMode
+        service.importSyntheticFixture();
+        var summary = service.getSummary("XAUUSD", "ALL", null, "ALL", null, null);
+        assertNotNull(summary.breakdownByRunMode());
+        assertTrue(summary.breakdownByRunMode().containsKey("LIVE"));
+        assertTrue(summary.breakdownByRunMode().containsKey("BACKTEST"));
     }
 }

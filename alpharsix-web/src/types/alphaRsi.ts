@@ -55,6 +55,16 @@ export interface AttributionSummary {
   avgSlippagePips: number | null;
   liveVsBacktestSlippageDeltaPips: number | null;
   computedBy: string;
+  breakdownByRunMode?: Record<
+    string,
+    {
+      executedCount: number;
+      netProfitUsd: number;
+      winRate: number;
+      profitFactor: number;
+      expectancyR: number;
+    }
+  >;
 }
 
 export interface HeatmapCell {
@@ -95,6 +105,7 @@ export interface HeatmapResponse {
   cells: HeatmapCell[];
   xSeries: BucketStats[];
   computedBy: string;
+  valueSource?: 'EXECUTED' | 'SHADOW';
 }
 
 export interface PercentileSummary {
@@ -114,6 +125,7 @@ export interface MfeMaeStats {
   lossMfeAtr: PercentileSummary;
   lossMaeAtr: PercentileSummary;
   avgMfeCaptureRatio: number | null;
+  mfeCaptureUnit?: 'ATR_NORMALIZED' | 'R_NORMALIZED' | 'UNAVAILABLE';
 }
 
 export interface FilterValueAddStats {
@@ -354,6 +366,7 @@ export interface CampaignRecord {
   updatedAtUtcMs: number;
   datasetVersionSha256?: string | null;
   regimeFilter?: string | null;
+  activeMt5JobId?: string | null;
 }
 
 export interface CreateCampaignRequest {
@@ -440,6 +453,8 @@ export interface CandidatePromotionRecord {
   approvedAtUtcMs: number | null;
   createdAtUtcMs: number;
   updatedAtUtcMs: number;
+  holdoutSlotId?: string | null;
+  exportManifestJson?: string | null;
 }
 
 export interface ExportBundleManifest {
@@ -467,4 +482,7 @@ export interface TransitionCandidateRequest {
   demoTradesCount?: number;
   exportBundleSha256?: string;
   reviewerNote?: string;
+  holdoutSlotId?: string;
+  holdoutReportSha256?: string;
+  demoStartUtcMs?: number;
 }

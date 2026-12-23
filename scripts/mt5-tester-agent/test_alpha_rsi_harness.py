@@ -135,3 +135,135 @@ def test_wfa_folds_align_to_mt5_day_prevents_same_day_ini_overlap() -> None:
         assert f.valid_start_utc_ms >= f.train_end_utc_ms + day
         assert _fmt_mt5_date(f.valid_start_utc_ms) > _fmt_mt5_date(f.train_end_utc_ms)
         assert f.valid_end_utc_ms > f.valid_start_utc_ms
+
+
+def _write_mt5_html(path: Path, trades: int, pf: float, exp: float, net: float, dd_pct: float) -> Path:
+    html = (
+        "<table>"
+        f"<tr><td>Total Net Profit:</td><td><b>{net:.2f}</b></td></tr>"
+        f"<tr><td>Profit Factor:</td><td><b>{pf:.2f}</b></td></tr>"
+        f"<tr><td>Expected Payoff:</td><td><b>{exp:.2f}</b></td></tr>"
+        f"<tr><td>Total Trades:</td><td><b>{trades}</b></td></tr>"
+        f"<tr><td>Balance Drawdown Relative:</td><td><b>{dd_pct:.2f}%</b></td></tr>"
+        "</table>"
+    )
+    path.write_text(html, encoding="utf-16")
+    return path
+
+
+def test_execute_alpha_rsi_funnel_full_three_stages_and_early_exit(tmp_path: Path) -> None:
+    from alpha_rsi_harness import execute_alpha_rsi_funnel
+
+    live_dir = tmp_path / "mt5_live"
+    tester_dir = tmp_path / "mt5_tester"
+    ea_root = tester_dir / "MQL5" / "Experts" / "AlphaRsi"
+    core_dir = ea_root / "Core"
+    live_dir.mkdir(parents=True)
+    core_dir.mkdir(parents=True)
+    (core_dir / "FeatureExtractor.mqh").write_text("// core v1\n", encoding="utf-8")
+
+    day = 86_400_000
+    t0 = 1750000000000
+    set_content = "InpMaxSpreadAtrRatio=0.30\nInpAtrMinPct=0.25\n"
+    bounds = {
+        "InpMaxSpreadAtrRatio": {"min": 0.10, "max": 0.50, "step": 0.05},
+        "InpAtrMinPct": {"min": 0.10, "max": 0.60, "step": 0.05},
+    }
+
+    # 1. Full 3-stage funnel (IS+OOS -> Stress -> Plateau)
+    stages_seen: list[str] = []
+
+    def _run_ok(ini_text: str, stage_set: str, report_name: str, stage_tag: str):
+        stages_seen.append(stage_tag)
+        assert "Model=4" in ini_text
+        rep = _write_mt5_html(tester_dir / f"{report_name}.htm", trades=60, pf=1.55, exp=12.0, net=720.0, dd_pct=3.5)
+        snap = None
+        if stage_tag.startswith("OOS_FOLD_"):
+            snap = tester_dir / f"{report_name}_snaps.csv"
+            snap.write_text("signal_action,r_multiple\nEXECUTED,0.8\nEXECUTED,-0.3\n", encoding="utf-8")
+        return rep, snap
+
+    res = execute_alpha_rsi_funnel(
+        tester_dir=tester_dir,
+        live_dirs=[live_dir],
+        ea_root=ea_root,
+        core_rel_paths=["Core/FeatureExtractor.mqh"],
+        expert_rel_path="AlphaRsi\\Core\\AlphaRsiMain.ex5",
+        symbol="XAUUSD",
+        period="M1",
+        train_start_utc_ms=t0,
+        valid_end_utc_ms=t0 + 90 * day,
+        wfa_folds=2,
+        embargo_sec=3600,
+        set_content=set_content,
+        set_filename="cand.set",
+        report_prefix="rep",
+        run_tester_fn=_run_ok,
+        min_oos_trades=100,
+        mutated_param_keys=["InpMaxSpreadAtrRatio"],
+        param_bounds=bounds,
+        require_live_dir_guards=True,
+    )
+    assert res["stageReached"] == "PLATEAU"
+    assert res["earlyExited"] is False
+    assert res["isExpectancy"] == pytest.approx(12.0)
+    assert res["oosTrades"] == 120
+    assert res["stressPf"] == pytest.approx(1.55)
+    assert res["centerFitness"] > 0.0
+    assert res["plateauNeighborAvgFitness"] > 0.0
+    assert res["plateauHasCliffLoss"] is False
+    assert len(res["oosTradeReturns"]) == 4
+    assert any(s == "STRESS" for s in stages_seen)
+    assert any(s.startswith("PLATEAU_") for s in stages_seen)
+
+    # 2. Early exit when Stage A has insufficient OOS trades (skips Stress & Plateau)
+    early_stages: list[str] = []
+
+    def _run_low_trades(ini_text: str, stage_set: str, report_name: str, stage_tag: str):
+        early_stages.append(stage_tag)
+        rep = _write_mt5_html(tester_dir / f"{report_name}.htm", trades=15, pf=1.20, exp=4.0, net=60.0, dd_pct=2.0)
+        return rep, None
+
+    res_early = execute_alpha_rsi_funnel(
+        tester_dir=tester_dir,
+        live_dirs=[live_dir],
+        ea_root=ea_root,
+        core_rel_paths=["Core/FeatureExtractor.mqh"],
+        expert_rel_path="AlphaRsi\\Core\\AlphaRsiMain.ex5",
+        symbol="XAUUSD",
+        period="M1",
+        train_start_utc_ms=t0,
+        valid_end_utc_ms=t0 + 90 * day,
+        wfa_folds=2,
+        embargo_sec=3600,
+        set_content=set_content,
+        set_filename="cand_low.set",
+        report_prefix="rep_low",
+        run_tester_fn=_run_low_trades,
+        min_oos_trades=100,
+        require_live_dir_guards=True,
+    )
+    assert res_early["stageReached"] == "WFA_OOS"
+    assert res_early["earlyExited"] is True
+    assert not any(s == "STRESS" for s in early_stages)
+
+    # 3. Reject empty live_dirs when require_live_dir_guards=True
+    with pytest.raises(ValueError, match="liveDirs"):
+        execute_alpha_rsi_funnel(
+            tester_dir=tester_dir,
+            live_dirs=[],
+            ea_root=ea_root,
+            core_rel_paths=["Core/FeatureExtractor.mqh"],
+            expert_rel_path="AlphaRsi\\Core\\AlphaRsiMain.ex5",
+            symbol="XAUUSD",
+            period="M1",
+            train_start_utc_ms=t0,
+            valid_end_utc_ms=t0 + 90 * day,
+            wfa_folds=2,
+            embargo_sec=3600,
+            set_content=set_content,
+            set_filename="cand_fail.set",
+            report_prefix="rep_fail",
+            run_tester_fn=_run_ok,
+            require_live_dir_guards=True,
+        )

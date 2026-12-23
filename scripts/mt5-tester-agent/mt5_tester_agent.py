@@ -37,6 +37,7 @@ from alpha_rsi_harness import (
     build_artifact_receipt,
     build_wfa_folds,
     compute_core_manifest_sha256,
+    execute_alpha_rsi_funnel,
     parse_mt5_html_report_metrics,
     parse_snapshot_csv_returns,
     render_tester_ini,
@@ -428,26 +429,14 @@ def run_alpha_rsi_compile_and_backtest_job(
         return
 
     tester_dir = from_user_path(str(job.get("portableTesterDir") or (data_dir or terminal_path.parent)))
-    live_dirs = [from_user_path(str(p)) for p in (job.get("liveDirs") or []) if str(p).strip()]
+    live_dirs_raw = job.get("liveDirGuards") or job.get("liveDirs") or []
+    live_dirs = [from_user_path(str(p)) for p in live_dirs_raw if str(p).strip()]
     ea_root = from_user_path(str(job.get("eaRoot") or (tester_dir / "MQL5" / "Experts" / "AlphaRsi")))
     core_rel_paths = [str(p) for p in (job.get("coreFiles") or [])]
 
     try:
-        bundle = prepare_alpha_rsi_tester_bundle(
-            tester_dir=tester_dir,
-            live_dirs=live_dirs,
-            ea_root=ea_root,
-            core_rel_paths=core_rel_paths,
-            expert_rel_path=str(job.get("eaPath") or "AlphaRsi\\Core\\AlphaRsiMain.ex5"),
-            symbol=str(job.get("symbol") or "XAUUSD"),
-            period=MT5_PERIOD_MAP.get(str(job.get("timeframe", "M1")).upper(), "M1"),
-            train_start_utc_ms=int(job.get("trainStartUtcMs", 0)),
-            valid_end_utc_ms=int(job.get("validEndUtcMs", 0)),
-            wfa_folds=max(1, int(job.get("wfaFolds", 3))),
-            embargo_sec=max(0, int(job.get("embargoSec", 3600))),
-            set_filename=f"rsi_{job_id}.set",
-            report_prefix=f"rsi_{job_id}",
-        )
+        assert_portable_isolated(tester_dir, live_dirs)
+        core_sha = compute_core_manifest_sha256(ea_root, core_rel_paths)
     except Exception as exc:
         err = f"α-Rsi 安全隔离预检失败: {exc}"
         log(f"ERROR: {err}")
@@ -460,7 +449,7 @@ def run_alpha_rsi_compile_and_backtest_job(
     slot_source = job.get("slotSource")
     if slot_rel and isinstance(slot_source, str) and slot_source.strip():
         slot_path = (ea_root / slot_rel).resolve()
-        if ea_root.resolve() not in slot_path.parents or "Core" in slot_path.parts:
+        if not slot_path.is_relative_to(ea_root.resolve()) or "Core" in slot_path.parts:
             err = f"红线拦截：禁止修改受保护 Core 或越界路径: {slot_rel}"
             log(f"ERROR: {err}")
             api.post_json(f"{job_endpoint}/progress", {"agentId": agent_id, "status": "FAILED", "error": err})
@@ -489,38 +478,66 @@ def run_alpha_rsi_compile_and_backtest_job(
 
     tester_profiles_dir = tester_dir / "MQL5" / "Profiles" / "Tester"
     tester_profiles_dir.mkdir(parents=True, exist_ok=True)
-    set_path = tester_profiles_dir / f"rsi_{job_id}.set"
-    set_path.write_bytes((set_content or "; default parameters\n").encode("utf-16"))
+    set_filename = f"rsi_{job_id}.set"
+    set_path = tester_profiles_dir / set_filename
+    effective_set = set_content or "; default parameters\n"
+    set_path.write_bytes(effective_set.encode("utf-16"))
 
-    report_path: Optional[Path] = None
-    fold_metrics_list: List[dict] = []
+    snapshot_csv_rel = str(job.get("snapshotCsvRelPath") or job.get("snapshotCsvPath") or "").strip()
     deposit = float(job.get("deposit") or 10000.0)
+    funnel_result: dict = {}
+
     if compile_passed and bool(job.get("executeBacktest", True)):
-        for fold in bundle["folds"]:
-            ini_path = tester_dir / f"rsi_{job_id}_fold{fold['fold_index']}.ini"
-            ini_path.write_text(fold["ini_content"], encoding="utf-8")
+        def _run_portable_stage(ini_text: str, stage_set_text: str, report_name: str, stage_tag: str):
+            stage_set_path = tester_profiles_dir / set_filename
+            stage_set_path.write_bytes((stage_set_text or effective_set).encode("utf-16"))
+            ini_path = tester_dir / f"{report_name}.ini"
+            ini_path.write_text(ini_text, encoding="utf-8")
             cmd = [str(terminal_path), "/portable", f"/config:{to_windows_path(ini_path)}"]
             try:
                 subprocess.run(cmd, timeout=int(job.get("timeoutSec", 600)), check=False)
             except Exception as exc:
-                log(f"Fold {fold['fold_index']} execution warning: {exc}")
-            candidate_report = tester_dir / f"{fold['report_name']}.htm"
-            if candidate_report.is_file():
-                report_path = candidate_report
-                parsed = parse_mt5_html_report_metrics(candidate_report, deposit=deposit)
-                if parsed:
-                    fold_metrics_list.append(parsed)
+                log(f"Stage {stage_tag} execution warning: {exc}")
+            rep = tester_dir / f"{report_name}.htm"
+            snap: Optional[Path] = None
+            if snapshot_csv_rel:
+                cand = from_user_path(snapshot_csv_rel) if os.path.isabs(snapshot_csv_rel) else (tester_dir / snapshot_csv_rel)
+                if cand.is_file():
+                    snap = cand
+            return (rep if rep.is_file() else None), snap
 
-    snapshot_csv_raw = str(job.get("snapshotCsvPath") or "").strip()
-    snapshot_csv_path = from_user_path(snapshot_csv_raw) if snapshot_csv_raw else None
-    if snapshot_csv_path and not snapshot_csv_path.is_file():
-        snapshot_csv_path = None
+        funnel_result = execute_alpha_rsi_funnel(
+            tester_dir=tester_dir,
+            live_dirs=live_dirs,
+            ea_root=ea_root,
+            core_rel_paths=core_rel_paths,
+            expert_rel_path=str(job.get("eaPath") or "AlphaRsi\\Core\\AlphaRsiMain.ex5"),
+            symbol=str(job.get("symbol") or "XAUUSD"),
+            period=MT5_PERIOD_MAP.get(str(job.get("timeframe", "M1")).upper(), "M1"),
+            train_start_utc_ms=int(job.get("trainStartUtcMs", 0)),
+            valid_end_utc_ms=int(job.get("validEndUtcMs", 0)),
+            wfa_folds=max(1, int(job.get("wfaFolds", 3))),
+            embargo_sec=max(0, int(job.get("embargoSec", 3600))),
+            set_content=effective_set,
+            set_filename=set_filename,
+            report_prefix=f"rsi_{job_id}",
+            run_tester_fn=_run_portable_stage,
+            deposit=deposit,
+            min_oos_trades=max(1, int(job.get("minOosTrades", 100))),
+            base_execution_mode_ms=max(0, int(job.get("executionMode", 50))),
+            slippage_stress_multiplier=float(job.get("slippageStressMultiplier", 1.5)),
+            plateau_perturb_ratio=float(job.get("plateauPerturbRatio", 0.10)),
+            mutated_param_keys=list(job.get("mutatedParamKeys") or []),
+            param_bounds=job.get("paramBounds") if isinstance(job.get("paramBounds"), dict) else {},
+        )
 
+    report_path: Optional[Path] = funnel_result.get("lastReportPath")
+    snapshot_csv_path: Optional[Path] = funnel_result.get("lastSnapshotPath")
     receipt = build_artifact_receipt(
         set_path=set_path,
         report_path=report_path,
         snapshot_csv_path=snapshot_csv_path,
-        core_manifest_sha256=bundle["core_manifest_sha256"],
+        core_manifest_sha256=core_sha,
     )
     payload = {
         "jobId": job_id,
@@ -530,18 +547,27 @@ def run_alpha_rsi_compile_and_backtest_job(
         "reportSha256": receipt["report_sha256"],
         "compilePassed": compile_passed,
         "compileLog": compile_log,
-        "wfaFoldCount": len(bundle["folds"]),
+        "wfaFoldCount": int(funnel_result.get("wfaFoldCount") or max(1, int(job.get("wfaFolds", 3)))),
     }
+    for k in (
+        "isExpectancy",
+        "oosTrades",
+        "oosExpectancy",
+        "oosPf",
+        "oosCalmar",
+        "wfaProfitableFoldRatio",
+        "stressExpectancy",
+        "stressPf",
+        "centerFitness",
+        "plateauNeighborAvgFitness",
+        "plateauHasCliffLoss",
+    ):
+        if k in funnel_result:
+            payload[k] = funnel_result[k]
+    if funnel_result.get("oosTradeReturns"):
+        payload["oosTradeReturns"] = funnel_result["oosTradeReturns"]
     if isinstance(job.get("metrics"), dict):
         payload.update(job["metrics"])
-    if fold_metrics_list:
-        payload.update(aggregate_wfa_fold_metrics(fold_metrics_list, deposit=deposit))
-    elif report_path and report_path.is_file():
-        payload.update(parse_mt5_html_report_metrics(report_path, deposit=deposit))
-    if snapshot_csv_path and snapshot_csv_path.is_file():
-        returns = parse_snapshot_csv_returns(snapshot_csv_path)
-        if returns:
-            payload["oosTradeReturns"] = returns
     if receipt_endpoint:
         try:
             api.post_json(receipt_endpoint, payload, timeout=30)
@@ -551,7 +577,7 @@ def run_alpha_rsi_compile_and_backtest_job(
         "agentId": agent_id,
         "status": "COMPLETED" if compile_passed else "FAILED",
         "progressPct": 100,
-        "log": f"α-Rsi receipt generated (sha={receipt['artifact_sha256'][:12]})",
+        "log": f"α-Rsi funnel receipt generated (stage={funnel_result.get('stageReached', 'COMPILE')}, sha={receipt['artifact_sha256'][:12]})",
     })
 
 

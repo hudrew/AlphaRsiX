@@ -595,6 +595,36 @@ public final class Mt5BacktestService implements AutoCloseable {
             String slotSource,
             String rawSetContent,
             int generation) {
+        return enqueueAlphaRsiJob(
+                campaignId, eaName, eaPath, symbol,
+                trainStartUtcMs, 0L, 0L, validEndUtcMs,
+                wfaFolds, embargoSec, 1.5, 0.10, 100,
+                coreFiles, slotRelPath, slotSource, rawSetContent,
+                List.of(), Map.of(), "", generation);
+    }
+
+    public BacktestJob enqueueAlphaRsiJob(
+            String campaignId,
+            String eaName,
+            String eaPath,
+            String symbol,
+            long trainStartUtcMs,
+            long trainEndUtcMs,
+            long validStartUtcMs,
+            long validEndUtcMs,
+            int wfaFolds,
+            int embargoSec,
+            double slippageStressMultiplier,
+            double plateauPerturbRatio,
+            int minOosTrades,
+            List<String> coreFiles,
+            String slotRelPath,
+            String slotSource,
+            String rawSetContent,
+            List<String> mutatedParamKeys,
+            Map<String, Object> paramBounds,
+            String snapshotCsvRelPath,
+            int generation) {
         BacktestJob job = new BacktestJob();
         job.jobId = "mt5rsi_" + Long.toString(System.currentTimeMillis(), 36) + "_" + UUID.randomUUID().toString().substring(0, 4);
         job.jobType = "ALPHA_RSI_EVOLUTION";
@@ -607,6 +637,8 @@ public final class Mt5BacktestService implements AutoCloseable {
         job.timeframe = "M1";
         job.fromDate = Instant.ofEpochMilli(trainStartUtcMs).atZone(ZoneOffset.UTC).toLocalDate().toString();
         job.toDate = Instant.ofEpochMilli(validEndUtcMs).atZone(ZoneOffset.UTC).toLocalDate().toString();
+        job.trainEndDate = trainEndUtcMs > 0 ? Instant.ofEpochMilli(trainEndUtcMs).atZone(ZoneOffset.UTC).toLocalDate().toString() : "";
+        job.validStartDate = validStartUtcMs > 0 ? Instant.ofEpochMilli(validStartUtcMs).atZone(ZoneOffset.UTC).toLocalDate().toString() : "";
         job.model = 4;
         job.executionMode = config.getDefaults().getExecutionMode();
         job.spread = config.getDefaults().getSpread();
@@ -621,16 +653,83 @@ public final class Mt5BacktestService implements AutoCloseable {
         job.archiveMode = "AUTO";
         job.coreFiles = coreFiles != null ? new ArrayList<>(coreFiles) : new ArrayList<>();
         job.trainStartUtcMs = trainStartUtcMs;
+        job.trainEndUtcMs = trainEndUtcMs;
+        job.validStartUtcMs = validStartUtcMs;
         job.validEndUtcMs = validEndUtcMs;
         job.wfaFolds = Math.max(1, wfaFolds);
         job.embargoSec = Math.max(0, embargoSec);
+        job.slippageStressMultiplier = slippageStressMultiplier > 0 ? slippageStressMultiplier : 1.5;
+        job.plateauPerturbRatio = plateauPerturbRatio > 0 ? plateauPerturbRatio : 0.10;
+        job.minOosTrades = Math.max(1, minOosTrades);
+        job.mutatedParamKeys = mutatedParamKeys != null ? new ArrayList<>(mutatedParamKeys) : new ArrayList<>();
+        job.paramBounds = paramBounds != null ? new LinkedHashMap<>(paramBounds) : new LinkedHashMap<>();
+        job.snapshotCsvRelPath = snapshotCsvRelPath != null ? snapshotCsvRelPath : "";
+        job.liveDirGuards = config != null && config.getLiveDirGuards() != null
+                ? new ArrayList<>(config.getLiveDirGuards()) : new ArrayList<>();
         job.slotRelPath = slotRelPath != null ? slotRelPath : "";
         job.slotSource = slotSource != null ? slotSource : "";
         job.rawSetContent = rawSetContent != null ? rawSetContent : "";
         job.status = "QUEUED";
         job.progressPct = 0;
         job.createdAtUtcMs = System.currentTimeMillis();
-        job.logs.add("[" + utcNowShort() + "] α-Rsi 隔离进化任务已入队 (Model=4, WFA=" + job.wfaFolds + "折, Embargo=" + job.embargoSec + "s)");
+        job.logs.add("[" + utcNowShort() + "] α-Rsi 隔离四阶段进化任务已入队 (Model=4, WFA=" + job.wfaFolds
+                + "折, Embargo=" + job.embargoSec + "s, Stress=" + job.slippageStressMultiplier
+                + "x, Plateau=±" + Math.round(job.plateauPerturbRatio * 100) + "%)");
+
+        synchronized (stateLock) {
+            jobs.put(job.jobId, job);
+            jobOrder.add(0, job.jobId);
+            persistJobsHistoryLocked();
+        }
+        broadcast("MT5_BT_STATUS", Map.of("jobId", job.jobId, "status", job.status));
+        return job;
+    }
+
+    public BacktestJob enqueueAlphaRsiHoldoutJob(
+            String promotionId,
+            String holdoutSlotId,
+            String eaName,
+            String eaPath,
+            String symbol,
+            long windowStartUtcMs,
+            long windowEndUtcMs,
+            List<String> coreFiles,
+            String rawSetContent) {
+        BacktestJob job = new BacktestJob();
+        job.jobId = "mt5ho_" + Long.toString(System.currentTimeMillis(), 36) + "_" + UUID.randomUUID().toString().substring(0, 4);
+        job.jobType = "ALPHA_RSI_HOLDOUT";
+        job.promotionId = promotionId != null ? promotionId : "";
+        job.holdoutSlotId = holdoutSlotId != null ? holdoutSlotId : "";
+        job.name = "α-Rsi 一次性 HOLDOUT 盲测 · " + (eaName != null ? eaName : "EA") + " (" + symbol + ")";
+        job.eaName = eaName != null ? eaName : "AlphaRsiEA";
+        job.eaPath = (eaPath != null && !eaPath.isBlank()) ? eaPath : "AlphaRsi\\Core\\AlphaRsiMain.ex5";
+        job.strategyId = promotionId != null ? promotionId : "";
+        job.symbol = (symbol != null && !symbol.isBlank()) ? symbol.toUpperCase(Locale.ROOT) : "XAUUSD";
+        job.timeframe = "M1";
+        job.fromDate = Instant.ofEpochMilli(windowStartUtcMs).atZone(ZoneOffset.UTC).toLocalDate().toString();
+        job.toDate = Instant.ofEpochMilli(windowEndUtcMs).atZone(ZoneOffset.UTC).toLocalDate().toString();
+        job.model = 4;
+        job.executionMode = config.getDefaults().getExecutionMode();
+        job.spread = config.getDefaults().getSpread();
+        job.deposit = config.getDefaults().getDeposit();
+        job.currency = config.getDefaults().getCurrency();
+        job.leverage = config.getDefaults().getLeverage();
+        job.forwardMode = 0;
+        job.optimization = 0;
+        job.visual = false;
+        job.mockRun = false;
+        job.liveCurve = false;
+        job.archiveMode = "AUTO";
+        job.coreFiles = coreFiles != null ? new ArrayList<>(coreFiles) : new ArrayList<>();
+        job.trainStartUtcMs = windowStartUtcMs;
+        job.validEndUtcMs = windowEndUtcMs;
+        job.liveDirGuards = config != null && config.getLiveDirGuards() != null
+                ? new ArrayList<>(config.getLiveDirGuards()) : new ArrayList<>();
+        job.rawSetContent = rawSetContent != null ? rawSetContent : "";
+        job.status = "QUEUED";
+        job.progressPct = 0;
+        job.createdAtUtcMs = System.currentTimeMillis();
+        job.logs.add("[" + utcNowShort() + "] α-Rsi 一次性 HOLDOUT 隔离盲测任务已入队 (Model=4, Slot=" + job.holdoutSlotId + ")");
 
         synchronized (stateLock) {
             jobs.put(job.jobId, job);
@@ -1899,11 +1998,24 @@ public final class Mt5BacktestService implements AutoCloseable {
         public String jobType = "STANDARD";
         public String campaignId = "";
         public String trialId = "";
+        public String promotionId = "";
+        public String holdoutSlotId = "";
         public List<String> coreFiles = new ArrayList<>();
         public long trainStartUtcMs;
+        public long trainEndUtcMs;
+        public long validStartUtcMs;
         public long validEndUtcMs;
+        public String trainEndDate = "";
+        public String validStartDate = "";
         public int wfaFolds;
         public int embargoSec;
+        public double slippageStressMultiplier = 1.5;
+        public double plateauPerturbRatio = 0.10;
+        public int minOosTrades = 100;
+        public List<String> mutatedParamKeys = new ArrayList<>();
+        public Map<String, Object> paramBounds = new LinkedHashMap<>();
+        public String snapshotCsvRelPath = "";
+        public List<String> liveDirGuards = new ArrayList<>();
         public String slotRelPath = "";
         public String slotSource = "";
         public String rawSetContent = "";
@@ -1965,6 +2077,7 @@ public final class Mt5BacktestService implements AutoCloseable {
         private int autoArchiveRetentionDays = 180;
         private int agentHeartbeatTimeoutSec = 30;
         private String agentToken = "";
+        private List<String> liveDirGuards = new ArrayList<>();
         private TesterDefaults defaults = new TesterDefaults();
 
         public void normalize() {
@@ -1974,6 +2087,7 @@ public final class Mt5BacktestService implements AutoCloseable {
             if (curveSampleIntervalSec < 1) curveSampleIntervalSec = 60;
             if (agentHeartbeatTimeoutSec < 5) agentHeartbeatTimeoutSec = 5;
             if (agentToken == null) agentToken = "";
+            if (liveDirGuards == null) liveDirGuards = new ArrayList<>();
             if (defaults == null) defaults = new TesterDefaults();
         }
 
@@ -2005,6 +2119,8 @@ public final class Mt5BacktestService implements AutoCloseable {
         public void setAgentHeartbeatTimeoutSec(int v) { this.agentHeartbeatTimeoutSec = v; }
         public String getAgentToken() { return agentToken; }
         public void setAgentToken(String v) { this.agentToken = v == null ? "" : v.trim(); }
+        public List<String> getLiveDirGuards() { return liveDirGuards; }
+        public void setLiveDirGuards(List<String> v) { this.liveDirGuards = v == null ? new ArrayList<>() : new ArrayList<>(v); }
         public TesterDefaults getDefaults() { return defaults; }
         public void setDefaults(TesterDefaults v) { this.defaults = v == null ? new TesterDefaults() : v; }
     }

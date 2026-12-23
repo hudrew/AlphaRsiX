@@ -3,14 +3,13 @@ from __future__ import annotations
 import hashlib
 from typing import Any
 
-from alpharsix_rsi.analytics.optuna_search import suggest_l1_params
-from alpharsix_rsi.domain.exceptions import HoldoutAccessDenied
-from alpharsix_rsi.domain.policies import FORBIDDEN_DATASET_ROLES
+from alpharsix_rsi.analytics.optuna_search import suggest_l1_params_with_engine
 from alpharsix_rsi.domain.schemas import (
     L1MutationProposalRequest,
     L1MutationProposalResponse,
     ParamChange,
 )
+from alpharsix_rsi.harness.context.holdout_guard import assert_not_holdout
 
 
 def _parse_set_content(base_set_content: str) -> tuple[list[str], dict[str, tuple[int, str]]]:
@@ -41,10 +40,8 @@ def _format_value(value: float, is_int: bool) -> str:
 
 
 def propose_l1_set_mutation(req: L1MutationProposalRequest) -> L1MutationProposalResponse:
-    """Deterministic bounded L1 .set parameter mutator enforcing max_mutated_params & holdout firewall."""
-    role = (req.dataset_role or "").strip().upper()
-    if role in FORBIDDEN_DATASET_ROLES:
-        raise HoldoutAccessDenied(f"Evolution proposal blocked for forbidden dataset_role '{req.dataset_role}'.")
+    """Bounded L1 .set parameter mutator enforcing max_mutated_params & Fail-Closed holdout firewall."""
+    assert_not_holdout(req.dataset_role)
 
     lines, index = _parse_set_content(req.base_set_content)
     max_changes = max(1, min(req.max_mutated_params, 10))
@@ -53,11 +50,13 @@ def propose_l1_set_mutation(req: L1MutationProposalRequest) -> L1MutationProposa
     changes: list[ParamChange] = []
     mutated_lines = list(lines)
 
-    # Use history-guided local search when past_trials are provided; otherwise deterministic alternating sweep
-    guided = (
-        suggest_l1_params(req.param_bounds, req.past_trials, max_mutated_params=max_changes, seed=42 + generation)
+    # Use Optuna TPE / history-guided search when past_trials are provided; otherwise deterministic alternating sweep
+    guided, search_engine = (
+        suggest_l1_params_with_engine(
+            req.param_bounds, req.past_trials, max_mutated_params=max_changes, seed=42 + generation
+        )
         if req.past_trials
-        else {}
+        else ({}, "deterministic-sweep")
     )
     step_factors = [-0.15, 0.15, -0.30, 0.30, -0.10, 0.10]
     factor = step_factors[(generation - 1) % len(step_factors)]
@@ -125,7 +124,7 @@ def propose_l1_set_mutation(req: L1MutationProposalRequest) -> L1MutationProposa
 
     artifact_sha256 = hashlib.sha256(mutated_set_content.encode("utf-8")).hexdigest()
     rationale = (
-        f"Generation {generation} L1 bounded mutation on {req.symbol} "
+        f"Generation {generation} L1 bounded mutation on {req.symbol} via {search_engine} "
         f"({len(changes)}/{max_changes} params adjusted within declared bounds)."
     )
     return L1MutationProposalResponse(

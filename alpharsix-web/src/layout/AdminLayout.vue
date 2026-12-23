@@ -967,9 +967,24 @@ function onGlobalKeydown(e: KeyboardEvent) {
 }
 
 let clockTimer: number | null = null;
+let rsiHealthTimer: number | null = null;
+const refreshRsiBadgeHealth = () => {
+  if (typeof document !== 'undefined' && document.hidden) return;
+  void alphaRsiStore.refreshHealth(true);
+};
+const onVisibilityChange = () => {
+  if (typeof document !== 'undefined' && !document.hidden) {
+    void alphaRsiStore.refreshHealth(true);
+  }
+};
 onMounted(() => {
   store.bootstrap();
   void favoriteStore.loadFromServer();
+  void alphaRsiStore.refreshHealth(true);
+  rsiHealthTimer = window.setInterval(refreshRsiBadgeHealth, 30_000);
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', onVisibilityChange);
+  }
   const updateClock = () => {
     utcClock.value = new Date().toISOString().slice(11, 19) + ' UTC';
   };
@@ -981,6 +996,10 @@ onMounted(() => {
 
 onUnmounted(() => {
   if (clockTimer) clearInterval(clockTimer);
+  if (rsiHealthTimer) clearInterval(rsiHealthTimer);
+  if (typeof document !== 'undefined') {
+    document.removeEventListener('visibilitychange', onVisibilityChange);
+  }
   window.removeEventListener('keydown', onGlobalKeydown);
   mobileMedia?.removeEventListener('change', onWorkspaceViewportChange);
   store.dispose();

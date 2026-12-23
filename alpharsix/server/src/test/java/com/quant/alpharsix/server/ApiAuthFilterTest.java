@@ -102,6 +102,32 @@ class ApiAuthFilterTest {
         assertEquals(401, remote(filter, "PUT", "/api/mt5/global", "Bearer fixture-bridge", null, null));
     }
 
+    @Test
+    void alphaRsiReceiptRequiresBridgeTokenWhenAuthEnabledAndMonteCarloAllowsViewer() throws Exception {
+        enableRemote();
+        String viewer = basic("viewer:fixture-viewer");
+        String admin = basic("admin:fixture-admin");
+        String receiptPath = "/api/mt5/alpha-rsi/campaigns/camp_1/receipt";
+        String mcPath = "/api/mt5/alpha-rsi/verification/monte-carlo";
+
+        // Monte Carlo is read-only POST: VIEWER allowed, unauthenticated rejected
+        assertEquals(200, remote(filter, "POST", mcPath, viewer, null, "same-origin"));
+        assertEquals(401, remote(filter, "POST", mcPath, null, null, "same-origin"));
+        // Write paths stay forbidden for VIEWER
+        assertEquals(403, remote(filter, "POST", "/api/mt5/alpha-rsi/campaigns", viewer, null, "same-origin"));
+        assertEquals(200, remote(filter, "POST", "/api/mt5/alpha-rsi/campaigns", admin, null, "same-origin"));
+
+        // Receipt requires dedicated agent token even on loopback when auth is enabled
+        assertEquals(401, request(filter, "localhost", "127.0.0.1", "POST", receiptPath, null, null, null));
+        assertEquals(401, remote(filter, "POST", receiptPath, admin, null, "same-origin"));
+        var btCfg = new Mt5BacktestService.Mt5BacktestConfig();
+        btCfg.setAgentToken("fixture-agent-token");
+        tester.updateConfig(btCfg);
+        assertEquals(401, request(filter, "localhost", "127.0.0.1", "POST", receiptPath, null, "wrong-token", null));
+        assertEquals(200, request(filter, "localhost", "127.0.0.1", "POST", receiptPath, null, "fixture-agent-token", null));
+        assertEquals(200, remote(filter, "POST", receiptPath, null, "fixture-agent-token", null));
+    }
+
     private void enableRemote() {
         properties.setRemoteAccess(true);
         properties.setApiToken("fixture-admin");

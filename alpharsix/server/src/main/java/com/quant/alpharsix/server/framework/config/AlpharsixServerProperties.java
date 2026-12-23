@@ -29,6 +29,7 @@ public class AlpharsixServerProperties {
     private int jobPoolSize = 2;
     private String rsiAgentUrl = "http://127.0.0.1:8095";
     private String rsiInternalToken = "";
+    private String rsiEaRootDir = "";
 
     public Path resolveEngineConfigPath() {
         return Path.of(engineConfigPath);

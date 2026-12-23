@@ -51,7 +51,13 @@
           <div class="hyp-row"><b>建议：</b>{{ hyp.proposed_change }}</div>
           <div class="hyp-row"><b>证伪标准：</b>{{ hyp.falsification_criteria }}</div>
           <div class="hyp-actions">
-            <el-button size="small" type="primary" plain @click="launchFromHypothesis(hyp)">
+            <el-button
+              size="small"
+              type="primary"
+              plain
+              :disabled="!alphaStore.isAdmin"
+              @click="launchFromHypothesis(hyp)"
+            >
               以此假设发起进化
             </el-button>
           </div>
@@ -72,7 +78,10 @@
 </template>
 
 <script setup lang="ts">
+import { useAlphaRsiStore } from '@/stores/alphaRsiStore';
 import type { DiagnosisHypothesis, DiagnosisRecord, SeedCampaignDraft } from '@/types/alphaRsi';
+
+const alphaStore = useAlphaRsiStore();
 
 const props = defineProps<{
   visible: boolean;

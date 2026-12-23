@@ -48,7 +48,8 @@ public class ApiAuthFilter extends OncePerRequestFilter {
     private static final Set<String> VIEWER_READ_POST_PATHS = Set.of(
             "/api/mt5/alpha-rsi/attribution/heatmap",
             "/api/mt5/alpha-rsi/attribution/exit-diagnostics",
-            "/api/mt5/alpha-rsi/attribution/reconcile");
+            "/api/mt5/alpha-rsi/attribution/reconcile",
+            "/api/mt5/alpha-rsi/verification/monte-carlo");
 
     private static final java.util.regex.Pattern VIEWER_REPLAY_PATH =
             java.util.regex.Pattern.compile("/api/runs/[a-zA-Z0-9._-]+/replay");
@@ -92,8 +93,10 @@ public class ApiAuthFilter extends OncePerRequestFilter {
         if ("POST".equals(method) && isMt5BridgePath(path)) {
             String token = request.getHeader("X-MT5-Bridge-Token");
             boolean agent = path.startsWith("/api/mt5/backtest/") || path.startsWith("/api/mt5/alpha-rsi/");
+            boolean requireTokenWhenAuthEnabled = path.matches("/api/mt5/alpha-rsi/campaigns/[^/]+/receipt")
+                    && properties.isAuthEnabled();
             String expected = agent ? mt5Backtest.expectedAgentToken() : mt5Control.expectedBridgeToken();
-            if ((expected.isEmpty() && remote) || (!expected.isEmpty()
+            if ((expected.isEmpty() && (remote || requireTokenWhenAuthEnabled)) || (!expected.isEmpty()
                     && (equalToken(admin, expected) || equalToken(viewer, expected) || !equalToken(token, expected)))) {
                 writeDenied(response, 401, Map.of("error", "Unauthorized: invalid X-MT5-Bridge-Token",
                         "code", ErrorCode.MT5_BRIDGE_UNAUTHORIZED.code(), "traceId", TraceIdFilter.currentTraceId()));

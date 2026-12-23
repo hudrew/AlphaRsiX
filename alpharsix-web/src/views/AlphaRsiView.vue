@@ -6,35 +6,48 @@
       icon="MagicStick"
     >
       <template #tags>
-        <el-tag
-          size="small"
-          :type="store.health?.aiHarnessOnline ? 'success' : 'danger'"
-          effect="plain"
-        >
-          AI Harness: {{ store.health?.aiHarnessOnline ? `在线 (${store.health.aiHarnessProvider})` : '离线（确定性降级）' }}
-        </el-tag>
-        <el-tag
-          size="small"
-          :type="store.health?.mt5WorkerOnline ? 'success' : 'info'"
-          effect="plain"
-        >
-          MT5 Worker: {{ store.health?.mt5WorkerOnline ? '在线' : '未连接' }}
-        </el-tag>
-        <el-tag v-if="store.health" size="small" type="info" effect="plain">
-          存储: {{ store.health.storageMode }} · 快照 {{ store.health.totalSnapshots }}
-        </el-tag>
-        <el-tag
-          v-if="store.health?.currentRole === 'VIEWER'"
-          size="small"
-          type="warning"
-          effect="plain"
-        >
-          只读模式 (VIEWER)
-        </el-tag>
+        <template v-if="store.healthState === 'loading' || store.healthState === 'idle'">
+          <el-tag size="small" type="info" effect="plain">状态探测中...</el-tag>
+        </template>
+        <template v-else-if="store.healthState === 'error'">
+          <el-tag size="small" type="danger" effect="plain">
+            健康探测失败（已自动进入只读安全模式）
+          </el-tag>
+        </template>
+        <template v-else>
+          <el-tag
+            size="small"
+            :type="store.health?.aiHarnessOnline ? 'success' : 'danger'"
+            effect="plain"
+          >
+            AI Harness: {{ store.health?.aiHarnessOnline ? `在线 (${store.health.aiHarnessProvider})` : '离线（确定性降级）' }}
+          </el-tag>
+          <el-tag
+            size="small"
+            :type="store.health?.mt5WorkerOnline ? 'success' : 'info'"
+            effect="plain"
+          >
+            MT5 Worker: {{ store.health?.mt5WorkerOnline ? '在线' : '未连接' }}
+          </el-tag>
+          <el-tag v-if="store.health" size="small" type="info" effect="plain">
+            存储: {{ store.health.storageMode }} · 快照 {{ store.health.totalSnapshots }}
+          </el-tag>
+          <el-tag v-if="lastSyncLabel" size="small" type="info" effect="plain">
+            同步: {{ lastSyncLabel }}
+          </el-tag>
+          <el-tag
+            v-if="!store.isAdmin"
+            size="small"
+            type="warning"
+            effect="plain"
+          >
+            只读模式 ({{ store.health?.currentRole || 'VIEWER' }})
+          </el-tag>
+        </template>
       </template>
 
       <template #actions>
-        <el-button size="small" @click="store.refreshHealth()">刷新状态</el-button>
+        <el-button size="small" :loading="store.healthState === 'loading'" @click="store.refreshHealth(false)">刷新状态</el-button>
       </template>
     </AdminPageHeader>
 
@@ -47,19 +60,19 @@
     />
 
     <el-tabs v-model="activeTab" class="rsi-tabs" @tab-change="onTabChange">
-      <el-tab-pane label="归因实验室" name="attribution">
+      <el-tab-pane label="归因实验室" name="attribution" lazy>
         <AlphaRsiAttributionPane
-          @data-changed="store.refreshHealth()"
+          @data-changed="store.refreshHealth(true)"
           @launch-evolution="onLaunchEvolution"
         />
       </el-tab-pane>
-      <el-tab-pane label="进化竞技场" name="arena">
+      <el-tab-pane label="进化竞技场" name="arena" lazy>
         <AlphaRsiArenaPane :seed-draft="pendingSeedDraft" @seed-consumed="pendingSeedDraft = null" />
       </el-tab-pane>
-      <el-tab-pane label="策略基因库" name="registry">
+      <el-tab-pane label="策略基因库" name="registry" lazy>
         <AlphaRsiRegistryPane @launch-evolution="onLaunchEvolution" />
       </el-tab-pane>
-      <el-tab-pane label="Harness 配置" name="config">
+      <el-tab-pane label="Harness 配置" name="config" lazy>
         <AlphaRsiConfigPane />
       </el-tab-pane>
     </el-tabs>
@@ -67,7 +80,7 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref, watch } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import AdminPageHeader from '@/components/AdminPageHeader.vue';
 import AlphaRsiAttributionPane from '@/components/alpha-rsi/AlphaRsiAttributionPane.vue';
@@ -82,6 +95,9 @@ const route = useRoute();
 const router = useRouter();
 const store = useAlphaRsiStore();
 const pendingSeedDraft = ref<SeedCampaignDraft | null>(null);
+const lastSyncLabel = computed(() =>
+  store.lastHealthAtUtcMs ? new Date(store.lastHealthAtUtcMs).toISOString().slice(11, 19) + ' UTC' : ''
+);
 
 function onLaunchEvolution(draft: SeedCampaignDraft): void {
   pendingSeedDraft.value = draft;

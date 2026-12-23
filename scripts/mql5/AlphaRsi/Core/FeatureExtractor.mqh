@@ -25,6 +25,7 @@ struct AlphaMarketFeatures
    string   regime_state;
    int      mins_to_high_impact_event;
    int      mins_since_high_impact_event;
+   bool     tick_buf_overflow;
 };
 
 class CAlphaFeatureExtractor
@@ -37,17 +38,19 @@ private:
    int      m_atr_m5_handle;
    int      m_ema20_m5_handle;
 
-   // Ring buffer of recent ticks (up to 60s) for 5s/30s move and tick rate
+   // Ring buffer of recent ticks (up to 60s, 8192 cap) for 5s/30s move and tick rate
    struct TickSample { long ts_ms; double mid; };
    TickSample m_ticks[];
    int        m_tick_count;
    int        m_tick_cap;
+   bool       m_tick_buf_overflow;
 
 public:
    CAlphaFeatureExtractor()
       : m_symbol(_Symbol), m_pip_size(0.1), m_broker_utc_offset_sec(0),
         m_atr_m1_handle(INVALID_HANDLE), m_atr_m5_handle(INVALID_HANDLE),
-        m_ema20_m5_handle(INVALID_HANDLE), m_tick_count(0), m_tick_cap(1024)
+        m_ema20_m5_handle(INVALID_HANDLE), m_tick_count(0), m_tick_cap(8192),
+        m_tick_buf_overflow(false)
    {
    }
 
@@ -61,6 +64,7 @@ public:
       m_ema20_m5_handle = iMA(m_symbol, PERIOD_M5, 20, 0, MODE_EMA, PRICE_CLOSE);
       ArrayResize(m_ticks, m_tick_cap);
       m_tick_count = 0;
+      m_tick_buf_overflow = false;
       return (m_atr_m1_handle != INVALID_HANDLE && m_atr_m5_handle != INVALID_HANDLE && m_ema20_m5_handle != INVALID_HANDLE);
    }
 
@@ -91,9 +95,17 @@ public:
       double mid = (tk.bid + tk.ask) * 0.5;
       if(m_tick_count >= m_tick_cap)
       {
-         int drop = m_tick_cap / 2;
-         for(int i = drop; i < m_tick_count; i++) m_ticks[i - drop] = m_ticks[i];
-         m_tick_count -= drop;
+         // Prune ticks older than 65s first; only flag overflow if 60s window itself exceeds 8192 ticks
+         long cutoff = utc_ms - 65000;
+         int keep_from = 0;
+         while(keep_from < m_tick_count && m_ticks[keep_from].ts_ms < cutoff) keep_from++;
+         if(keep_from == 0)
+         {
+            m_tick_buf_overflow = true;
+            keep_from = m_tick_cap / 2;
+         }
+         for(int i = keep_from; i < m_tick_count; i++) m_ticks[i - keep_from] = m_ticks[i];
+         m_tick_count -= keep_from;
       }
       m_ticks[m_tick_count].ts_ms = utc_ms;
       m_ticks[m_tick_count].mid = mid;
@@ -129,8 +141,9 @@ public:
       ArraySetAsSeries(atr1_buf, true);
       ArraySetAsSeries(atr5_buf, true);
       ArraySetAsSeries(ema5_buf, true);
-      // Strictly shift >= 1 (closed bars only, zero lookahead) and require full 60-bar window
+      // Strictly shift >= 1 (closed bars only, zero lookahead) and verify series order & full 60-bar window
       if(CopyBuffer(m_atr_m1_handle, 0, 1, 60, atr1_buf) < 60) return false;
+      if(!ArrayGetAsSeries(atr1_buf)) return false;
       if(CopyBuffer(m_atr_m5_handle, 0, 1, 1, atr5_buf) < 1)   return false;
       if(CopyBuffer(m_ema20_m5_handle, 0, 1, 1, ema5_buf) < 1) return false;
 
@@ -169,6 +182,8 @@ public:
       out.regime_state = (StringLen(regime_state) > 0) ? regime_state : "UNKNOWN";
       out.mins_to_high_impact_event = mins_to_high_impact_event;
       out.mins_since_high_impact_event = mins_since_high_impact_event;
+      out.tick_buf_overflow = m_tick_buf_overflow;
+      m_tick_buf_overflow = false;
       return true;
    }
 

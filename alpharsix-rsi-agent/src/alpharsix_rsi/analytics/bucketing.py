@@ -25,7 +25,7 @@ def compute_summary(snapshots: list[FeatureSnapshot]) -> AttributionSummary:
     filtered = [s for s in snapshots if s.signal_action != "EXECUTED"]
 
     profits = [float(s.net_profit_usd or 0.0) for s in executed]
-    rs = [float(s.r_multiple or 0.0) for s in executed]
+    rs = [float(s.r_multiple) for s in executed if s.r_multiple is not None and math.isfinite(float(s.r_multiple))]
     n = len(executed)
     wins = [p for p in profits if p > 0]
     losses = [p for p in profits if p < 0]
@@ -36,7 +36,7 @@ def compute_summary(snapshots: list[FeatureSnapshot]) -> AttributionSummary:
     win_rate = round(len(wins) / n, 4) if n > 0 else 0.0
     net_profit = round(sum(profits), 2)
     exp_usd = round(net_profit / n, 2) if n > 0 else 0.0
-    exp_r = round(sum(rs) / n, 4) if n > 0 else 0.0
+    exp_r = round(sum(rs) / len(rs), 4) if rs else 0.0
     avg_win = round(gross_win / len(wins), 2) if wins else 0.0
     avg_loss = round(gross_loss / len(losses), 2) if losses else 0.0
     payoff = round(avg_win / avg_loss, 4) if avg_loss > 1e-9 else 0.0
@@ -125,9 +125,10 @@ def _assign_buckets(
         idx_map = {lbl: i for i, lbl in enumerate(labels)}
         return labels, [idx_map.get(snap.regime_state or "UNKNOWN", 0) for snap in snapshots]
 
-    # Numeric quantile / equal-width bucketing
+    # Numeric quantile / equal-width bucketing with isolated trailing "N/A" bucket for missing values
     raw_vals: list[float | None] = []
     numeric_vals: list[float] = []
+    has_missing = False
     for snap in snapshots:
         v = _extract_factor(snap, factor)
         if isinstance(v, (int, float)) and math.isfinite(float(v)):
@@ -136,6 +137,7 @@ def _assign_buckets(
             numeric_vals.append(fv)
         else:
             raw_vals.append(None)
+            has_missing = True
 
     if not numeric_vals:
         return ["N/A"], [0 for _ in snapshots]
@@ -143,39 +145,62 @@ def _assign_buckets(
     lo = min(numeric_vals)
     hi = max(numeric_vals)
     if abs(hi - lo) < 1e-9:
-        lbl = f"{lo:.2f}"
-        return [lbl], [0 for _ in snapshots]
+        labels = [f"{lo:.2f}"]
+        if has_missing:
+            labels.append("N/A")
+        na_idx = len(labels) - 1
+        return labels, [na_idx if v is None else 0 for v in raw_vals]
 
     bin_step = (hi - lo) / bins
     edges = [lo + i * bin_step for i in range(bins + 1)]
     labels = [f"[{edges[i]:.2f}, {edges[i + 1]:.2f}]" for i in range(bins)]
+    na_idx = -1
+    if has_missing:
+        na_idx = len(labels)
+        labels.append("N/A")
     num_indices: list[int] = []
     for opt_fv in raw_vals:
         if opt_fv is None:
-            num_indices.append(0)
+            num_indices.append(na_idx)
         else:
             idx = int((opt_fv - lo) / bin_step)
             num_indices.append(min(max(idx, 0), bins - 1))
     return labels, num_indices
 
 
-def _calc_group_stats(items: list[FeatureSnapshot]) -> tuple[float, float, float, float, float, float, float]:
+def _calc_group_stats(
+    items: list[FeatureSnapshot], *, use_shadow: bool = False
+) -> tuple[float, float, float, float, float, float, float]:
     n = len(items)
     if n == 0:
         return 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
-    profits = [float(s.net_profit_usd or 0.0) for s in items]
-    rs = [float(s.r_multiple or 0.0) for s in items]
+    if use_shadow:
+        rs = [
+            float(s.shadow_r_multiple)
+            for s in items
+            if s.shadow_r_multiple is not None and math.isfinite(float(s.shadow_r_multiple))
+        ]
+        profits = [r * 100.0 for r in rs]
+    else:
+        profits = [float(s.net_profit_usd or 0.0) for s in items]
+        rs = [
+            float(s.r_multiple)
+            for s in items
+            if s.r_multiple is not None and math.isfinite(float(s.r_multiple))
+        ]
     wins = [p for p in profits if p > 0]
     losses = [p for p in profits if p < 0]
     gross_win = sum(wins)
     gross_loss = abs(sum(losses))
     pf = round(gross_win / gross_loss, 4) if gross_loss > 1e-9 else (9.99 if gross_win > 0 else 0.0)
-    win_rate = round(len(wins) / n, 4)
-    exp_usd = round(sum(profits) / n, 2)
-    exp_r = round(sum(rs) / n, 4)
-    median_r = round(statistics.median(rs), 4)
-    if n > 1:
-        se = statistics.stdev(rs) / math.sqrt(n)
+    win_denom = len(profits) if use_shadow else n
+    win_rate = round(len(wins) / win_denom, 4) if win_denom > 0 else 0.0
+    exp_usd = round(sum(profits) / win_denom, 2) if win_denom > 0 else 0.0
+    r_cnt = len(rs)
+    exp_r = round(sum(rs) / r_cnt, 4) if r_cnt > 0 else 0.0
+    median_r = round(statistics.median(rs), 4) if r_cnt > 0 else 0.0
+    if r_cnt > 1:
+        se = statistics.stdev(rs) / math.sqrt(r_cnt)
         ci_low = round(exp_r - 1.96 * se, 4)
         ci_high = round(exp_r + 1.96 * se, 4)
     else:
@@ -198,12 +223,18 @@ def compute_heatmap(
         raise UnsupportedFactorError(f"Unsupported y_factor: {y_factor}")
 
     executed = [s for s in snapshots if s.signal_action == "EXECUTED"]
-    x_labels, x_indices = _assign_buckets(executed, x_factor, bins)
-    y_labels, y_indices = _assign_buckets(executed, y_factor, bins)
+    use_shadow = False
+    target = executed
+    if not executed and snapshots and all(s.signal_action == "FILTERED_BY_SLOT" for s in snapshots):
+        target = [s for s in snapshots if s.signal_action == "FILTERED_BY_SLOT"]
+        use_shadow = True
+
+    x_labels, x_indices = _assign_buckets(target, x_factor, bins)
+    y_labels, y_indices = _assign_buckets(target, y_factor, bins)
 
     grid: dict[tuple[int, int], list[FeatureSnapshot]] = defaultdict(list)
     x_groups: dict[int, list[FeatureSnapshot]] = defaultdict(list)
-    for snap, xi, yi in zip(executed, x_indices, y_indices):
+    for snap, xi, yi in zip(target, x_indices, y_indices):
         grid[(xi, yi)].append(snap)
         x_groups[xi].append(snap)
 
@@ -212,7 +243,9 @@ def compute_heatmap(
         for yi, yl in enumerate(y_labels):
             bucket = grid.get((xi, yi), [])
             cnt = len(bucket)
-            exp_r, exp_usd, pf, win_rate, median_r, ci_low, ci_high = _calc_group_stats(bucket)
+            exp_r, exp_usd, pf, win_rate, median_r, ci_low, ci_high = _calc_group_stats(
+                bucket, use_shadow=use_shadow
+            )
             metric_map = {
                 "expectancy_r": exp_r,
                 "expectancy_usd": exp_usd,
@@ -243,7 +276,7 @@ def compute_heatmap(
     for xi, xl in enumerate(x_labels):
         bucket = x_groups.get(xi, [])
         cnt = len(bucket)
-        exp_r, exp_usd, pf, win_rate, _, _, _ = _calc_group_stats(bucket)
+        exp_r, exp_usd, pf, win_rate, _, _, _ = _calc_group_stats(bucket, use_shadow=use_shadow)
         slips = [s.expected_slippage_pips for s in bucket if s.expected_slippage_pips is not None]
         avg_slip = round(sum(slips) / len(slips), 4) if slips else None
         x_series.append(
@@ -268,4 +301,5 @@ def compute_heatmap(
         y_labels=y_labels,
         cells=cells,
         x_series=x_series,
+        value_source="SHADOW" if use_shadow else "EXECUTED",
     )
