@@ -576,4 +576,32 @@ class AlphaRsiServiceTest {
         assertTrue(summary.breakdownByRunMode().containsKey("LIVE"));
         assertTrue(summary.breakdownByRunMode().containsKey("BACKTEST"));
     }
+
+    @Test
+    void shouldRecoverStaleRunningCampaignOnStartupAndMarkDegradedMql5Audit() {
+        var sidecarClient = new AlphaRsiSidecarClient(props, client);
+        var guard = new AlphaRsiPolicyGuard(store, props, portalCtx, sidecarClient);
+        var orchestrator = new AlphaRsiCampaignOrchestrator(
+                store, portalCtx, sidecarClient, (com.quant.alpharsix.server.framework.web.SseEventGateway) null, guard);
+
+        long now = System.currentTimeMillis();
+        store.upsertCampaign(new AlphaRsiDtos.CampaignRecord(
+                "camp_stale_1", "Stale Running Campaign", "ea_p1", null, "XAUUSD",
+                "L1_SET", "TRAIN_VALID", now - 20_000_000L, now - 10_000_000L,
+                now - 5_000_000L, now - 1_000_000L, 3600, 4, Map.of(), Map.of(),
+                10, 1, 1, 100L, null, null, "RUNNING", "waiting job",
+                "admin", now - 60_000L, now - 60_000L, null, null, "mt5rsi_gone_1"
+        ));
+
+        orchestrator.reconcileStaleRunningCampaigns();
+        var recovered = store.getCampaign("camp_stale_1");
+        assertNotNull(recovered);
+        assertEquals("STOPPED", recovered.status());
+        assertNull(recovered.activeMt5JobId());
+
+        var degradedReport = guard.runMql5Audit("bool AlphaAllowEntry() { return true; }");
+        assertEquals(Boolean.TRUE, degradedReport.get("passed"));
+        assertEquals(Boolean.TRUE, degradedReport.get("degraded_audit"));
+        assertEquals("java-regex-fallback", degradedReport.get("audit_engine"));
+    }
 }

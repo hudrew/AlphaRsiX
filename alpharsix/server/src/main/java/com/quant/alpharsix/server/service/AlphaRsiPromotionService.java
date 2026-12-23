@@ -1,18 +1,13 @@
 package com.quant.alpharsix.server.service;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.quant.alpharsix.common.api.ErrorCode;
 import com.quant.alpharsix.common.exception.BizException;
 import com.quant.alpharsix.server.dto.AlphaRsiDtos;
-import com.quant.alpharsix.server.framework.config.AlpharsixServerProperties;
 import com.quant.alpharsix.server.framework.util.JsonYamlUtils;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.beans.factory.annotation.Qualifier;
-import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
-import org.springframework.web.client.RestClient;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -28,21 +23,18 @@ import static com.quant.alpharsix.server.service.AlphaRsiPolicyGuard.*;
 public class AlphaRsiPromotionService {
 
     private final AlphaRsiStore store;
-    private final AlpharsixServerProperties properties;
     private final AlpharsixPortalContext portalContext;
-    private final RestClient restClient;
+    private final AlphaRsiSidecarClient sidecarClient;
     private final ObjectMapper mapper = JsonYamlUtils.jsonMapper();
 
     @Autowired
     public AlphaRsiPromotionService(
             AlphaRsiStore store,
-            AlpharsixServerProperties properties,
             AlpharsixPortalContext portalContext,
-            @Qualifier("alphaRsiLoopbackClient") RestClient restClient) {
+            AlphaRsiSidecarClient sidecarClient) {
         this.store = store;
-        this.properties = properties;
         this.portalContext = portalContext;
-        this.restClient = restClient;
+        this.sidecarClient = sidecarClient;
     }
 
     public List<AlphaRsiDtos.HoldoutSlotRecord> listHoldoutSlots(String symbol) {
@@ -218,33 +210,22 @@ public class AlphaRsiPromotionService {
         String state = "HEALTHY";
 
         boolean usedPython = false;
-        try {
-            String baseUrl = normalizeBaseUrl(properties.getRsiAgentUrl());
-            Map<String, Object> pyPayload = new LinkedHashMap<>();
-            pyPayload.put("oos_baseline_expectancy_r", oosBaselineExp);
-            pyPayload.put("live_r_multiples", liveRs);
-            pyPayload.put("baseline_feature_values", baselineFeatures);
-            pyPayload.put("live_feature_values", liveFeatures);
-            pyPayload.put("expected_slippage_pips", expectedSlip != null ? expectedSlip : 0.5);
-            if (liveAvgSlip != null) pyPayload.put("live_avg_slippage_pips", liveAvgSlip);
-            var spec = restClient.post()
-                    .uri(baseUrl + "/internal/rsi/monitoring/evaluate-drift")
-                    .contentType(MediaType.APPLICATION_JSON);
-            if (properties.getRsiInternalToken() != null && !properties.getRsiInternalToken().isBlank()) {
-                spec = spec.header("X-Internal-Service-Token", properties.getRsiInternalToken().trim());
-            }
-            String respBody = spec.body(mapper.writeValueAsString(pyPayload)).retrieve().body(String.class);
-            if (respBody != null && !respBody.isBlank()) {
-                Map<String, Object> m = mapper.readValue(respBody, new TypeReference<>() {});
-                psi = nullableDouble(m, "psi_score") != null ? nullableDouble(m, "psi_score") : 0.0;
-                cusum = nullableDouble(m, "cusum_stat") != null ? nullableDouble(m, "cusum_stat") : 0.0;
-                liveExp = nullableDouble(m, "live_expectancy_r") != null ? nullableDouble(m, "live_expectancy_r") : liveExp;
-                slipRatio = nullableDouble(m, "slippage_overrun_ratio") != null ? nullableDouble(m, "slippage_overrun_ratio") : slipRatio;
-                state = strVal(m, "drift_state", "HEALTHY");
-                usedPython = true;
-            }
-        } catch (Exception ex) {
-            log.debug("Python AI Harness unavailable for drift radar, using local Java PSI/CUSUM: {}", ex.getMessage());
+        Map<String, Object> pyPayload = new LinkedHashMap<>();
+        pyPayload.put("oos_baseline_expectancy_r", oosBaselineExp);
+        pyPayload.put("live_r_multiples", liveRs);
+        pyPayload.put("baseline_feature_values", baselineFeatures);
+        pyPayload.put("live_feature_values", liveFeatures);
+        pyPayload.put("expected_slippage_pips", expectedSlip != null ? expectedSlip : 0.5);
+        if (liveAvgSlip != null) pyPayload.put("live_avg_slippage_pips", liveAvgSlip);
+        var remoteDrift = sidecarClient.evaluateDrift(pyPayload);
+        if (remoteDrift.isPresent()) {
+            Map<String, Object> m = remoteDrift.get();
+            psi = nullableDouble(m, "psi_score") != null ? nullableDouble(m, "psi_score") : 0.0;
+            cusum = nullableDouble(m, "cusum_stat") != null ? nullableDouble(m, "cusum_stat") : 0.0;
+            liveExp = nullableDouble(m, "live_expectancy_r") != null ? nullableDouble(m, "live_expectancy_r") : liveExp;
+            slipRatio = nullableDouble(m, "slippage_overrun_ratio") != null ? nullableDouble(m, "slippage_overrun_ratio") : slipRatio;
+            state = strVal(m, "drift_state", "HEALTHY");
+            usedPython = true;
         }
 
         if (!usedPython) {

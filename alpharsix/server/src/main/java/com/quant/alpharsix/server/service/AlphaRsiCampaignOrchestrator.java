@@ -1,25 +1,18 @@
 package com.quant.alpharsix.server.service;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.quant.alpharsix.backtest.admin.Mt5BacktestService;
 import com.quant.alpharsix.common.api.ErrorCode;
 import com.quant.alpharsix.common.exception.BizException;
 import com.quant.alpharsix.server.dto.AlphaRsiDtos;
-import com.quant.alpharsix.server.framework.config.AlpharsixServerProperties;
-import com.quant.alpharsix.server.framework.util.JsonYamlUtils;
 import com.quant.alpharsix.server.framework.web.SseEventGateway;
+import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.beans.factory.annotation.Qualifier;
-import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
-import org.springframework.web.client.RestClient;
 
 import java.time.Instant;
-import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -37,13 +30,13 @@ import static com.quant.alpharsix.server.service.AlphaRsiPolicyGuard.*;
 @Service
 public class AlphaRsiCampaignOrchestrator {
 
+    private static final int MAX_CONSECUTIVE_COMPILE_RETRIES = 3;
+
     private final AlphaRsiStore store;
-    private final AlpharsixServerProperties properties;
     private final AlpharsixPortalContext portalContext;
-    private final RestClient restClient;
+    private final AlphaRsiSidecarClient sidecarClient;
     private final SseEventGateway sseGateway;
     private final AlphaRsiPolicyGuard policyGuard;
-    private final ObjectMapper mapper = JsonYamlUtils.jsonMapper();
 
     private final Map<String, java.util.concurrent.atomic.AtomicBoolean> campaignStopFlags =
             new java.util.concurrent.ConcurrentHashMap<>();
@@ -59,34 +52,76 @@ public class AlphaRsiCampaignOrchestrator {
     @Autowired
     public AlphaRsiCampaignOrchestrator(
             AlphaRsiStore store,
-            AlpharsixServerProperties properties,
             AlpharsixPortalContext portalContext,
-            @Qualifier("alphaRsiLoopbackClient") RestClient restClient,
+            AlphaRsiSidecarClient sidecarClient,
             ObjectProvider<SseEventGateway> sseGatewayProvider,
             AlphaRsiPolicyGuard policyGuard) {
-        this(store, properties, portalContext, restClient,
+        this(store, portalContext, sidecarClient,
                 sseGatewayProvider != null ? sseGatewayProvider.getIfAvailable() : null, policyGuard);
     }
 
     public AlphaRsiCampaignOrchestrator(
             AlphaRsiStore store,
-            AlpharsixServerProperties properties,
             AlpharsixPortalContext portalContext,
-            RestClient restClient,
+            AlphaRsiSidecarClient sidecarClient,
             SseEventGateway sseGateway,
             AlphaRsiPolicyGuard policyGuard) {
         this.store = store;
-        this.properties = properties;
         this.portalContext = portalContext;
-        this.restClient = restClient;
+        this.sidecarClient = sidecarClient;
         this.sseGateway = sseGateway;
         this.policyGuard = policyGuard;
+    }
+
+    @PostConstruct
+    public void reconcileStaleRunningCampaigns() {
+        long now = System.currentTimeMillis();
+        int recovered = 0;
+        for (AlphaRsiDtos.CampaignRecord c : store.listCampaigns()) {
+            if (!"RUNNING".equals(c.status())) {
+                continue;
+            }
+            if (activeOrchestrations.contains(c.campaignId())) {
+                continue;
+            }
+            // If an active MT5 job was recorded, keep RUNNING only if MT5 BacktestService still tracks it as active
+            boolean jobStillTracked = false;
+            if (c.activeMt5JobId() != null && !c.activeMt5JobId().isBlank()
+                    && portalContext != null && portalContext.getMt5BacktestService() != null) {
+                try {
+                    var job = portalContext.getMt5BacktestService().getJob(c.activeMt5JobId());
+                    jobStillTracked = job != null && ("QUEUED".equals(job.status) || "RUNNING".equals(job.status));
+                } catch (Exception ignored) {
+                    jobStillTracked = false;
+                }
+            }
+            if (!jobStillTracked) {
+                String reason = "服务重启后检测到未完成的悬空运行态，已自动安全暂停（可手动重启继续迭代）";
+                store.upsertCampaign(new AlphaRsiDtos.CampaignRecord(
+                        c.campaignId(), c.campaignName(), c.profileId(), c.seedDiagnosisId(), c.symbol(),
+                        c.evolutionLevel(), c.datasetRole(), c.trainStartUtcMs(), c.trainEndUtcMs(),
+                        c.validStartUtcMs(), c.validEndUtcMs(), c.embargoSec(), c.wfaFolds(), c.harnessPolicy(), c.budgetConfig(),
+                        c.maxGenerations(), c.currentGeneration(), c.totalTrialsN(), c.tokenUsageTotal(),
+                        c.bestTrialId(), c.bestFitnessScore(), "STOPPED", reason,
+                        c.createdBy(), c.createdAtUtcMs(), now, c.datasetVersionSha256(), c.regimeFilter(), null
+                ));
+                recovered++;
+            }
+        }
+        if (recovered > 0) {
+            log.info("Recovered {} stale RUNNING α-Rsi campaign(s) on startup into STOPPED state", recovered);
+        }
     }
 
     @PreDestroy
     public void shutdownOrchestrator() {
         campaignStopFlags.values().forEach(flag -> flag.set(true));
         campaignExecutor.shutdownNow();
+    }
+
+    private void cleanupCampaignMemoryState(String campaignId) {
+        campaignStopFlags.remove(campaignId);
+        campaignLocks.remove(campaignId);
     }
 
     public List<AlphaRsiDtos.CampaignRecord> listCampaigns() {
@@ -101,6 +136,19 @@ public class AlphaRsiCampaignOrchestrator {
         payload.put("message", message);
         payload.put("updatedAtUtcMs", updatedAtUtcMs);
         sseGateway.broadcast(new SseEventGateway.PortalEvent("ALPHA_RSI_CAMPAIGN_STATE", payload));
+    }
+
+    private void broadcastTrialEvaluated(String campaignId, AlphaRsiDtos.TesterReceiptResponse res) {
+        if (sseGateway == null || res == null || res.trial() == null) return;
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("campaignId", campaignId);
+        payload.put("trialId", res.trial().trialId());
+        payload.put("generation", res.trial().generation());
+        payload.put("finalVerdict", res.trial().finalVerdict());
+        payload.put("fitnessScore", res.trial().fitnessScore());
+        payload.put("campaignStatus", res.campaignStatus());
+        payload.put("autoAdvancedNextGen", res.autoAdvancedNextGen());
+        sseGateway.broadcast(new SseEventGateway.PortalEvent("ALPHA_RSI_TRIAL_EVALUATED", payload));
     }
 
     public AlphaRsiDtos.CampaignControlResponse startCampaign(String campaignId, String actor) {
@@ -140,7 +188,10 @@ public class AlphaRsiCampaignOrchestrator {
                 activeOrchestrations.remove(campaignId);
                 throw ex;
             }
-            return new AlphaRsiDtos.CampaignControlResponse(campaignId, "RUNNING", "战役已启动 (" + actor + ")", now);
+            AlphaRsiDtos.CampaignControlResponse res =
+                    new AlphaRsiDtos.CampaignControlResponse(campaignId, "RUNNING", "战役已启动 (" + actor + ")", now);
+            broadcastCampaignState(campaignId, res.status(), res.message(), res.updatedAtUtcMs());
+            return res;
         }
     }
 
@@ -160,7 +211,6 @@ public class AlphaRsiCampaignOrchestrator {
             if (profile == null) {
                 throw new BizException(ErrorCode.NOT_FOUND, "关联 EA Profile 不存在: " + c.profileId());
             }
-            String baseUrl = normalizeBaseUrl(properties.getRsiAgentUrl());
             String canonicalLevel = c.evolutionLevel() != null ? c.evolutionLevel().trim().toUpperCase(Locale.ROOT) : "L1_SET";
             AlphaRsiDtos.HarnessConfig cfg = policyGuard.effectiveCampaignPolicy(c);
             Map<String, Object> budgetCfg = c.budgetConfig() != null ? c.budgetConfig() : Map.of();
@@ -170,6 +220,15 @@ public class AlphaRsiCampaignOrchestrator {
 
             List<AlphaRsiDtos.TrialRecord> historyTrials = store.listTrials(campaignId);
             int consecutiveNoImprove = computeConsecutiveNoImprove(historyTrials, c.bestTrialId());
+            int consecutiveCompileFails = computeConsecutiveCompileFailures(historyTrials);
+            if (consecutiveCompileFails >= MAX_CONSECUTIVE_COMPILE_RETRIES) {
+                long ts = System.currentTimeMillis();
+                String reason = "连续 " + consecutiveCompileFails + " 次 MT5 编译自愈失败（上限 "
+                        + MAX_CONSECUTIVE_COMPILE_RETRIES + "），停止继续下发以防空耗";
+                markCampaignTerminalLocked(campaignId, "FAILED", reason, c.tokenUsageTotal(), ts);
+                broadcastCampaignState(campaignId, "FAILED", reason, ts);
+                return;
+            }
             double elapsedMin = Math.max(0.0, (System.currentTimeMillis() - c.createdAtUtcMs()) / 60_000.0);
             if (c.tokenUsageTotal() >= maxTokens || (maxWallMin > 0 && elapsedMin >= maxWallMin)) {
                 long ts = System.currentTimeMillis();
@@ -190,6 +249,17 @@ public class AlphaRsiCampaignOrchestrator {
             pyPayload.put("base_set_content", profile.baseSetContent() != null ? profile.baseSetContent() : "");
             pyPayload.put("param_bounds", profile.paramBounds() != null ? profile.paramBounds() : Map.of());
             pyPayload.put("max_mutated_params", cfg.maxMutatedParams());
+            pyPayload.put("provider", cfg.defaultProvider());
+            if (cfg.roleModels() != null && !cfg.roleModels().isEmpty()) {
+                pyPayload.put("role_models", cfg.roleModels());
+            }
+            if (consecutiveCompileFails > 0 && !historyTrials.isEmpty()) {
+                String lastCompileErr = historyTrials.get(0).rejectDetail();
+                if (lastCompileErr != null && !lastCompileErr.isBlank()) {
+                    pyPayload.put("compile_error_feedback", lastCompileErr);
+                    pyPayload.put("compile_retry_count", consecutiveCompileFails);
+                }
+            }
 
             // Pass historical trial summaries for Optuna TPE / history-guided search
             List<Map<String, Object>> pastTrialsPayload = new ArrayList<>();
@@ -257,13 +327,7 @@ public class AlphaRsiCampaignOrchestrator {
                 pyPayload.put("failed_lessons", failedLessons);
             }
 
-            var spec = restClient.post()
-                    .uri(baseUrl + "/internal/rsi/evolution/run-dual-loop")
-                    .contentType(MediaType.APPLICATION_JSON);
-            if (properties.getRsiInternalToken() != null && !properties.getRsiInternalToken().isBlank()) {
-                spec = spec.header("X-Internal-Service-Token", properties.getRsiInternalToken().trim());
-            }
-            String respBody = spec.body(mapper.writeValueAsString(pyPayload)).retrieve().body(String.class);
+            Map<String, Object> m = sidecarClient.runDualLoopStrict(pyPayload);
             if (stopFlag.get()) {
                 return;
             }
@@ -272,8 +336,7 @@ public class AlphaRsiCampaignOrchestrator {
             String proposedMutationType = canonicalLevel;
             List<String> mutatedParamKeys = List.of();
             long addedTokens = 0L;
-            if (respBody != null && !respBody.isBlank()) {
-                Map<String, Object> m = mapper.readValue(respBody, new TypeReference<>() {});
+            if (!m.isEmpty()) {
                 String sha = String.valueOf(m.getOrDefault("artifact_sha256", ""));
                 if (!sha.isBlank()) {
                     statusMsg = statusMsg + " · SHA=" + sha.substring(0, Math.min(12, sha.length()));
@@ -298,36 +361,52 @@ public class AlphaRsiCampaignOrchestrator {
                 return;
             }
             String activeJobId = null;
+            String slotRel = "L2_DSL".equals(proposedMutationType)
+                    ? "Slots/AlphaEntryFilter.mqh"
+                    : ("L3_SLOT_CODE".equals(proposedMutationType) ? "Slots/AlphaExitRule.mqh" : "");
+            if (!slotRel.isEmpty()) {
+                Map<String, Object> boundaryReq = new LinkedHashMap<>();
+                boundaryReq.put("modified_files", List.of(slotRel));
+                boundaryReq.put("allowed_slots", profile.evolvableSlots() != null ? profile.evolvableSlots() : List.of());
+                boundaryReq.put("mutated_param_count", mutatedParamKeys.size());
+                boundaryReq.put("max_mutated_params", cfg.maxMutatedParams());
+                var boundaryOpt = sidecarClient.verifySlotBoundary(boundaryReq);
+                if (boundaryOpt.isPresent() && !Boolean.TRUE.equals(boundaryOpt.get().get("passed"))) {
+                    throw new BizException(ErrorCode.FORBIDDEN,
+                            "红线拦截：插槽边界校验未通过: " + boundaryOpt.get().get("violations"));
+                }
+            }
             if (portalContext != null && portalContext.getMt5BacktestService() != null) {
-                String slotRel = "L2_DSL".equals(proposedMutationType)
-                        ? "Slots/AlphaEntryFilter.mqh"
-                        : ("L3_SLOT_CODE".equals(proposedMutationType) ? "Slots/AlphaExitRule.mqh" : "");
                 String slotSrc = slotRel.isEmpty() ? "" : proposedArtifact;
                 String setContent = slotRel.isEmpty() ? proposedArtifact : (profile.baseSetContent() != null ? profile.baseSetContent() : "");
                 double stressMult = cfg.slippageStressMultiplier() != null ? cfg.slippageStressMultiplier() : 1.5;
                 double plateauRatio = cfg.plateauPerturbRatio() != null ? cfg.plateauPerturbRatio() : 0.10;
                 var queuedJob = portalContext.getMt5BacktestService().enqueueAlphaRsiJob(
-                        c.campaignId(),
-                        profile.eaName(),
-                        profile.baseMq5Path(),
-                        c.symbol(),
-                        c.trainStartUtcMs(),
-                        c.trainEndUtcMs(),
-                        c.validStartUtcMs(),
-                        c.validEndUtcMs(),
-                        c.wfaFolds(),
-                        c.embargoSec(),
-                        stressMult,
-                        plateauRatio,
-                        cfg.minOosTrades(),
-                        profile.coreFiles(),
-                        slotRel,
-                        slotSrc,
-                        setContent,
-                        mutatedParamKeys,
-                        profile.paramBounds(),
-                        "MQL5/Files/alpha_rsi_snapshots_" + c.symbol() + ".csv",
-                        c.currentGeneration() + 1
+                        new Mt5BacktestService.AlphaRsiBacktestJobSpec(
+                                c.campaignId(),
+                                profile.eaName(),
+                                profile.baseMq5Path(),
+                                c.symbol(),
+                                c.trainStartUtcMs(),
+                                c.trainEndUtcMs(),
+                                c.validStartUtcMs(),
+                                c.validEndUtcMs(),
+                                c.wfaFolds(),
+                                c.embargoSec(),
+                                stressMult,
+                                plateauRatio,
+                                cfg.minOosTrades(),
+                                profile.coreFiles(),
+                                slotRel,
+                                slotSrc,
+                                setContent,
+                                mutatedParamKeys,
+                                profile.paramBounds(),
+                                "MQL5/Files/alpha_rsi_snapshots_" + c.symbol() + ".csv",
+                                c.currentGeneration() + 1,
+                                c.bestFitnessScore(),
+                                false
+                        )
                 );
                 activeJobId = queuedJob.jobId;
                 statusMsg = statusMsg + " · Job=" + queuedJob.jobId;
@@ -652,8 +731,11 @@ public class AlphaRsiCampaignOrchestrator {
                     activeOrchestrations.remove(campaignId);
                     throw ex;
                 }
+            } else if (!"RUNNING".equals(response.campaignStatus())) {
+                cleanupCampaignMemoryState(campaignId);
             }
         }
+        broadcastTrialEvaluated(campaignId, response);
         return response;
     }
 
@@ -674,7 +756,10 @@ public class AlphaRsiCampaignOrchestrator {
                 c.createdBy(), c.createdAtUtcMs(), now, c.datasetVersionSha256(), c.regimeFilter()
         );
         store.upsertCampaign(updated);
-        return new AlphaRsiDtos.CampaignControlResponse(campaignId, "STOPPED", reason, now);
+        AlphaRsiDtos.CampaignControlResponse res =
+                new AlphaRsiDtos.CampaignControlResponse(campaignId, "STOPPED", reason, now);
+        broadcastCampaignState(campaignId, res.status(), res.message(), res.updatedAtUtcMs());
+        return res;
     }
 
     public AlphaRsiDtos.MonteCarloResponse runMonteCarlo(AlphaRsiDtos.MonteCarloRequest req) {
@@ -690,44 +775,33 @@ public class AlphaRsiCampaignOrchestrator {
         int tradesPerDay = req.approxTradesPerDay() != null ? Math.min(200, Math.max(1, req.approxTradesPerDay())) : 4;
         int seed = req.seed() != null ? req.seed() : 42;
 
-        try {
-            String baseUrl = normalizeBaseUrl(properties.getRsiAgentUrl());
-            Map<String, Object> pyPayload = new LinkedHashMap<>();
-            pyPayload.put("oos_trade_returns_pct", req.oosTradeReturnsPct());
-            pyPayload.put("iterations", iterations);
-            pyPayload.put("block_size", blockSize);
-            pyPayload.put("missed_fill_prob", dropProb);
-            pyPayload.put("daily_loss_limit_pct", dailyLimit);
-            pyPayload.put("base_risk_per_trade_pct", baseRisk);
-            pyPayload.put("target_dd99_pct", targetDd99);
-            pyPayload.put("approx_trades_per_day", tradesPerDay);
-            pyPayload.put("seed", seed);
-            var spec = restClient.post()
-                    .uri(baseUrl + "/internal/rsi/verification/monte-carlo")
-                    .contentType(MediaType.APPLICATION_JSON);
-            if (properties.getRsiInternalToken() != null && !properties.getRsiInternalToken().isBlank()) {
-                spec = spec.header("X-Internal-Service-Token", properties.getRsiInternalToken().trim());
-            }
-            String respBody = spec.body(mapper.writeValueAsString(pyPayload)).retrieve().body(String.class);
-            if (respBody != null && !respBody.isBlank()) {
-                Map<String, Object> m = mapper.readValue(respBody, new TypeReference<>() {});
-                return new AlphaRsiDtos.MonteCarloResponse(
-                        intVal(m, "iterations", iterations),
-                        intVal(m, "sample_trades", req.oosTradeReturnsPct().size()),
-                        intVal(m, "block_size", blockSize),
-                        nullableDouble(m, "missed_fill_prob") != null ? nullableDouble(m, "missed_fill_prob") : dropProb,
-                        nullableDouble(m, "dd50_pct") != null ? nullableDouble(m, "dd50_pct") : 0.0,
-                        nullableDouble(m, "dd95_pct") != null ? nullableDouble(m, "dd95_pct") : 0.0,
-                        nullableDouble(m, "dd99_pct") != null ? nullableDouble(m, "dd99_pct") : 0.0,
-                        nullableDouble(m, "max_dd_pct") != null ? nullableDouble(m, "max_dd_pct") : 0.0,
-                        nullableDouble(m, "daily_loss_breach_prob") != null ? nullableDouble(m, "daily_loss_breach_prob") : 0.0,
-                        nullableDouble(m, "prob_profitable") != null ? nullableDouble(m, "prob_profitable") : 0.0,
-                        nullableDouble(m, "recommended_risk_per_trade_pct") != null ? nullableDouble(m, "recommended_risk_per_trade_pct") : 0.0,
-                        "python-sidecar"
-                );
-            }
-        } catch (Exception ex) {
-            log.debug("Python AI Harness unavailable for monte-carlo, using local Java bootstrap: {}", ex.getMessage());
+        Map<String, Object> pyPayload = new LinkedHashMap<>();
+        pyPayload.put("oos_trade_returns_pct", req.oosTradeReturnsPct());
+        pyPayload.put("iterations", iterations);
+        pyPayload.put("block_size", blockSize);
+        pyPayload.put("missed_fill_prob", dropProb);
+        pyPayload.put("daily_loss_limit_pct", dailyLimit);
+        pyPayload.put("base_risk_per_trade_pct", baseRisk);
+        pyPayload.put("target_dd99_pct", targetDd99);
+        pyPayload.put("approx_trades_per_day", tradesPerDay);
+        pyPayload.put("seed", seed);
+        var remoteMc = sidecarClient.runMonteCarlo(pyPayload);
+        if (remoteMc.isPresent()) {
+            Map<String, Object> m = remoteMc.get();
+            return new AlphaRsiDtos.MonteCarloResponse(
+                    intVal(m, "iterations", iterations),
+                    intVal(m, "sample_trades", req.oosTradeReturnsPct().size()),
+                    intVal(m, "block_size", blockSize),
+                    nullableDouble(m, "missed_fill_prob") != null ? nullableDouble(m, "missed_fill_prob") : dropProb,
+                    nullableDouble(m, "dd50_pct") != null ? nullableDouble(m, "dd50_pct") : 0.0,
+                    nullableDouble(m, "dd95_pct") != null ? nullableDouble(m, "dd95_pct") : 0.0,
+                    nullableDouble(m, "dd99_pct") != null ? nullableDouble(m, "dd99_pct") : 0.0,
+                    nullableDouble(m, "max_dd_pct") != null ? nullableDouble(m, "max_dd_pct") : 0.0,
+                    nullableDouble(m, "daily_loss_breach_prob") != null ? nullableDouble(m, "daily_loss_breach_prob") : 0.0,
+                    nullableDouble(m, "prob_profitable") != null ? nullableDouble(m, "prob_profitable") : 0.0,
+                    nullableDouble(m, "recommended_risk_per_trade_pct") != null ? nullableDouble(m, "recommended_risk_per_trade_pct") : 0.0,
+                    "python-sidecar"
+            );
         }
 
         List<Double> returns = req.oosTradeReturnsPct().stream().filter(v -> v != null && Double.isFinite(v)).toList();
@@ -795,6 +869,7 @@ public class AlphaRsiCampaignOrchestrator {
                     latest.bestTrialId(), latest.bestFitnessScore(), status, reason,
                     latest.createdBy(), latest.createdAtUtcMs(), ts, latest.datasetVersionSha256(), latest.regimeFilter(), null
             ));
+            cleanupCampaignMemoryState(campaignId);
         }
     }
 
@@ -1132,30 +1207,20 @@ public class AlphaRsiCampaignOrchestrator {
             int generation,
             int maxMutatedParams,
             Map<String, Object> hypothesis) {
-        try {
-            String baseUrl = normalizeBaseUrl(properties.getRsiAgentUrl());
-            Map<String, Object> pyPayload = new LinkedHashMap<>();
-            pyPayload.put("symbol", campaign.symbol());
-            pyPayload.put("dataset_role", campaign.datasetRole());
-            pyPayload.put("generation", generation);
-            pyPayload.put("base_set_content", profile.baseSetContent());
-            pyPayload.put("param_bounds", profile.paramBounds());
-            pyPayload.put("max_mutated_params", maxMutatedParams);
-            if (hypothesis != null) pyPayload.put("hypothesis", hypothesis);
+        Map<String, Object> pyPayload = new LinkedHashMap<>();
+        pyPayload.put("symbol", campaign.symbol());
+        pyPayload.put("dataset_role", campaign.datasetRole());
+        pyPayload.put("generation", generation);
+        pyPayload.put("base_set_content", profile.baseSetContent());
+        pyPayload.put("param_bounds", profile.paramBounds());
+        pyPayload.put("max_mutated_params", maxMutatedParams);
+        if (hypothesis != null) pyPayload.put("hypothesis", hypothesis);
 
-            var spec = restClient.post()
-                    .uri(baseUrl + "/internal/rsi/evolution/propose-l1")
-                    .contentType(MediaType.APPLICATION_JSON);
-            if (properties.getRsiInternalToken() != null && !properties.getRsiInternalToken().isBlank()) {
-                spec = spec.header("X-Internal-Service-Token", properties.getRsiInternalToken().trim());
-            }
-            String respBody = spec.body(mapper.writeValueAsString(pyPayload)).retrieve().body(String.class);
-            if (respBody != null && !respBody.isBlank()) {
-                return mapper.readValue(respBody, new TypeReference<>() {});
-            }
-        } catch (Exception ex) {
-            log.warn("Python AI Harness unavailable for propose-l1, using deterministic Java fallback: {}", ex.getMessage());
+        var remote = sidecarClient.proposeL1(pyPayload);
+        if (remote.isPresent()) {
+            return remote.get();
         }
+        log.warn("Python AI Harness unavailable for propose-l1, using deterministic Java fallback");
         String fallbackDiff = "--- base.set (" + campaign.symbol() + ")\n+++ gen_" + generation + ".set\n; java deterministic fallback";
         return Map.of(
                 "mutation_diff_text", fallbackDiff,
@@ -1177,57 +1242,62 @@ public class AlphaRsiCampaignOrchestrator {
         return count;
     }
 
+    private static int computeConsecutiveCompileFailures(List<AlphaRsiDtos.TrialRecord> trialsDesc) {
+        if (trialsDesc == null || trialsDesc.isEmpty()) return 0;
+        int count = 0;
+        for (AlphaRsiDtos.TrialRecord t : trialsDesc) {
+            if ("FAILED_COMPILE".equals(t.finalVerdict())) {
+                count++;
+            } else {
+                break;
+            }
+        }
+        return count;
+    }
+
     private Map<String, Object> evaluateGates(
             AlphaRsiDtos.StepCampaignRequest req,
             int totalTrialsN,
             int profileCumulativeN,
             AlphaRsiDtos.HarnessConfig cfg) {
-        try {
-            String baseUrl = normalizeBaseUrl(properties.getRsiAgentUrl());
-            Map<String, Object> pyPayload = new LinkedHashMap<>();
-            pyPayload.put("oos_trades", req.oosTrades());
-            pyPayload.put("is_expectancy", req.isExpectancy());
-            pyPayload.put("oos_expectancy", req.oosExpectancy());
-            pyPayload.put("wfa_profitable_fold_ratio", req.wfaProfitableFoldRatio());
-            pyPayload.put("stress_expectancy", req.stressExpectancy());
-            pyPayload.put("stress_pf", req.stressPf());
-            pyPayload.put("center_fitness", req.centerFitness());
-            pyPayload.put("plateau_neighbor_avg_fitness", req.plateauNeighborAvgFitness());
-            pyPayload.put("plateau_has_cliff_loss", req.plateauHasCliffLoss());
-            pyPayload.put("oos_calmar", req.oosCalmar());
-            pyPayload.put("oos_pf", req.oosPf());
-            pyPayload.put("dd_penalty", req.ddPenalty() != null ? req.ddPenalty() : 1.0);
-            pyPayload.put("total_trials_n", totalTrialsN);
-            pyPayload.put("profile_cumulative_trials_n", profileCumulativeN);
-            if (req.oosTradeReturns() != null) pyPayload.put("oos_trade_returns", req.oosTradeReturns());
-            if (req.maxCorrExisting() != null) pyPayload.put("max_corr_existing", req.maxCorrExisting());
-            if (req.skipPlateau() != null) pyPayload.put("skip_plateau", req.skipPlateau());
-            Map<String, Object> policyPayload = new LinkedHashMap<>();
-            policyPayload.put("min_oos_trades", cfg.minOosTrades());
-            policyPayload.put("min_wfa_profitable_fold_ratio", cfg.minWfaProfitableFoldRatio());
-            policyPayload.put("min_oos_is_expectancy_ratio", cfg.minOosIsExpectancyRatio());
-            policyPayload.put("min_stress_pf", cfg.minStressPf());
-            policyPayload.put("min_plateau_retention", cfg.minPlateauRetention());
-            policyPayload.put("max_mutated_params", cfg.maxMutatedParams());
-            policyPayload.put("trim_top_fraction", cfg.trimTopFraction() != null ? cfg.trimTopFraction() : 0.02);
-            policyPayload.put("trim_min_count", cfg.trimMinCount() != null ? cfg.trimMinCount() : 3);
-            policyPayload.put("max_correlation_existing", cfg.maxCorrelationExisting() != null ? cfg.maxCorrelationExisting() : 0.70);
-            policyPayload.put("min_embargo_sec", cfg.minEmbargoSec() != null ? cfg.minEmbargoSec() : 3600);
-            pyPayload.put("policy", policyPayload);
+        double pathSmoothness = computePathSmoothness(req.oosTradeReturns());
+        Map<String, Object> pyPayload = new LinkedHashMap<>();
+        pyPayload.put("oos_trades", req.oosTrades());
+        pyPayload.put("is_expectancy", req.isExpectancy());
+        pyPayload.put("oos_expectancy", req.oosExpectancy());
+        pyPayload.put("wfa_profitable_fold_ratio", req.wfaProfitableFoldRatio());
+        pyPayload.put("stress_expectancy", req.stressExpectancy());
+        pyPayload.put("stress_pf", req.stressPf());
+        pyPayload.put("center_fitness", req.centerFitness());
+        pyPayload.put("plateau_neighbor_avg_fitness", req.plateauNeighborAvgFitness());
+        pyPayload.put("plateau_has_cliff_loss", req.plateauHasCliffLoss());
+        pyPayload.put("oos_calmar", req.oosCalmar());
+        pyPayload.put("oos_pf", req.oosPf());
+        pyPayload.put("dd_penalty", req.ddPenalty() != null ? req.ddPenalty() : 1.0);
+        pyPayload.put("total_trials_n", totalTrialsN);
+        pyPayload.put("profile_cumulative_trials_n", profileCumulativeN);
+        pyPayload.put("path_smoothness", pathSmoothness);
+        if (req.oosTradeReturns() != null) pyPayload.put("oos_trade_returns", req.oosTradeReturns());
+        if (req.maxCorrExisting() != null) pyPayload.put("max_corr_existing", req.maxCorrExisting());
+        if (req.skipPlateau() != null) pyPayload.put("skip_plateau", req.skipPlateau());
+        Map<String, Object> policyPayload = new LinkedHashMap<>();
+        policyPayload.put("min_oos_trades", cfg.minOosTrades());
+        policyPayload.put("min_wfa_profitable_fold_ratio", cfg.minWfaProfitableFoldRatio());
+        policyPayload.put("min_oos_is_expectancy_ratio", cfg.minOosIsExpectancyRatio());
+        policyPayload.put("min_stress_pf", cfg.minStressPf());
+        policyPayload.put("min_plateau_retention", cfg.minPlateauRetention());
+        policyPayload.put("max_mutated_params", cfg.maxMutatedParams());
+        policyPayload.put("trim_top_fraction", cfg.trimTopFraction() != null ? cfg.trimTopFraction() : 0.02);
+        policyPayload.put("trim_min_count", cfg.trimMinCount() != null ? cfg.trimMinCount() : 3);
+        policyPayload.put("max_correlation_existing", cfg.maxCorrelationExisting() != null ? cfg.maxCorrelationExisting() : 0.70);
+        policyPayload.put("min_embargo_sec", cfg.minEmbargoSec() != null ? cfg.minEmbargoSec() : 3600);
+        pyPayload.put("policy", policyPayload);
 
-            var spec = restClient.post()
-                    .uri(baseUrl + "/internal/rsi/verification/evaluate-gates")
-                    .contentType(MediaType.APPLICATION_JSON);
-            if (properties.getRsiInternalToken() != null && !properties.getRsiInternalToken().isBlank()) {
-                spec = spec.header("X-Internal-Service-Token", properties.getRsiInternalToken().trim());
-            }
-            String respBody = spec.body(mapper.writeValueAsString(pyPayload)).retrieve().body(String.class);
-            if (respBody != null && !respBody.isBlank()) {
-                return mapper.readValue(respBody, new TypeReference<>() {});
-            }
-        } catch (Exception ex) {
-            log.warn("Python AI Harness unavailable for evaluate-gates, using Java deterministic gate fallback: {}", ex.getMessage());
+        var remoteGates = sidecarClient.evaluateGates(pyPayload);
+        if (remoteGates.isPresent()) {
+            return remoteGates.get();
         }
+        log.warn("Python AI Harness unavailable for evaluate-gates, using Java deterministic gate fallback");
 
         // Deterministic Java fallback equivalent to gates.py
         String rejectCode = null;
@@ -1270,7 +1340,6 @@ public class AlphaRsiCampaignOrchestrator {
         double deflated = Math.round((1.0 / (1.0 + 0.15 * Math.log(effN))) * 1_000_000.0) / 1_000_000.0;
         double ddPen = req.ddPenalty() != null ? Math.max(0.0, req.ddPenalty()) : 1.0;
         double corrPenalty = computeCorrelationPenalty(req.maxCorrExisting(), maxAllowedCorr);
-        double pathSmoothness = computePathSmoothness(req.oosTradeReturns());
         double raw = Math.max(0.0, req.oosCalmar()) * Math.min(Math.max(0.0, req.oosPf()), 3.0)
                 * Math.max(0.0, req.wfaProfitableFoldRatio()) * ddPen * pathSmoothness * corrPenalty;
         double fitness = rejectCode == null ? Math.round(raw * deflated * 1_000_000.0) / 1_000_000.0 : 0.0;

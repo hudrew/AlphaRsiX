@@ -529,6 +529,12 @@ def run_alpha_rsi_compile_and_backtest_job(
             plateau_perturb_ratio=float(job.get("plateauPerturbRatio", 0.10)),
             mutated_param_keys=list(job.get("mutatedParamKeys") or []),
             param_bounds=job.get("paramBounds") if isinstance(job.get("paramBounds"), dict) else {},
+            skip_plateau=bool(job.get("skipPlateau", False)),
+            plateau_floor_fitness=(
+                float(job["plateauFloorFitness"])
+                if job.get("plateauFloorFitness") is not None
+                else None
+            ),
         )
 
     report_path: Optional[Path] = funnel_result.get("lastReportPath")
@@ -564,6 +570,8 @@ def run_alpha_rsi_compile_and_backtest_job(
     ):
         if k in funnel_result:
             payload[k] = funnel_result[k]
+    if funnel_result.get("plateauSkipped"):
+        payload["skipPlateau"] = True
     if funnel_result.get("oosTradeReturns"):
         payload["oosTradeReturns"] = funnel_result["oosTradeReturns"]
     if isinstance(job.get("metrics"), dict):

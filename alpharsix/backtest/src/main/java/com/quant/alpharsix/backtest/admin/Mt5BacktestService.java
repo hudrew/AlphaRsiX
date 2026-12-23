@@ -476,6 +476,13 @@ public final class Mt5BacktestService implements AutoCloseable {
         return out;
     }
 
+    public BacktestJob getJob(String jobId) {
+        if (jobId == null || jobId.isBlank()) {
+            return null;
+        }
+        return jobs.get(jobId.trim());
+    }
+
     public List<BacktestJob> submitJobs(Map<String, Object> body) {
         String eaPath = str(body.get("eaPath"), str(body.get("eaName"), "Experts\\MyStrategyEA.ex5"));
         String eaName = str(body.get("eaName"), extractEaSimpleName(eaPath));
@@ -579,6 +586,91 @@ public final class Mt5BacktestService implements AutoCloseable {
             }
         }
         return created;
+    }
+
+    public record AlphaRsiBacktestJobSpec(
+            String campaignId,
+            String eaName,
+            String eaPath,
+            String symbol,
+            long trainStartUtcMs,
+            long trainEndUtcMs,
+            long validStartUtcMs,
+            long validEndUtcMs,
+            int wfaFolds,
+            int embargoSec,
+            double slippageStressMultiplier,
+            double plateauPerturbRatio,
+            int minOosTrades,
+            List<String> coreFiles,
+            String slotRelPath,
+            String slotSource,
+            String rawSetContent,
+            List<String> mutatedParamKeys,
+            Map<String, Object> paramBounds,
+            String snapshotCsvRelPath,
+            int generation,
+            Double plateauFloorFitness,
+            boolean skipPlateau) {
+        public AlphaRsiBacktestJobSpec(
+                String campaignId,
+                String eaName,
+                String eaPath,
+                String symbol,
+                long trainStartUtcMs,
+                long trainEndUtcMs,
+                long validStartUtcMs,
+                long validEndUtcMs,
+                int wfaFolds,
+                int embargoSec,
+                double slippageStressMultiplier,
+                double plateauPerturbRatio,
+                int minOosTrades,
+                List<String> coreFiles,
+                String slotRelPath,
+                String slotSource,
+                String rawSetContent,
+                List<String> mutatedParamKeys,
+                Map<String, Object> paramBounds,
+                String snapshotCsvRelPath,
+                int generation) {
+            this(campaignId, eaName, eaPath, symbol, trainStartUtcMs, trainEndUtcMs, validStartUtcMs, validEndUtcMs,
+                    wfaFolds, embargoSec, slippageStressMultiplier, plateauPerturbRatio, minOosTrades, coreFiles,
+                    slotRelPath, slotSource, rawSetContent, mutatedParamKeys, paramBounds, snapshotCsvRelPath,
+                    generation, null, false);
+        }
+    }
+
+    public BacktestJob enqueueAlphaRsiJob(AlphaRsiBacktestJobSpec spec) {
+        if (spec == null) {
+            throw new IllegalArgumentException("AlphaRsiBacktestJobSpec must not be null");
+        }
+        BacktestJob job = enqueueAlphaRsiJob(
+                spec.campaignId(),
+                spec.eaName(),
+                spec.eaPath(),
+                spec.symbol(),
+                spec.trainStartUtcMs(),
+                spec.trainEndUtcMs(),
+                spec.validStartUtcMs(),
+                spec.validEndUtcMs(),
+                spec.wfaFolds(),
+                spec.embargoSec(),
+                spec.slippageStressMultiplier(),
+                spec.plateauPerturbRatio(),
+                spec.minOosTrades(),
+                spec.coreFiles(),
+                spec.slotRelPath(),
+                spec.slotSource(),
+                spec.rawSetContent(),
+                spec.mutatedParamKeys(),
+                spec.paramBounds(),
+                spec.snapshotCsvRelPath(),
+                spec.generation()
+        );
+        job.plateauFloorFitness = spec.plateauFloorFitness();
+        job.skipPlateau = spec.skipPlateau();
+        return job;
     }
 
     public BacktestJob enqueueAlphaRsiJob(
@@ -2011,6 +2103,8 @@ public final class Mt5BacktestService implements AutoCloseable {
         public int embargoSec;
         public double slippageStressMultiplier = 1.5;
         public double plateauPerturbRatio = 0.10;
+        public Double plateauFloorFitness;
+        public boolean skipPlateau = false;
         public int minOosTrades = 100;
         public List<String> mutatedParamKeys = new ArrayList<>();
         public Map<String, Object> paramBounds = new LinkedHashMap<>();

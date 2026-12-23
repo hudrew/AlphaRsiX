@@ -1,0 +1,52 @@
+# AlphaRsiX α-Rsi Dimensionless Factor Metadata Registry (Single Source of Truth)
+# Strictly relative / dimensionless factors only; absolute price levels are forbidden.
+schema_version: 1
+factors:
+  - key: session_bucket
+    label: 交易盘口时段
+    kind: categorical
+  - key: hour_utc
+    label: UTC 小时
+    kind: discrete_numeric
+  - key: weekday_utc
+    label: UTC 星期
+    kind: discrete_numeric
+  - key: atr_pct_rank_60m
+    label: ATR 60m 分位
+    kind: continuous
+  - key: atr_m1_pips
+    label: M1 ATR (pips)
+    kind: continuous
+  - key: atr_m5_pips
+    label: M5 ATR (pips)
+    kind: continuous
+  - key: move_5s_atr_ratio
+    label: 5s 波动 / ATR
+    kind: continuous
+  - key: move_30s_atr_ratio
+    label: 30s 波动 / ATR
+    kind: continuous
+  - key: spread_atr_ratio
+    label: 点差 / ATR
+    kind: continuous
+  - key: spread_pips
+    label: 点差 (pips)
+    kind: continuous
+  - key: dist_ema20_atr
+    label: EMA20 偏离 / ATR
+    kind: continuous
+  - key: tick_rate_zscore_30s
+    label: 30s Tick 频率 Z-Score
+    kind: continuous
+  - key: regime_state
+    label: 行情五态
+    kind: categorical
+  - key: hold_duration_sec
+    label: 持仓时长 (秒)
+    kind: continuous
+  - key: mins_to_high_impact_event
+    label: 距下次高影响事件 (分)
+    kind: continuous
+  - key: mins_since_high_impact_event
+    label: 距上次高影响事件 (分)
+    kind: continuous

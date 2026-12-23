@@ -311,7 +311,7 @@ class EvaluateGatesRequest(BaseModel):
     oos_trade_returns: list[float] | None = None
     profile_cumulative_trials_n: int | None = None
     max_corr_existing: float | None = None
-    path_smoothness: float = Field(default=1.0, ge=0.0, le=1.0)
+    path_smoothness: float | None = Field(default=None, ge=0.0, le=1.0)
     skip_plateau: bool = False
 
 
@@ -431,6 +431,7 @@ class L2DslRenderRequest(BaseModel):
     event_cooldown_before_min: int | None = Field(default=None, ge=0, le=240)
     event_cooldown_after_min: int | None = Field(default=None, ge=0, le=240)
     rules: list[L2DslRule] = Field(default_factory=list)
+    preserve_base_params: bool = False
 
 
 class L2DslRenderResponse(BaseModel):
@@ -505,6 +506,10 @@ class DualLoopRunRequest(BaseModel):
     past_trials: list[dict[str, Any]] = Field(default_factory=list)
     seed_diagnosis: dict[str, Any] | None = None
     budget_remaining: dict[str, Any] | None = None
+    compile_error_feedback: str | None = None
+    compile_retry_count: int = Field(default=0, ge=0, le=10)
+    provider: str | None = None
+    role_models: dict[str, str] = Field(default_factory=dict)
 
 
 class DualLoopRunResponse(BaseModel):
@@ -518,6 +523,9 @@ class DualLoopRunResponse(BaseModel):
     mutated_param_keys: list[str] = Field(default_factory=list)
     hypothesis: dict[str, Any] = Field(default_factory=dict)
     token_usage: int = 0
+    llm_used: bool = False
+    provider: str = "mock"
+    model: str = "deterministic-strategist-v1"
     llm_trace_sha256: str = ""
     search_engine: str = "deterministic-local-fallback"
     awaiting_mt5_harness: bool = True

@@ -38,8 +38,8 @@
 </template>
 
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
-import echarts from '@/utils/echarts';
+import { nextTick, onMounted, ref, watch } from 'vue';
+import { useECharts } from '@/composables/useECharts';
 import { useThemeStore } from '@/stores/themeStore';
 import { getChartPalette } from '@/styles/chartTheme';
 import type { HeatmapResponse } from '@/types/alphaRsi';
@@ -58,47 +58,17 @@ const props = defineProps<{
 const themeStore = useThemeStore();
 const heatmapRef = ref<HTMLElement | null>(null);
 const barRef = ref<HTMLElement | null>(null);
-let hmChart: echarts.ECharts | null = null;
-let barChart: echarts.ECharts | null = null;
-let resizeObserver: ResizeObserver | null = null;
 
-function observeChartElements(): void {
-  if (typeof ResizeObserver === 'undefined') return;
-  if (!resizeObserver) {
-    resizeObserver = new ResizeObserver(() => handleResize());
-  } else {
-    resizeObserver.disconnect();
-  }
-  if (heatmapRef.value) resizeObserver.observe(heatmapRef.value);
-  if (barRef.value) resizeObserver.observe(barRef.value);
-}
-
-function renderCharts(): void {
-  const hm = props.heatmap;
-  if (!hm || hm.cells.length === 0) {
-    if (hmChart) {
-      hmChart.dispose();
-      hmChart = null;
-    }
-    if (barChart) {
-      barChart.dispose();
-      barChart = null;
-    }
-    return;
-  }
-
-  const palette = getChartPalette(themeStore.isDark);
-  const scale = resolveHeatmapVisualScale(hm);
-
-  if (heatmapRef.value) {
-    if (hmChart && hmChart.getDom() !== heatmapRef.value) {
-      hmChart.dispose();
-      hmChart = null;
-    }
-    if (!hmChart) hmChart = echarts.init(heatmapRef.value);
+const hmEChart = useECharts(heatmapRef, {
+  watchTheme: true,
+  onRender: (chart) => {
+    const hm = props.heatmap;
+    if (!hm || hm.cells.length === 0) return;
+    const palette = getChartPalette(themeStore.isDark);
+    const scale = resolveHeatmapVisualScale(hm);
     const data = buildHeatmapSeriesData(hm);
 
-    hmChart.setOption({
+    chart.setOption({
       tooltip: {
         position: 'top',
         backgroundColor: palette.tooltipBg,
@@ -142,9 +112,7 @@ function renderCharts(): void {
         left: 'center',
         bottom: 4,
         textStyle: { color: palette.axisLabel },
-        inRange: {
-          color: scale.colors
-        }
+        inRange: { color: scale.colors }
       },
       series: [
         {
@@ -160,13 +128,14 @@ function renderCharts(): void {
       ]
     });
   }
+});
 
-  if (barRef.value) {
-    if (barChart && barChart.getDom() !== barRef.value) {
-      barChart.dispose();
-      barChart = null;
-    }
-    if (!barChart) barChart = echarts.init(barRef.value);
+const barEChart = useECharts(barRef, {
+  watchTheme: true,
+  onRender: (chart) => {
+    const hm = props.heatmap;
+    if (!hm || hm.xSeries.length === 0) return;
+    const palette = getChartPalette(themeStore.isDark);
     const meta = resolveMetricAxisMeta(hm.metric);
     const labels = hm.xSeries.map((s) => s.label);
     const barData = hm.xSeries.map((s) => {
@@ -182,7 +151,7 @@ function renderCharts(): void {
     });
     const countData = hm.xSeries.map((s) => s.count);
 
-    barChart.setOption({
+    chart.setOption({
       tooltip: {
         trigger: 'axis',
         backgroundColor: palette.tooltipBg,
@@ -214,16 +183,27 @@ function renderCharts(): void {
       ]
     });
   }
-  observeChartElements();
-}
+});
 
-function handleResize(): void {
-  hmChart?.resize();
-  barChart?.resize();
+function renderCharts(): void {
+  const hm = props.heatmap;
+  if (!hm || hm.cells.length === 0) {
+    hmEChart.dispose();
+    barEChart.dispose();
+    return;
+  }
+  if (hmEChart.chart.value && hmEChart.chart.value.getDom() !== heatmapRef.value) {
+    hmEChart.dispose();
+  }
+  if (barEChart.chart.value && barEChart.chart.value.getDom() !== barRef.value) {
+    barEChart.dispose();
+  }
+  hmEChart.render();
+  barEChart.render();
 }
 
 watch(
-  [() => props.heatmap, () => themeStore.isDark],
+  () => props.heatmap,
   async () => {
     await nextTick();
     renderCharts();
@@ -232,19 +212,8 @@ watch(
 );
 
 onMounted(async () => {
-  window.addEventListener('resize', handleResize);
   await nextTick();
   renderCharts();
-});
-
-onBeforeUnmount(() => {
-  window.removeEventListener('resize', handleResize);
-  resizeObserver?.disconnect();
-  resizeObserver = null;
-  hmChart?.dispose();
-  barChart?.dispose();
-  hmChart = null;
-  barChart = null;
 });
 </script>
 

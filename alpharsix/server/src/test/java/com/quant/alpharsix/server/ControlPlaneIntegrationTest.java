@@ -222,6 +222,7 @@ class ControlPlaneIntegrationTest {
                         "GET /api/mt5/alpha-rsi/candidates/{promotionId}/export-manifest",
                         "GET /api/mt5/alpha-rsi/diagnoses",
                         "GET /api/mt5/alpha-rsi/drift-snapshots",
+                        "GET /api/mt5/alpha-rsi/factors",
                         "GET /api/mt5/alpha-rsi/harness-config",
                         "GET /api/mt5/alpha-rsi/health",
                         "GET /api/mt5/alpha-rsi/holdout-slots",

@@ -24,8 +24,18 @@ import type {
   TrialRecord
 } from '@/types/alphaRsi';
 
+export interface DimensionlessFactorSpec {
+  key: string;
+  label: string;
+  kind: string;
+}
+
 export function fetchAlphaRsiHealth(): Promise<AlphaRsiHealth> {
   return apiRequest<AlphaRsiHealth>('/mt5/alpha-rsi/health');
+}
+
+export function fetchDimensionlessFactors(): Promise<DimensionlessFactorSpec[]> {
+  return apiRequest<DimensionlessFactorSpec[]>('/mt5/alpha-rsi/factors');
 }
 
 export function importAlphaRsiSnapshots(payload: ImportSnapshotsRequest): Promise<ImportSnapshotsResult> {

@@ -410,6 +410,8 @@ def execute_alpha_rsi_funnel(
     mutated_param_keys: Iterable[str] = (),
     param_bounds: dict | None = None,
     require_live_dir_guards: bool = False,
+    skip_plateau: bool = False,
+    plateau_floor_fitness: float | None = None,
 ) -> dict:
     """Execute isolated 3-stage MT5 Model=4 funnel:
     Stage A: IS + OOS WFA (with fast early-exit on insufficient trades or non-positive OOS expectancy)
@@ -544,6 +546,18 @@ def execute_alpha_rsi_funnel(
 
     # Stage C: ±plateau_perturb_ratio neighborhood plateau test across mutated_param_keys
     center_fitness = round(max(0.0, oos_calmar) * min(max(0.0, oos_pf), 3.0) * max(0.0, wfa_ratio), 6)
+    result["centerFitness"] = center_fitness
+    below_top_k_floor = (
+        plateau_floor_fitness is not None
+        and float(plateau_floor_fitness) > 0.0
+        and center_fitness < float(plateau_floor_fitness)
+    )
+    if skip_plateau or below_top_k_floor:
+        result["plateauSkipped"] = True
+        result["lastReportPath"] = last_report_path
+        result["lastSnapshotPath"] = last_snapshot_path
+        return result
+
     neighbors = build_plateau_neighbor_sets(
         set_content,
         mutated_param_keys=mutated_param_keys,

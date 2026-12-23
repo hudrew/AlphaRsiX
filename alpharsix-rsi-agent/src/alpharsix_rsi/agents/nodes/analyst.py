@@ -3,11 +3,14 @@ from __future__ import annotations
 import hashlib
 import json
 import time
-from dataclasses import dataclass
 from typing import Any
 
-import httpx
-
+from alpharsix_rsi.agents.llm_factory import (
+    ProviderTarget,
+    invoke_json_chat_async,
+    list_configured_providers,
+    resolve_provider,
+)
 from alpharsix_rsi.agents.prompts import load_versioned_prompt
 from alpharsix_rsi.analytics.bucketing import compute_heatmap, compute_summary
 from alpharsix_rsi.config import Settings
@@ -21,83 +24,13 @@ from alpharsix_rsi.harness.orchestration.trace import build_trace_record
 
 PROMPT_VERSION = "analyst_v1"
 
-
-@dataclass(frozen=True)
-class ProviderTarget:
-    provider: str
-    model: str
-    base_url: str | None
-    api_key: str | None
-
-
-def resolve_provider(settings: Settings, override_provider: str | None = None, override_model: str | None = None) -> ProviderTarget:
-    requested = (override_provider or settings.rsi_default_provider or "auto").strip().lower()
-    custom_model = (override_model or settings.rsi_default_model or "").strip()
-
-    candidates: list[tuple[str, str, str, str]] = [
-        ("deepseek", custom_model or "deepseek-chat", "https://api.deepseek.com/v1", settings.deepseek_api_key),
-        ("dashscope", custom_model or "qwen-plus", "https://dashscope.aliyuncs.com/compatible-mode/v1", settings.dashscope_api_key),
-        ("openai", custom_model or "gpt-4o-mini", "https://api.openai.com/v1", settings.openai_api_key),
-        ("openrouter", custom_model or "deepseek/deepseek-chat", "https://openrouter.ai/api/v1", settings.openrouter_api_key),
-    ]
-
-    if requested == "mock":
-        return ProviderTarget("mock", "deterministic-analyst-v1", None, None)
-
-    if requested != "auto":
-        for name, model, url, key in candidates:
-            if name == requested and key:
-                return ProviderTarget(name, model, url, key)
-        if requested == "ollama" and settings.ollama_base_url:
-            return ProviderTarget("ollama", custom_model or "qwen2.5:14b", settings.ollama_base_url.rstrip("/") + "/v1", "ollama")
-        return ProviderTarget("mock", "deterministic-analyst-v1", None, None)
-
-    for name, model, url, key in candidates:
-        if key:
-            return ProviderTarget(name, model, url, key)
-    return ProviderTarget("mock", "deterministic-analyst-v1", None, None)
-
-
-def list_configured_providers(settings: Settings) -> list[dict[str, object]]:
-    """Return provider readiness metadata without ever exposing API keys or secrets."""
-    return [
-        {
-            "id": "deepseek",
-            "label": "DeepSeek",
-            "configured": bool(settings.deepseek_api_key.strip()),
-            "defaultModel": "deepseek-chat",
-        },
-        {
-            "id": "dashscope",
-            "label": "DashScope (通义)",
-            "configured": bool(settings.dashscope_api_key.strip()),
-            "defaultModel": "qwen-plus",
-        },
-        {
-            "id": "openai",
-            "label": "OpenAI",
-            "configured": bool(settings.openai_api_key.strip()),
-            "defaultModel": "gpt-4o-mini",
-        },
-        {
-            "id": "openrouter",
-            "label": "OpenRouter",
-            "configured": bool(settings.openrouter_api_key.strip()),
-            "defaultModel": "deepseek/deepseek-chat",
-        },
-        {
-            "id": "ollama",
-            "label": "Ollama (本地)",
-            "configured": bool(settings.ollama_base_url.strip()),
-            "defaultModel": "qwen2.5:14b",
-        },
-        {
-            "id": "mock",
-            "label": "Mock (确定性统计)",
-            "configured": True,
-            "defaultModel": "deterministic-analyst-v1",
-        },
-    ]
+__all__ = [
+    "PROMPT_VERSION",
+    "ProviderTarget",
+    "list_configured_providers",
+    "resolve_provider",
+    "run_analyst_diagnosis",
+]
 
 
 def _deterministic_evidence(req: DiagnosisRequest) -> tuple[dict[str, Any], str]:
@@ -191,10 +124,10 @@ async def run_analyst_diagnosis(req: DiagnosisRequest, settings: Settings) -> Di
     started = time.perf_counter()
     prompt_doc = load_versioned_prompt(PROMPT_VERSION)
     evidence, digest = _deterministic_evidence(req)
-    target = resolve_provider(settings, req.provider, req.model)
+    target = resolve_provider(settings, req.provider, req.model, role="analyst")
     fallback_findings, fallback_hypotheses = _build_deterministic_diagnosis(evidence)
 
-    if target.provider == "mock" or not target.base_url or not target.api_key:
+    if not target.is_remote:
         elapsed_ms = int((time.perf_counter() - started) * 1000)
         trace = build_trace_record(
             node="analyst",
@@ -203,7 +136,10 @@ async def run_analyst_diagnosis(req: DiagnosisRequest, settings: Settings) -> Di
             prompt_version=prompt_doc.version,
             prompt_sha256=prompt_doc.sha256,
             input_payload=evidence,
-            output_payload={"findings": fallback_findings.model_dump(), "hypotheses": [h.model_dump() for h in fallback_hypotheses]},
+            output_payload={
+                "findings": fallback_findings.model_dump(),
+                "hypotheses": [h.model_dump() for h in fallback_hypotheses],
+            },
             token_usage=0,
             latency_ms=elapsed_ms,
         )
@@ -221,58 +157,45 @@ async def run_analyst_diagnosis(req: DiagnosisRequest, settings: Settings) -> Di
             latency_ms=elapsed_ms,
         )
 
-    system_prompt = prompt_doc.content
-    body = {
-        "model": target.model,
-        "temperature": 0.1,
-        "response_format": {"type": "json_object"},
-        "messages": [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": json.dumps(evidence, ensure_ascii=False)},
-        ],
-    }
-
     try:
-        async with httpx.AsyncClient(timeout=settings.rsi_request_timeout_sec) as client:
-            resp = await client.post(
-                f"{target.base_url}/chat/completions",
-                headers={"Authorization": f"Bearer {target.api_key}"},
-                json=body,
-            )
-            resp.raise_for_status()
-            data = resp.json()
-            content = data["choices"][0]["message"]["content"]
-            parsed = json.loads(content)
-            findings = DiagnosisFindings.model_validate(parsed["findings"])
-            hypotheses = [HypothesisSpec.model_validate(h) for h in parsed.get("hypotheses", [])]
-            usage = int(data.get("usage", {}).get("total_tokens", 0))
-            elapsed_ms = int((time.perf_counter() - started) * 1000)
-            trace = build_trace_record(
-                node="analyst",
-                provider=target.provider,
-                model=target.model,
-                prompt_version=prompt_doc.version,
-                prompt_sha256=prompt_doc.sha256,
-                input_payload=evidence,
-                output_payload={"findings": findings.model_dump(), "hypotheses": [h.model_dump() for h in hypotheses]},
-                token_usage=usage,
-                latency_ms=elapsed_ms,
-            )
-            return DiagnosisResponse(
-                input_stats_sha256=digest,
-                sample_count=evidence["summary"]["executed_count"],
-                provider=target.provider,
-                model=target.model,
-                prompt_version=prompt_doc.version,
-                prompt_sha256=prompt_doc.sha256,
-                trace_sha256=trace.trace_sha256,
-                findings=findings,
-                hypotheses=hypotheses,
-                token_usage=usage,
-                latency_ms=elapsed_ms,
-            )
+        llm_res = await invoke_json_chat_async(
+            target=target,
+            system_prompt=prompt_doc.content,
+            user_payload=evidence,
+            timeout_sec=settings.rsi_request_timeout_sec,
+            temperature=0.1,
+        )
+        findings = DiagnosisFindings.model_validate(llm_res.parsed["findings"])
+        hypotheses = [HypothesisSpec.model_validate(h) for h in llm_res.parsed.get("hypotheses", [])]
+        elapsed_ms = int((time.perf_counter() - started) * 1000)
+        trace = build_trace_record(
+            node="analyst",
+            provider=llm_res.provider,
+            model=llm_res.model,
+            prompt_version=prompt_doc.version,
+            prompt_sha256=prompt_doc.sha256,
+            input_payload=evidence,
+            output_payload={
+                "findings": findings.model_dump(),
+                "hypotheses": [h.model_dump() for h in hypotheses],
+            },
+            token_usage=llm_res.token_usage,
+            latency_ms=elapsed_ms,
+        )
+        return DiagnosisResponse(
+            input_stats_sha256=digest,
+            sample_count=evidence["summary"]["executed_count"],
+            provider=llm_res.provider,
+            model=llm_res.model,
+            prompt_version=prompt_doc.version,
+            prompt_sha256=prompt_doc.sha256,
+            trace_sha256=trace.trace_sha256,
+            findings=findings,
+            hypotheses=hypotheses,
+            token_usage=llm_res.token_usage,
+            latency_ms=elapsed_ms,
+        )
     except Exception:  # noqa: BLE001
-        # Graceful fallback to deterministic evidence summary; never fabricate or fail silently without trace
         elapsed_ms = int((time.perf_counter() - started) * 1000)
         fallback_findings.cautions.append(
             f"远程 LLM ({target.provider}/{target.model}) 调用超时或不可用，已自动降级为确定性统计归因。"
@@ -284,7 +207,10 @@ async def run_analyst_diagnosis(req: DiagnosisRequest, settings: Settings) -> Di
             prompt_version=prompt_doc.version,
             prompt_sha256=prompt_doc.sha256,
             input_payload=evidence,
-            output_payload={"findings": fallback_findings.model_dump(), "hypotheses": [h.model_dump() for h in fallback_hypotheses]},
+            output_payload={
+                "findings": fallback_findings.model_dump(),
+                "hypotheses": [h.model_dump() for h in fallback_hypotheses],
+            },
             token_usage=0,
             latency_ms=elapsed_ms,
         )

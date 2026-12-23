@@ -59,7 +59,7 @@
       :closable="false"
     />
 
-    <el-tabs v-model="activeTab" class="rsi-tabs" @tab-change="onTabChange">
+    <el-tabs v-model="activeTab" class="rsi-tabs">
       <el-tab-pane label="归因实验室" name="attribution" lazy>
         <AlphaRsiAttributionPane
           @data-changed="store.refreshHealth(true)"
@@ -67,7 +67,10 @@
         />
       </el-tab-pane>
       <el-tab-pane label="进化竞技场" name="arena" lazy>
-        <AlphaRsiArenaPane :seed-draft="pendingSeedDraft" @seed-consumed="pendingSeedDraft = null" />
+        <AlphaRsiArenaPane
+          :seed-draft="store.pendingSeedDraft"
+          @seed-consumed="store.clearPendingSeedDraft()"
+        />
       </el-tab-pane>
       <el-tab-pane label="策略基因库" name="registry" lazy>
         <AlphaRsiRegistryPane @launch-evolution="onLaunchEvolution" />
@@ -80,50 +83,26 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue';
-import { useRoute, useRouter } from 'vue-router';
+import { computed, onMounted } from 'vue';
 import AdminPageHeader from '@/components/AdminPageHeader.vue';
 import AlphaRsiAttributionPane from '@/components/alpha-rsi/AlphaRsiAttributionPane.vue';
 import AlphaRsiArenaPane from '@/components/alpha-rsi/AlphaRsiArenaPane.vue';
 import AlphaRsiRegistryPane from '@/components/alpha-rsi/AlphaRsiRegistryPane.vue';
 import AlphaRsiConfigPane from '@/components/alpha-rsi/AlphaRsiConfigPane.vue';
+import { useUrlTab } from '@/composables/useUrlTab';
 import { useAlphaRsiStore } from '@/stores/alphaRsiStore';
 import type { SeedCampaignDraft } from '@/types/alphaRsi';
 
-const VALID_TABS = new Set(['attribution', 'arena', 'registry', 'config']);
-const route = useRoute();
-const router = useRouter();
+const VALID_TABS = ['attribution', 'arena', 'registry', 'config'] as const;
 const store = useAlphaRsiStore();
-const pendingSeedDraft = ref<SeedCampaignDraft | null>(null);
+const { activeTab, setTab } = useUrlTab(VALID_TABS, 'attribution');
 const lastSyncLabel = computed(() =>
   store.lastHealthAtUtcMs ? new Date(store.lastHealthAtUtcMs).toISOString().slice(11, 19) + ' UTC' : ''
 );
 
 function onLaunchEvolution(draft: SeedCampaignDraft): void {
-  pendingSeedDraft.value = draft;
-  activeTab.value = 'arena';
-  onTabChange('arena');
-}
-
-function resolveTab(raw: unknown): string {
-  const s = typeof raw === 'string' ? raw : 'attribution';
-  return VALID_TABS.has(s) ? s : 'attribution';
-}
-
-const activeTab = ref(resolveTab(route.query.tab));
-
-watch(
-  () => route.query.tab,
-  (val) => {
-    activeTab.value = resolveTab(val);
-  }
-);
-
-function onTabChange(name: string | number): void {
-  const tab = String(name);
-  if (route.query.tab !== tab) {
-    void router.replace({ path: '/alpha-rsi', query: { ...route.query, tab } });
-  }
+  store.setPendingSeedDraft(draft);
+  setTab('arena');
 }
 
 onMounted(() => {

@@ -328,6 +328,7 @@ import {
   fetchAttributionHeatmap,
   fetchAttributionSummary,
   fetchDiagnoses,
+  fetchDimensionlessFactors,
   fetchExitDiagnostics,
   fetchMt5BacktestArchives,
   fetchReconcile,
@@ -359,20 +360,36 @@ const alphaStore = useAlphaRsiStore();
 const isAdmin = computed(() => alphaStore.isAdmin);
 const effectiveRunMode = computed(() => (filters.runMode === 'COMPARE' ? 'ALL' : filters.runMode));
 
-const factorOptions = [
+const DEFAULT_FACTOR_OPTIONS = [
   { label: '交易盘口时段', value: 'session_bucket' },
   { label: 'UTC 小时', value: 'hour_utc' },
   { label: '星期 (UTC)', value: 'weekday_utc' },
   { label: '60m ATR 分位', value: 'atr_pct_rank_60m' },
+  { label: 'M1 ATR (pips)', value: 'atr_m1_pips' },
+  { label: 'M5 ATR (pips)', value: 'atr_m5_pips' },
   { label: '5s 波动/ATR', value: 'move_5s_atr_ratio' },
+  { label: '30s 波动/ATR', value: 'move_30s_atr_ratio' },
   { label: '点差/ATR 比', value: 'spread_atr_ratio' },
   { label: '点差 (pips)', value: 'spread_pips' },
   { label: '偏离 EMA20 (ATR)', value: 'dist_ema20_atr' },
+  { label: '30s Tick 频率 Z-Score', value: 'tick_rate_zscore_30s' },
   { label: '持仓时长 (秒)', value: 'hold_duration_sec' },
   { label: '事件前距离 (分)', value: 'mins_to_high_impact_event' },
   { label: '事件后距离 (分)', value: 'mins_since_high_impact_event' },
   { label: '行情五态', value: 'regime_state' }
 ];
+const factorOptions = ref<Array<{ label: string; value: string }>>(DEFAULT_FACTOR_OPTIONS);
+
+async function loadFactorOptions(): Promise<void> {
+  try {
+    const specs = await fetchDimensionlessFactors();
+    if (Array.isArray(specs) && specs.length > 0) {
+      factorOptions.value = specs.map((s) => ({ label: s.label || s.key, value: s.key }));
+    }
+  } catch {
+    // Keep bundled dimensionless fallback options when offline
+  }
+}
 
 const heatmapPresets = [
   { label: '时段 × ATR分位', x: 'session_bucket', y: 'atr_pct_rank_60m' },
@@ -728,6 +745,7 @@ function openDiagnosis(rec: DiagnosisRecord): void {
 }
 
 onMounted(() => {
+  void loadFactorOptions();
   void refreshAll();
 });
 </script>

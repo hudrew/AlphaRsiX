@@ -1,14 +1,10 @@
 package com.quant.alpharsix.server.service;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.quant.alpharsix.server.dto.AlphaRsiDtos;
 import com.quant.alpharsix.server.framework.config.AlpharsixServerProperties;
-import com.quant.alpharsix.server.framework.util.JsonYamlUtils;
 import com.quant.alpharsix.server.framework.web.SseEventGateway;
 import jakarta.annotation.PreDestroy;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
 
@@ -16,7 +12,6 @@ import java.util.List;
 import java.util.Map;
 
 import static com.quant.alpharsix.server.service.AlphaRsiPolicyGuard.asListOfMaps;
-import static com.quant.alpharsix.server.service.AlphaRsiPolicyGuard.normalizeBaseUrl;
 
 /**
  * α-Rsi 受控策略自进化门面服务。
@@ -30,10 +25,8 @@ import static com.quant.alpharsix.server.service.AlphaRsiPolicyGuard.normalizeBa
 public class AlphaRsiService {
 
     private final AlphaRsiStore store;
-    private final AlpharsixServerProperties properties;
     private final AlpharsixPortalContext portalContext;
-    private final RestClient restClient;
-    private final ObjectMapper mapper = JsonYamlUtils.jsonMapper();
+    private final AlphaRsiSidecarClient sidecarClient;
 
     private final AlphaRsiPolicyGuard policyGuard;
     private final AlphaRsiAttributionService attributionService;
@@ -55,29 +48,26 @@ public class AlphaRsiService {
             RestClient restClient,
             SseEventGateway sseGateway) {
         this.store = store;
-        this.properties = properties;
         this.portalContext = portalContext;
-        this.restClient = restClient;
-        this.policyGuard = new AlphaRsiPolicyGuard(store, properties, portalContext, restClient);
-        this.attributionService = new AlphaRsiAttributionService(store, properties, portalContext, restClient, this.policyGuard);
-        this.orchestrator = new AlphaRsiCampaignOrchestrator(store, properties, portalContext, restClient, sseGateway, this.policyGuard);
-        this.promotionService = new AlphaRsiPromotionService(store, properties, portalContext, restClient);
+        this.sidecarClient = new AlphaRsiSidecarClient(properties, restClient);
+        this.policyGuard = new AlphaRsiPolicyGuard(store, properties, portalContext, this.sidecarClient);
+        this.attributionService = new AlphaRsiAttributionService(store, portalContext, this.sidecarClient, this.policyGuard);
+        this.orchestrator = new AlphaRsiCampaignOrchestrator(store, portalContext, this.sidecarClient, sseGateway, this.policyGuard);
+        this.promotionService = new AlphaRsiPromotionService(store, portalContext, this.sidecarClient);
     }
 
     @Autowired
     public AlphaRsiService(
             AlphaRsiStore store,
-            AlpharsixServerProperties properties,
             AlpharsixPortalContext portalContext,
-            @Qualifier("alphaRsiLoopbackClient") RestClient restClient,
+            AlphaRsiSidecarClient sidecarClient,
             AlphaRsiPolicyGuard policyGuard,
             AlphaRsiAttributionService attributionService,
             AlphaRsiCampaignOrchestrator orchestrator,
             AlphaRsiPromotionService promotionService) {
         this.store = store;
-        this.properties = properties;
         this.portalContext = portalContext;
-        this.restClient = restClient;
+        this.sidecarClient = sidecarClient;
         this.policyGuard = policyGuard;
         this.attributionService = attributionService;
         this.orchestrator = orchestrator;
@@ -101,24 +91,16 @@ public class AlphaRsiService {
         String pyModel = "";
         String pyError = null;
         List<Map<String, Object>> configuredProviders = List.of();
-        try {
-            String baseUrl = normalizeBaseUrl(properties.getRsiAgentUrl());
-            String body = restClient.get()
-                    .uri(baseUrl + "/internal/rsi/health")
-                    .retrieve()
-                    .body(String.class);
-            if (body != null && !body.isBlank()) {
-                Map<String, Object> parsed = mapper.readValue(body, new TypeReference<>() {});
-                pyOnline = "UP".equalsIgnoreCase(String.valueOf(parsed.get("status")));
-                pyStatus = pyOnline ? "UP" : "DEGRADED";
-                pyProvider = String.valueOf(parsed.getOrDefault("activeProvider", ""));
-                pyModel = String.valueOf(parsed.getOrDefault("activeModel", ""));
-                configuredProviders = asListOfMaps(parsed.get("configuredProviders"));
-            }
-        } catch (Exception ex) {
-            pyOnline = false;
-            pyStatus = "OFFLINE";
-            pyError = ex.getMessage();
+        AlphaRsiSidecarClient.HealthProbeResult probe = sidecarClient.probeHealth();
+        if (probe.reachable()) {
+            Map<String, Object> parsed = probe.payload();
+            pyOnline = "UP".equalsIgnoreCase(String.valueOf(parsed.get("status")));
+            pyStatus = pyOnline ? "UP" : "DEGRADED";
+            pyProvider = String.valueOf(parsed.getOrDefault("activeProvider", ""));
+            pyModel = String.valueOf(parsed.getOrDefault("activeModel", ""));
+            configuredProviders = asListOfMaps(parsed.get("configuredProviders"));
+        } else {
+            pyError = probe.error();
         }
 
         boolean mt5Online = false;
@@ -152,6 +134,10 @@ public class AlphaRsiService {
 
 
     // --- Attribution & Diagnostics ---
+
+    public List<AlphaRsiFactorRegistry.FactorSpec> listDimensionlessFactors() {
+        return attributionService.listDimensionlessFactors();
+    }
 
     public AlphaRsiDtos.ImportSnapshotsResult importSnapshots(AlphaRsiDtos.ImportSnapshotsRequest req) {
         return attributionService.importSnapshots(req);

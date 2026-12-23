@@ -2,8 +2,6 @@ package com.quant.alpharsix.server.service;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.quant.alpharsix.common.api.ErrorCode;
-import com.quant.alpharsix.common.exception.BizException;
 import com.quant.alpharsix.server.dto.AlphaRsiDtos;
 import com.quant.alpharsix.server.framework.util.JsonYamlUtils;
 import org.springframework.beans.factory.ObjectProvider;
@@ -12,20 +10,18 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionOperations;
 
-import java.util.function.Supplier;
-
-import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.Supplier;
 
 /**
- * Persistence facade for α-Rsi: uses PostgreSQL (V7 tables) when enabled,
+ * Persistence facade for α-Rsi: uses PostgreSQL (V7–V9 tables) when enabled,
  * with a clean in-memory fallback when ALPHARSIX_DB_ENABLED=false.
+ * Delegates snapshot persistence (with chunked batch upsert) to {@link AlphaRsiSnapshotStore}
+ * and promotion / HOLDOUT / drift persistence to {@link AlphaRsiPromotionStore}.
  */
 @Component
 public class AlphaRsiStore {
@@ -33,22 +29,22 @@ public class AlphaRsiStore {
     private final JdbcClient jdbc;
     private final TransactionOperations tx;
     private final ObjectMapper mapper = JsonYamlUtils.jsonMapper();
+    private final AlphaRsiSnapshotStore snapshotStore;
+    private final AlphaRsiPromotionStore promotionStore;
 
     // In-memory fallback stores (used when PostgreSQL is disabled)
-    private final Map<String, AlphaRsiDtos.SnapshotRecord> memSnapshots = new ConcurrentHashMap<>();
     private final Map<String, AlphaRsiDtos.EaProfileRecord> memProfiles = new ConcurrentHashMap<>();
     private final List<AlphaRsiDtos.DiagnosisRecord> memDiagnoses = new CopyOnWriteArrayList<>();
     private final Map<String, AlphaRsiDtos.CampaignRecord> memCampaigns = new ConcurrentHashMap<>();
     private final List<AlphaRsiDtos.TrialRecord> memTrials = new CopyOnWriteArrayList<>();
     private final List<AlphaRsiDtos.EvolutionMemoryRecord> memMemories = new CopyOnWriteArrayList<>();
-    private final Map<String, AlphaRsiDtos.CandidatePromotionRecord> memPromotions = new ConcurrentHashMap<>();
-    private final Map<String, AlphaRsiDtos.HoldoutSlotRecord> memHoldoutSlots = new ConcurrentHashMap<>();
-    private final List<AlphaRsiDtos.DriftSnapshotRecord> memDriftSnapshots = new CopyOnWriteArrayList<>();
     private final Map<String, java.util.concurrent.atomic.AtomicInteger> memProfileCumulativeTrials = new ConcurrentHashMap<>();
 
     public AlphaRsiStore(ObjectProvider<JdbcClient> jdbcProvider) {
         this.jdbc = jdbcProvider.getIfAvailable();
         this.tx = null;
+        this.snapshotStore = new AlphaRsiSnapshotStore(this.jdbc, this.mapper);
+        this.promotionStore = new AlphaRsiPromotionStore(this.jdbc, this.mapper);
     }
 
     @Autowired
@@ -57,6 +53,8 @@ public class AlphaRsiStore {
             ObjectProvider<TransactionOperations> txProvider) {
         this.jdbc = jdbcProvider.getIfAvailable();
         this.tx = txProvider.getIfAvailable();
+        this.snapshotStore = new AlphaRsiSnapshotStore(this.jdbc, this.mapper);
+        this.promotionStore = new AlphaRsiPromotionStore(this.jdbc, this.mapper);
     }
 
     public <T> T inTransaction(Supplier<T> action) {
@@ -71,11 +69,7 @@ public class AlphaRsiStore {
     }
 
     public int countSnapshots() {
-        if (jdbc != null) {
-            Integer cnt = jdbc.sql("SELECT COUNT(*) FROM t_rsi_feature_snapshot").query(Integer.class).single();
-            return cnt != null ? cnt : 0;
-        }
-        return memSnapshots.size();
+        return snapshotStore.countSnapshots();
     }
 
     public int countProfiles() {
@@ -98,19 +92,7 @@ public class AlphaRsiStore {
     }
 
     public int countPendingApprovals() {
-        if (jdbc != null) {
-            Integer cnt = jdbc.sql("""
-                    SELECT COUNT(*) FROM t_rsi_candidate_promotion
-                    WHERE stage IN ('BACKTEST_PASS', 'OOS_REQUESTED', 'OOS_PASS', 'DEMO_OBSERVE')
-                    """).query(Integer.class).single();
-            return cnt != null ? cnt : 0;
-        }
-        return (int) memPromotions.values().stream()
-                .filter(p -> "BACKTEST_PASS".equals(p.stage())
-                        || "OOS_REQUESTED".equals(p.stage())
-                        || "OOS_PASS".equals(p.stage())
-                        || "DEMO_OBSERVE".equals(p.stage()))
-                .count();
+        return promotionStore.countPendingApprovals();
     }
 
     public AlphaRsiDtos.EaProfileRecord getProfile(String profileId) {
@@ -144,230 +126,18 @@ public class AlphaRsiStore {
     }
 
     public int[] insertSnapshots(List<AlphaRsiDtos.SnapshotRecord> records, long nowMs) {
-        int inserted = 0;
-        int skipped = 0;
-        if (jdbc != null) {
-            return inTransaction(() -> {
-                int ins = 0;
-                int skp = 0;
-                for (AlphaRsiDtos.SnapshotRecord s : records) {
-                    int updated = jdbc.sql("""
-                            INSERT INTO t_rsi_feature_snapshot (
-                                schema_version, run_mode, dataset_role, source_ref_id, profile_id, signal_uid,
-                                deal_ticket, magic_number, symbol, direction, signal_action,
-                                open_time_utc_ms, close_time_utc_ms, session_bucket, hour_utc, weekday_utc,
-                                atr_m1_pips, atr_m5_pips, atr_pct_rank_60m, move_5s_atr_ratio, move_30s_atr_ratio,
-                                spread_atr_ratio, spread_pips, dist_ema20_atr, tick_rate_zscore_30s, regime_state,
-                                expected_slippage_pips, net_profit_usd, r_multiple, mfe_atr, mae_atr,
-                                hold_duration_sec, mins_to_high_impact_event, mins_since_high_impact_event,
-                                shadow_r_multiple, shadow_mfe_atr, shadow_mae_atr, extra_features_json, ingested_at_utc_ms
-                            ) VALUES (
-                                :schemaVersion, :runMode, :datasetRole, :sourceRefId, :profileId, :signalUid,
-                                :dealTicket, :magicNumber, :symbol, :direction, :signalAction,
-                                :openTimeUtcMs, :closeTimeUtcMs, :sessionBucket, :hourUtc, :weekdayUtc,
-                                :atrM1Pips, :atrM5Pips, :atrPctRank60m, :move5sAtrRatio, :move30sAtrRatio,
-                                :spreadAtrRatio, :spreadPips, :distEma20Atr, :tickRateZscore30s, :regimeState,
-                                :expectedSlippagePips, :netProfitUsd, :rMultiple, :mfeAtr, :maeAtr,
-                                :holdDurationSec, :minsToHighImpactEvent, :minsSinceHighImpactEvent,
-                                :shadowRMultiple, :shadowMfeAtr, :shadowMaeAtr, CAST(:extraJson AS jsonb), :ingestedAt
-                            ) ON CONFLICT (run_mode, source_ref_id, signal_uid) DO NOTHING
-                            """)
-                            .param("schemaVersion", s.schemaVersion())
-                            .param("runMode", s.runMode())
-                            .param("datasetRole", s.datasetRole())
-                            .param("sourceRefId", s.sourceRefId())
-                            .param("profileId", s.profileId())
-                            .param("signalUid", s.signalUid())
-                            .param("dealTicket", s.dealTicket())
-                            .param("magicNumber", s.magicNumber())
-                            .param("symbol", s.symbol())
-                            .param("direction", s.direction())
-                            .param("signalAction", s.signalAction())
-                            .param("openTimeUtcMs", s.openTimeUtcMs())
-                            .param("closeTimeUtcMs", s.closeTimeUtcMs())
-                            .param("sessionBucket", s.sessionBucket())
-                            .param("hourUtc", s.hourUtc())
-                            .param("weekdayUtc", s.weekdayUtc())
-                            .param("atrM1Pips", s.atrM1Pips())
-                            .param("atrM5Pips", s.atrM5Pips())
-                            .param("atrPctRank60m", s.atrPctRank60m())
-                            .param("move5sAtrRatio", s.move5sAtrRatio())
-                            .param("move30sAtrRatio", s.move30sAtrRatio())
-                            .param("spreadAtrRatio", s.spreadAtrRatio())
-                            .param("spreadPips", s.spreadPips())
-                            .param("distEma20Atr", s.distEma20Atr())
-                            .param("tickRateZscore30s", s.tickRateZscore30s())
-                            .param("regimeState", s.regimeState())
-                            .param("expectedSlippagePips", s.expectedSlippagePips())
-                            .param("netProfitUsd", s.netProfitUsd())
-                            .param("rMultiple", s.rMultiple())
-                            .param("mfeAtr", s.mfeAtr())
-                            .param("maeAtr", s.maeAtr())
-                            .param("holdDurationSec", s.holdDurationSec())
-                            .param("minsToHighImpactEvent", s.minsToHighImpactEvent())
-                            .param("minsSinceHighImpactEvent", s.minsSinceHighImpactEvent())
-                            .param("shadowRMultiple", s.shadowRMultiple())
-                            .param("shadowMfeAtr", s.shadowMfeAtr())
-                            .param("shadowMaeAtr", s.shadowMaeAtr())
-                            .param("extraJson", toJson(s.extraFeatures() != null ? s.extraFeatures() : Map.of()))
-                            .param("ingestedAt", nowMs)
-                            .update();
-                    if (updated > 0) ins++;
-                    else skp++;
-                }
-                return new int[]{ins, skp};
-            });
-        }
-
-        for (AlphaRsiDtos.SnapshotRecord s : records) {
-            String key = s.runMode() + "|" + s.sourceRefId() + "|" + s.signalUid();
-            if (memSnapshots.putIfAbsent(key, s) == null) inserted++;
-            else skipped++;
-        }
-        return new int[]{inserted, skipped};
+        return snapshotStore.insertSnapshots(records, nowMs, this::inTransaction);
     }
 
     public boolean updateShadowOutcome(
             String runMode, String sourceRefId, String signalUid,
             double shadowR, double shadowMfeAtr, double shadowMaeAtr) {
-        if (jdbc != null) {
-            int updated = jdbc.sql("""
-                    UPDATE t_rsi_feature_snapshot
-                    SET shadow_r_multiple = :shadowR,
-                        shadow_mfe_atr = :shadowMfeAtr,
-                        shadow_mae_atr = :shadowMaeAtr
-                    WHERE run_mode = :runMode
-                      AND source_ref_id = :sourceRefId
-                      AND signal_uid = :signalUid
-                    """)
-                    .param("shadowR", shadowR)
-                    .param("shadowMfeAtr", shadowMfeAtr)
-                    .param("shadowMaeAtr", shadowMaeAtr)
-                    .param("runMode", runMode)
-                    .param("sourceRefId", sourceRefId)
-                    .param("signalUid", signalUid)
-                    .update();
-            return updated > 0;
-        }
-        String key = runMode + "|" + sourceRefId + "|" + signalUid;
-        AlphaRsiDtos.SnapshotRecord existing = memSnapshots.get(key);
-        if (existing == null) return false;
-        memSnapshots.put(key, new AlphaRsiDtos.SnapshotRecord(
-                existing.schemaVersion(), existing.runMode(), existing.datasetRole(), existing.sourceRefId(),
-                existing.profileId(), existing.signalUid(), existing.dealTicket(), existing.magicNumber(),
-                existing.symbol(), existing.direction(), existing.signalAction(), existing.openTimeUtcMs(),
-                existing.closeTimeUtcMs(), existing.sessionBucket(), existing.hourUtc(), existing.weekdayUtc(),
-                existing.atrM1Pips(), existing.atrM5Pips(), existing.atrPctRank60m(), existing.move5sAtrRatio(),
-                existing.move30sAtrRatio(), existing.spreadAtrRatio(), existing.spreadPips(), existing.distEma20Atr(),
-                existing.tickRateZscore30s(), existing.regimeState(), existing.expectedSlippagePips(),
-                existing.netProfitUsd(), existing.rMultiple(), existing.mfeAtr(), existing.maeAtr(),
-                existing.holdDurationSec(), existing.minsToHighImpactEvent(), existing.minsSinceHighImpactEvent(),
-                shadowR, shadowMfeAtr, shadowMaeAtr, existing.extraFeatures()
-        ));
-        return true;
+        return snapshotStore.updateShadowOutcome(runMode, sourceRefId, signalUid, shadowR, shadowMfeAtr, shadowMaeAtr);
     }
 
     public List<AlphaRsiDtos.SnapshotRecord> querySnapshots(
             String symbol, String runMode, Long magicNumber, String signalAction, Long fromUtcMs, Long toUtcMs) {
-        if (jdbc != null) {
-            StringBuilder sql = new StringBuilder("""
-                    SELECT schema_version, run_mode, dataset_role, source_ref_id, profile_id, signal_uid,
-                           deal_ticket, magic_number, symbol, direction, signal_action,
-                           open_time_utc_ms, close_time_utc_ms, session_bucket, hour_utc, weekday_utc,
-                           atr_m1_pips, atr_m5_pips, atr_pct_rank_60m, move_5s_atr_ratio, move_30s_atr_ratio,
-                           spread_atr_ratio, spread_pips, dist_ema20_atr, tick_rate_zscore_30s, regime_state,
-                           expected_slippage_pips, net_profit_usd, r_multiple, mfe_atr, mae_atr,
-                           hold_duration_sec, mins_to_high_impact_event, mins_since_high_impact_event,
-                           shadow_r_multiple, shadow_mfe_atr, shadow_mae_atr, extra_features_json::text
-                    FROM t_rsi_feature_snapshot WHERE 1=1
-                    """);
-            Map<String, Object> params = new LinkedHashMap<>();
-            if (symbol != null && !symbol.isBlank() && !"ALL".equalsIgnoreCase(symbol)) {
-                sql.append(" AND symbol = :symbol");
-                params.put("symbol", symbol.trim().toUpperCase());
-            }
-            if (runMode != null && !runMode.isBlank() && !"ALL".equalsIgnoreCase(runMode)) {
-                sql.append(" AND run_mode = :runMode");
-                params.put("runMode", runMode.trim().toUpperCase());
-            }
-            if (magicNumber != null) {
-                sql.append(" AND magic_number = :magicNumber");
-                params.put("magicNumber", magicNumber);
-            }
-            if (signalAction != null && !signalAction.isBlank() && !"ALL".equalsIgnoreCase(signalAction)) {
-                sql.append(" AND signal_action = :signalAction");
-                params.put("signalAction", signalAction.trim().toUpperCase());
-            }
-            if (fromUtcMs != null) {
-                sql.append(" AND open_time_utc_ms >= :fromUtcMs");
-                params.put("fromUtcMs", fromUtcMs);
-            }
-            if (toUtcMs != null) {
-                sql.append(" AND open_time_utc_ms <= :toUtcMs");
-                params.put("toUtcMs", toUtcMs);
-            }
-            sql.append(" ORDER BY open_time_utc_ms ASC LIMIT 50000");
-            var stmt = jdbc.sql(sql.toString());
-            for (var e : params.entrySet()) {
-                stmt = stmt.param(e.getKey(), e.getValue());
-            }
-            return stmt.query((rs, rowNum) -> new AlphaRsiDtos.SnapshotRecord(
-                    rs.getString("schema_version"),
-                    rs.getString("run_mode"),
-                    rs.getString("dataset_role"),
-                    rs.getString("source_ref_id"),
-                    rs.getString("profile_id"),
-                    rs.getString("signal_uid"),
-                    rs.getLong("deal_ticket"),
-                    rs.getLong("magic_number"),
-                    rs.getString("symbol"),
-                    rs.getString("direction"),
-                    rs.getString("signal_action"),
-                    rs.getLong("open_time_utc_ms"),
-                    rs.getObject("close_time_utc_ms") != null ? rs.getLong("close_time_utc_ms") : null,
-                    rs.getString("session_bucket"),
-                    rs.getInt("hour_utc"),
-                    rs.getInt("weekday_utc"),
-                    getNullableDouble(rs, "atr_m1_pips"),
-                    getNullableDouble(rs, "atr_m5_pips"),
-                    getNullableDouble(rs, "atr_pct_rank_60m"),
-                    getNullableDouble(rs, "move_5s_atr_ratio"),
-                    getNullableDouble(rs, "move_30s_atr_ratio"),
-                    getNullableDouble(rs, "spread_atr_ratio"),
-                    getNullableDouble(rs, "spread_pips"),
-                    getNullableDouble(rs, "dist_ema20_atr"),
-                    getNullableDouble(rs, "tick_rate_zscore_30s"),
-                    rs.getString("regime_state"),
-                    getNullableDouble(rs, "expected_slippage_pips"),
-                    getNullableDouble(rs, "net_profit_usd"),
-                    getNullableDouble(rs, "r_multiple"),
-                    getNullableDouble(rs, "mfe_atr"),
-                    getNullableDouble(rs, "mae_atr"),
-                    rs.getObject("hold_duration_sec") != null ? rs.getLong("hold_duration_sec") : null,
-                    rs.getObject("mins_to_high_impact_event") != null ? rs.getInt("mins_to_high_impact_event") : null,
-                    rs.getObject("mins_since_high_impact_event") != null ? rs.getInt("mins_since_high_impact_event") : null,
-                    getNullableDouble(rs, "shadow_r_multiple"),
-                    getNullableDouble(rs, "shadow_mfe_atr"),
-                    getNullableDouble(rs, "shadow_mae_atr"),
-                    fromJsonMap(rs.getString("extra_features_json"))
-            )).list();
-        }
-
-        List<AlphaRsiDtos.SnapshotRecord> out = new ArrayList<>();
-        for (AlphaRsiDtos.SnapshotRecord s : memSnapshots.values()) {
-            if (symbol != null && !symbol.isBlank() && !"ALL".equalsIgnoreCase(symbol)
-                    && !symbol.equalsIgnoreCase(s.symbol())) continue;
-            if (runMode != null && !runMode.isBlank() && !"ALL".equalsIgnoreCase(runMode)
-                    && !runMode.equalsIgnoreCase(s.runMode())) continue;
-            if (magicNumber != null && s.magicNumber() != magicNumber) continue;
-            if (signalAction != null && !signalAction.isBlank() && !"ALL".equalsIgnoreCase(signalAction)
-                    && !signalAction.equalsIgnoreCase(s.signalAction())) continue;
-            if (fromUtcMs != null && s.openTimeUtcMs() < fromUtcMs) continue;
-            if (toUtcMs != null && s.openTimeUtcMs() > toUtcMs) continue;
-            out.add(s);
-        }
-        out.sort(Comparator.comparingLong(AlphaRsiDtos.SnapshotRecord::openTimeUtcMs));
-        return out;
+        return snapshotStore.querySnapshots(symbol, runMode, magicNumber, signalAction, fromUtcMs, toUtcMs);
     }
 
     public void saveDiagnosis(AlphaRsiDtos.DiagnosisRecord rec) {
@@ -936,341 +706,43 @@ public class AlphaRsiStore {
     }
 
     public AlphaRsiDtos.HoldoutSlotRecord insertHoldoutSlot(AlphaRsiDtos.HoldoutSlotRecord rec) {
-        if (jdbc != null) {
-            jdbc.sql("""
-                    INSERT INTO t_rsi_holdout_slot (
-                        holdout_slot_id, symbol, window_start_utc_ms, window_end_utc_ms,
-                        dataset_sha256, status, consumed_by_promotion_id, consumed_at_utc_ms, created_at_utc_ms
-                    ) VALUES (
-                        :id, :symbol, :winStart, :winEnd,
-                        :sha, :status, :consumedBy, :consumedAt, :createdAt
-                    )
-                    """)
-                    .param("id", rec.holdoutSlotId())
-                    .param("symbol", rec.symbol())
-                    .param("winStart", rec.windowStartUtcMs())
-                    .param("winEnd", rec.windowEndUtcMs())
-                    .param("sha", rec.datasetSha256())
-                    .param("status", rec.status())
-                    .param("consumedBy", rec.consumedByPromotionId())
-                    .param("consumedAt", rec.consumedAtUtcMs())
-                    .param("createdAt", rec.createdAtUtcMs())
-                    .update();
-            return rec;
-        }
-        boolean duplicate = memHoldoutSlots.values().stream().anyMatch(existing ->
-                existing.symbol().equalsIgnoreCase(rec.symbol())
-                        && existing.windowStartUtcMs() == rec.windowStartUtcMs()
-                        && existing.windowEndUtcMs() == rec.windowEndUtcMs()
-                        && existing.datasetSha256().equalsIgnoreCase(rec.datasetSha256()));
-        if (duplicate) {
-            throw new BizException(ErrorCode.CONFLICT,
-                    "已存在相同品种、时间窗与数据集哈希的 HOLDOUT 封存槽位，禁止重复登记。");
-        }
-        memHoldoutSlots.put(rec.holdoutSlotId(), rec);
-        return rec;
+        return promotionStore.insertHoldoutSlot(rec);
     }
 
     public AlphaRsiDtos.HoldoutSlotRecord getHoldoutSlot(String slotId) {
-        if (slotId == null || slotId.isBlank()) return null;
-        if (jdbc != null) {
-            var rows = jdbc.sql("""
-                    SELECT holdout_slot_id, symbol, window_start_utc_ms, window_end_utc_ms,
-                           dataset_sha256, status, consumed_by_promotion_id, consumed_at_utc_ms, created_at_utc_ms
-                    FROM t_rsi_holdout_slot WHERE holdout_slot_id = :id
-                    """).param("id", slotId).query((rs, rowNum) -> new AlphaRsiDtos.HoldoutSlotRecord(
-                    rs.getString("holdout_slot_id"),
-                    rs.getString("symbol"),
-                    rs.getLong("window_start_utc_ms"),
-                    rs.getLong("window_end_utc_ms"),
-                    rs.getString("dataset_sha256"),
-                    rs.getString("status"),
-                    rs.getString("consumed_by_promotion_id"),
-                    rs.getObject("consumed_at_utc_ms") != null ? rs.getLong("consumed_at_utc_ms") : null,
-                    rs.getLong("created_at_utc_ms")
-            )).list();
-            return rows.isEmpty() ? null : rows.get(0);
-        }
-        return memHoldoutSlots.get(slotId);
+        return promotionStore.getHoldoutSlot(slotId);
     }
 
     public List<AlphaRsiDtos.HoldoutSlotRecord> listHoldoutSlots(String symbol) {
-        if (jdbc != null) {
-            boolean filterSym = symbol != null && !symbol.isBlank() && !"ALL".equalsIgnoreCase(symbol);
-            String sql = filterSym
-                    ? """
-                      SELECT holdout_slot_id, symbol, window_start_utc_ms, window_end_utc_ms,
-                             dataset_sha256, status, consumed_by_promotion_id, consumed_at_utc_ms, created_at_utc_ms
-                      FROM t_rsi_holdout_slot WHERE symbol = :symbol ORDER BY created_at_utc_ms DESC
-                      """
-                    : """
-                      SELECT holdout_slot_id, symbol, window_start_utc_ms, window_end_utc_ms,
-                             dataset_sha256, status, consumed_by_promotion_id, consumed_at_utc_ms, created_at_utc_ms
-                      FROM t_rsi_holdout_slot ORDER BY created_at_utc_ms DESC
-                      """;
-            var stmt = jdbc.sql(sql);
-            if (filterSym) stmt = stmt.param("symbol", symbol.trim().toUpperCase());
-            return stmt.query((rs, rowNum) -> new AlphaRsiDtos.HoldoutSlotRecord(
-                    rs.getString("holdout_slot_id"),
-                    rs.getString("symbol"),
-                    rs.getLong("window_start_utc_ms"),
-                    rs.getLong("window_end_utc_ms"),
-                    rs.getString("dataset_sha256"),
-                    rs.getString("status"),
-                    rs.getString("consumed_by_promotion_id"),
-                    rs.getObject("consumed_at_utc_ms") != null ? rs.getLong("consumed_at_utc_ms") : null,
-                    rs.getLong("created_at_utc_ms")
-            )).list();
-        }
-        return memHoldoutSlots.values().stream()
-                .filter(s -> symbol == null || symbol.isBlank() || "ALL".equalsIgnoreCase(symbol) || symbol.equalsIgnoreCase(s.symbol()))
-                .sorted(Comparator.comparingLong(AlphaRsiDtos.HoldoutSlotRecord::createdAtUtcMs).reversed())
-                .toList();
+        return promotionStore.listHoldoutSlots(symbol);
     }
 
     public AlphaRsiDtos.HoldoutSlotRecord consumeHoldoutSlot(String slotId, String promotionId, long nowMs) {
-        if (jdbc != null) {
-            var rows = jdbc.sql("""
-                    UPDATE t_rsi_holdout_slot
-                    SET status = 'CONSUMED',
-                        consumed_by_promotion_id = :promotionId,
-                        consumed_at_utc_ms = :nowMs
-                    WHERE holdout_slot_id = :slotId
-                      AND status = 'AVAILABLE'
-                    RETURNING holdout_slot_id, symbol, window_start_utc_ms, window_end_utc_ms,
-                              dataset_sha256, status, consumed_by_promotion_id, consumed_at_utc_ms, created_at_utc_ms
-                    """)
-                    .param("promotionId", promotionId)
-                    .param("nowMs", nowMs)
-                    .param("slotId", slotId)
-                    .query((rs, rowNum) -> new AlphaRsiDtos.HoldoutSlotRecord(
-                            rs.getString("holdout_slot_id"),
-                            rs.getString("symbol"),
-                            rs.getLong("window_start_utc_ms"),
-                            rs.getLong("window_end_utc_ms"),
-                            rs.getString("dataset_sha256"),
-                            rs.getString("status"),
-                            rs.getString("consumed_by_promotion_id"),
-                            rs.getObject("consumed_at_utc_ms") != null ? rs.getLong("consumed_at_utc_ms") : null,
-                            rs.getLong("created_at_utc_ms")
-                    )).list();
-            return rows.isEmpty() ? null : rows.get(0);
-        }
-        synchronized (memHoldoutSlots) {
-            AlphaRsiDtos.HoldoutSlotRecord cur = memHoldoutSlots.get(slotId);
-            if (cur == null || !"AVAILABLE".equals(cur.status())) return null;
-            AlphaRsiDtos.HoldoutSlotRecord consumed = new AlphaRsiDtos.HoldoutSlotRecord(
-                    cur.holdoutSlotId(), cur.symbol(), cur.windowStartUtcMs(), cur.windowEndUtcMs(),
-                    cur.datasetSha256(), "CONSUMED", promotionId, nowMs, cur.createdAtUtcMs()
-            );
-            memHoldoutSlots.put(slotId, consumed);
-            return consumed;
-        }
+        return promotionStore.consumeHoldoutSlot(slotId, promotionId, nowMs);
     }
 
     public AlphaRsiDtos.DriftSnapshotRecord insertDriftSnapshot(AlphaRsiDtos.DriftSnapshotRecord rec) {
-        if (jdbc != null) {
-            jdbc.sql("""
-                    INSERT INTO t_rsi_drift_snapshot (
-                        drift_id, promotion_id, account_id, run_mode, window_trades,
-                        psi_score, cusum_stat, live_expectancy_r, oos_baseline_expectancy_r,
-                        slippage_overrun_ratio, drift_state, evaluated_at_utc_ms
-                    ) VALUES (
-                        :id, :promotionId, :accountId, :runMode, :windowTrades,
-                        :psi, :cusum, :liveExp, :oosBase, :slipRatio, :state, :evalAt
-                    )
-                    """)
-                    .param("id", rec.driftId())
-                    .param("promotionId", rec.promotionId())
-                    .param("accountId", rec.accountId())
-                    .param("runMode", rec.runMode())
-                    .param("windowTrades", rec.windowTrades())
-                    .param("psi", rec.psiScore())
-                    .param("cusum", rec.cusumStat())
-                    .param("liveExp", rec.liveExpectancyR())
-                    .param("oosBase", rec.oosBaselineExpectancyR())
-                    .param("slipRatio", rec.slippageOverrunRatio())
-                    .param("state", rec.driftState())
-                    .param("evalAt", rec.evaluatedAtUtcMs())
-                    .update();
-            return rec;
-        }
-        memDriftSnapshots.add(0, rec);
-        return rec;
+        return promotionStore.insertDriftSnapshot(rec);
     }
 
     public List<AlphaRsiDtos.DriftSnapshotRecord> listDriftSnapshots(String promotionId, int limit) {
-        if (jdbc != null) {
-            boolean filterPromo = promotionId != null && !promotionId.isBlank();
-            String sql = filterPromo
-                    ? """
-                      SELECT drift_id, promotion_id, account_id, run_mode, window_trades,
-                             psi_score, cusum_stat, live_expectancy_r, oos_baseline_expectancy_r,
-                             slippage_overrun_ratio, drift_state, evaluated_at_utc_ms
-                      FROM t_rsi_drift_snapshot
-                      WHERE promotion_id = :promotionId
-                      ORDER BY evaluated_at_utc_ms DESC LIMIT :limit
-                      """
-                    : """
-                      SELECT drift_id, promotion_id, account_id, run_mode, window_trades,
-                             psi_score, cusum_stat, live_expectancy_r, oos_baseline_expectancy_r,
-                             slippage_overrun_ratio, drift_state, evaluated_at_utc_ms
-                      FROM t_rsi_drift_snapshot
-                      ORDER BY evaluated_at_utc_ms DESC LIMIT :limit
-                      """;
-            var stmt = jdbc.sql(sql).param("limit", limit);
-            if (filterPromo) stmt = stmt.param("promotionId", promotionId.trim());
-            return stmt.query((rs, rowNum) -> new AlphaRsiDtos.DriftSnapshotRecord(
-                    rs.getString("drift_id"),
-                    rs.getString("promotion_id"),
-                    rs.getString("account_id"),
-                    rs.getString("run_mode"),
-                    rs.getInt("window_trades"),
-                    rs.getDouble("psi_score"),
-                    rs.getDouble("cusum_stat"),
-                    rs.getDouble("live_expectancy_r"),
-                    rs.getDouble("oos_baseline_expectancy_r"),
-                    rs.getDouble("slippage_overrun_ratio"),
-                    rs.getString("drift_state"),
-                    rs.getLong("evaluated_at_utc_ms")
-            )).list();
-        }
-        return memDriftSnapshots.stream()
-                .filter(d -> promotionId == null || promotionId.isBlank() || promotionId.equals(d.promotionId()))
-                .limit(limit)
-                .toList();
+        return promotionStore.listDriftSnapshots(promotionId, limit);
     }
 
     public AlphaRsiDtos.CandidatePromotionRecord upsertPromotion(AlphaRsiDtos.CandidatePromotionRecord rec) {
-        if (jdbc != null) {
-            jdbc.sql("""
-                    INSERT INTO t_rsi_candidate_promotion (
-                        promotion_id, trial_id, profile_id, symbol, stage,
-                        holdout_slot_id, holdout_prereg_id, holdout_pass, holdout_summary_json,
-                        demo_account_id, demo_start_utc_ms, demo_trades_count,
-                        export_bundle_sha256, export_manifest_json, reviewer_note, approved_by, approved_at_utc_ms,
-                        created_at_utc_ms, updated_at_utc_ms
-                    ) VALUES (
-                        :id, :trialId, :profileId, :symbol, :stage,
-                        :holdoutSlotId, :preregId, :holdoutPass, CAST(:holdoutSummary AS jsonb),
-                        :demoAccount, :demoStart, :demoTrades,
-                        :exportSha, CAST(:exportManifest AS jsonb), :note, :approvedBy, :approvedAt,
-                        :createdAt, :updatedAt
-                    ) ON CONFLICT (promotion_id) DO UPDATE SET
-                        stage = EXCLUDED.stage,
-                        holdout_slot_id = EXCLUDED.holdout_slot_id,
-                        holdout_prereg_id = EXCLUDED.holdout_prereg_id,
-                        holdout_pass = EXCLUDED.holdout_pass,
-                        holdout_summary_json = EXCLUDED.holdout_summary_json,
-                        demo_account_id = EXCLUDED.demo_account_id,
-                        demo_start_utc_ms = EXCLUDED.demo_start_utc_ms,
-                        demo_trades_count = EXCLUDED.demo_trades_count,
-                        export_bundle_sha256 = EXCLUDED.export_bundle_sha256,
-                        export_manifest_json = EXCLUDED.export_manifest_json,
-                        reviewer_note = EXCLUDED.reviewer_note,
-                        approved_by = EXCLUDED.approved_by,
-                        approved_at_utc_ms = EXCLUDED.approved_at_utc_ms,
-                        updated_at_utc_ms = EXCLUDED.updated_at_utc_ms
-                    """)
-                    .param("id", rec.promotionId())
-                    .param("trialId", rec.trialId())
-                    .param("profileId", rec.profileId())
-                    .param("symbol", rec.symbol())
-                    .param("stage", rec.stage())
-                    .param("holdoutSlotId", rec.holdoutSlotId())
-                    .param("preregId", rec.holdoutPreregId())
-                    .param("holdoutPass", rec.holdoutPass())
-                    .param("holdoutSummary", rec.holdoutSummary() != null ? toJson(rec.holdoutSummary()) : null)
-                    .param("demoAccount", rec.demoAccountId())
-                    .param("demoStart", rec.demoStartUtcMs())
-                    .param("demoTrades", rec.demoTradesCount())
-                    .param("exportSha", rec.exportBundleSha256())
-                    .param("exportManifest", rec.exportManifestJson())
-                    .param("note", rec.reviewerNote())
-                    .param("approvedBy", rec.approvedBy())
-                    .param("approvedAt", rec.approvedAtUtcMs())
-                    .param("createdAt", rec.createdAtUtcMs())
-                    .param("updatedAt", rec.updatedAtUtcMs())
-                    .update();
-            return rec;
-        }
-        memPromotions.put(rec.promotionId(), rec);
-        return rec;
+        return promotionStore.upsertPromotion(rec);
     }
 
     public AlphaRsiDtos.CandidatePromotionRecord findPromotionByTrialId(String trialId) {
-        if (trialId == null || trialId.isBlank()) return null;
-        if (jdbc != null) {
-            var rows = jdbc.sql("""
-                    SELECT promotion_id, trial_id, profile_id, symbol, stage,
-                           holdout_slot_id, holdout_prereg_id, holdout_pass, holdout_summary_json::text,
-                           demo_account_id, demo_start_utc_ms, demo_trades_count,
-                           export_bundle_sha256, export_manifest_json::text, reviewer_note, approved_by, approved_at_utc_ms,
-                           created_at_utc_ms, updated_at_utc_ms
-                    FROM t_rsi_candidate_promotion WHERE trial_id = :trialId LIMIT 1
-                    """).param("trialId", trialId).query(this::mapPromotionRow).list();
-            return rows.isEmpty() ? null : rows.get(0);
-        }
-        return memPromotions.values().stream()
-                .filter(p -> trialId.equals(p.trialId()))
-                .findFirst()
-                .orElse(null);
+        return promotionStore.findPromotionByTrialId(trialId);
     }
 
     public AlphaRsiDtos.CandidatePromotionRecord getPromotion(String promotionId) {
-        if (promotionId == null || promotionId.isBlank()) return null;
-        if (jdbc != null) {
-            var rows = jdbc.sql("""
-                    SELECT promotion_id, trial_id, profile_id, symbol, stage,
-                           holdout_slot_id, holdout_prereg_id, holdout_pass, holdout_summary_json::text,
-                           demo_account_id, demo_start_utc_ms, demo_trades_count,
-                           export_bundle_sha256, export_manifest_json::text, reviewer_note, approved_by, approved_at_utc_ms,
-                           created_at_utc_ms, updated_at_utc_ms
-                    FROM t_rsi_candidate_promotion WHERE promotion_id = :id
-                    """).param("id", promotionId).query(this::mapPromotionRow).list();
-            return rows.isEmpty() ? null : rows.get(0);
-        }
-        return memPromotions.get(promotionId);
+        return promotionStore.getPromotion(promotionId);
     }
 
     public List<AlphaRsiDtos.CandidatePromotionRecord> listPromotions() {
-        if (jdbc != null) {
-            return jdbc.sql("""
-                    SELECT promotion_id, trial_id, profile_id, symbol, stage,
-                           holdout_slot_id, holdout_prereg_id, holdout_pass, holdout_summary_json::text,
-                           demo_account_id, demo_start_utc_ms, demo_trades_count,
-                           export_bundle_sha256, export_manifest_json::text, reviewer_note, approved_by, approved_at_utc_ms,
-                           created_at_utc_ms, updated_at_utc_ms
-                    FROM t_rsi_candidate_promotion ORDER BY updated_at_utc_ms DESC
-                    """).query(this::mapPromotionRow).list();
-        }
-        return memPromotions.values().stream()
-                .sorted(Comparator.comparingLong(AlphaRsiDtos.CandidatePromotionRecord::updatedAtUtcMs).reversed())
-                .toList();
-    }
-
-    private AlphaRsiDtos.CandidatePromotionRecord mapPromotionRow(java.sql.ResultSet rs, int rowNum) throws java.sql.SQLException {
-        return new AlphaRsiDtos.CandidatePromotionRecord(
-                rs.getString("promotion_id"),
-                rs.getString("trial_id"),
-                rs.getString("profile_id"),
-                rs.getString("symbol"),
-                rs.getString("stage"),
-                rs.getString("holdout_prereg_id"),
-                rs.getObject("holdout_pass") != null ? rs.getBoolean("holdout_pass") : null,
-                fromJsonMap(rs.getString("holdout_summary_json")),
-                rs.getString("demo_account_id"),
-                rs.getObject("demo_start_utc_ms") != null ? rs.getLong("demo_start_utc_ms") : null,
-                rs.getInt("demo_trades_count"),
-                rs.getString("export_bundle_sha256"),
-                rs.getString("reviewer_note"),
-                rs.getString("approved_by"),
-                rs.getObject("approved_at_utc_ms") != null ? rs.getLong("approved_at_utc_ms") : null,
-                rs.getLong("created_at_utc_ms"),
-                rs.getLong("updated_at_utc_ms"),
-                rs.getString("holdout_slot_id"),
-                rs.getString("export_manifest_json")
-        );
+        return promotionStore.listPromotions();
     }
 
     private static Double getNullableDouble(java.sql.ResultSet rs, String col) throws java.sql.SQLException {

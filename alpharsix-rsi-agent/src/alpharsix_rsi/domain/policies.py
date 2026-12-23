@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import re
+from pathlib import Path
+
 # Immutable safety & statistical redline constants (aligned with Docs 18 & 19)
 FORBIDDEN_DATASET_ROLES: frozenset[str] = frozenset({"HOLDOUT", "BLIND", "TEST_HOLDOUT", "FINAL_TEST"})
 FORBIDDEN_ROLE_SUBSTRINGS: tuple[str, ...] = ("HOLDOUT", "BLIND", "FINAL_TEST")
@@ -23,7 +26,7 @@ DEFAULT_EARLY_STOP_PATIENCE: int = 5
 DEFAULT_MAX_GUARDRAIL_RETRIES: int = 3
 DEFAULT_MAX_COMPILE_RETRIES: int = 3
 
-ALLOWED_FACTOR_KEYS: frozenset[str] = frozenset(
+_DEFAULT_FACTOR_KEYS: frozenset[str] = frozenset(
     {
         "session_bucket",
         "hour_utc",
@@ -43,3 +46,32 @@ ALLOWED_FACTOR_KEYS: frozenset[str] = frozenset(
         "mins_since_high_impact_event",
     }
 )
+
+_KEY_LINE_RE = re.compile(r"^\s*-\s*key:\s*([a-z0-9_]+)\s*$")
+
+
+def load_allowed_factor_keys(registry_path: Path | None = None) -> frozenset[str]:
+    """Load dimensionless factor whitelist from repo SSOT config/alpha-rsi-factors.yaml with safe fallback."""
+    candidates: list[Path] = []
+    if registry_path is not None:
+        candidates.append(registry_path)
+    else:
+        # .../alpharsix-rsi-agent/src/alpharsix_rsi/domain/policies.py -> repo root is 5 levels up
+        here = Path(__file__).resolve()
+        if len(here.parents) >= 5:
+            candidates.append(here.parents[4] / "config" / "alpha-rsi-factors.yaml")
+        candidates.append(Path.cwd() / "config" / "alpha-rsi-factors.yaml")
+
+    for path in candidates:
+        if path.is_file():
+            keys: set[str] = set()
+            for line in path.read_text(encoding="utf-8").splitlines():
+                m = _KEY_LINE_RE.match(line)
+                if m:
+                    keys.add(m.group(1))
+            if keys:
+                return frozenset(keys)
+    return _DEFAULT_FACTOR_KEYS
+
+
+ALLOWED_FACTOR_KEYS: frozenset[str] = load_allowed_factor_keys()

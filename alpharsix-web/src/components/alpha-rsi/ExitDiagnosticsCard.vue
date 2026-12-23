@@ -195,8 +195,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
-import echarts from '@/utils/echarts';
+import { computed, nextTick, onMounted, ref, watch } from 'vue';
+import { useECharts } from '@/composables/useECharts';
 import { useThemeStore } from '@/stores/themeStore';
 import { getChartPalette } from '@/styles/chartTheme';
 import type { ExitDiagnosticsResponse, ReconcileResponse } from '@/types/alphaRsi';
@@ -208,8 +208,6 @@ const props = defineProps<{
 
 const themeStore = useThemeStore();
 const scatterRef = ref<HTMLElement | null>(null);
-let scatterChart: ReturnType<typeof echarts.init> | null = null;
-let resizeObserver: ResizeObserver | null = null;
 
 function formatSigned(v: number | null | undefined, digits: number): string {
   if (v == null || Number.isNaN(v)) return '--';
@@ -229,97 +227,89 @@ const mfeMaeRows = computed(() => {
   ];
 });
 
+const scatterEChart = useECharts(scatterRef, {
+  watchTheme: true,
+  onRender: (chart) => {
+    const pts = props.diagnostics?.scatterPoints ?? [];
+    if (pts.length === 0) return;
+    const palette = getChartPalette(themeStore.isDark);
+    const winPts = pts.filter((p) => p.isWin).map((p) => [p.maeAtr, p.mfeAtr, p.rMultiple, p.signalUid]);
+    const lossPts = pts.filter((p) => !p.isWin).map((p) => [p.maeAtr, p.mfeAtr, p.rMultiple, p.signalUid]);
+    const winP90Mae = props.diagnostics?.mfeMae.winMaeAtr.p90 ?? 0;
+
+    chart.setOption({
+      animation: false,
+      grid: { top: 28, right: 16, bottom: 32, left: 42 },
+      legend: { top: 2, right: 8, itemWidth: 10, itemHeight: 10, textStyle: { fontSize: 11, color: palette.axisLabel } },
+      tooltip: {
+        trigger: 'item',
+        backgroundColor: palette.tooltipBg,
+        borderColor: palette.tooltipBorder,
+        textStyle: { color: palette.tooltipText },
+        formatter: (params: { data: [number, number, number, string]; seriesName: string }) => {
+          const [mae, mfe, r, uid] = params.data;
+          return `${params.seriesName} (${uid})<br/>MAE: ${mae.toFixed(2)} ATR<br/>MFE: ${mfe.toFixed(2)} ATR<br/>实现 R: ${r >= 0 ? '+' : ''}${r.toFixed(2)}R`;
+        }
+      },
+      xAxis: {
+        type: 'value',
+        name: 'MAE (ATR)',
+        nameLocation: 'middle',
+        nameGap: 20,
+        nameTextStyle: { color: palette.axisLabel },
+        axisLabel: { color: palette.axisLabel },
+        splitLine: { lineStyle: { color: palette.splitLine } }
+      },
+      yAxis: {
+        type: 'value',
+        name: 'MFE (ATR)',
+        nameTextStyle: { color: palette.axisLabel },
+        axisLabel: { color: palette.axisLabel },
+        splitLine: { lineStyle: { color: palette.splitLine } }
+      },
+      series: [
+        {
+          name: '盈利单',
+          type: 'scatter',
+          symbolSize: 7,
+          itemStyle: { color: palette.up, opacity: 0.85 },
+          data: winPts,
+          markLine: winP90Mae > 0
+            ? {
+                silent: true,
+                symbol: 'none',
+                lineStyle: { type: 'dashed', color: palette.accentOrange, width: 1.5 },
+                label: { formatter: `P90 MAE: ${winP90Mae.toFixed(2)}`, fontSize: 10, color: palette.axisLabel },
+                data: [{ xAxis: winP90Mae }]
+              }
+            : undefined
+        },
+        {
+          name: '亏损单',
+          type: 'scatter',
+          symbolSize: 7,
+          itemStyle: { color: palette.down, opacity: 0.8 },
+          data: lossPts
+        }
+      ]
+    });
+  }
+});
+
 function renderScatter(): void {
   const pts = props.diagnostics?.scatterPoints ?? [];
   if (!scatterRef.value || pts.length === 0) {
-    if (scatterChart) {
-      scatterChart.dispose();
-      scatterChart = null;
-    }
+    scatterEChart.dispose();
     return;
   }
-  if (scatterChart && scatterChart.getDom() !== scatterRef.value) {
-    scatterChart.dispose();
-    scatterChart = null;
+  if (scatterEChart.chart.value && scatterEChart.chart.value.getDom() !== scatterRef.value) {
+    scatterEChart.dispose();
   }
-  if (!scatterChart) {
-    scatterChart = echarts.init(scatterRef.value);
-  }
-  const palette = getChartPalette(themeStore.isDark);
-  const winPts = pts.filter((p) => p.isWin).map((p) => [p.maeAtr, p.mfeAtr, p.rMultiple, p.signalUid]);
-  const lossPts = pts.filter((p) => !p.isWin).map((p) => [p.maeAtr, p.mfeAtr, p.rMultiple, p.signalUid]);
-  const winP90Mae = props.diagnostics?.mfeMae.winMaeAtr.p90 ?? 0;
-
-  scatterChart.setOption({
-    animation: false,
-    grid: { top: 28, right: 16, bottom: 32, left: 42 },
-    legend: { top: 2, right: 8, itemWidth: 10, itemHeight: 10, textStyle: { fontSize: 11, color: palette.axisLabel } },
-    tooltip: {
-      trigger: 'item',
-      backgroundColor: palette.tooltipBg,
-      borderColor: palette.tooltipBorder,
-      textStyle: { color: palette.tooltipText },
-      formatter: (params: { data: [number, number, number, string]; seriesName: string }) => {
-        const [mae, mfe, r, uid] = params.data;
-        return `${params.seriesName} (${uid})<br/>MAE: ${mae.toFixed(2)} ATR<br/>MFE: ${mfe.toFixed(2)} ATR<br/>实现 R: ${r >= 0 ? '+' : ''}${r.toFixed(2)}R`;
-      }
-    },
-    xAxis: {
-      type: 'value',
-      name: 'MAE (ATR)',
-      nameLocation: 'middle',
-      nameGap: 20,
-      nameTextStyle: { color: palette.axisLabel },
-      axisLabel: { color: palette.axisLabel },
-      splitLine: { lineStyle: { color: palette.splitLine } }
-    },
-    yAxis: {
-      type: 'value',
-      name: 'MFE (ATR)',
-      nameTextStyle: { color: palette.axisLabel },
-      axisLabel: { color: palette.axisLabel },
-      splitLine: { lineStyle: { color: palette.splitLine } }
-    },
-    series: [
-      {
-        name: '盈利单',
-        type: 'scatter',
-        symbolSize: 7,
-        itemStyle: { color: palette.up, opacity: 0.85 },
-        data: winPts,
-        markLine: winP90Mae > 0
-          ? {
-              silent: true,
-              symbol: 'none',
-              lineStyle: { type: 'dashed', color: palette.accentOrange, width: 1.5 },
-              label: { formatter: `P90 MAE: ${winP90Mae.toFixed(2)}`, fontSize: 10, color: palette.axisLabel },
-              data: [{ xAxis: winP90Mae }]
-            }
-          : undefined
-      },
-      {
-        name: '亏损单',
-        type: 'scatter',
-        symbolSize: 7,
-        itemStyle: { color: palette.down, opacity: 0.8 },
-        data: lossPts
-      }
-    ]
-  });
-
-  if (typeof ResizeObserver !== 'undefined') {
-    if (!resizeObserver) resizeObserver = new ResizeObserver(() => handleResize());
-    else resizeObserver.disconnect();
-    resizeObserver.observe(scatterRef.value);
-  }
-}
-
-function handleResize(): void {
-  scatterChart?.resize();
+  scatterEChart.render();
 }
 
 watch(
-  [() => props.diagnostics, () => themeStore.isDark],
+  () => props.diagnostics,
   () => {
     void nextTick(() => renderScatter());
   },
@@ -328,15 +318,6 @@ watch(
 
 onMounted(() => {
   void nextTick(() => renderScatter());
-  window.addEventListener('resize', handleResize);
-});
-
-onBeforeUnmount(() => {
-  window.removeEventListener('resize', handleResize);
-  resizeObserver?.disconnect();
-  resizeObserver = null;
-  scatterChart?.dispose();
-  scatterChart = null;
 });
 </script>
 

@@ -12,7 +12,8 @@ import type {
   CampaignRecord,
   CandidatePromotionRecord,
   EaProfileRecord,
-  HarnessConfig
+  HarnessConfig,
+  SeedCampaignDraft
 } from '@/types/alphaRsi';
 
 export type AlphaRsiHealthState = 'idle' | 'loading' | 'ready' | 'error';
@@ -26,6 +27,15 @@ export const useAlphaRsiStore = defineStore('alphaRsi', () => {
   const harnessConfig = ref<HarnessConfig | null>(null);
   const campaigns = ref<CampaignRecord[]>([]);
   const candidates = ref<CandidatePromotionRecord[]>([]);
+  const pendingSeedDraft = ref<SeedCampaignDraft | null>(null);
+
+  function setPendingSeedDraft(draft: SeedCampaignDraft | null): void {
+    pendingSeedDraft.value = draft ? { ...draft } : null;
+  }
+
+  function clearPendingSeedDraft(): void {
+    pendingSeedDraft.value = null;
+  }
 
   // Fail-Closed: only grant ADMIN privileges when health probe succeeded and explicitly returned ADMIN
   const isAdmin = computed(() => healthState.value === 'ready' && health.value?.currentRole === 'ADMIN');
@@ -74,6 +84,9 @@ export const useAlphaRsiStore = defineStore('alphaRsi', () => {
     harnessConfig,
     campaigns,
     candidates,
+    pendingSeedDraft,
+    setPendingSeedDraft,
+    clearPendingSeedDraft,
     refreshHealth,
     refreshConfigData,
     refreshArenaData,

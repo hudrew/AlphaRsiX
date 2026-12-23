@@ -1,6 +1,5 @@
 package com.quant.alpharsix.server.service;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.quant.alpharsix.common.api.ErrorCode;
 import com.quant.alpharsix.common.exception.BizException;
@@ -10,10 +9,7 @@ import com.quant.alpharsix.server.framework.config.AlpharsixServerProperties;
 import com.quant.alpharsix.server.framework.util.JsonYamlUtils;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.beans.factory.annotation.Qualifier;
-import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
-import org.springframework.web.client.RestClient;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -72,8 +68,7 @@ public class AlphaRsiPolicyGuard {
     private final AlphaRsiStore store;
     private final AlpharsixServerProperties properties;
     private final AlpharsixPortalContext portalContext;
-    private final RestClient restClient;
-    private final ObjectMapper mapper = JsonYamlUtils.jsonMapper();
+    private final AlphaRsiSidecarClient sidecarClient;
     private final ObjectMapper yamlMapper = JsonYamlUtils.yamlMapper();
     private final AtomicReference<AlphaRsiDtos.HarnessConfig> harnessConfig = new AtomicReference<>(
             AlphaRsiDtos.HarnessConfig.defaults()
@@ -84,11 +79,11 @@ public class AlphaRsiPolicyGuard {
             AlphaRsiStore store,
             AlpharsixServerProperties properties,
             AlpharsixPortalContext portalContext,
-            @Qualifier("alphaRsiLoopbackClient") RestClient restClient) {
+            AlphaRsiSidecarClient sidecarClient) {
         this.store = store;
         this.properties = properties;
         this.portalContext = portalContext;
-        this.restClient = restClient;
+        this.sidecarClient = sidecarClient;
         this.harnessConfig.set(loadHarnessConfigSafe());
     }
 
@@ -440,21 +435,14 @@ public class AlphaRsiPolicyGuard {
 
 
     Map<String, Object> runMql5Audit(String source) {
-        try {
-            String baseUrl = normalizeBaseUrl(properties.getRsiAgentUrl());
-            var spec = restClient.post()
-                    .uri(baseUrl + "/internal/rsi/guardrails/audit-mql5")
-                    .contentType(MediaType.APPLICATION_JSON);
-            if (properties.getRsiInternalToken() != null && !properties.getRsiInternalToken().isBlank()) {
-                spec = spec.header("X-Internal-Service-Token", properties.getRsiInternalToken().trim());
-            }
-            String respBody = spec.body(mapper.writeValueAsString(Map.of("source", source))).retrieve().body(String.class);
-            if (respBody != null && !respBody.isBlank()) {
-                return mapper.readValue(respBody, new TypeReference<>() {});
-            }
-        } catch (Exception ex) {
-            log.warn("Python AI Harness unavailable for audit-mql5, using Java fallback guardrail: {}", ex.getMessage());
+        var remote = sidecarClient.auditMql5(source);
+        if (remote.isPresent()) {
+            Map<String, Object> out = new LinkedHashMap<>(remote.get());
+            out.putIfAbsent("audit_engine", "python-lexical-auditor");
+            out.putIfAbsent("degraded_audit", false);
+            return out;
         }
+        log.warn("Python AI Harness unavailable for audit-mql5, using degraded Java regex guardrail");
         String cleaned = stripCommentsPreserveLines(source);
         List<String> violations = new ArrayList<>();
         if (RULE_NO_DLL.matcher(cleaned).find()) {
@@ -478,7 +466,12 @@ public class AlphaRsiPolicyGuard {
         if (RULE_NO_ABS_PRICE.matcher(cleaned).find()) {
             violations.add("NO_ABSOLUTE_PRICE_HARDCODE");
         }
-        return Map.of("passed", violations.isEmpty(), "violations", violations);
+        Map<String, Object> fallback = new LinkedHashMap<>();
+        fallback.put("passed", violations.isEmpty());
+        fallback.put("violations", violations);
+        fallback.put("audit_engine", "java-regex-fallback");
+        fallback.put("degraded_audit", true);
+        return fallback;
     }
 
     private static String stripCommentsPreserveLines(String source) {

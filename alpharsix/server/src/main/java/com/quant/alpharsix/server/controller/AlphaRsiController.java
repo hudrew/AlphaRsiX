@@ -20,7 +20,6 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.io.IOException;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -36,6 +35,11 @@ public class AlphaRsiController {
     @GetMapping("/health")
     public AlphaRsiDtos.AlphaRsiHealth health(HttpServletRequest request) {
         return service.getHealth(resolveRole(request));
+    }
+
+    @GetMapping("/factors")
+    public List<com.quant.alpharsix.server.service.AlphaRsiFactorRegistry.FactorSpec> listFactors() {
+        return service.listDimensionlessFactors();
     }
 
     private static String resolveRole(HttpServletRequest request) {
@@ -187,14 +191,7 @@ public class AlphaRsiController {
     public AlphaRsiDtos.CampaignControlResponse startCampaign(
             @PathVariable String campaignId,
             HttpServletRequest request) {
-        var res = service.startCampaign(campaignId, resolveActor(request));
-        Map<String, Object> payload = new LinkedHashMap<>();
-        payload.put("campaignId", res.campaignId());
-        payload.put("status", res.status());
-        payload.put("message", res.message());
-        payload.put("updatedAtUtcMs", res.updatedAtUtcMs());
-        sseGateway.broadcast(new SseEventGateway.PortalEvent("ALPHA_RSI_CAMPAIGN_STATE", payload));
-        return res;
+        return service.startCampaign(campaignId, resolveActor(request));
     }
 
     @PostMapping("/campaigns/{campaignId}/stop")
@@ -202,14 +199,7 @@ public class AlphaRsiController {
     public AlphaRsiDtos.CampaignControlResponse stopCampaign(
             @PathVariable String campaignId,
             HttpServletRequest request) {
-        var res = service.stopCampaign(campaignId, resolveActor(request));
-        Map<String, Object> payload = new LinkedHashMap<>();
-        payload.put("campaignId", res.campaignId());
-        payload.put("status", res.status());
-        payload.put("message", res.message());
-        payload.put("updatedAtUtcMs", res.updatedAtUtcMs());
-        sseGateway.broadcast(new SseEventGateway.PortalEvent("ALPHA_RSI_CAMPAIGN_STATE", payload));
-        return res;
+        return service.stopCampaign(campaignId, resolveActor(request));
     }
 
     @GetMapping(value = "/campaigns/{campaignId}/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
@@ -229,17 +219,7 @@ public class AlphaRsiController {
     public AlphaRsiDtos.TesterReceiptResponse ingestTesterReceipt(
             @PathVariable String campaignId,
             @RequestBody AlphaRsiDtos.TesterReceiptRequest req) {
-        var res = service.ingestTesterReceiptAndAdvance(campaignId, req, "mt5-tester-agent");
-        Map<String, Object> payload = new LinkedHashMap<>();
-        payload.put("campaignId", campaignId);
-        payload.put("trialId", res.trial().trialId());
-        payload.put("generation", res.trial().generation());
-        payload.put("finalVerdict", res.trial().finalVerdict());
-        payload.put("fitnessScore", res.trial().fitnessScore());
-        payload.put("campaignStatus", res.campaignStatus());
-        payload.put("autoAdvancedNextGen", res.autoAdvancedNextGen());
-        sseGateway.broadcast(new SseEventGateway.PortalEvent("ALPHA_RSI_TRIAL_EVALUATED", payload));
-        return res;
+        return service.ingestTesterReceiptAndAdvance(campaignId, req, "mt5-tester-agent");
     }
 
     @PostMapping("/verification/monte-carlo")

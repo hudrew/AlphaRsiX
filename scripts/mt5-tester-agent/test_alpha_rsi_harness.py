@@ -267,3 +267,71 @@ def test_execute_alpha_rsi_funnel_full_three_stages_and_early_exit(tmp_path: Pat
             run_tester_fn=_run_ok,
             require_live_dir_guards=True,
         )
+
+    # 4. skip_plateau=True runs Stage A + Stage B Stress, then skips Stage C Plateau
+    skip_stages: list[str] = []
+
+    def _run_skip(ini_text: str, stage_set: str, report_name: str, stage_tag: str):
+        skip_stages.append(stage_tag)
+        return _run_ok(ini_text, stage_set, report_name, stage_tag)
+
+    res_skip = execute_alpha_rsi_funnel(
+        tester_dir=tester_dir,
+        live_dirs=[live_dir],
+        ea_root=ea_root,
+        core_rel_paths=["Core/FeatureExtractor.mqh"],
+        expert_rel_path="AlphaRsi\\Core\\AlphaRsiMain.ex5",
+        symbol="XAUUSD",
+        period="M1",
+        train_start_utc_ms=t0,
+        valid_end_utc_ms=t0 + 90 * day,
+        wfa_folds=2,
+        embargo_sec=3600,
+        set_content=set_content,
+        set_filename="cand_skip.set",
+        report_prefix="rep_skip",
+        run_tester_fn=_run_skip,
+        min_oos_trades=100,
+        mutated_param_keys=["InpMaxSpreadAtrRatio"],
+        param_bounds=bounds,
+        require_live_dir_guards=True,
+        skip_plateau=True,
+    )
+    assert res_skip["stageReached"] == "STRESS"
+    assert res_skip["plateauSkipped"] is True
+    assert res_skip["centerFitness"] > 0.0
+    assert any(s == "STRESS" for s in skip_stages)
+    assert not any(s.startswith("PLATEAU_") for s in skip_stages)
+
+    # 5. plateau_floor_fitness skips Stage C automatically when center_fitness < floor
+    floor_stages: list[str] = []
+
+    def _run_floor(ini_text: str, stage_set: str, report_name: str, stage_tag: str):
+        floor_stages.append(stage_tag)
+        return _run_ok(ini_text, stage_set, report_name, stage_tag)
+
+    res_floor = execute_alpha_rsi_funnel(
+        tester_dir=tester_dir,
+        live_dirs=[live_dir],
+        ea_root=ea_root,
+        core_rel_paths=["Core/FeatureExtractor.mqh"],
+        expert_rel_path="AlphaRsi\\Core\\AlphaRsiMain.ex5",
+        symbol="XAUUSD",
+        period="M1",
+        train_start_utc_ms=t0,
+        valid_end_utc_ms=t0 + 90 * day,
+        wfa_folds=2,
+        embargo_sec=3600,
+        set_content=set_content,
+        set_filename="cand_floor.set",
+        report_prefix="rep_floor",
+        run_tester_fn=_run_floor,
+        min_oos_trades=100,
+        mutated_param_keys=["InpMaxSpreadAtrRatio"],
+        param_bounds=bounds,
+        require_live_dir_guards=True,
+        plateau_floor_fitness=999.0,
+    )
+    assert res_floor["stageReached"] == "STRESS"
+    assert res_floor["plateauSkipped"] is True
+    assert not any(s.startswith("PLATEAU_") for s in floor_stages)

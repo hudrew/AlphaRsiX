@@ -38,31 +38,49 @@ private:
    int      m_atr_m5_handle;
    int      m_ema20_m5_handle;
 
-   // Ring buffer of recent ticks (up to 60s, 8192 cap) for 5s/30s move and tick rate
+   // True O(1) circular ring buffer of recent ticks (up to 8192 samples) for 5s/30s move and tick rate
    struct TickSample { long ts_ms; double mid; };
    TickSample m_ticks[];
+   int        m_tick_head;
    int        m_tick_count;
    int        m_tick_cap;
    bool       m_tick_buf_overflow;
+
+   int RingIndex(const int logical_offset) const
+   {
+      int idx = m_tick_head + logical_offset;
+      if(idx >= m_tick_cap) idx -= m_tick_cap;
+      return idx;
+   }
 
 public:
    CAlphaFeatureExtractor()
       : m_symbol(_Symbol), m_pip_size(0.1), m_broker_utc_offset_sec(0),
         m_atr_m1_handle(INVALID_HANDLE), m_atr_m5_handle(INVALID_HANDLE),
-        m_ema20_m5_handle(INVALID_HANDLE), m_tick_count(0), m_tick_cap(8192),
+        m_ema20_m5_handle(INVALID_HANDLE), m_tick_head(0), m_tick_count(0), m_tick_cap(8192),
         m_tick_buf_overflow(false)
    {
    }
 
-   bool Init(const string symbol, const double pip_size, const int broker_utc_offset_sec = 0)
+   bool Init(
+      const string symbol,
+      const double pip_size,
+      const int broker_utc_offset_sec = 0,
+      const int atr_m1_period = 14,
+      const int atr_m5_period = 14,
+      const int ema_m5_period = 20)
    {
       m_symbol = symbol;
       m_pip_size = (pip_size > 0.0) ? pip_size : SymbolInfoDouble(symbol, SYMBOL_POINT) * 10.0;
       m_broker_utc_offset_sec = broker_utc_offset_sec;
-      m_atr_m1_handle = iATR(m_symbol, PERIOD_M1, 14);
-      m_atr_m5_handle = iATR(m_symbol, PERIOD_M5, 14);
-      m_ema20_m5_handle = iMA(m_symbol, PERIOD_M5, 20, 0, MODE_EMA, PRICE_CLOSE);
+      int safe_atr1 = MathMax(2, atr_m1_period);
+      int safe_atr5 = MathMax(2, atr_m5_period);
+      int safe_ema5 = MathMax(2, ema_m5_period);
+      m_atr_m1_handle = iATR(m_symbol, PERIOD_M1, safe_atr1);
+      m_atr_m5_handle = iATR(m_symbol, PERIOD_M5, safe_atr5);
+      m_ema20_m5_handle = iMA(m_symbol, PERIOD_M5, safe_ema5, 0, MODE_EMA, PRICE_CLOSE);
       ArrayResize(m_ticks, m_tick_cap);
+      m_tick_head = 0;
       m_tick_count = 0;
       m_tick_buf_overflow = false;
       return (m_atr_m1_handle != INVALID_HANDLE && m_atr_m5_handle != INVALID_HANDLE && m_ema20_m5_handle != INVALID_HANDLE);
@@ -93,22 +111,30 @@ public:
       if(!SymbolInfoTick(m_symbol, tk)) return;
       long utc_ms = (long)tk.time_msc - (long)m_broker_utc_offset_sec * 1000;
       double mid = (tk.bid + tk.ask) * 0.5;
+
+      // O(1) amortized eviction of ticks older than 65s from ring head
+      long cutoff = utc_ms - 65000;
+      while(m_tick_count > 0 && m_ticks[m_tick_head].ts_ms < cutoff)
+      {
+         m_tick_head++;
+         if(m_tick_head >= m_tick_cap) m_tick_head = 0;
+         m_tick_count--;
+      }
+
       if(m_tick_count >= m_tick_cap)
       {
-         // Prune ticks older than 65s first; only flag overflow if 60s window itself exceeds 8192 ticks
-         long cutoff = utc_ms - 65000;
-         int keep_from = 0;
-         while(keep_from < m_tick_count && m_ticks[keep_from].ts_ms < cutoff) keep_from++;
-         if(keep_from == 0)
-         {
-            m_tick_buf_overflow = true;
-            keep_from = m_tick_cap / 2;
-         }
-         for(int i = keep_from; i < m_tick_count; i++) m_ticks[i - keep_from] = m_ticks[i];
-         m_tick_count -= keep_from;
+         // Only flag overflow when >8192 ticks arrive inside a single 65s window; overwrite oldest in O(1)
+         m_tick_buf_overflow = true;
+         m_ticks[m_tick_head].ts_ms = utc_ms;
+         m_ticks[m_tick_head].mid = mid;
+         m_tick_head++;
+         if(m_tick_head >= m_tick_cap) m_tick_head = 0;
+         return;
       }
-      m_ticks[m_tick_count].ts_ms = utc_ms;
-      m_ticks[m_tick_count].mid = mid;
+
+      int tail = RingIndex(m_tick_count);
+      m_ticks[tail].ts_ms = utc_ms;
+      m_ticks[tail].mid = mid;
       m_tick_count++;
    }
 
@@ -191,21 +217,23 @@ private:
    double ComputeMoveWindow(const long now_ms, const long window_ms, const double current_mid)
    {
       long cutoff = now_ms - window_ms;
-      for(int i = m_tick_count - 1; i >= 0; i--)
+      for(int offset = m_tick_count - 1; offset >= 0; offset--)
       {
-         if(m_ticks[i].ts_ms <= cutoff)
-            return current_mid - m_ticks[i].mid;
+         int idx = RingIndex(offset);
+         if(m_ticks[idx].ts_ms <= cutoff)
+            return current_mid - m_ticks[idx].mid;
       }
-      return (m_tick_count > 0) ? (current_mid - m_ticks[0].mid) : 0.0;
+      return (m_tick_count > 0) ? (current_mid - m_ticks[m_tick_head].mid) : 0.0;
    }
 
    double ComputeTickRateZScore(const long now_ms)
    {
       int recent_30s = 0;
       int prior_30s = 0;
-      for(int i = m_tick_count - 1; i >= 0; i--)
+      for(int offset = m_tick_count - 1; offset >= 0; offset--)
       {
-         long age = now_ms - m_ticks[i].ts_ms;
+         int idx = RingIndex(offset);
+         long age = now_ms - m_ticks[idx].ts_ms;
          if(age <= 30000) recent_30s++;
          else if(age <= 60000) prior_30s++;
          else break;

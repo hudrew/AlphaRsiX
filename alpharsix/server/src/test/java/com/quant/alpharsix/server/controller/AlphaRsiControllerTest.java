@@ -92,6 +92,10 @@ class AlphaRsiControllerTest {
         mvc.perform(get("/api/mt5/alpha-rsi/health"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.currentRole", is("ADMIN")));
+
+        mvc.perform(get("/api/mt5/alpha-rsi/factors"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].key", is("session_bucket")));
     }
 
     @Test

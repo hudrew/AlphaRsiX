@@ -26,6 +26,36 @@ def compute_trimmed_expectancy(
     return round(sum(trimmed) / len(trimmed), 6)
 
 
+def compute_path_smoothness(oos_trade_returns: list[float] | None) -> float:
+    """Equity curve linearity R^2 clamped to [0.25, 1.0], aligned with Java fallback."""
+    if not oos_trade_returns or len(oos_trade_returns) < 4:
+        return 1.0
+    curve: list[float] = []
+    eq = 0.0
+    for r in oos_trade_returns:
+        if math.isfinite(r):
+            eq += r
+            curve.append(eq)
+    n = len(curve)
+    if n < 4:
+        return 1.0
+    mean_x = (n - 1) / 2.0
+    mean_y = sum(curve) / n
+    cov = 0.0
+    var_x = 0.0
+    var_y = 0.0
+    for i, y in enumerate(curve):
+        dx = i - mean_x
+        dy = y - mean_y
+        cov += dx * dy
+        var_x += dx * dx
+        var_y += dy * dy
+    if var_x <= 1e-12 or var_y <= 1e-12:
+        return 1.0
+    r_val = cov / math.sqrt(var_x * var_y)
+    return round(max(0.25, min(1.0, r_val * r_val if r_val > 0 else 0.25)), 6)
+
+
 def compute_correlation_penalty(
     max_corr_existing: float | None,
     max_allowed_corr: float = 0.70,
@@ -81,7 +111,7 @@ def evaluate_four_gates(
     oos_trade_returns: list[float] | None = None,
     profile_cumulative_trials_n: int | None = None,
     max_corr_existing: float | None = None,
-    path_smoothness: float = 1.0,
+    path_smoothness: float | None = None,
     skip_plateau: bool = False,
 ) -> GatesVerdict:
     p = policy or HarnessPolicy()
@@ -200,6 +230,11 @@ def evaluate_four_gates(
             )
 
     effective_trials_n = max(total_trials_n, profile_cumulative_trials_n or 0)
+    resolved_smoothness = (
+        path_smoothness
+        if path_smoothness is not None
+        else compute_path_smoothness(oos_trade_returns)
+    )
     fitness, deflated = compute_fitness_score(
         oos_calmar=oos_calmar,
         oos_pf=oos_pf,
@@ -207,7 +242,7 @@ def evaluate_four_gates(
         dd_penalty=dd_penalty,
         total_trials_n=effective_trials_n,
         alpha=p.deflated_trial_alpha,
-        path_smoothness=path_smoothness,
+        path_smoothness=resolved_smoothness,
         max_corr_existing=max_corr_existing,
         max_allowed_corr=p.max_correlation_existing,
     )

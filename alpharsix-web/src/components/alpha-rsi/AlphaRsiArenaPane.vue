@@ -225,10 +225,10 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import { ElMessage } from 'element-plus';
-import echarts from '@/utils/echarts';
-import { usePolling } from '@/composables/usePolling';
+import { useECharts } from '@/composables/useECharts';
+import { useSseStream } from '@/composables/useSseStream';
 import {
   fetchCampaignMemories,
   fetchCampaignTrials,
@@ -271,76 +271,80 @@ const memories = ref<EvolutionMemoryRecord[]>([]);
 const trialFilter = ref<'ALL' | 'PASSED' | 'REJECTED'>('ALL');
 const diffDrawerVisible = ref(false);
 const activeTrial = ref<TrialRecord | null>(null);
-const sseConnected = ref(false);
-const connectionState = ref<'sse' | 'polling' | 'error'>('polling');
-const lastSyncAtUtcMs = ref<number | null>(null);
-const pollError = ref<string | null>(null);
 const fitnessChartRef = ref<HTMLElement | null>(null);
-let fitnessChart: ReturnType<typeof echarts.init> | null = null;
-let fitnessResizeObserver: ResizeObserver | null = null;
-let eventSource: EventSource | null = null;
 
-const fallbackPolling = usePolling(
-  async () => {
-    if (sseConnected.value) return;
-    await loadAll(true);
-  },
-  5000,
-  { immediate: false, preventOverlap: true }
-);
-
-function closeSse(): void {
-  if (eventSource) {
-    eventSource.close();
-    eventSource = null;
-  }
-  sseConnected.value = false;
-}
-
-function connectCampaignSse(campaignId: string | undefined): void {
-  closeSse();
-  if (!campaignId) {
-    fallbackPolling.stop();
-    return;
-  }
-  if (typeof EventSource === 'undefined') {
-    connectionState.value = pollError.value ? 'error' : 'polling';
-    fallbackPolling.start();
-    return;
-  }
-  try {
-    const es = new EventSource(`/api/mt5/alpha-rsi/campaigns/${encodeURIComponent(campaignId)}/stream`);
-    es.onopen = () => {
-      sseConnected.value = true;
-      pollError.value = null;
-      connectionState.value = 'sse';
-      lastSyncAtUtcMs.value = Date.now();
-      fallbackPolling.stop();
-    };
-    const handleSseEvent = (ev: MessageEvent) => {
-      try {
-        const parsed = JSON.parse(String(ev.data || '{}'));
-        const targetId = parsed?.payload?.campaignId ?? parsed?.campaignId;
-        if (!targetId || targetId === campaignId) {
-          void loadAll(true);
-        }
-      } catch {
+const {
+  connectionState,
+  lastSyncAtUtcMs,
+  pollError,
+  connect: connectSseUrl,
+  markSyncSuccess,
+  markSyncError
+} = useSseStream({
+  events: ['ALPHA_RSI_CAMPAIGN_STATE', 'ALPHA_RSI_TRIAL_EVALUATED'],
+  onMessage: (_eventName, ev) => {
+    const activeId = selectedCampaign.value?.campaignId;
+    try {
+      const parsed = JSON.parse(String(ev.data || '{}'));
+      const targetId = parsed?.payload?.campaignId ?? parsed?.campaignId;
+      if (!targetId || targetId === activeId) {
         void loadAll(true);
       }
-    };
-    es.addEventListener('ALPHA_RSI_CAMPAIGN_STATE', handleSseEvent);
-    es.addEventListener('ALPHA_RSI_TRIAL_EVALUATED', handleSseEvent);
-    es.onerror = () => {
-      sseConnected.value = false;
-      connectionState.value = pollError.value ? 'error' : 'polling';
-      fallbackPolling.start();
-    };
-    eventSource = es;
-  } catch {
-    sseConnected.value = false;
-    connectionState.value = 'polling';
-    fallbackPolling.start();
+    } catch {
+      void loadAll(true);
+    }
+  },
+  onPoll: () => loadAll(true),
+  pollIntervalMs: 5000
+});
+
+const fitnessEChart = useECharts(fitnessChartRef, {
+  watchTheme: true,
+  onRender: (chart) => {
+    const palette = getChartPalette(themeStore.isDark);
+    const ordered = [...trials.value].sort((a, b) => a.trialSeqNo - b.trialSeqNo);
+    const xs = ordered.map((t) => `#${t.trialSeqNo}`);
+    const scores = ordered.map((t) => t.fitnessScore ?? 0);
+    const isExpSeries = ordered.map((t) => {
+      const v = Number(t.isMetrics?.expectancy);
+      return Number.isFinite(v) ? Number(v.toFixed(4)) : 0;
+    });
+    let best = 0;
+    const bestLine = scores.map((s) => {
+      best = Math.max(best, s);
+      return Number(best.toFixed(4));
+    });
+    chart.setOption({
+      animation: false,
+      grid: { top: 28, right: 16, bottom: 28, left: 48 },
+      tooltip: {
+        trigger: 'axis',
+        backgroundColor: palette.tooltipBg,
+        borderColor: palette.tooltipBorder,
+        textStyle: { color: palette.tooltipText }
+      },
+      legend: { top: 2, right: 8, textStyle: { fontSize: 11, color: palette.axisLabel } },
+      xAxis: { type: 'category', data: xs, axisLabel: { color: palette.axisLabel } },
+      yAxis: {
+        type: 'value',
+        name: 'Fitness / IS',
+        nameTextStyle: { color: palette.axisLabel },
+        axisLabel: { color: palette.axisLabel },
+        splitLine: { lineStyle: { color: palette.splitLine } }
+      },
+      series: [
+        { name: 'WFA OOS Fitness', type: 'line', data: scores, symbolSize: 6, itemStyle: { color: palette.accentBlue } },
+        { name: 'IS 期望参考', type: 'line', data: isExpSeries, symbolSize: 4, lineStyle: { type: 'dotted', width: 1.5 }, itemStyle: { color: palette.accentOrange } },
+        { name: '历史最佳线', type: 'line', data: bestLine, lineStyle: { type: 'dashed', width: 2 }, symbol: 'none', itemStyle: { color: palette.up } }
+      ]
+    });
   }
+});
+
+function connectCampaignSse(campaignId: string | undefined): void {
+  connectSseUrl(
+    campaignId ? `/api/mt5/alpha-rsi/campaigns/${encodeURIComponent(campaignId)}/stream` : null
+  );
 }
 
 const filteredTrials = computed(() => {
@@ -376,69 +380,17 @@ async function handleStop(row: CampaignRecord): Promise<void> {
 
 function renderFitnessChart(): void {
   if (!fitnessChartRef.value || trials.value.length === 0) {
-    if (fitnessChart) {
-      fitnessChart.dispose();
-      fitnessChart = null;
-    }
+    fitnessEChart.dispose();
     return;
   }
-  if (fitnessChart && fitnessChart.getDom() !== fitnessChartRef.value) {
-    fitnessChart.dispose();
-    fitnessChart = null;
+  if (fitnessEChart.chart.value && fitnessEChart.chart.value.getDom() !== fitnessChartRef.value) {
+    fitnessEChart.dispose();
   }
-  if (!fitnessChart) {
-    fitnessChart = echarts.init(fitnessChartRef.value);
-  }
-  const palette = getChartPalette(themeStore.isDark);
-  const ordered = [...trials.value].sort((a, b) => a.trialSeqNo - b.trialSeqNo);
-  const xs = ordered.map((t) => `#${t.trialSeqNo}`);
-  const scores = ordered.map((t) => t.fitnessScore ?? 0);
-  const isExpSeries = ordered.map((t) => {
-    const v = Number(t.isMetrics?.expectancy);
-    return Number.isFinite(v) ? Number(v.toFixed(4)) : 0;
-  });
-  let best = 0;
-  const bestLine = scores.map((s) => {
-    best = Math.max(best, s);
-    return Number(best.toFixed(4));
-  });
-  fitnessChart.setOption({
-    animation: false,
-    grid: { top: 28, right: 16, bottom: 28, left: 48 },
-    tooltip: {
-      trigger: 'axis',
-      backgroundColor: palette.tooltipBg,
-      borderColor: palette.tooltipBorder,
-      textStyle: { color: palette.tooltipText }
-    },
-    legend: { top: 2, right: 8, textStyle: { fontSize: 11, color: palette.axisLabel } },
-    xAxis: { type: 'category', data: xs, axisLabel: { color: palette.axisLabel } },
-    yAxis: {
-      type: 'value',
-      name: 'Fitness / IS',
-      nameTextStyle: { color: palette.axisLabel },
-      axisLabel: { color: palette.axisLabel },
-      splitLine: { lineStyle: { color: palette.splitLine } }
-    },
-    series: [
-      { name: 'WFA OOS Fitness', type: 'line', data: scores, symbolSize: 6, itemStyle: { color: palette.accentBlue } },
-      { name: 'IS 期望参考', type: 'line', data: isExpSeries, symbolSize: 4, lineStyle: { type: 'dotted', width: 1.5 }, itemStyle: { color: palette.accentOrange } },
-      { name: '历史最佳线', type: 'line', data: bestLine, lineStyle: { type: 'dashed', width: 2 }, symbol: 'none', itemStyle: { color: palette.up } }
-    ]
-  });
-
-  if (typeof ResizeObserver !== 'undefined') {
-    if (!fitnessResizeObserver) {
-      fitnessResizeObserver = new ResizeObserver(() => fitnessChart?.resize());
-    } else {
-      fitnessResizeObserver.disconnect();
-    }
-    fitnessResizeObserver.observe(fitnessChartRef.value);
-  }
+  fitnessEChart.render();
 }
 
 watch(
-  [trials, () => themeStore.isDark],
+  trials,
   () => {
     void nextTick(() => renderFitnessChart());
   },
@@ -451,15 +403,6 @@ watch(
     connectCampaignSse(id);
   }
 );
-
-onBeforeUnmount(() => {
-  closeSse();
-  fallbackPolling.stop();
-  fitnessResizeObserver?.disconnect();
-  fitnessResizeObserver = null;
-  fitnessChart?.dispose();
-  fitnessChart = null;
-});
 
 const frozenPolicyTags = computed(() => {
   const p = selectedCampaign.value?.harnessPolicy;
@@ -504,15 +447,10 @@ async function loadAll(silent = false): Promise<void> {
       selectedCampaignId.value = store.campaigns[0].campaignId;
       await loadCampaignDetail(store.campaigns[0].campaignId);
     }
-    pollError.value = null;
-    lastSyncAtUtcMs.value = Date.now();
-    connectionState.value = sseConnected.value ? 'sse' : 'polling';
+    markSyncSuccess();
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : '拉取战役数据失败';
-    pollError.value = msg;
-    if (!sseConnected.value) {
-      connectionState.value = 'error';
-    }
+    markSyncError(msg);
     if (!silent) {
       ElMessage.error(msg);
     }

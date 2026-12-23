@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 
+from alpharsix_rsi.agents.mutators.base import EvolutionLevel, MutationContext, MutationResult
 from alpharsix_rsi.domain.schemas import L3SlotRenderRequest, L3SlotRenderResponse
 from alpharsix_rsi.harness.guardrails.mql5_auditor import audit_mql5_slot_source
 
@@ -83,3 +84,22 @@ def render_l3_exit_rule_mqh(req: L3SlotRenderRequest) -> L3SlotRenderResponse:
         artifact_sha256=sha,
         audit_report=audit,
     )
+
+
+class L3SlotMutator:
+    level: EvolutionLevel = "L3_SLOT_CODE"
+
+    def mutate(self, ctx: MutationContext) -> MutationResult:
+        req = ctx.l3_exit or L3SlotRenderRequest()
+        rendered = render_l3_exit_rule_mqh(req)
+        keys = [c.feature for r in req.rules for c in r.conditions][:3]
+        return MutationResult(
+            mutation_type="L3_SLOT_CODE",
+            artifact_content=rendered.rendered_source,
+            diff_text=rendered.rendered_source,
+            artifact_sha256=rendered.artifact_sha256,
+            audit_source=rendered.rendered_source,
+            mutated_count=max(1, len(req.rules)),
+            mutated_keys=keys,
+            search_engine="l3-slot-strategist",
+        )
