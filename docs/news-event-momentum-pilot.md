@@ -51,4 +51,4 @@ PYTHONPATH=src python -m unittest discover -s tests/unit -p test_news_event_pilo
 | 5. 证据 | 逐折报告完整、回执对应真实任务与候选、独立标签与成本压力、控制试错次数；一次性盲测必须等候选绑定与独立执行器修复并验证。样本不足标证据不足，不进入候选晋升。 |
 | 6. 模拟盘 | 经独立验证后，人工在隔离模拟账户部署原版和候选版，观察两组同类事件。禁止自动更换实盘参数或下单。 |
 
-本次实现第 1 阶段的独立算法与合成回归，不声称第 2–6 阶段已完成。核心依据： [MetaTrader 5 的真实及生成 Tick](https://www.metatrader5.com/en/terminal/help/algotrading/tick_generation) 和 [多重测试选择偏差研究](https://ssrn.com/abstract=2460551)。
+第 1 阶段已实现独立算法与合成回归。另有 [独立 DEMO EA 与同步器草案](../scripts/mql5/AlphaRsiNewsDemo/README.md)，仍需 Windows 编译、真实模拟账户与归因联调；不声称第 2–6 阶段已验收。核心依据： [MetaTrader 5 的真实及生成 Tick](https://www.metatrader5.com/en/terminal/help/algotrading/tick_generation) 和 [多重测试选择偏差研究](https://ssrn.com/abstract=2460551)。
