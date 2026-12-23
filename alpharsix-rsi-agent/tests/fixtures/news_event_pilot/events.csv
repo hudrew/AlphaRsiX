@@ -1,0 +1,2 @@
+event_id,event_type,release_utc_ms,available_utc_ms
+fixture_cpi,CPI,10000,10100
