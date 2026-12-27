@@ -8,6 +8,12 @@
 - **规格说明应做什么，代码与测试说明已实现什么，运行证据说明验证到了哪一步。** 三者冲突时先列出差异，不擅自改规格或降低门槛。
 - 当前系统是八周期行情识别、研究回放、MT5 策略开关与只读监控的模块化单体；XAUUSD 是先行验收品种，不是允许在通用内核加特判的例外。不得把具体业务 EA 源码耦合进策略无关的评估实验室（仓内仅允许公共无业务逻辑的插槽/埋点 SDK 模板 `scripts/mql5/AlphaRsi/` 与显式隔离的模拟盘研究试点 `scripts/mql5/AlphaRsiNewsDemo/`；私有实盘 EA 源码、实盘 `.set` 与实盘成交明细严禁入 Git）；Java 核心保持模块化单体不拆微服务。经批准的独立 Python 离线研究/AI Harness 协处理服务（`alpharsix-rsi-agent`，仅通过本机回环 REST/SSE 与 `alpharsix-server` 通信）作为可选协处理器存在，同样严格遵守本文件全部安全、盲测隔离、统计防过拟合与零实盘干预红线。
 
+## 1.1 跨 Agent 项目记忆
+
+- 每次开始、恢复或接手任务时，先读 [PROJECT_STATE.md](PROJECT_STATE.md)，通过 `git status --short` 与 `python scripts/project-memory/project_memory.py check` 核对工作区、远端 main 和其他分支的实际变化。检查失败必须标明未知，不沿用旧版本声称最新。
+- 若远端发生变化，按 [协作与交接手册](docs/project-memory.md) 只读查看相关提交与 PR；确认任务范围及其他代理在途修改再编辑。只在适合的独立分支同步，禁止自动 pull、merge、reset 或覆盖未提交改动。支持 GitHub 连接器的云端 Agent 可直接核对 main SHA、活动分支及 PR。
+- 完成任务时，将改动、基线 SHA、验证结果/未验证项、剩余风险写入对应 PR；只有长期架构或关键入口变化才更新 PROJECT_STATE 与对应权威文档。跨会话不依赖聊天记录，不把私有聊天、凭据、实盘数据或 HOLDOUT 写入公开仓库。
+
 ## 2. 不可违背的红线
 
 ### 2.1 核心隔离与因果

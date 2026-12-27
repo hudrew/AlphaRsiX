@@ -10,6 +10,7 @@ AlphaRsiX 将行情研判、多周期评估回测、MT5 工作台、α-Rsi 离�
 | 黄金事件三秒顺势研究试点（独立 DEMO） | [试点方案](docs/news-event-momentum-pilot.md) · [独立 DEMO EA 说明](scripts/mql5/AlphaRsiNewsDemo/README.md) |
 | 行情与运维 | [行情时效与数据边界](docs/live-input-isolation.md) · [行情链路排障](docs/v3.0/14-AlphaRsiX-行情链路监控.md) · [独立探活](scripts/monitoring/README.md) |
 | Windows 开发辅助 | [Gemini Local Master Hub / gemini-pc-mcp 使用教程](docs/gemini-windows-mcp.md) |
+| 多 Agent 协作与记忆 | [共享项目状态](PROJECT_STATE.md) · [Git 变更检查与交接](docs/project-memory.md) |
 | 验收与状态跟踪 | [实施与验收方案](docs/v3.0/04-AlphaRsiX-项目实施与验收方案.md) · [验收进度与状态跟踪](docs/v3.0/08-AlphaRsiX-P0差距与验收跟踪.md) |
 
 ## 本地验证
