@@ -1,8 +1,8 @@
 # AlphaRsiX α-Rsi 数据库表与字段补充设计说明书
 
 > 文档编号：`docs/v3.0/21-AlphaRsiX-AlphaRsi数据库表与字段补充设计说明书.md`\
-> 目标数据库：PostgreSQL 16（Flyway 增量迁移：`alpharsix/server/src/main/resources/db/migration/V7__alpha_rsi_evolution.sql`）\
-> 状态：**设计提案 v1.0（待评审与变更确认）** · 日期：2026-12-20\
+> 目标数据库：PostgreSQL 16（Flyway 增量迁移：`alpharsix/server/src/main/resources/db/migration/V7__alpha_rsi_evolution.sql` ～ `V10__alpha_rsi_gene_inheritance.sql`）\
+> 状态：**V7–V10 增量迁移脚本已落地代码库（隔离 PG 迁移集成与生产验收另行执行）** · 更新日期：2026-12-27\
 > 遵守规范：[AGENTS.md §2.2 数据安全与迁移红线](../../AGENTS.md) · [03 数据库与表字段设计说明书](03-AlphaRsiX-数据库与表字段设计说明书.md) · 既有迁移 `V2`–`V6`
 
 ---
@@ -13,32 +13,32 @@
    - 表名统一使用小写下划线 + `t_rsi_` 前缀，与现有 `t_engine_run`、`t_eval_metric`、`t_ai_assessment` 风格一致且清晰隔离；
    - 时间戳统一采用 UTC 毫秒 `BIGINT`（`*_utc_ms`）；
    - 内容完整性哈希统一采用 `TEXT CHECK (... ~ '^[0-9a-f]{64}$')`（对齐 `V3__version_backtest_archive.sql`）；
-   - 半结构化扩展字段统一采用 `JSONB NOT NULL CHECK (jsonb_typeof(...) = 'object')`。
+   - 半结构化扩展字段统一采用 `JSONB NOT NULL CHECK (jsonb_typeof(...) = 'object')`（或显式允许 `NULL` 的可空扩展对象）。
 2. **红线约束**：
    - **原始 Tick 严禁入库**：`t_rsi_feature_snapshot` 仅存**信号/订单级**特征快照（每笔信号 1 行，万级到十万级规模），绝不存毫秒级 Tick 流；
    - **盲测隔离**：`t_rsi_campaign` 的 `dataset_role` 字段通过数据库 `CHECK` 约束**物理禁止绑定 `HOLDOUT`**；
    - **试错账本不可擦除**：`t_rsi_trial` 为追加式审计账本，业务层禁止物理删除失败记录，确保累计试错次数 $N$ 真实可验；
-   - **不重写历史迁移**：所有新增表统一放入增量迁移 `V7__alpha_rsi_evolution.sql`（当前最新为 `V6__news_private_telegram_links.sql`），不动 `schema.sql` 及 `V2`–`V6`。
+   - **不重写历史迁移**：所有新增表与字段严格通过前向增量迁移 `V7` → `V8` → `V9` → `V10` 演进，不动 `schema.sql` 及 `V2`–`V6`。
 
 ---
 
-## 2. 新增表清单总览（共 7 张核心表）
+## 2. 新增表清单总览（V7 基础 7 表 + V8 护栏 2 表 = 共 9 张核心表）
 
-| 序号 | 表名 | 所属阶段 | 核心用途 |
+| 序号 | 表名 | 引入版本 | 核心用途 |
 | :--- | :--- | :--- | :--- |
-| 1 | `t_rsi_ea_profile` | Phase 1 | 受管 EA 基线登记：锁定 `Core/` 只读文件哈希、`Slots/` 白名单与参数范围 |
-| 2 | `t_rsi_feature_snapshot` | Phase 1 | 实盘/模拟/回测同源的信号与成交级无量纲特征快照（支撑归因实验室与 AI 分析） |
-| 3 | `t_rsi_diagnosis_report` | Phase 1 | AI 只读归因诊断报告与结构化假设草案（记录 `input_hash` 可复现） |
-| 4 | `t_rsi_campaign` | Phase 2 | 受控自进化战役定义：时间边界、进化层级、裁判门阈值、预算与运行状态 |
-| 5 | `t_rsi_trial` | Phase 2–3 | 不可擦除试错账本：每代假设、变异 Diff、编译/回测结果、四道闸门明细、Fitness 分数 |
-| 6 | `t_rsi_evolution_memory` | Phase 3 | 结构化进化经验库：沉淀每代成功/失败教训，供 LangGraph 下一代定向检索 |
-| 7 | `t_rsi_candidate_promotion` | Phase 2–4 | 候选策略晋升与人工审批流审计表（`BACKTEST_PASS → OOS → DEMO → APPROVED_EXPORT`） |
-
-*(注：建议在 `V7` 一次性建齐 7 张表以减少后续 Schema 变更成本；也可按 Phase 拆为 `V7` 前 3 表 + `V8` 后 4 表，待评审确认。)*
+| 1 | `t_rsi_ea_profile` | V7（V8 扩展） | 受管 EA 基线登记：锁定 `Core/` 只读文件哈希、`Slots/` 白名单、参数范围与跨战役累计试错数 $N$ |
+| 2 | `t_rsi_feature_snapshot` | V7（V8 扩展） | 实盘/模拟/回测同源的信号与成交级无量纲特征快照（含宏观事件距离与影子反事实列） |
+| 3 | `t_rsi_diagnosis_report` | V7 | AI 只读归因诊断报告与结构化假设草案（记录 `input_hash` 可复现） |
+| 4 | `t_rsi_campaign` | V7（V8/V9 扩展） | 受控自进化战役定义：时间边界、Purge/Embargo、进化层级、裁判门阈值、预算、状态与挂起作业追踪 |
+| 5 | `t_rsi_trial` | V7（V9/V10 扩展） | 不可擦除试错账本：每代假设、变异 Diff、结构化变异参数、完整产物与插槽路径、四道闸门明细与 Fitness |
+| 6 | `t_rsi_evolution_memory` | V7 | 结构化进化经验库：沉淀每代成功/失败教训，供下一代定向检索 |
+| 7 | `t_rsi_candidate_promotion` | V7（V9 扩展） | 候选策略 6 阶段晋升与人工审批流审计表（含 HOLDOUT 槽位绑定与冻结导出清单） |
+| 8 | `t_rsi_holdout_slot` | V8 | HOLDOUT 盲测分区一次性消耗锁（物理杜绝同族策略重复消耗同一盲测区间） |
+| 9 | `t_rsi_drift_snapshot` | V8 | 模拟盘/实盘在线漂移雷达快照（PSI、CUSUM、实盘期望 R 与滑点超标比） |
 
 ---
 
-## 3. 逐表字段定义与 DDL 草案（`V7__alpha_rsi_evolution.sql`）
+## 3. 逐表字段定义与增量迁移演进（`V7`–`V10`）
 
 ### 3.1 `t_rsi_ea_profile`（受管 EA 基线与插槽契约表）
 
@@ -68,7 +68,7 @@ CREATE INDEX idx_rsi_ea_profile_symbol ON t_rsi_ea_profile (symbol, status);
 
 ### 3.2 `t_rsi_feature_snapshot`（信号/成交级特征快照表 · Phase 1 核心）
 
-记录实盘、模拟盘和 MT5 回测的每笔信号/平仓无量纲特征，支撑多维分桶热力图与滑点归因。
+记录实盘、模拟盘和 MT5 回测的每笔信号/平仓无量纲特征，支撑多维分桶热力图、BH-FDR 因子挖掘与滑点归因。
 
 ```sql
 CREATE TABLE t_rsi_feature_snapshot (
@@ -292,9 +292,9 @@ CREATE TABLE t_rsi_candidate_promotion (
 CREATE INDEX idx_rsi_promotion_stage ON t_rsi_candidate_promotion (stage, updated_at_utc_ms DESC);
 ```
 
-### 3.8 增量量化加固迁移规划（`V8__alpha_rsi_quant_hardening.sql`）
+### 3.8 增量量化加固迁移（`V8__alpha_rsi_quant_hardening.sql`）
 
-遵循 `AGENTS.md` §2.2“不重写历史迁移”红线，已有 `V7__alpha_rsi_evolution.sql` 保持只读不变，以下量化防过拟合与漂移监测字段/表统一通过增量迁移 `V8__alpha_rsi_quant_hardening.sql` 引入：
+遵循 `AGENTS.md` §2.2“不重写历史迁移”红线，已有 `V7__alpha_rsi_evolution.sql` 保持只读不变，以下量化防过拟合与漂移监测字段/表已通过增量迁移 `V8__alpha_rsi_quant_hardening.sql` 引入：
 
 1. **`t_rsi_ea_profile` 增量字段（跨战役多重检验计数）**：
    - `cumulative_trials_n INTEGER NOT NULL DEFAULT 0 CHECK (cumulative_trials_n >= 0)`：同一 EA 跨战役累计试错总数，供 Deflated Penalty 计算，防止跨战役归零刷奖。
@@ -310,6 +310,47 @@ CREATE INDEX idx_rsi_promotion_stage ON t_rsi_candidate_promotion (stage, update
 5. **新增表 `t_rsi_drift_snapshot`（模拟盘/实盘在线漂移雷达）**：
    - 主键 `drift_id`，字段含 `promotion_id`、`account_id`、`run_mode ('DEMO' | 'LIVE')`、`window_trades`、`psi_score`、`cusum_stat`、`live_expectancy_r`、`oos_baseline_expectancy_r`、`slippage_overrun_ratio`、`drift_state ('HEALTHY' | 'WARN' | 'RETIRE_SUGGESTED')`、`evaluated_at_utc_ms`。
 
+### 3.9 闭环加固增量迁移（`V9__alpha_rsi_closure_hardening.sql`）
+
+对应 [22 全链路整改与闭环实施方案](22-AlphaRsiX-AlphaRsi全链路整改与闭环实施方案.md) Batch 2，全为前向可空增量与幂等唯一索引：
+
+```sql
+CREATE UNIQUE INDEX IF NOT EXISTS idx_rsi_trial_mt5_job
+    ON t_rsi_trial (campaign_id, mt5_job_id)
+    WHERE mt5_job_id IS NOT NULL;
+
+ALTER TABLE t_rsi_candidate_promotion
+    ADD COLUMN IF NOT EXISTS holdout_slot_id VARCHAR(64) REFERENCES t_rsi_holdout_slot (holdout_slot_id),
+    ADD COLUMN IF NOT EXISTS export_manifest_json JSONB
+        CHECK (export_manifest_json IS NULL OR jsonb_typeof(export_manifest_json) = 'object');
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_rsi_promotion_trial_unique
+    ON t_rsi_candidate_promotion (trial_id);
+
+ALTER TABLE t_rsi_campaign
+    ADD COLUMN IF NOT EXISTS active_mt5_job_id VARCHAR(64);
+```
+
+- **`idx_rsi_trial_mt5_job`**：按 `(campaign_id, mt5_job_id)` 保障 MT5 Worker 回调幂等，防止网络重试导致重复入账与累计试错次数 $N$ 重复递增。
+- **`t_rsi_candidate_promotion.holdout_slot_id` / `export_manifest_json` / `idx_rsi_promotion_trial_unique`**：固化单次 HOLDOUT 槽位绑定、防篡改规范导出清单（签发即冻结），并防同一 Trial 重复建候选。
+- **`t_rsi_campaign.active_mt5_job_id`**：追踪当前挂起回测作业 ID，支撑前端进度展示与防重入检查。
+
+### 3.10 基因遗传与完整产物持久化迁移（`V10__alpha_rsi_gene_inheritance.sql`）
+
+支撑自进化代际基因继承（下一代继承优胜父代 `.set` 或 `Slots/*.mqh` 产物）、Optuna TPE 历史参数引导搜索以及 HOLDOUT 盲测下发真实冠军产物：
+
+```sql
+ALTER TABLE t_rsi_trial
+    ADD COLUMN IF NOT EXISTS mutated_params_json JSONB
+        CHECK (mutated_params_json IS NULL OR jsonb_typeof(mutated_params_json) = 'object'),
+    ADD COLUMN IF NOT EXISTS artifact_content TEXT,
+    ADD COLUMN IF NOT EXISTS slot_rel_path VARCHAR(255);
+```
+
+- **`mutated_params_json`**：结构化变异参数/阈值字典，直接透传给 Python 侧 Optuna TPE 采样器与历史轨迹检索。
+- **`artifact_content`**：完整变异 `.set` 文本或 `Slots/*.mqh` 源码，用于代际继承与一次性 HOLDOUT 冠军回测派发（避免盲测误跑基线 `.set`）。
+- **`slot_rel_path`**：目标插槽相对路径（`L1_SET` 为空，`L2_DSL` 指向 `Slots/AlphaEntryFilter.mqh`，`L3_SLOT_CODE` 指向 `Slots/AlphaExitRule.mqh`）。
+
 ---
 
 ## 4. 索引、容量与演进考量
@@ -317,5 +358,5 @@ CREATE INDEX idx_rsi_promotion_stage ON t_rsi_candidate_promotion (stage, update
 1. **容量评估**：单策略年均信号约 5,000～30,000 条，10 次战役 × 50 轮回测产生的快照在百万行级以内，PostgreSQL 16 普通 B-Tree + GIN 索引可轻松实现亚百毫秒聚合查询；若未来快照超千万行，可无痛按 `open_time_utc_ms` 做原生声明式按月分区（Declarative Partitioning）。
 2. **与 `03` / `09` 号文档的演进衔接**：当前 `t_rsi_*` 表直接服务于 `public` Schema 下的单体数据库（与 `V2`–`V6` 保持完全一致）；未来若升级至 `03` 号文档规划的多租户 `ah.*` Schema，仅需增加 `workspace_id` 字段并建立视图映射即可平滑兼容。
 3. **验证与回退**：
-   - Flyway 升级前使用隔离 PG 测试库验证 `V1..V7` 顺序迁移；
-   - 本次迁移全为新增表（零破坏既有表），回退仅需按逆序 `DROP TABLE` 即可，不影响 `MT5 交易` 与行情核心表。
+   - Flyway 升级前使用隔离 PG 测试库（如配置 `ALPHARSIX_PG_TEST_URL` 运行 `AlphaRsiStorePgIT`）验证 `V1..V10` 顺序迁移、跨表事务回滚及 HOLDOUT 并发 CAS 防双花；
+   - `V7`–`V10` 均为前向增量（零破坏既有行情与 MT5 监控表），其中 `V9`–`V10` 仅新增可空列与唯一索引，应用代码回退至上一版本时可保持向后兼容。
