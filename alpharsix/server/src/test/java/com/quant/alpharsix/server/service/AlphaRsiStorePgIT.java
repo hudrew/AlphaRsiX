@@ -24,8 +24,9 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 /**
- * Optional PostgreSQL integration test covering Flyway V1..V9 migrations,
+ * Optional PostgreSQL integration test covering Flyway V1..V11 migrations,
  * transactional rollback across tables, mt5_job_id unique idempotency index,
+ * V10 gene-inheritance persistence, V11 durable pending dispatch recovery,
  * and concurrent CAS protection on single-use HOLDOUT slots.
  *
  * <p>Activated only when {@code ALPHARSIX_PG_TEST_URL} is configured (env var or JVM prop).</p>
@@ -49,6 +50,8 @@ class AlphaRsiStorePgIT {
         Flyway.configure()
                 .dataSource(ds)
                 .locations("classpath:db/migration")
+                .baselineOnMigrate(true)
+                .baselineVersion("1")
                 .load()
                 .migrate();
 
@@ -81,14 +84,74 @@ class AlphaRsiStorePgIT {
         }));
         assertNull(store.getProfile(profileId), "Profile write must roll back with transaction");
 
-        // 2. Concurrent single-use HOLDOUT slot CAS double-spend protection
+        // 2. V10 gene inheritance + V11 durable pending dispatch round-trip on real PostgreSQL
+        store.upsertProfile(new AlphaRsiDtos.EaProfileRecord(
+                profileId, "PgTestEA", "XAUUSD", 99L, "Core/EA.mq5",
+                "1".repeat(64), List.of("Core/FeatureExtractor.mqh"), List.of("Slots/AlphaEntryFilter.mqh"),
+                Map.of(), "InpMaxSpreadAtrRatio=0.30\n", "2".repeat(64), "ACTIVE", now, now));
+        String campId = "pg_camp_" + suffix;
+        store.upsertCampaign(new AlphaRsiDtos.CampaignRecord(
+                campId, "PG V10-V11 IT", profileId, null, "XAUUSD", "L2_DSL", "TRAIN_VALID",
+                now - 20 * 86_400_000L, now - 10 * 86_400_000L, now - 9 * 86_400_000L, now - 86_400_000L,
+                3600, 4, Map.of(), Map.of(), 5, 0, 0, 0L, null, null, "RUNNING", null,
+                "pg-it", now, now, "3".repeat(64), null, "job_v11_" + suffix));
+
+        String jobId = "job_v11_" + suffix;
+        store.savePendingDispatch(new AlphaRsiDtos.PendingDispatchRecord(
+                jobId, campId, null,
+                Map.of("title", "PG durable L2 candidate"),
+                "+rule", Map.of("ema_slope_m5_atr", -0.75),
+                "// rendered slot mqh", "Slots/AlphaEntryFilter.mqh",
+                "4".repeat(64), 120, now));
+        var consumed = store.consumePendingDispatch(jobId);
+        assertNotNull(consumed, "V11 pending dispatch must survive PostgreSQL persistence");
+        assertEquals("PG durable L2 candidate", consumed.hypothesis().get("title"));
+        assertEquals(-0.75, ((Number) consumed.mutatedParams().get("ema_slope_m5_atr")).doubleValue(), 1e-6);
+        assertEquals("Slots/AlphaEntryFilter.mqh", consumed.slotRelPath());
+        assertNull(store.consumePendingDispatch(jobId), "Second consume must return null (one-shot consumption)");
+
+        String trialA = "pg_trl_a_" + suffix;
+        String trialB = "pg_trl_b_" + suffix;
+        store.appendTrial(new AlphaRsiDtos.TrialRecord(
+                trialA, campId, 1, 1, null, consumed.hypothesis(), "L2_DSL",
+                consumed.mutationDiffText(), "5".repeat(64), "6".repeat(64),
+                true, Map.of("passed", true), "APPROVED", "ok", true, 0, jobId,
+                Map.of("expectancy", 0.30), Map.of("expectancy", 0.24), Map.of("pf", 1.35), Map.of("retention", 0.85),
+                Map.of("passed", true, "oos_t_stat", 2.8), 1.45, 0.92, "PASSED", null, null,
+                consumed.llmTraceSha256(), 120, 15L, now,
+                consumed.mutatedParams(), consumed.artifactContent(), consumed.slotRelPath()));
+        store.appendTrial(new AlphaRsiDtos.TrialRecord(
+                trialB, campId, 2, 2, trialA, consumed.hypothesis(), "L2_DSL",
+                consumed.mutationDiffText(), "7".repeat(64), "8".repeat(64),
+                true, Map.of("passed", true), "APPROVED", "ok", true, 0, "job_v11_b_" + suffix,
+                Map.of("expectancy", 0.31), Map.of("expectancy", 0.25), Map.of("pf", 1.38), Map.of("retention", 0.86),
+                Map.of("passed", true, "oos_t_stat", 2.9), 1.48, 0.90, "PASSED", null, null,
+                consumed.llmTraceSha256(), 120, 15L, now,
+                consumed.mutatedParams(), consumed.artifactContent(), consumed.slotRelPath()));
+
+        var loaded = store.findTrialByMt5JobId(campId, jobId);
+        assertNotNull(loaded, "V10 trial must be queryable by mt5_job_id");
+        assertEquals("// rendered slot mqh", loaded.artifactContent());
+        assertEquals("Slots/AlphaEntryFilter.mqh", loaded.slotRelPath());
+        assertEquals(-0.75, ((Number) loaded.mutatedParams().get("ema_slope_m5_atr")).doubleValue(), 1e-6);
+
+        // 3. Concurrent single-use HOLDOUT slot CAS double-spend protection with real FK promotions
+        String promoA = "promo_A_" + suffix;
+        String promoB = "promo_B_" + suffix;
+        store.upsertPromotion(new AlphaRsiDtos.CandidatePromotionRecord(
+                promoA, trialA, profileId, "XAUUSD", "BACKTEST_PASS",
+                null, null, Map.of(), null, null, 0, null, "ok", null, null, now, now, null, null));
+        store.upsertPromotion(new AlphaRsiDtos.CandidatePromotionRecord(
+                promoB, trialB, profileId, "XAUUSD", "BACKTEST_PASS",
+                null, null, Map.of(), null, null, 0, null, "ok", null, null, now, now, null, null));
+
         var slot = store.insertHoldoutSlot(new AlphaRsiDtos.HoldoutSlotRecord(
                 "pg_slot_" + suffix, "XAUUSD", now, now + 86_400_000L, "a".repeat(64),
                 "AVAILABLE", null, null, now));
         var pool = Executors.newFixedThreadPool(2);
         try {
-            Callable<AlphaRsiDtos.HoldoutSlotRecord> c1 = () -> store.consumeHoldoutSlot(slot.holdoutSlotId(), "promo_A_" + suffix, now);
-            Callable<AlphaRsiDtos.HoldoutSlotRecord> c2 = () -> store.consumeHoldoutSlot(slot.holdoutSlotId(), "promo_B_" + suffix, now);
+            Callable<AlphaRsiDtos.HoldoutSlotRecord> c1 = () -> store.consumeHoldoutSlot(slot.holdoutSlotId(), promoA, now);
+            Callable<AlphaRsiDtos.HoldoutSlotRecord> c2 = () -> store.consumeHoldoutSlot(slot.holdoutSlotId(), promoB, now);
             List<Future<AlphaRsiDtos.HoldoutSlotRecord>> futures = pool.invokeAll(List.of(c1, c2));
             long winners = futures.stream().map(f -> {
                 try {

@@ -178,9 +178,9 @@ public:
       MqlDateTime dt;
       TimeToStruct(utc_dt, dt);
 
-      double atr1_buf[61];
-      double atr5_buf[2];
-      double ema5_buf[2];
+      double atr1_buf[];
+      double atr5_buf[];
+      double ema5_buf[];
       ArraySetAsSeries(atr1_buf, true);
       ArraySetAsSeries(atr5_buf, true);
       ArraySetAsSeries(ema5_buf, true);
@@ -245,12 +245,12 @@ public:
 private:
    void PopulateExtendedAlphaFactors(AlphaMarketFeatures &out)
    {
-      double ema5_buf[2];
-      double ema20_buf[2];
-      double atr5_buf[2];
-      double rsi_buf[2];
-      MqlRates m5_rates[7];
-      MqlRates m1_rates[61];
+      double ema5_buf[];
+      double ema20_buf[];
+      double atr5_buf[];
+      double rsi_buf[];
+      MqlRates m5_rates[];
+      MqlRates m1_rates[];
       ArraySetAsSeries(ema5_buf, true);
       ArraySetAsSeries(ema20_buf, true);
       ArraySetAsSeries(atr5_buf, true);
