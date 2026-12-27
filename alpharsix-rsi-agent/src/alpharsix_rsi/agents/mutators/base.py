@@ -36,6 +36,7 @@ class MutationResult:
     mutated_count: int
     mutated_keys: list[str]
     search_engine: str
+    mutated_params: dict[str, Any] = field(default_factory=dict)
 
 
 class StrategyMutator(Protocol):

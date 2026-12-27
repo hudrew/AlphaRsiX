@@ -465,7 +465,8 @@ public class AlphaRsiStore {
                         compile_passed, compile_retries, mt5_job_id,
                         is_metrics_json, oos_metrics_json, stress_metrics_json, plateau_metrics_json,
                         gates_verdict_json, fitness_score, deflated_penalty, final_verdict,
-                        reject_code, reject_detail, llm_trace_sha256, token_usage, duration_ms, created_at_utc_ms
+                        reject_code, reject_detail, llm_trace_sha256, token_usage, duration_ms, created_at_utc_ms,
+                        mutated_params_json, artifact_content, slot_rel_path
                     ) VALUES (
                         :id, :campaignId, :gen, :seqNo, :parentId,
                         CAST(:hypJson AS jsonb), :mutType, :diffText, :artSha, :artPath,
@@ -473,7 +474,8 @@ public class AlphaRsiStore {
                         :compileOk, :compileRetries, :mt5JobId,
                         CAST(:isJson AS jsonb), CAST(:oosJson AS jsonb), CAST(:stressJson AS jsonb), CAST(:plateauJson AS jsonb),
                         CAST(:gatesJson AS jsonb), :fitness, :deflated, :finalVerdict,
-                        :rejectCode, :rejectDetail, :llmSha, :tokenUsage, :durationMs, :createdAt
+                        :rejectCode, :rejectDetail, :llmSha, :tokenUsage, :durationMs, :createdAt,
+                        CAST(:mutParamsJson AS jsonb), :artContent, :slotRelPath
                     )
                     """)
                     .param("id", rec.trialId())
@@ -507,6 +509,9 @@ public class AlphaRsiStore {
                     .param("tokenUsage", rec.tokenUsage())
                     .param("durationMs", rec.durationMs())
                     .param("createdAt", rec.createdAtUtcMs())
+                    .param("mutParamsJson", rec.mutatedParams() != null && !rec.mutatedParams().isEmpty() ? toJson(rec.mutatedParams()) : null)
+                    .param("artContent", rec.artifactContent())
+                    .param("slotRelPath", rec.slotRelPath())
                     .update();
             return rec;
         }
@@ -545,7 +550,8 @@ public class AlphaRsiStore {
                            compile_passed, compile_retries, mt5_job_id,
                            is_metrics_json::text, oos_metrics_json::text, stress_metrics_json::text, plateau_metrics_json::text,
                            gates_verdict_json::text, fitness_score, deflated_penalty, final_verdict,
-                           reject_code, reject_detail, llm_trace_sha256, token_usage, duration_ms, created_at_utc_ms
+                           reject_code, reject_detail, llm_trace_sha256, token_usage, duration_ms, created_at_utc_ms,
+                           mutated_params_json::text, artifact_content, slot_rel_path
                     FROM t_rsi_trial
                     WHERE campaign_id = :campaignId AND mt5_job_id = :mt5JobId
                     ORDER BY trial_seq_no DESC LIMIT 1
@@ -572,7 +578,8 @@ public class AlphaRsiStore {
                            compile_passed, compile_retries, mt5_job_id,
                            is_metrics_json::text, oos_metrics_json::text, stress_metrics_json::text, plateau_metrics_json::text,
                            gates_verdict_json::text, fitness_score, deflated_penalty, final_verdict,
-                           reject_code, reject_detail, llm_trace_sha256, token_usage, duration_ms, created_at_utc_ms
+                           reject_code, reject_detail, llm_trace_sha256, token_usage, duration_ms, created_at_utc_ms,
+                           mutated_params_json::text, artifact_content, slot_rel_path
                     FROM t_rsi_trial WHERE trial_id = :trialId
                     """).param("trialId", trialId).query(this::mapTrialRow).list();
             return rows.isEmpty() ? null : rows.get(0);
@@ -589,7 +596,8 @@ public class AlphaRsiStore {
                            compile_passed, compile_retries, mt5_job_id,
                            is_metrics_json::text, oos_metrics_json::text, stress_metrics_json::text, plateau_metrics_json::text,
                            gates_verdict_json::text, fitness_score, deflated_penalty, final_verdict,
-                           reject_code, reject_detail, llm_trace_sha256, token_usage, duration_ms, created_at_utc_ms
+                           reject_code, reject_detail, llm_trace_sha256, token_usage, duration_ms, created_at_utc_ms,
+                           mutated_params_json::text, artifact_content, slot_rel_path
                     FROM t_rsi_trial WHERE campaign_id = :campaignId ORDER BY trial_seq_no DESC
                     """).param("campaignId", campaignId).query(this::mapTrialRow).list();
         }
@@ -631,7 +639,10 @@ public class AlphaRsiStore {
                 rs.getString("llm_trace_sha256"),
                 rs.getInt("token_usage"),
                 rs.getLong("duration_ms"),
-                rs.getLong("created_at_utc_ms")
+                rs.getLong("created_at_utc_ms"),
+                fromJsonMap(rs.getString("mutated_params_json")),
+                rs.getString("artifact_content"),
+                rs.getString("slot_rel_path")
         );
     }
 

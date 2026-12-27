@@ -40,6 +40,30 @@ def _format_value(value: float, is_int: bool) -> str:
     return f"{value:.4f}".rstrip("0").rstrip(".") or "0"
 
 
+def _extract_hypothesis_priority_keys(hypothesis: dict[str, Any] | None, param_bounds: dict[str, Any]) -> list[str]:
+    """Identify declared param_bounds keys explicitly referenced by the Strategist hypothesis."""
+    if not hypothesis or not param_bounds:
+        return []
+    haystack = " ".join(
+        str(hypothesis.get(f, ""))
+        for f in ("title", "rationale", "evidence_summary", "proposed_change")
+    ).lower()
+    if not haystack.strip():
+        return []
+    matched: list[str] = []
+    for key in sorted(param_bounds.keys()):
+        k_low = key.lower()
+        # Match direct parameter name or stem without InpMin/InpMax/Inp prefix
+        stem = k_low
+        for prefix in ("inpmin", "inpmax", "inp"):
+            if stem.startswith(prefix) and len(stem) > len(prefix) + 2:
+                stem = stem[len(prefix) :]
+                break
+        if k_low in haystack or (len(stem) >= 5 and stem in haystack):
+            matched.append(key)
+    return matched
+
+
 def propose_l1_set_mutation(req: L1MutationProposalRequest) -> L1MutationProposalResponse:
     """Bounded L1 .set parameter mutator enforcing max_mutated_params & Fail-Closed holdout firewall."""
     assert_not_holdout(req.dataset_role)
@@ -61,7 +85,14 @@ def propose_l1_set_mutation(req: L1MutationProposalRequest) -> L1MutationProposa
     step_factors = [-0.15, 0.15, -0.30, 0.30, -0.10, 0.10]
     factor = step_factors[(generation - 1) % len(step_factors)]
 
-    candidate_keys = list(guided.keys()) if guided else sorted(req.param_bounds.keys())
+    priority_keys = _extract_hypothesis_priority_keys(req.hypothesis, req.param_bounds)
+    base_keys = list(guided.keys()) if guided else sorted(req.param_bounds.keys())
+    candidate_keys: list[str] = []
+    for k in [*priority_keys, *base_keys, *sorted(req.param_bounds.keys())]:
+        if k not in candidate_keys and k in req.param_bounds:
+            candidate_keys.append(k)
+    if priority_keys and search_engine == "deterministic-sweep":
+        search_engine = "hypothesis-guided-sweep"
     for key in candidate_keys:
         if len(changes) >= max_changes:
             break
@@ -162,6 +193,9 @@ class L1SetMutator:
                 past_trials=ctx.past_trials,
             )
         )
+        mutated_params_map: dict[str, Any] = {}
+        for ch in mut.mutated_params:
+            mutated_params_map[ch.param] = _coerce_numeric(ch.new_value, 0.0)
         return MutationResult(
             mutation_type="L1_SET",
             artifact_content=mut.mutated_set_content,
@@ -171,4 +205,5 @@ class L1SetMutator:
             mutated_count=len(mut.mutated_params),
             mutated_keys=[ch.param for ch in mut.mutated_params],
             search_engine=search_engine,
+            mutated_params=mutated_params_map,
         )

@@ -17,8 +17,10 @@ from alpharsix_rsi.domain.schemas import (
     DualLoopRunResponse,
     DualLoopTraceItem,
     HypothesisSpec,
+    L2PrescreenRequest,
 )
 from alpharsix_rsi.harness.context.holdout_guard import assert_not_holdout
+from alpharsix_rsi.harness.verification.prescreen import prescreen_l2_dsl
 
 
 @dataclass
@@ -28,7 +30,10 @@ class _LoopSessionState:
     artifact_sha256: str = ""
     mutated_count: int = 1
     mutated_keys: list[str] = field(default_factory=list)
+    mutated_params: dict[str, object] = field(default_factory=dict)
     hypothesis: dict[str, object] = field(default_factory=dict)
+    prescreen_report: dict[str, object] | None = None
+    prescreen_passed: bool = True
     trace_sha256: str = ""
     token_usage: int = 0
     llm_used: bool = False
@@ -98,10 +103,26 @@ def execute_dual_loop_request(
         state.artifact_sha256 = mut_res.artifact_sha256
         state.mutated_count = mut_res.mutated_count
         state.mutated_keys = mut_res.mutated_keys
+        state.mutated_params = dict(mut_res.mutated_params)
         state.search_engine = mut_res.search_engine
+
+        if proposal_type == "L2_DSL" and strat.l2_dsl is not None and len(req.prescreen_snapshots) >= 10:
+            ps = prescreen_l2_dsl(
+                L2PrescreenRequest(
+                    snapshots=req.prescreen_snapshots,
+                    l2_dsl=strat.l2_dsl,
+                )
+            )
+            state.prescreen_report = ps.model_dump()
+            state.prescreen_passed = ps.passed
+        else:
+            state.prescreen_report = None
+            state.prescreen_passed = True
         return hyp, mut_res.audit_source
 
     def _compile_stub(_source: str, _retry_idx: int) -> tuple[bool, str]:
+        if not state.prescreen_passed and state.prescreen_report is not None:
+            return False, f"Stage0_Prescreen_Rejected: {state.prescreen_report.get('reason', '')}"
         # Actual compilation is strictly delegated to isolated Windows MT5 Tester Harness.
         return True, "DELEGATED_TO_MT5_HARNESS"
 
@@ -157,7 +178,9 @@ def execute_dual_loop_request(
         proposed_diff_text=state.diff_text,
         artifact_sha256=state.artifact_sha256,
         mutated_param_keys=state.mutated_keys,
+        mutated_params=state.mutated_params,
         hypothesis=state.hypothesis,
+        prescreen_report=state.prescreen_report,
         token_usage=state.token_usage,
         llm_used=state.llm_used,
         provider=state.provider,

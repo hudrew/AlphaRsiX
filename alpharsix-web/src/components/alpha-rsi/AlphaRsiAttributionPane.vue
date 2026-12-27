@@ -189,6 +189,9 @@
     <!-- 2D Heatmap + 1D Bucket Bar Chart -->
     <FactorHeatmapCard :heatmap="heatmap" />
 
+    <!-- Multi-Factor BH-FDR Alpha & Rule Mining Lab -->
+    <FactorMiningCard :result="factorMiningResult" :loading="miningFactors" @run="runFactorMining" />
+
     <!-- MFE/MAE Exit Diagnostics, Filter Value-Add & Live/Backtest Reconcile -->
     <ExitDiagnosticsCard :diagnostics="exitDiagnostics" :reconcile="reconcileResult" />
 
@@ -330,6 +333,7 @@ import {
   fetchDiagnoses,
   fetchDimensionlessFactors,
   fetchExitDiagnostics,
+  fetchFactorMining,
   fetchMt5BacktestArchives,
   fetchReconcile,
   importAlphaRsiFromMt5Archive,
@@ -342,12 +346,14 @@ import type {
   AttributionSummary,
   DiagnosisRecord,
   ExitDiagnosticsResponse,
+  FactorMiningResponse,
   HeatmapResponse,
   ReconcileResponse,
   SeedCampaignDraft
 } from '@/types/alphaRsi';
 import { readTextFileAutoEncoding } from '@/utils/fileEncoding';
 import FactorHeatmapCard from './FactorHeatmapCard.vue';
+import FactorMiningCard from './FactorMiningCard.vue';
 import ExitDiagnosticsCard from './ExitDiagnosticsCard.vue';
 import AttributionAiDrawer from './AttributionAiDrawer.vue';
 
@@ -440,12 +446,14 @@ const heatmapParams = reactive({
 const summary = ref<AttributionSummary | null>(null);
 const heatmap = ref<HeatmapResponse | null>(null);
 const exitDiagnostics = ref<ExitDiagnosticsResponse | null>(null);
+const factorMiningResult = ref<FactorMiningResponse | null>(null);
 const reconcileResult = ref<ReconcileResponse | null>(null);
 const diagnoses = ref<DiagnosisRecord[]>([]);
 const activeDiagnosis = ref<DiagnosisRecord | null>(null);
 const drawerVisible = ref(false);
 
 const refreshing = ref(false);
+const miningFactors = ref(false);
 const loadingSample = ref(false);
 const diagnosing = ref(false);
 const importing = ref(false);
@@ -742,6 +750,28 @@ async function runDiagnosis(): Promise<void> {
 function openDiagnosis(rec: DiagnosisRecord): void {
   activeDiagnosis.value = rec;
   drawerVisible.value = true;
+}
+
+async function runFactorMining(): Promise<void> {
+  miningFactors.value = true;
+  try {
+    const { fromUtcMs, toUtcMs } = resolveTimeBounds();
+    factorMiningResult.value = await fetchFactorMining({
+      symbol: filters.symbol,
+      runMode: effectiveRunMode.value,
+      magicNumber: filters.magicNumber ?? null,
+      fromUtcMs,
+      toUtcMs,
+      quantileBins: 5,
+      minBucketSamples: 15,
+      fdrAlpha: 0.10,
+      maxRules: 6
+    });
+  } catch (err: unknown) {
+    ElMessage.error(err instanceof Error ? err.message : '全因子挖掘扫描失败');
+  } finally {
+    miningFactors.value = false;
+  }
 }
 
 onMounted(() => {

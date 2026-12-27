@@ -67,6 +67,27 @@ def compute_correlation_penalty(
     return round(max(0.0, 1.0 - (max_corr_existing - max_allowed_corr) / (1.0 - max_allowed_corr)), 6)
 
 
+def compute_cost_adjusted_stress(
+    oos_trade_returns: list[float],
+    extra_cost_r_per_trade: float,
+) -> tuple[float, float]:
+    """Deterministically replay trade-level OOS returns with extra slippage/spread cost in R units."""
+    finite = [float(r) - max(0.0, float(extra_cost_r_per_trade)) for r in oos_trade_returns if math.isfinite(float(r))]
+    if not finite:
+        return 0.0, 0.0
+    exp_r = round(sum(finite) / len(finite), 6)
+    gross_win = sum(r for r in finite if r > 0.0)
+    gross_loss = abs(sum(r for r in finite if r < 0.0))
+    pf = round(gross_win / gross_loss, 4) if gross_loss > 1e-9 else (9.99 if gross_win > 0.0 else 0.0)
+    return exp_r, pf
+
+
+def compute_complexity_penalty(rule_complexity_count: int) -> float:
+    """Occam penalty gently discouraging overly complex multi-clause slot rules (>3 atoms)."""
+    excess = max(0, int(rule_complexity_count) - 3)
+    return round(1.0 / (1.0 + 0.05 * excess), 6)
+
+
 def compute_fitness_score(
     *,
     oos_calmar: float,
@@ -78,9 +99,11 @@ def compute_fitness_score(
     path_smoothness: float = 1.0,
     max_corr_existing: float | None = None,
     max_allowed_corr: float = 0.70,
+    rule_complexity_count: int = 1,
 ) -> tuple[float, float]:
     deflated = compute_deflated_penalty(total_trials_n, alpha)
     corr_penalty = compute_correlation_penalty(max_corr_existing, max_allowed_corr)
+    comp_penalty = compute_complexity_penalty(rule_complexity_count)
     raw = (
         max(0.0, oos_calmar)
         * min(max(0.0, oos_pf), 3.0)
@@ -88,6 +111,7 @@ def compute_fitness_score(
         * max(0.0, dd_penalty)
         * max(0.0, path_smoothness)
         * corr_penalty
+        * comp_penalty
     )
     return round(raw * deflated, 6), deflated
 
@@ -113,6 +137,8 @@ def evaluate_four_gates(
     max_corr_existing: float | None = None,
     path_smoothness: float | None = None,
     skip_plateau: bool = False,
+    extra_cost_r_per_trade: float = 0.0,
+    rule_complexity_count: int = 1,
 ) -> GatesVerdict:
     p = policy or HarnessPolicy()
     checks: list[GateCheckResult] = []
@@ -176,20 +202,31 @@ def evaluate_four_gates(
             f"WFA decay failed (folds={wfa_profitable_fold_ratio:.2%}, OOS/IS={decay_ratio:.2f})"
         )
 
-    # Gate 3: Slippage & spread stress test
-    g3_ok = stress_expectancy > 0.0 and stress_pf >= p.min_stress_pf
+    # Gate 3: Slippage & spread stress test (combines MT5 execution stress + deterministic cost replay when available)
+    eff_stress_exp = stress_expectancy
+    eff_stress_pf = stress_pf
+    stress_note = f"Stress expectancy={stress_expectancy:.4f}, PF={stress_pf:.2f}"
+    if extra_cost_r_per_trade > 1e-6 and oos_trade_returns:
+        cost_exp, cost_pf = compute_cost_adjusted_stress(oos_trade_returns, extra_cost_r_per_trade)
+        eff_stress_exp = min(eff_stress_exp, cost_exp)
+        eff_stress_pf = min(eff_stress_pf, cost_pf)
+        stress_note = (
+            f"MT5 stress(exp={stress_expectancy:.4f}, PF={stress_pf:.2f}) / "
+            f"Cost replay -{extra_cost_r_per_trade:.3f}R(exp={cost_exp:.4f}, PF={cost_pf:.2f})"
+        )
+    g3_ok = eff_stress_exp > 0.0 and eff_stress_pf >= p.min_stress_pf
     checks.append(
         GateCheckResult(
             gate="GATE_STRESS_COST",
             passed=g3_ok,
-            actual=round(stress_pf, 4),
+            actual=round(eff_stress_pf, 4),
             threshold=p.min_stress_pf,
-            detail=f"Stress expectancy={stress_expectancy:.4f}, PF={stress_pf:.2f}",
+            detail=stress_note,
         )
     )
     if not g3_ok and reject_code is None:
         reject_code = "GATE_STRESS_COST"
-        reject_detail = f"Stress test failed (expectancy={stress_expectancy:.4f}, PF={stress_pf:.2f})"
+        reject_detail = f"Stress test failed ({stress_note})"
 
     # Gate 4: Parameter plateau (can be deferred in Stage 0/1 of cascaded funnel)
     if not skip_plateau:
@@ -245,6 +282,7 @@ def evaluate_four_gates(
         path_smoothness=resolved_smoothness,
         max_corr_existing=max_corr_existing,
         max_allowed_corr=p.max_correlation_existing,
+        rule_complexity_count=rule_complexity_count,
     )
 
     return GatesVerdict(

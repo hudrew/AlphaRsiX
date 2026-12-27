@@ -180,6 +180,11 @@
         <el-table-column prop="trialSeqNo" label="#" width="60" />
         <el-table-column prop="generation" label="代数" width="70" />
         <el-table-column prop="mutationType" label="变异" width="95" />
+        <el-table-column label="父本 / 变异参数" min-width="175" show-overflow-tooltip>
+          <template #default="{ row }">
+            <span class="mono">{{ formatTrialGeneSummary(row) }}</span>
+          </template>
+        </el-table-column>
         <el-table-column label="结果" width="140">
           <template #default="{ row }">
             <el-tag size="small" :type="row.finalVerdict === 'PASSED' ? 'success' : 'danger'">
@@ -259,6 +264,19 @@ const emit = defineEmits<{
 const store = useAlphaRsiStore();
 const themeStore = useThemeStore();
 const isAdmin = computed(() => store.isAdmin);
+
+function formatTrialGeneSummary(row: TrialRecord): string {
+  const parentTag = row.parentTrialId ? `↖${row.parentTrialId.slice(0, 8)}` : 'ROOT';
+  const params = row.mutatedParams;
+  if (!params || typeof params !== 'object' || !Object.keys(params).length) {
+    return parentTag;
+  }
+  const kv = Object.entries(params)
+    .slice(0, 2)
+    .map(([k, v]) => `${k}=${typeof v === 'number' ? Number(v.toFixed(3)) : String(v)}`)
+    .join(', ');
+  return `${parentTag} · ${kv}`;
+}
 const loading = ref(false);
 const createVisible = ref(false);
 const activeSeedDraft = ref<SeedCampaignDraft | null>(null);

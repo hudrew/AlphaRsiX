@@ -240,6 +240,24 @@ def parse_mt5_html_report_metrics(report_path: Path, deposit: float = 10000.0) -
     if net is not None:
         out["netProfit"] = net
 
+    gross_profit = _extract_first_number(
+        text,
+        (
+            r"(?:Gross Profit|总盈利)[^<]*</t[dh]>\s*<t[dh][^>]*>\s*<b>?(-?[0-9][0-9\s,.]*)</b>?",
+        ),
+    )
+    if gross_profit is not None:
+        out["grossProfit"] = gross_profit
+
+    gross_loss = _extract_first_number(
+        text,
+        (
+            r"(?:Gross Loss|总亏损)[^<]*</t[dh]>\s*<t[dh][^>]*>\s*<b>?(-?[0-9][0-9\s,.]*)</b>?",
+        ),
+    )
+    if gross_loss is not None:
+        out["grossLoss"] = gross_loss
+
     rel_dd = _extract_first_number(
         text,
         (
@@ -269,12 +287,23 @@ def aggregate_wfa_fold_metrics(
         for m in valid
         if float(m.get("netProfit", m.get("oosExpectancy", 0.0))) > 0.0
     )
-    if total_trades > 0:
-        weighted_exp = sum(float(m.get("oosExpectancy", 0.0)) * int(m.get("oosTrades", 0)) for m in valid) / total_trades
+    has_gross = all(("grossProfit" in m and "grossLoss" in m) for m in valid)
+    if has_gross:
+        total_gp = sum(max(0.0, float(m.get("grossProfit", 0.0))) for m in valid)
+        total_gl = sum(abs(float(m.get("grossLoss", 0.0))) for m in valid)
+        if total_gl > 1e-9:
+            weighted_pf = total_gp / total_gl
+        else:
+            weighted_pf = 9.99 if total_gp > 0.0 else 0.0
+    elif total_trades > 0:
         weighted_pf = sum(float(m.get("oosPf", 0.0)) * int(m.get("oosTrades", 0)) for m in valid) / total_trades
     else:
-        weighted_exp = sum(float(m.get("oosExpectancy", 0.0)) for m in valid) / len(valid)
         weighted_pf = sum(float(m.get("oosPf", 0.0)) for m in valid) / len(valid)
+
+    if total_trades > 0:
+        weighted_exp = sum(float(m.get("oosExpectancy", 0.0)) * int(m.get("oosTrades", 0)) for m in valid) / total_trades
+    else:
+        weighted_exp = sum(float(m.get("oosExpectancy", 0.0)) for m in valid) / len(valid)
     max_dd_pct = max(float(m.get("maxDrawdownPct", 0.0)) for m in valid)
     calmar = round(((total_net / deposit) * 100.0) / max_dd_pct, 4) if (deposit > 0.0 and max_dd_pct > 1e-6) else 0.0
     return {
@@ -385,6 +414,53 @@ def build_plateau_neighbor_sets(
     return neighbors
 
 
+def build_slot_plateau_neighbors(
+    slot_source: str,
+    perturb_ratio: float = 0.10,
+    max_thresholds: int = 3,
+) -> list[tuple[str, str]]:
+    """Build ±perturb_ratio neighbor .mqh slot sources for L2/L3 threshold plateau testing."""
+    import re
+
+    if not slot_source or not slot_source.strip():
+        return []
+    pattern = re.compile(
+        r"(\b(?:f\.[a-zA-Z_]\w*|unrealized_r|hold_duration_sec)\s*(?:<=|>=|<|>)\s*)(-?\d+(?:\.\d+)?)"
+    )
+    matches = list(pattern.finditer(slot_source))
+    if not matches:
+        return []
+
+    ratio = max(0.01, min(0.50, float(perturb_ratio)))
+    neighbors: list[tuple[str, str]] = []
+    for idx, m in enumerate(matches[: max(1, min(3, max_thresholds))], start=1):
+        prefix = m.group(1)
+        raw_num = m.group(2)
+        try:
+            center = float(raw_num)
+        except ValueError:
+            continue
+        delta = abs(center) * ratio if abs(center) > 1e-9 else ratio
+        is_int_like = "." not in raw_num and abs(center) >= 10.0
+        for sign, tag in ((-1.0, "minus"), (1.0, "plus")):
+            cand = center + sign * delta
+            fmt = str(round(cand)) if is_int_like else (f"{cand:.6g}")
+            mutated = slot_source[: m.start()] + prefix + fmt + slot_source[m.end() :]
+            neighbors.append((f"slot_thr{idx}_{tag}", mutated))
+    return neighbors
+
+
+def extract_expert_parameters_filename(ini_text: str, fallback: str) -> str:
+    """Parse ExpertParameters=<filename> from MT5 Tester INI text so neighbor sets write to exact INI target."""
+    for raw in (ini_text or "").splitlines():
+        line = raw.strip()
+        if line.lower().startswith("expertparameters="):
+            val = line.split("=", 1)[1].strip()
+            if val:
+                return val
+    return fallback
+
+
 def execute_alpha_rsi_funnel(
     *,
     tester_dir: Path,
@@ -412,6 +488,9 @@ def execute_alpha_rsi_funnel(
     require_live_dir_guards: bool = False,
     skip_plateau: bool = False,
     plateau_floor_fitness: float | None = None,
+    slot_rel_path: str = "",
+    slot_source: str = "",
+    compile_slot_fn=None,
 ) -> dict:
     """Execute isolated 3-stage MT5 Model=4 funnel:
     Stage A: IS + OOS WFA (with fast early-exit on insufficient trades or non-positive OOS expectancy)
@@ -566,29 +645,65 @@ def execute_alpha_rsi_funnel(
     )
     neighbor_fitnesses: list[float] = []
     has_cliff_loss = False
-    for label, n_set in neighbors:
-        n_rep_name = f"{report_prefix}_plateau_{label}"
-        n_ini = render_tester_ini(
-            expert_rel_path=expert_rel_path,
-            symbol=symbol,
-            period=period,
-            from_utc_ms=oos_span_start,
-            to_utc_ms=oos_span_end,
-            set_filename=f"n_{label}_{set_filename}",
-            report_name=n_rep_name,
-            deposit=int(deposit),
-            execution_mode_ms=base_execution_mode_ms,
+
+    if slot_rel_path and slot_source and compile_slot_fn is not None:
+        slot_neighbors = build_slot_plateau_neighbors(
+            slot_source,
+            perturb_ratio=plateau_perturb_ratio,
         )
-        n_rep, _ = run_tester_fn(n_ini, n_set, n_rep_name, f"PLATEAU_{label}")
-        if n_rep and n_rep.is_file():
-            stage_report_hashes[f"plateau_{label}"] = sha256_file(n_rep)
-            parsed_n = parse_mt5_html_report_metrics(n_rep, deposit=deposit)
-            n_exp = float(parsed_n.get("oosExpectancy", 0.0))
-            n_pf = float(parsed_n.get("oosPf", 0.0))
-            n_calmar = float(parsed_n.get("oosCalmar", 0.0))
-            if n_exp <= 0.0 or n_pf < 1.0:
-                has_cliff_loss = True
-            neighbor_fitnesses.append(max(0.0, n_calmar) * min(max(0.0, n_pf), 3.0) * max(0.0, wfa_ratio))
+        try:
+            for label, n_slot_src in slot_neighbors:
+                if not compile_slot_fn(n_slot_src):
+                    has_cliff_loss = True
+                    continue
+                n_rep_name = f"{report_prefix}_plateau_{label}"
+                n_ini = render_tester_ini(
+                    expert_rel_path=expert_rel_path,
+                    symbol=symbol,
+                    period=period,
+                    from_utc_ms=oos_span_start,
+                    to_utc_ms=oos_span_end,
+                    set_filename=set_filename,
+                    report_name=n_rep_name,
+                    deposit=int(deposit),
+                    execution_mode_ms=base_execution_mode_ms,
+                )
+                n_rep, _ = run_tester_fn(n_ini, set_content, n_rep_name, f"PLATEAU_{label}")
+                if n_rep and n_rep.is_file():
+                    stage_report_hashes[f"plateau_{label}"] = sha256_file(n_rep)
+                    parsed_n = parse_mt5_html_report_metrics(n_rep, deposit=deposit)
+                    n_exp = float(parsed_n.get("oosExpectancy", 0.0))
+                    n_pf = float(parsed_n.get("oosPf", 0.0))
+                    n_calmar = float(parsed_n.get("oosCalmar", 0.0))
+                    if n_exp <= 0.0 or n_pf < 1.0:
+                        has_cliff_loss = True
+                    neighbor_fitnesses.append(max(0.0, n_calmar) * min(max(0.0, n_pf), 3.0) * max(0.0, wfa_ratio))
+        finally:
+            compile_slot_fn(slot_source)
+    else:
+        for label, n_set in neighbors:
+            n_rep_name = f"{report_prefix}_plateau_{label}"
+            n_ini = render_tester_ini(
+                expert_rel_path=expert_rel_path,
+                symbol=symbol,
+                period=period,
+                from_utc_ms=oos_span_start,
+                to_utc_ms=oos_span_end,
+                set_filename=f"n_{label}_{set_filename}",
+                report_name=n_rep_name,
+                deposit=int(deposit),
+                execution_mode_ms=base_execution_mode_ms,
+            )
+            n_rep, _ = run_tester_fn(n_ini, n_set, n_rep_name, f"PLATEAU_{label}")
+            if n_rep and n_rep.is_file():
+                stage_report_hashes[f"plateau_{label}"] = sha256_file(n_rep)
+                parsed_n = parse_mt5_html_report_metrics(n_rep, deposit=deposit)
+                n_exp = float(parsed_n.get("oosExpectancy", 0.0))
+                n_pf = float(parsed_n.get("oosPf", 0.0))
+                n_calmar = float(parsed_n.get("oosCalmar", 0.0))
+                if n_exp <= 0.0 or n_pf < 1.0:
+                    has_cliff_loss = True
+                neighbor_fitnesses.append(max(0.0, n_calmar) * min(max(0.0, n_pf), 3.0) * max(0.0, wfa_ratio))
 
     result["stageReached"] = "PLATEAU"
     result["centerFitness"] = center_fitness

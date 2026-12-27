@@ -106,6 +106,19 @@ public class AlphaRsiPromotionService {
                 if (portalContext != null && portalContext.getMt5BacktestService() != null) {
                     AlphaRsiDtos.EaProfileRecord profile = store.getProfile(promo.profileId());
                     if (profile != null) {
+                        AlphaRsiDtos.TrialRecord championTrial = store.getTrial(promo.trialId());
+                        String holdoutSetContent = profile.baseSetContent();
+                        String holdoutSlotRel = "";
+                        String holdoutSlotSource = "";
+                        if (championTrial != null && championTrial.artifactContent() != null && !championTrial.artifactContent().isBlank()) {
+                            boolean isSlotCode = championTrial.slotRelPath() != null && !championTrial.slotRelPath().isBlank();
+                            if (isSlotCode) {
+                                holdoutSlotRel = championTrial.slotRelPath();
+                                holdoutSlotSource = championTrial.artifactContent();
+                            } else {
+                                holdoutSetContent = championTrial.artifactContent();
+                            }
+                        }
                         portalContext.getMt5BacktestService().enqueueAlphaRsiHoldoutJob(
                                 promo.promotionId(),
                                 trimmedSlotId,
@@ -115,7 +128,9 @@ public class AlphaRsiPromotionService {
                                 consumed.windowStartUtcMs(),
                                 consumed.windowEndUtcMs(),
                                 profile.coreFiles(),
-                                profile.baseSetContent()
+                                holdoutSetContent,
+                                holdoutSlotRel,
+                                holdoutSlotSource
                         );
                     }
                 }

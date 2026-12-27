@@ -13,5 +13,6 @@ input double InpMaxSpreadAtrRatio    = 0.35;   // Max Spread / M1 ATR ratio
 input double InpMaxMove5sAtrRatio    = 2.20;   // Max |5s move| / M1 ATR spike cap
 input double InpMaxDistEma20Atr      = 2.50;   // Max |Price - EMA20_M5| / ATR_M5
 input bool   InpBlockRolloverSession = true;   // Block UTC 21-22 rollover hour
+input double AlphaStressSlippageMult = 1.00;   // Strategy Tester stress slippage multiplier (1.0 live)
 
 #endif

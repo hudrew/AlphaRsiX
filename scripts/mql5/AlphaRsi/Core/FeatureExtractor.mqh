@@ -37,6 +37,8 @@ private:
    int      m_atr_m1_handle;
    int      m_atr_m5_handle;
    int      m_ema20_m5_handle;
+   int      m_ema5_m5_handle;
+   int      m_rsi14_m5_handle;
 
    // True O(1) circular ring buffer of recent ticks (up to 8192 samples) for 5s/30s move and tick rate
    struct TickSample { long ts_ms; double mid; };
@@ -57,7 +59,8 @@ public:
    CAlphaFeatureExtractor()
       : m_symbol(_Symbol), m_pip_size(0.1), m_broker_utc_offset_sec(0),
         m_atr_m1_handle(INVALID_HANDLE), m_atr_m5_handle(INVALID_HANDLE),
-        m_ema20_m5_handle(INVALID_HANDLE), m_tick_head(0), m_tick_count(0), m_tick_cap(8192),
+        m_ema20_m5_handle(INVALID_HANDLE), m_ema5_m5_handle(INVALID_HANDLE),
+        m_rsi14_m5_handle(INVALID_HANDLE), m_tick_head(0), m_tick_count(0), m_tick_cap(8192),
         m_tick_buf_overflow(false)
    {
    }
@@ -79,11 +82,15 @@ public:
       m_atr_m1_handle = iATR(m_symbol, PERIOD_M1, safe_atr1);
       m_atr_m5_handle = iATR(m_symbol, PERIOD_M5, safe_atr5);
       m_ema20_m5_handle = iMA(m_symbol, PERIOD_M5, safe_ema5, 0, MODE_EMA, PRICE_CLOSE);
+      m_ema5_m5_handle = iMA(m_symbol, PERIOD_M5, 5, 0, MODE_EMA, PRICE_CLOSE);
+      m_rsi14_m5_handle = iRSI(m_symbol, PERIOD_M5, 14, PRICE_CLOSE);
       ArrayResize(m_ticks, m_tick_cap);
       m_tick_head = 0;
       m_tick_count = 0;
       m_tick_buf_overflow = false;
-      return (m_atr_m1_handle != INVALID_HANDLE && m_atr_m5_handle != INVALID_HANDLE && m_ema20_m5_handle != INVALID_HANDLE);
+      return (m_atr_m1_handle != INVALID_HANDLE && m_atr_m5_handle != INVALID_HANDLE
+              && m_ema20_m5_handle != INVALID_HANDLE && m_ema5_m5_handle != INVALID_HANDLE
+              && m_rsi14_m5_handle != INVALID_HANDLE);
    }
 
    // Update broker UTC offset dynamically across DST transitions (e.g. +7200 winter / +10800 summer)
@@ -103,6 +110,8 @@ public:
       if(m_atr_m1_handle != INVALID_HANDLE) IndicatorRelease(m_atr_m1_handle);
       if(m_atr_m5_handle != INVALID_HANDLE) IndicatorRelease(m_atr_m5_handle);
       if(m_ema20_m5_handle != INVALID_HANDLE) IndicatorRelease(m_ema20_m5_handle);
+      if(m_ema5_m5_handle != INVALID_HANDLE) IndicatorRelease(m_ema5_m5_handle);
+      if(m_rsi14_m5_handle != INVALID_HANDLE) IndicatorRelease(m_rsi14_m5_handle);
    }
 
    void OnTickSample()
@@ -211,6 +220,70 @@ public:
       out.tick_buf_overflow = m_tick_buf_overflow;
       m_tick_buf_overflow = false;
       return true;
+   }
+
+   // Build strictly causal (shift >= 1 closed bars only) dimensionless directional & microstructure extra factors JSON
+   string BuildExtraFeaturesJson(const AlphaMarketFeatures &f)
+   {
+      double ema5_buf[2];
+      double ema20_buf[2];
+      double atr5_buf[2];
+      double rsi_buf[2];
+      MqlRates m5_rates[7];
+      MqlRates m1_rates[61];
+      ArraySetAsSeries(ema5_buf, true);
+      ArraySetAsSeries(ema20_buf, true);
+      ArraySetAsSeries(atr5_buf, true);
+      ArraySetAsSeries(rsi_buf, true);
+      ArraySetAsSeries(m5_rates, true);
+      ArraySetAsSeries(m1_rates, true);
+
+      double ema_slope_m5_atr = 0.0;
+      double rsi14_m5_norm = 0.0;
+      double ret_5bar_m5_atr = 0.0;
+      double atr_m1_m5_ratio = (f.atr_m5_pips > 1e-9) ? (f.atr_m1_pips / f.atr_m5_pips) : 0.0;
+      double bar_body_ratio_m1 = 0.0;
+      double wick_rejection_m1 = 0.0;
+      double tick_vol_ratio_60 = 1.0;
+
+      if(CopyBuffer(m_ema5_m5_handle, 0, 1, 1, ema5_buf) >= 1
+         && CopyBuffer(m_ema20_m5_handle, 0, 1, 1, ema20_buf) >= 1
+         && CopyBuffer(m_atr_m5_handle, 0, 1, 1, atr5_buf) >= 1
+         && atr5_buf[0] > 1e-9)
+      {
+         ema_slope_m5_atr = (ema5_buf[0] - ema20_buf[0]) / atr5_buf[0];
+         if(CopyRates(m_symbol, PERIOD_M5, 1, 6, m5_rates) >= 6)
+         {
+            ret_5bar_m5_atr = (m5_rates[0].close - m5_rates[5].close) / atr5_buf[0];
+         }
+      }
+      if(CopyBuffer(m_rsi14_m5_handle, 0, 1, 1, rsi_buf) >= 1)
+      {
+         rsi14_m5_norm = (rsi_buf[0] - 50.0) / 50.0;
+      }
+      if(CopyRates(m_symbol, PERIOD_M1, 1, 60, m1_rates) >= 60)
+      {
+         double rng = m1_rates[0].high - m1_rates[0].low;
+         if(rng > 1e-9)
+         {
+            double body = m1_rates[0].close - m1_rates[0].open;
+            double upper_wick = m1_rates[0].high - MathMax(m1_rates[0].open, m1_rates[0].close);
+            double lower_wick = MathMin(m1_rates[0].open, m1_rates[0].close) - m1_rates[0].low;
+            bar_body_ratio_m1 = body / rng;
+            wick_rejection_m1 = (upper_wick - lower_wick) / rng;
+         }
+         double sum_vol = 0.0;
+         for(int i = 0; i < 60; i++) sum_vol += (double)m1_rates[i].tick_volume;
+         double avg_vol = sum_vol / 60.0;
+         if(avg_vol > 1e-9) tick_vol_ratio_60 = (double)m1_rates[0].tick_volume / avg_vol;
+      }
+
+      return StringFormat(
+         "{\"ema_slope_m5_atr\":%.4f,\"rsi14_m5_norm\":%.4f,\"ret_5bar_m5_atr\":%.4f,\"atr_m1_m5_ratio\":%.4f,\"bar_body_ratio_m1\":%.4f,\"wick_rejection_m1\":%.4f,\"tick_vol_ratio_60\":%.4f%s}",
+         ema_slope_m5_atr, rsi14_m5_norm, ret_5bar_m5_atr, atr_m1_m5_ratio,
+         bar_body_ratio_m1, wick_rejection_m1, tick_vol_ratio_60,
+         f.tick_buf_overflow ? ",\"tick_buf_overflow\":1" : ""
+      );
    }
 
 private:

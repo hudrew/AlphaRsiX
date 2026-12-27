@@ -10,6 +10,7 @@ from alpharsix_rsi.agents.mutators import (
     render_l3_exit_rule_mqh,
 )
 from alpharsix_rsi.agents.nodes.critic import evaluate_hypothesis_critic
+from alpharsix_rsi.agents.nodes.reflector import reflect_trial_outcome
 from alpharsix_rsi.agents.orchestrator import execute_dual_loop_request
 from alpharsix_rsi.api.deps import verify_internal_token
 from alpharsix_rsi.config import Settings, get_settings
@@ -25,6 +26,8 @@ from alpharsix_rsi.domain.schemas import (
     L2DslRenderResponse,
     L3SlotRenderRequest,
     L3SlotRenderResponse,
+    ReflectTrialRequest,
+    ReflectTrialResponse,
 )
 
 router = APIRouter(
@@ -61,6 +64,35 @@ def post_render_l3_exit(req: L3SlotRenderRequest) -> L3SlotRenderResponse:
 @router.post("/agents/critic-review", response_model=CriticReviewResponse)
 def post_critic_review(req: CriticReviewRequest) -> CriticReviewResponse:
     return evaluate_hypothesis_critic(req)
+
+
+@router.post("/agents/reflect", response_model=ReflectTrialResponse)
+def post_reflect_trial(
+    req: ReflectTrialRequest,
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> ReflectTrialResponse:
+    params_hint = (
+        f" [params={req.mutated_params}]"
+        if req.mutated_params
+        else ""
+    )
+    res = reflect_trial_outcome(
+        target_slot=req.target_slot,
+        final_verdict=req.final_verdict,
+        reject_code=req.reject_code,
+        reject_detail=req.reject_detail,
+        proposed_change=f"{req.proposed_change}{params_hint}".strip(),
+        settings=settings,
+        provider=req.provider,
+        role_models=req.role_models,
+    )
+    return ReflectTrialResponse(
+        lesson_type=res.lesson_type,
+        summary_text=res.summary_text,
+        actionable_rule=res.actionable_rule,
+        token_usage=res.token_usage,
+        llm_used=res.llm_used,
+    )
 
 
 @router.post("/evolution/run-dual-loop", response_model=DualLoopRunResponse)

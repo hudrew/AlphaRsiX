@@ -8,6 +8,28 @@ from typing import Any
 logger = logging.getLogger(__name__)
 
 
+def _extract_trial_params(trial: dict[str, Any]) -> dict[str, Any]:
+    raw_params = trial.get("params")
+    if isinstance(raw_params, dict) and raw_params:
+        return raw_params
+    diff_text = trial.get("mutation_diff_text")
+    if not isinstance(diff_text, str) or not diff_text.strip():
+        return {}
+    parsed: dict[str, Any] = {}
+    for line in diff_text.splitlines():
+        s = line.strip()
+        if s.startswith("+") and not s.startswith("+++") and "=" in s:
+            k, v = s[1:].split("=", 1)
+            key = k.strip()
+            val_str = v.split("||", 1)[0].strip()
+            if key and val_str:
+                try:
+                    parsed[key] = float(val_str)
+                except ValueError:
+                    continue
+    return parsed
+
+
 def suggest_l1_params_with_engine(
     param_bounds: dict[str, Any],
     past_trials: list[dict[str, Any]],
@@ -53,10 +75,10 @@ def suggest_l1_params_with_engine(
         if distributions:
             for t in past_trials:
                 score = t.get("fitness_score")
-                raw_params = t.get("params")
+                raw_params = _extract_trial_params(t)
                 if not isinstance(score, (int, float)) or not math.isfinite(float(score)):
                     continue
-                if not isinstance(raw_params, dict):
+                if not raw_params:
                     continue
                 obs_params: dict[str, Any] = {}
                 obs_dists: dict[str, Any] = {}
@@ -112,8 +134,9 @@ def suggest_l1_params_with_engine(
         if hi <= lo:
             continue
         step = float(b["step"]) if b.get("step") else None
-        if best_trial and isinstance(best_trial.get("params"), dict) and k in best_trial["params"]:
-            center = float(best_trial["params"][k])
+        best_params = _extract_trial_params(best_trial) if best_trial else {}
+        if k in best_params:
+            center = float(best_params[k])
             span = (hi - lo) * 0.15
             val = min(hi, max(lo, center + rng.uniform(-span, span)))
         else:

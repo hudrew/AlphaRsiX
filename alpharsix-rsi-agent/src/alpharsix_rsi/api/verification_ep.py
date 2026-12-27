@@ -1,9 +1,10 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 
 from alpharsix_rsi.analytics.drift import evaluate_drift_radar
 from alpharsix_rsi.api.deps import verify_internal_token
+from alpharsix_rsi.domain.exceptions import HoldoutAccessDenied
 from alpharsix_rsi.domain.schemas import (
     BudgetCheckRequest,
     BudgetCheckResponse,
@@ -13,6 +14,8 @@ from alpharsix_rsi.domain.schemas import (
     FunnelDecideRequest,
     FunnelDecideResponse,
     GatesVerdict,
+    L2PrescreenRequest,
+    L2PrescreenResponse,
     MonteCarloRequest,
     MonteCarloResponse,
 )
@@ -20,6 +23,7 @@ from alpharsix_rsi.harness.orchestration.budget import check_campaign_budget
 from alpharsix_rsi.harness.verification.funnel import decide_funnel_action
 from alpharsix_rsi.harness.verification.gates import evaluate_four_gates
 from alpharsix_rsi.harness.verification.monte_carlo import run_monte_carlo_bootstrap
+from alpharsix_rsi.harness.verification.prescreen import prescreen_l2_dsl
 
 router = APIRouter(
     prefix="/internal/rsi",
@@ -50,7 +54,17 @@ def post_evaluate_gates(req: EvaluateGatesRequest) -> GatesVerdict:
         max_corr_existing=req.max_corr_existing,
         path_smoothness=req.path_smoothness,
         skip_plateau=req.skip_plateau,
+        extra_cost_r_per_trade=req.extra_cost_r_per_trade,
+        rule_complexity_count=req.rule_complexity_count,
     )
+
+
+@router.post("/verification/prescreen-l2", response_model=L2PrescreenResponse)
+def post_prescreen_l2(req: L2PrescreenRequest) -> L2PrescreenResponse:
+    try:
+        return prescreen_l2_dsl(req)
+    except HoldoutAccessDenied as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
 
 
 @router.post("/verification/funnel-decide", response_model=FunnelDecideResponse)

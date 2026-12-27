@@ -200,23 +200,67 @@ def propose_strategy_hypothesis(
     l2_req = explicit_l2_dsl or llm_l2
     if evolution_level == "L2_DSL" and l2_req is None:
         ctx = l2_dsl_context or {}
-        blocked_sessions = list(ctx.get("blocked_sessions") or ["ROLLOVER"])
-        spread_thr = round(0.32 - ((generation % 4) * 0.03), 3)
-        l2_req = L2DslRenderRequest(
-            blocked_sessions=[str(s) for s in blocked_sessions],
-            allowed_regimes=[str(r) for r in (ctx.get("allowed_regimes") or [])],
-            event_cooldown_before_min=int(ctx.get("event_cooldown_before_min", 15)),
-            event_cooldown_after_min=int(ctx.get("event_cooldown_after_min", 15)),
-            preserve_base_params=bool(ctx.get("preserve_base_params", False)),
-            rules=[
-                L2DslRule(feature="spread_atr_ratio", op=">", threshold=spread_thr, action="BLOCK"),
-            ],
-        )
+        fm = (seed_diagnosis or {}).get("factor_mining") if isinstance(seed_diagnosis, dict) else None
+        raw_rec_l2 = fm.get("recommended_l2_dsl") if isinstance(fm, dict) else None
+        if isinstance(raw_rec_l2, dict) and (raw_rec_l2.get("rules") or raw_rec_l2.get("composite_rules")):
+            try:
+                rec = L2DslRenderRequest.model_validate(raw_rec_l2)
+                # Gently vary threshold across generations around mined rule center so retries/gens explore plateau
+                scale = 1.0 + (((generation % 5) - 2) * 0.05)
+                varied_rules = [
+                    r.model_copy(update={"threshold": round(r.threshold * scale, 4)})
+                    for r in rec.rules[:3]
+                ]
+                varied_comp = [
+                    comp.model_copy(
+                        update={
+                            "conditions": [
+                                c.model_copy(update={"threshold": round(c.threshold * scale, 4)})
+                                for c in comp.conditions
+                            ]
+                        }
+                    )
+                    for comp in rec.composite_rules[:2]
+                ]
+                l2_req = rec.model_copy(
+                    update={
+                        "allowed_regimes": [str(r) for r in (ctx.get("allowed_regimes") or rec.allowed_regimes)],
+                        "event_cooldown_before_min": int(
+                            ctx.get("event_cooldown_before_min", rec.event_cooldown_before_min or 15)
+                        ),
+                        "event_cooldown_after_min": int(
+                            ctx.get("event_cooldown_after_min", rec.event_cooldown_after_min or 15)
+                        ),
+                        "rules": varied_rules,
+                        "composite_rules": varied_comp,
+                    }
+                )
+            except Exception:  # noqa: BLE001
+                l2_req = None
+        if l2_req is None:
+            blocked_sessions = list(ctx.get("blocked_sessions") or ["ROLLOVER"])
+            spread_thr = round(0.32 - ((generation % 4) * 0.03), 3)
+            l2_req = L2DslRenderRequest(
+                blocked_sessions=[str(s) for s in blocked_sessions],
+                allowed_regimes=[str(r) for r in (ctx.get("allowed_regimes") or [])],
+                event_cooldown_before_min=int(ctx.get("event_cooldown_before_min", 15)),
+                event_cooldown_after_min=int(ctx.get("event_cooldown_after_min", 15)),
+                preserve_base_params=bool(ctx.get("preserve_base_params", False)),
+                rules=[
+                    L2DslRule(feature="spread_atr_ratio", op=">", threshold=spread_thr, action="BLOCK"),
+                ],
+            )
 
     l3_req = explicit_l3_exit or llm_l3
     if evolution_level == "L3_SLOT_CODE" and l3_req is None:
         ctx = l3_slot_context or {}
-        trail_r = round(1.10 + ((generation % 4) * 0.15), 2)
+        exit_diag = (seed_diagnosis or {}).get("exit_diagnostics") if isinstance(seed_diagnosis, dict) else None
+        base_trail = 1.10
+        if isinstance(exit_diag, dict):
+            loss_mfe = exit_diag.get("loss_mfe_p75_atr")
+            if isinstance(loss_mfe, (int, float)) and 0.6 <= float(loss_mfe) <= 3.0:
+                base_trail = max(0.80, round(float(loss_mfe) * 0.75, 2))
+        trail_r = round(base_trail + ((generation % 4) * 0.15), 2)
         max_hold = int(ctx.get("max_hold_duration_sec", 2400))
         l3_req = L3SlotRenderRequest(
             rules=[

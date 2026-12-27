@@ -13,6 +13,12 @@
         </el-tag>
         <el-tag size="small" effect="plain">Gen {{ trial.generation }} · #{{ trial.trialSeqNo }}</el-tag>
         <el-tag size="small" type="info" effect="plain">{{ trial.mutationType }}</el-tag>
+        <el-tag v-if="trial.parentTrialId" size="small" effect="plain">
+          父本: {{ trial.parentTrialId }}
+        </el-tag>
+        <el-tag v-if="trial.slotRelPath" size="small" type="info" effect="plain">
+          {{ trial.slotRelPath }}
+        </el-tag>
         <el-tag v-if="trial.mt5JobId" size="small" type="success" effect="plain">
           MT5 Job: {{ trial.mt5JobId }}
         </el-tag>
@@ -114,6 +120,11 @@
 
       <el-card shadow="never" class="sec-card">
         <template #header><div class="sec-hdr">参数 / 插槽 Diff</div></template>
+        <div v-if="mutatedParamEntries.length" class="meta-tags" style="margin-bottom: 8px">
+          <el-tag v-for="item in mutatedParamEntries" :key="item.key" size="small" type="primary" effect="plain" class="mono">
+            {{ item.key }}={{ item.value }}
+          </el-tag>
+        </div>
         <pre class="diff-block mono">{{ trial.mutationDiffText || '(无 Diff 变更)' }}</pre>
       </el-card>
     </div>
@@ -162,6 +173,14 @@ const hypothesisEntries = computed(() => {
   return Object.entries(h)
     .filter(([, v]) => v != null && String(v).trim() !== '')
     .map(([key, v]) => ({ key, value: typeof v === 'string' ? v : JSON.stringify(v) }));
+});
+
+const mutatedParamEntries = computed(() => {
+  const m = props.trial?.mutatedParams;
+  if (!m || typeof m !== 'object') return [];
+  return Object.entries(m)
+    .filter(([, v]) => v != null)
+    .map(([key, v]) => ({ key, value: typeof v === 'number' ? Number(v.toFixed(4)) : String(v) }));
 });
 
 const stageMetricsRows = computed(() => {

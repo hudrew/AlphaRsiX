@@ -93,6 +93,10 @@ class L3SlotMutator:
         req = ctx.l3_exit or L3SlotRenderRequest()
         rendered = render_l3_exit_rule_mqh(req)
         keys = [c.feature for r in req.rules for c in r.conditions][:3]
+        mutated_params: dict[str, float] = {}
+        for idx, r in enumerate(req.rules, start=1):
+            for c in r.conditions:
+                mutated_params[f"r{idx}_{c.feature}"] = round(float(c.threshold), 6)
         return MutationResult(
             mutation_type="L3_SLOT_CODE",
             artifact_content=rendered.rendered_source,
@@ -102,4 +106,5 @@ class L3SlotMutator:
             mutated_count=max(1, len(req.rules)),
             mutated_keys=keys,
             search_engine="l3-slot-strategist",
+            mutated_params=mutated_params,
         )

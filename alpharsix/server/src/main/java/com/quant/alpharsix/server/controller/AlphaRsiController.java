@@ -115,6 +115,14 @@ public class AlphaRsiController {
                 : new AlphaRsiDtos.ReconcileRequest(null, null, null, null, null, null, 5));
     }
 
+    @PostMapping("/attribution/factor-mining")
+    public Map<String, Object> factorMining(
+            @RequestBody(required = false) AlphaRsiDtos.FactorMiningRequest req) {
+        return service.runFactorMining(req != null
+                ? req
+                : new AlphaRsiDtos.FactorMiningRequest(null, "ALL", null, null, null, 5, 15, 0.10, 6));
+    }
+
     @PostMapping("/attribution/ai-diagnose")
     @AuditLog(module = "ALPHA_RSI", action = "aiDiagnose")
     public AlphaRsiDtos.DiagnosisRecord aiDiagnose(

@@ -49,6 +49,7 @@ public class ApiAuthFilter extends OncePerRequestFilter {
             "/api/mt5/alpha-rsi/attribution/heatmap",
             "/api/mt5/alpha-rsi/attribution/exit-diagnostics",
             "/api/mt5/alpha-rsi/attribution/reconcile",
+            "/api/mt5/alpha-rsi/attribution/factor-mining",
             "/api/mt5/alpha-rsi/verification/monte-carlo");
 
     private static final java.util.regex.Pattern VIEWER_REPLAY_PATH =

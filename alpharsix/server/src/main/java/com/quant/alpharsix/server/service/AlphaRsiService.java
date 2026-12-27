@@ -168,6 +168,10 @@ public class AlphaRsiService {
         return attributionService.reconcileLiveVsBacktest(req);
     }
 
+    public Map<String, Object> runFactorMining(AlphaRsiDtos.FactorMiningRequest req) {
+        return attributionService.runFactorMining(req);
+    }
+
     public AlphaRsiDtos.DiagnosisRecord runAiDiagnosis(AlphaRsiDtos.AiDiagnoseRequest req, String actor) {
         return attributionService.runAiDiagnosis(req, actor);
     }

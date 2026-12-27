@@ -38,6 +38,7 @@ from alpha_rsi_harness import (
     build_wfa_folds,
     compute_core_manifest_sha256,
     execute_alpha_rsi_funnel,
+    extract_expert_parameters_filename,
     parse_mt5_html_report_metrics,
     parse_snapshot_csv_returns,
     render_tester_ini,
@@ -447,6 +448,33 @@ def run_alpha_rsi_compile_and_backtest_job(
     compile_log = ""
     slot_rel = str(job.get("slotRelPath") or "").strip()
     slot_source = job.get("slotSource")
+
+    def _write_and_compile_slot(candidate_slot_source: str) -> tuple[bool, str]:
+        if not slot_rel or not isinstance(candidate_slot_source, str) or not candidate_slot_source.strip():
+            return True, ""
+        slot_path = (ea_root / slot_rel).resolve()
+        if not slot_path.is_relative_to(ea_root.resolve()) or "Core" in slot_path.parts:
+            return False, f"红线拦截：禁止修改受保护 Core 或越界路径: {slot_rel}"
+        slot_path.parent.mkdir(parents=True, exist_ok=True)
+        slot_path.write_text(candidate_slot_source, encoding="utf-8")
+        metaeditor = terminal_path.parent / "metaeditor64.exe"
+        if not metaeditor.exists():
+            return True, "metaeditor64.exe not found; skipped local compilation"
+        compile_log_path = tester_dir / f"compile_{job_id}.log"
+        main_mq5 = ea_root / "Core" / "AlphaRsiMain.mq5"
+        try:
+            cmd = [
+                str(metaeditor),
+                f"/compile:{to_windows_path(main_mq5)}",
+                f"/log:{to_windows_path(compile_log_path)}",
+            ]
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=int(job.get("compileTimeoutSec", 120)))
+            c_log = compile_log_path.read_text(encoding="utf-16", errors="replace")[:4000] if compile_log_path.is_file() else ""
+            ok = (proc.returncode == 0) and ("0 errors" in c_log.lower() or not c_log.strip())
+            return ok, c_log
+        except Exception as exc:
+            return False, f"MetaEditor compile exception: {exc}"
+
     if slot_rel and isinstance(slot_source, str) and slot_source.strip():
         slot_path = (ea_root / slot_rel).resolve()
         if not slot_path.is_relative_to(ea_root.resolve()) or "Core" in slot_path.parts:
@@ -454,27 +482,7 @@ def run_alpha_rsi_compile_and_backtest_job(
             log(f"ERROR: {err}")
             api.post_json(f"{job_endpoint}/progress", {"agentId": agent_id, "status": "FAILED", "error": err})
             return
-        slot_path.parent.mkdir(parents=True, exist_ok=True)
-        slot_path.write_text(slot_source, encoding="utf-8")
-        metaeditor = terminal_path.parent / "metaeditor64.exe"
-        if metaeditor.exists():
-            compile_log_path = tester_dir / f"compile_{job_id}.log"
-            main_mq5 = ea_root / "Core" / "AlphaRsiMain.mq5"
-            try:
-                cmd = [
-                    str(metaeditor),
-                    f"/compile:{to_windows_path(main_mq5)}",
-                    f"/log:{to_windows_path(compile_log_path)}",
-                ]
-                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=int(job.get("compileTimeoutSec", 120)))
-                if compile_log_path.is_file():
-                    compile_log = compile_log_path.read_text(encoding="utf-16", errors="replace")[:4000]
-                compile_passed = (proc.returncode == 0) and ("0 errors" in compile_log.lower() or not compile_log.strip())
-            except Exception as exc:
-                compile_passed = False
-                compile_log = f"MetaEditor compile exception: {exc}"
-        else:
-            compile_log = "metaeditor64.exe not found; skipped local compilation"
+        compile_passed, compile_log = _write_and_compile_slot(slot_source)
 
     tester_profiles_dir = tester_dir / "MQL5" / "Profiles" / "Tester"
     tester_profiles_dir.mkdir(parents=True, exist_ok=True)
@@ -489,7 +497,8 @@ def run_alpha_rsi_compile_and_backtest_job(
 
     if compile_passed and bool(job.get("executeBacktest", True)):
         def _run_portable_stage(ini_text: str, stage_set_text: str, report_name: str, stage_tag: str):
-            stage_set_path = tester_profiles_dir / set_filename
+            target_set_name = extract_expert_parameters_filename(ini_text, set_filename)
+            stage_set_path = tester_profiles_dir / target_set_name
             stage_set_path.write_bytes((stage_set_text or effective_set).encode("utf-16"))
             ini_path = tester_dir / f"{report_name}.ini"
             ini_path.write_text(ini_text, encoding="utf-8")
@@ -535,6 +544,9 @@ def run_alpha_rsi_compile_and_backtest_job(
                 if job.get("plateauFloorFitness") is not None
                 else None
             ),
+            slot_rel_path=slot_rel,
+            slot_source=slot_source if isinstance(slot_source, str) else "",
+            compile_slot_fn=(lambda src: _write_and_compile_slot(src)[0]) if (slot_rel and isinstance(slot_source, str) and slot_source.strip()) else None,
         )
 
     report_path: Optional[Path] = funnel_result.get("lastReportPath")
@@ -574,6 +586,13 @@ def run_alpha_rsi_compile_and_backtest_job(
         payload["skipPlateau"] = True
     if funnel_result.get("oosTradeReturns"):
         payload["oosTradeReturns"] = funnel_result["oosTradeReturns"]
+    if snapshot_csv_path and snapshot_csv_path.is_file():
+        try:
+            # Trade-level feature snapshots only (never raw tick streams); cap upload at 2 MB
+            if snapshot_csv_path.stat().st_size <= 2 * 1024 * 1024:
+                payload["oosSnapshotCsv"] = snapshot_csv_path.read_text(encoding="utf-8", errors="replace")
+        except OSError as exc:
+            log(f"Snapshot CSV attach warning: {exc}")
     if isinstance(job.get("metrics"), dict):
         payload.update(job["metrics"])
     if receipt_endpoint:
@@ -596,9 +615,52 @@ def run_mt5_backtest_job(
     terminal_path: Optional[Path],
     data_dir: Optional[Path],
 ) -> None:
-    if str(job.get("jobType") or "").upper() == "ALPHA_RSI_EVOLUTION":
+    job_type = str(job.get("jobType") or "").upper()
+    if job_type == "ALPHA_RSI_EVOLUTION":
         run_alpha_rsi_compile_and_backtest_job(api, job, set_content, terminal_path, data_dir)
         return
+    if job_type == "ALPHA_RSI_HOLDOUT" and terminal_path and terminal_path.exists():
+        # Verify portable isolation + Core integrity and compile champion L2/L3 slot before one-shot HOLDOUT run
+        tester_dir = from_user_path(str(job.get("portableTesterDir") or (data_dir or terminal_path.parent)))
+        live_dirs = [from_user_path(str(p)) for p in (job.get("liveDirGuards") or job.get("liveDirs") or []) if str(p).strip()]
+        ea_root = from_user_path(str(job.get("eaRoot") or (tester_dir / "MQL5" / "Experts" / "AlphaRsi")))
+        core_rel_paths = [str(p) for p in (job.get("coreFiles") or [])]
+        try:
+            assert_portable_isolated(tester_dir, live_dirs)
+            if core_rel_paths:
+                compute_core_manifest_sha256(ea_root, core_rel_paths)
+        except Exception as exc:
+            err = f"α-Rsi HOLDOUT 安全隔离预检失败: {exc}"
+            log(f"ERROR: {err}")
+            api.post_json(f"/api/mt5/backtest/agent/jobs/{job['jobId']}/progress", {
+                "agentId": job.get("agentId", ""), "status": "FAILED", "error": err
+            })
+            return
+        slot_rel = str(job.get("slotRelPath") or "").strip()
+        slot_source = job.get("slotSource")
+        if slot_rel and isinstance(slot_source, str) and slot_source.strip():
+            slot_path = (ea_root / slot_rel).resolve()
+            if not slot_path.is_relative_to(ea_root.resolve()) or "Core" in slot_path.parts:
+                err = f"红线拦截：HOLDOUT 禁止修改 Core 或越界路径: {slot_rel}"
+                api.post_json(f"/api/mt5/backtest/agent/jobs/{job['jobId']}/progress", {
+                    "agentId": job.get("agentId", ""), "status": "FAILED", "error": err
+                })
+                return
+            slot_path.parent.mkdir(parents=True, exist_ok=True)
+            slot_path.write_text(slot_source, encoding="utf-8")
+            metaeditor = terminal_path.parent / "metaeditor64.exe"
+            if metaeditor.exists():
+                compile_log_path = tester_dir / f"compile_holdout_{job['jobId']}.log"
+                proc = subprocess.run(
+                    [str(metaeditor), f"/compile:{to_windows_path(ea_root / 'Core' / 'AlphaRsiMain.mq5')}", f"/log:{to_windows_path(compile_log_path)}"],
+                    capture_output=True, text=True, timeout=int(job.get("compileTimeoutSec", 120)),
+                )
+                c_log = compile_log_path.read_text(encoding="utf-16", errors="replace")[:4000] if compile_log_path.is_file() else ""
+                if proc.returncode != 0 or (c_log.strip() and "0 errors" not in c_log.lower()):
+                    api.post_json(f"/api/mt5/backtest/agent/jobs/{job['jobId']}/progress", {
+                        "agentId": job.get("agentId", ""), "status": "FAILED", "error": f"HOLDOUT 冠军插槽编译失败: {c_log[:300]}"
+                    })
+                    return
 
     job_id = job["jobId"]
     agent_id = job.get("agentId", "")

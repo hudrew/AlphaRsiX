@@ -336,6 +336,18 @@ public final class AlphaRsiDtos {
             String model
     ) {}
 
+    public record FactorMiningRequest(
+            String symbol,
+            String runMode,
+            Long magicNumber,
+            Long fromUtcMs,
+            Long toUtcMs,
+            Integer quantileBins,
+            Integer minBucketSamples,
+            Double fdrAlpha,
+            Integer maxRules
+    ) {}
+
     public record DiagnosisRecord(
             String diagnosisId,
             String profileId,
@@ -820,8 +832,42 @@ public final class AlphaRsiDtos {
             List<Double> oosTradeReturns,
             Double maxCorrExisting,
             Boolean skipPlateau,
-            Map<String, Object> hypothesis
-    ) {}
+            Map<String, Object> hypothesis,
+            String oosSnapshotCsv
+    ) {
+        public TesterReceiptRequest(
+                String jobId,
+                String trialId,
+                String parentTrialId,
+                String artifactSha256,
+                String coreManifestSha256,
+                String reportSha256,
+                boolean compilePassed,
+                String compileLog,
+                Integer wfaFoldCount,
+                int oosTrades,
+                double isExpectancy,
+                double oosExpectancy,
+                double wfaProfitableFoldRatio,
+                double stressExpectancy,
+                double stressPf,
+                double centerFitness,
+                double plateauNeighborAvgFitness,
+                boolean plateauHasCliffLoss,
+                double oosCalmar,
+                double oosPf,
+                Double ddPenalty,
+                List<Double> oosTradeReturns,
+                Double maxCorrExisting,
+                Boolean skipPlateau,
+                Map<String, Object> hypothesis) {
+            this(jobId, trialId, parentTrialId, artifactSha256, coreManifestSha256, reportSha256,
+                    compilePassed, compileLog, wfaFoldCount, oosTrades, isExpectancy, oosExpectancy,
+                    wfaProfitableFoldRatio, stressExpectancy, stressPf, centerFitness,
+                    plateauNeighborAvgFitness, plateauHasCliffLoss, oosCalmar, oosPf, ddPenalty,
+                    oosTradeReturns, maxCorrExisting, skipPlateau, hypothesis, null);
+        }
+    }
 
     public record TesterReceiptResponse(
             TrialRecord trial,
@@ -877,8 +923,51 @@ public final class AlphaRsiDtos {
             String llmTraceSha256,
             int tokenUsage,
             long durationMs,
-            long createdAtUtcMs
-    ) {}
+            long createdAtUtcMs,
+            Map<String, Object> mutatedParams,
+            String artifactContent,
+            String slotRelPath
+    ) {
+        public TrialRecord(
+                String trialId,
+                String campaignId,
+                int generation,
+                int trialSeqNo,
+                String parentTrialId,
+                Map<String, Object> hypothesis,
+                String mutationType,
+                String mutationDiffText,
+                String artifactSha256,
+                String artifactRelPath,
+                boolean guardrailPassed,
+                Map<String, Object> guardrailReport,
+                String criticVerdict,
+                String criticReason,
+                Boolean compilePassed,
+                int compileRetries,
+                String mt5JobId,
+                Map<String, Object> isMetrics,
+                Map<String, Object> oosMetrics,
+                Map<String, Object> stressMetrics,
+                Map<String, Object> plateauMetrics,
+                Map<String, Object> gatesVerdict,
+                Double fitnessScore,
+                Double deflatedPenalty,
+                String finalVerdict,
+                String rejectCode,
+                String rejectDetail,
+                String llmTraceSha256,
+                int tokenUsage,
+                long durationMs,
+                long createdAtUtcMs) {
+            this(trialId, campaignId, generation, trialSeqNo, parentTrialId, hypothesis, mutationType,
+                    mutationDiffText, artifactSha256, artifactRelPath, guardrailPassed, guardrailReport,
+                    criticVerdict, criticReason, compilePassed, compileRetries, mt5JobId, isMetrics, oosMetrics,
+                    stressMetrics, plateauMetrics, gatesVerdict, fitnessScore, deflatedPenalty, finalVerdict,
+                    rejectCode, rejectDetail, llmTraceSha256, tokenUsage, durationMs, createdAtUtcMs,
+                    Map.of(), null, null);
+        }
+    }
 
     public record EvolutionMemoryRecord(
             String memoryId,

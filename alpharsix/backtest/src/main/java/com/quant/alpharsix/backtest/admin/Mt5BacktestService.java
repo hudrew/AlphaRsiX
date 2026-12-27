@@ -787,6 +787,23 @@ public final class Mt5BacktestService implements AutoCloseable {
             long windowEndUtcMs,
             List<String> coreFiles,
             String rawSetContent) {
+        return enqueueAlphaRsiHoldoutJob(
+                promotionId, holdoutSlotId, eaName, eaPath, symbol,
+                windowStartUtcMs, windowEndUtcMs, coreFiles, rawSetContent, "", "");
+    }
+
+    public BacktestJob enqueueAlphaRsiHoldoutJob(
+            String promotionId,
+            String holdoutSlotId,
+            String eaName,
+            String eaPath,
+            String symbol,
+            long windowStartUtcMs,
+            long windowEndUtcMs,
+            List<String> coreFiles,
+            String rawSetContent,
+            String slotRelPath,
+            String slotSource) {
         BacktestJob job = new BacktestJob();
         job.jobId = "mt5ho_" + Long.toString(System.currentTimeMillis(), 36) + "_" + UUID.randomUUID().toString().substring(0, 4);
         job.jobType = "ALPHA_RSI_HOLDOUT";
@@ -818,6 +835,8 @@ public final class Mt5BacktestService implements AutoCloseable {
         job.liveDirGuards = config != null && config.getLiveDirGuards() != null
                 ? new ArrayList<>(config.getLiveDirGuards()) : new ArrayList<>();
         job.rawSetContent = rawSetContent != null ? rawSetContent : "";
+        job.slotRelPath = slotRelPath != null ? slotRelPath : "";
+        job.slotSource = slotSource != null ? slotSource : "";
         job.status = "QUEUED";
         job.progressPct = 0;
         job.createdAtUtcMs = System.currentTimeMillis();

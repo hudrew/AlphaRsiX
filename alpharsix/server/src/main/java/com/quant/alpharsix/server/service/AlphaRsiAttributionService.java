@@ -119,6 +119,50 @@ public class AlphaRsiAttributionService {
                 .orElseGet(() -> AlphaRsiLocalAnalytics.computeReconcile(liveSnaps, btSnaps, tolSec));
     }
 
+    public Map<String, Object> runFactorMining(AlphaRsiDtos.FactorMiningRequest req) {
+        String symbol = (req == null || req.symbol() == null || req.symbol().isBlank())
+                ? "XAUUSD" : req.symbol().trim().toUpperCase(Locale.ROOT);
+        List<AlphaRsiDtos.SnapshotRecord> snaps = store.querySnapshots(
+                        symbol,
+                        req != null ? req.runMode() : "ALL",
+                        req != null ? req.magicNumber() : null,
+                        "ALL",
+                        req != null ? req.fromUtcMs() : null,
+                        req != null ? req.toUtcMs() : null)
+                .stream()
+                .filter(s -> s.datasetRole() == null || !FORBIDDEN_ROLES.contains(s.datasetRole().trim().toUpperCase(Locale.ROOT)))
+                .toList();
+        if (snaps.isEmpty()) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "当前筛选条件下没有可挖掘的非 HOLDOUT 特征快照。");
+        }
+        Map<String, Object> pyPayload = new LinkedHashMap<>();
+        pyPayload.put("symbol", symbol);
+        pyPayload.put("snapshots", snaps.stream().map(AlphaRsiLocalAnalytics::toPythonSnapshotMap).toList());
+        if (req != null && req.quantileBins() != null) pyPayload.put("quantile_bins", req.quantileBins());
+        if (req != null && req.minBucketSamples() != null) pyPayload.put("min_bucket_samples", req.minBucketSamples());
+        if (req != null && req.fdrAlpha() != null) pyPayload.put("fdr_alpha", req.fdrAlpha());
+        if (req != null && req.maxRules() != null) pyPayload.put("max_rules", req.maxRules());
+        var remote = sidecarClient.runFactorMining(pyPayload);
+        if (remote.isPresent()) {
+            Map<String, Object> out = new LinkedHashMap<>(remote.get());
+            out.put("computed_by", "python-sidecar");
+            return out;
+        }
+        AlphaRsiDtos.AttributionSummary summary = AlphaRsiLocalAnalytics.computeSummary(snaps);
+        Map<String, Object> degraded = new LinkedHashMap<>();
+        degraded.put("symbol", symbol);
+        degraded.put("sample_count", snaps.size());
+        degraded.put("executed_count", summary.executedCount());
+        degraded.put("baseline_expectancy_r", summary.expectancyR());
+        degraded.put("factors_scanned", 0);
+        degraded.put("fdr_significant_count", 0);
+        degraded.put("ranked_factors", List.of());
+        degraded.put("mined_rules", List.of());
+        degraded.put("computed_by", "java-degraded-offline");
+        degraded.put("warning", "Python AI Harness 离线，全因子 Rank IC / BH-FDR / 交互规则挖掘暂不可用。");
+        return degraded;
+    }
+
     public AlphaRsiDtos.DiagnosisRecord runAiDiagnosis(AlphaRsiDtos.AiDiagnoseRequest req, String actor) {
         if (req == null) {
             throw new BizException(ErrorCode.BAD_REQUEST, "AI 诊断请求参数不能为空");

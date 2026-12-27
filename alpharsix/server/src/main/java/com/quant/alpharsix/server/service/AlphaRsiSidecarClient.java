@@ -100,6 +100,14 @@ public class AlphaRsiSidecarClient {
         return postJsonOptional("/internal/rsi/attribution/ai-diagnose", payload, "ai-diagnose");
     }
 
+    public Optional<Map<String, Object>> runFactorMining(Map<String, Object> payload) {
+        return postJsonOptional("/internal/rsi/attribution/factor-mining", payload, "factor-mining");
+    }
+
+    public Optional<Map<String, Object>> reflectTrial(Map<String, Object> payload) {
+        return postJsonOptional("/internal/rsi/agents/reflect", payload, "reflect-trial");
+    }
+
     public Optional<Map<String, Object>> auditMql5(String source) {
         return postJsonOptional("/internal/rsi/guardrails/audit-mql5", Map.of("source", source), "audit-mql5");
     }

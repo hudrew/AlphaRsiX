@@ -257,6 +257,64 @@ export interface ReconcileResponse {
   computedBy: string;
 }
 
+export interface FactorScoreItem {
+  factor: string;
+  source: 'BUILTIN' | 'EXTRA_JSON' | string;
+  kind: 'numeric' | 'categorical' | string;
+  sample_count: number;
+  rank_ic: number;
+  buy_rank_ic?: number | null;
+  sell_rank_ic?: number | null;
+  effective_abs_ic: number;
+  directional_asymmetry: boolean;
+  t_stat: number;
+  p_value: number;
+  q_value: number;
+  fdr_significant: boolean;
+  top_bottom_spread_r: number;
+  monotonicity_score: number;
+  best_bucket_label?: string;
+  worst_bucket_label?: string;
+}
+
+export interface MinedRuleCondition {
+  feature: string;
+  op: string;
+  threshold: number;
+  abs_value?: boolean;
+}
+
+export interface MinedRuleCandidate {
+  rule_id: string;
+  action: 'ALLOW' | 'BLOCK' | string;
+  direction: 'ALL' | 'BUY' | 'SELL' | string;
+  conditions: MinedRuleCondition[];
+  matched_count: number;
+  matched_expectancy_r: number;
+  expectancy_gain_r: number;
+  net_value_add_r: number;
+  p_value: number;
+  l2_compilable?: boolean;
+  rationale?: string;
+}
+
+export interface FactorMiningResponse {
+  symbol: string;
+  sample_count: number;
+  executed_count: number;
+  baseline_expectancy_r: number;
+  factors_scanned: number;
+  extra_factors_scanned?: number;
+  fdr_significant_count: number;
+  fdr_alpha?: number;
+  min_bucket_samples?: number;
+  shadow_filter_net_value_add_r?: number | null;
+  ranked_factors: FactorScoreItem[];
+  mined_rules: MinedRuleCandidate[];
+  computed_by?: string;
+  warning?: string;
+}
+
 export interface DiagnosisFindings {
   top_edge_zones?: string[];
   top_bleed_zones?: string[];
@@ -420,6 +478,9 @@ export interface TrialRecord {
   tokenUsage?: number;
   durationMs: number;
   createdAtUtcMs: number;
+  mutatedParams?: Record<string, unknown>;
+  artifactContent?: string | null;
+  slotRelPath?: string | null;
 }
 
 export interface EvolutionMemoryRecord {

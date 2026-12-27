@@ -13,11 +13,14 @@ from alpharsix_rsi.agents.llm_factory import (
 )
 from alpharsix_rsi.agents.prompts import load_versioned_prompt
 from alpharsix_rsi.analytics.bucketing import compute_heatmap, compute_summary
+from alpharsix_rsi.analytics.diagnostics import compute_exit_diagnostics
+from alpharsix_rsi.analytics.importance import run_factor_mining
 from alpharsix_rsi.config import Settings
 from alpharsix_rsi.domain.schemas import (
     DiagnosisFindings,
     DiagnosisRequest,
     DiagnosisResponse,
+    FactorMiningRequest,
     HypothesisSpec,
 )
 from alpharsix_rsi.harness.orchestration.trace import build_trace_record
@@ -36,6 +39,10 @@ __all__ = [
 def _deterministic_evidence(req: DiagnosisRequest) -> tuple[dict[str, Any], str]:
     summary = compute_summary(req.snapshots)
     heatmap = compute_heatmap(req.snapshots, req.x_factor, req.y_factor, bins=5, metric="expectancy_r")
+    exit_diag = compute_exit_diagnostics(req.snapshots)
+    factor_mining = run_factor_mining(
+        FactorMiningRequest(symbol=req.symbol, snapshots=req.snapshots, max_rules=6)
+    )
     valid_cells = [c for c in heatmap.cells if not c.low_sample]
     top_edge = sorted(valid_cells, key=lambda c: c.expectancy_r, reverse=True)[:3]
     top_bleed = sorted(valid_cells, key=lambda c: c.expectancy_r)[:3]
@@ -48,6 +55,28 @@ def _deterministic_evidence(req: DiagnosisRequest) -> tuple[dict[str, Any], str]
         "top_edge_cells": [c.model_dump() for c in top_edge],
         "top_bleed_cells": [c.model_dump() for c in top_bleed],
         "low_sample_cells_count": sum(1 for c in heatmap.cells if c.low_sample and c.count > 0),
+        "factor_mining": {
+            "factors_scanned": factor_mining.factors_scanned,
+            "extra_factors_scanned": factor_mining.extra_factors_scanned,
+            "fdr_significant_count": factor_mining.fdr_significant_count,
+            "top_factors": [f.model_dump() for f in factor_mining.ranked_factors[:6]],
+            "mined_rules": [r.model_dump() for r in factor_mining.mined_rules[:4]],
+            "recommended_l2_dsl": (
+                factor_mining.recommended_l2_dsl.model_dump()
+                if factor_mining.recommended_l2_dsl is not None
+                else None
+            ),
+        },
+        "exit_diagnostics": {
+            "win_mfe_p50_atr": exit_diag.mfe_mae.win_mfe_atr.p50,
+            "win_mae_p75_atr": exit_diag.mfe_mae.win_mae_atr.p75,
+            "loss_mfe_p75_atr": exit_diag.mfe_mae.loss_mfe_atr.p75,
+            "avg_mfe_capture_ratio": exit_diag.mfe_mae.avg_mfe_capture_ratio,
+            "filter_value_add_r": exit_diag.filter_value_add.net_value_add_r,
+            "event_windows": [
+                ew.model_dump() for ew in exit_diag.event_windows if not ew.low_sample
+            ],
+        },
     }
     canonical = json.dumps(payload, sort_keys=True, ensure_ascii=False)
     digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
@@ -83,7 +112,46 @@ def _build_deterministic_diagnosis(evidence: dict[str, Any]) -> tuple[DiagnosisF
         "本诊断仅基于确定性统计工具输出（只读模式），不会自动改动任何策略或实盘参数。",
     ]
 
+    fm = evidence.get("factor_mining") or {}
+    top_factors = fm.get("top_factors") or []
+    mined_rules = fm.get("mined_rules") or []
+    exit_diag = evidence.get("exit_diagnostics") or {}
+    if fm:
+        cautions.append(
+            f"全因子扫描覆盖 {fm.get('factors_scanned', 0)} 个无量纲因子（含 {fm.get('extra_factors_scanned', 0)} 个扩展因子），"
+            f"BH-FDR 校正显著因子 {fm.get('fdr_significant_count', 0)} 个。"
+        )
+    for tf in top_factors[:2]:
+        if tf.get("fdr_significant"):
+            dir_note = (
+                f" (BUY IC={tf['buy_rank_ic']:+.3f}, SELL IC={tf['sell_rank_ic']:+.3f})"
+                if tf.get("directional_asymmetry")
+                else f" (Rank IC={tf['rank_ic']:+.3f})"
+            )
+            edge_lines.append(
+                f"[全因子扫描·FDR显著] {tf['factor']}{dir_note}, 分位差 {tf['top_bottom_spread_r']:+.3f}R, q={tf['q_value']:.3f}"
+            )
+
     hypotheses: list[HypothesisSpec] = []
+    if mined_rules:
+        top_r = mined_rules[0]
+        cond_desc = " AND ".join(
+            f"{'|' + c['feature'] + '|' if c.get('abs_value') else c['feature']} {c['op']} {c['threshold']}"
+            for c in top_r.get("conditions", [])
+        )
+        hypotheses.append(
+            HypothesisSpec(
+                title=f"全因子挖掘规则 ({top_r.get('direction', 'ALL')}): 过滤 {cond_desc}"[:120],
+                target_slot="L2_DSL",
+                rationale=str(top_r.get("rationale") or "确定性 1D/2D 规则扫描发现统计显著负期望区间。"),
+                evidence_summary=(
+                    f"n={top_r['matched_count']}, matched_r={top_r['matched_expectancy_r']:+.3f}, "
+                    f"gain_r={top_r['expectancy_gain_r']:+.3f}, net_va={top_r['net_value_add_r']:+.2f}R, p={top_r['p_value']:.3f}"
+                ),
+                proposed_change=f"在 Slots/AlphaEntryFilter.mqh 中加入 {top_r.get('direction', 'ALL')} 方向过滤：{cond_desc}。",
+                falsification_criteria="WFA 样本外期望提升 >= 0.05R，盈利折 >= 60%，滑点压力 PF >= 1.15，±10% 阈值高原留存 >= 70%。",
+            )
+        )
     if bleed_cells and bleed_cells[0]["expectancy_r"] < 0:
         worst = bleed_cells[0]
         hypotheses.append(
@@ -96,7 +164,19 @@ def _build_deterministic_diagnosis(evidence: dict[str, Any]) -> tuple[DiagnosisF
                 falsification_criteria="WFA 样本外 PF 提升 >= 0.08 且有效成交笔数维持 >= 100，±10% 参数高原留存 >= 70%。",
             )
         )
-    if edge_cells and edge_cells[0]["expectancy_r"] > 0:
+    loss_mfe_p75 = exit_diag.get("loss_mfe_p75_atr")
+    if isinstance(loss_mfe_p75, (int, float)) and loss_mfe_p75 >= 1.0:
+        hypotheses.append(
+            HypothesisSpec(
+                title=f"L3 动态保本止盈：亏损单浮盈回吐治理 (loss MFE P75={loss_mfe_p75:.2f} ATR)",
+                target_slot="L3_SLOT_CODE",
+                rationale="亏损单在反转止损前普遍出现显著浮盈（MFE），表明出场插槽缺少无量纲浮盈保护机制。",
+                evidence_summary=f"loss_mfe_p75_atr={loss_mfe_p75:.2f}, win_mfe_p50_atr={exit_diag.get('win_mfe_p50_atr', 0):.2f}",
+                proposed_change="在 Slots/AlphaExitRule.mqh 中对 unrealized_r >= 1.0 且高点差/波动耗尽场景触发 ALPHA_EXIT_TRAIL_BE。",
+                falsification_criteria="WFA OOS Calmar 提升且滑点压力 PF >= 1.15，不显著削减趋势单盈利尾部。",
+            )
+        )
+    elif edge_cells and edge_cells[0]["expectancy_r"] > 0:
         best = edge_cells[0]
         hypotheses.append(
             HypothesisSpec(

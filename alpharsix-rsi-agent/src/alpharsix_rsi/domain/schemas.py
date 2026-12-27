@@ -313,6 +313,8 @@ class EvaluateGatesRequest(BaseModel):
     max_corr_existing: float | None = None
     path_smoothness: float | None = Field(default=None, ge=0.0, le=1.0)
     skip_plateau: bool = False
+    extra_cost_r_per_trade: float = Field(default=0.0, ge=0.0)
+    rule_complexity_count: int = Field(default=1, ge=1)
 
 
 class ParamChange(BaseModel):
@@ -423,6 +425,16 @@ class L2DslRule(BaseModel):
     op: Literal["<", "<=", ">", ">=", "==", "!="]
     threshold: float
     action: Literal["ALLOW", "BLOCK"] = "BLOCK"
+    direction: Literal["ALL", "BUY", "SELL"] = "ALL"
+    abs_value: bool = False
+    ratio_to_feature: str | None = None
+
+
+class L2CompositeRule(BaseModel):
+    combinator: Literal["ALL", "ANY"] = "ALL"
+    action: Literal["ALLOW", "BLOCK"] = "BLOCK"
+    direction: Literal["ALL", "BUY", "SELL"] = "ALL"
+    conditions: list[L2DslRule] = Field(default_factory=list, min_length=1, max_length=4)
 
 
 class L2DslRenderRequest(BaseModel):
@@ -431,6 +443,7 @@ class L2DslRenderRequest(BaseModel):
     event_cooldown_before_min: int | None = Field(default=None, ge=0, le=240)
     event_cooldown_after_min: int | None = Field(default=None, ge=0, le=240)
     rules: list[L2DslRule] = Field(default_factory=list)
+    composite_rules: list[L2CompositeRule] = Field(default_factory=list)
     preserve_base_params: bool = False
 
 
@@ -508,6 +521,7 @@ class DualLoopRunRequest(BaseModel):
     budget_remaining: dict[str, Any] | None = None
     compile_error_feedback: str | None = None
     compile_retry_count: int = Field(default=0, ge=0, le=10)
+    prescreen_snapshots: list[FeatureSnapshot] = Field(default_factory=list)
     provider: str | None = None
     role_models: dict[str, str] = Field(default_factory=dict)
 
@@ -521,7 +535,9 @@ class DualLoopRunResponse(BaseModel):
     proposed_diff_text: str
     artifact_sha256: str
     mutated_param_keys: list[str] = Field(default_factory=list)
+    mutated_params: dict[str, Any] = Field(default_factory=dict)
     hypothesis: dict[str, Any] = Field(default_factory=dict)
+    prescreen_report: dict[str, Any] | None = None
     token_usage: int = 0
     llm_used: bool = False
     provider: str = "mock"
@@ -594,4 +610,115 @@ class SlotBoundaryCheckRequest(BaseModel):
 class SlotBoundaryCheckResponse(BaseModel):
     passed: bool
     violations: list[str] = Field(default_factory=list)
+
+
+class FactorScoreItem(BaseModel):
+    factor: str
+    source: Literal["BUILTIN", "EXTRA_JSON"] = "BUILTIN"
+    kind: Literal["numeric", "categorical"] = "numeric"
+    sample_count: int
+    rank_ic: float
+    buy_rank_ic: float | None = None
+    sell_rank_ic: float | None = None
+    effective_abs_ic: float
+    directional_asymmetry: bool = False
+    t_stat: float
+    p_value: float
+    q_value: float
+    fdr_significant: bool = False
+    top_bottom_spread_r: float
+    monotonicity_score: float
+    best_bucket_label: str = ""
+    worst_bucket_label: str = ""
+
+
+class MinedRuleCondition(BaseModel):
+    feature: str
+    op: Literal["<", "<=", ">", ">=", "==", "!="]
+    threshold: float
+    abs_value: bool = False
+
+
+class MinedRuleCandidate(BaseModel):
+    rule_id: str
+    action: Literal["ALLOW", "BLOCK"] = "BLOCK"
+    direction: Literal["ALL", "BUY", "SELL"] = "ALL"
+    conditions: list[MinedRuleCondition] = Field(default_factory=list)
+    matched_count: int
+    matched_expectancy_r: float
+    expectancy_gain_r: float
+    net_value_add_r: float
+    p_value: float
+    l2_compilable: bool = True
+    rationale: str = ""
+
+
+class FactorMiningRequest(BaseModel):
+    symbol: str = "XAUUSD"
+    snapshots: list[FeatureSnapshot]
+    quantile_bins: int = Field(default=5, ge=3, le=10)
+    min_bucket_samples: int = Field(default=15, ge=5, le=200)
+    fdr_alpha: float = Field(default=0.10, gt=0.0, le=0.50)
+    max_rules: int = Field(default=6, ge=1, le=20)
+
+
+class FactorMiningResponse(BaseModel):
+    symbol: str
+    sample_count: int
+    executed_count: int
+    baseline_expectancy_r: float
+    factors_scanned: int
+    extra_factors_scanned: int = 0
+    fdr_significant_count: int
+    fdr_alpha: float
+    min_bucket_samples: int
+    shadow_filter_net_value_add_r: float | None = None
+    ranked_factors: list[FactorScoreItem] = Field(default_factory=list)
+    mined_rules: list[MinedRuleCandidate] = Field(default_factory=list)
+    recommended_l2_dsl: L2DslRenderRequest | None = None
+
+
+class ReflectTrialRequest(BaseModel):
+    target_slot: str
+    final_verdict: str
+    reject_code: str | None = None
+    reject_detail: str | None = None
+    proposed_change: str = ""
+    mutated_params: dict[str, Any] = Field(default_factory=dict)
+    provider: str | None = None
+    role_models: dict[str, str] = Field(default_factory=dict)
+
+
+class ReflectTrialResponse(BaseModel):
+    lesson_type: str
+    summary_text: str
+    actionable_rule: str
+    token_usage: int = 0
+    llm_used: bool = False
+
+
+class L2PrescreenRequest(BaseModel):
+    snapshots: list[FeatureSnapshot]
+    l2_dsl: L2DslRenderRequest
+    min_kept_ratio: float = Field(default=0.35, gt=0.0, lt=1.0)
+    min_kept_trades: int = Field(default=30, ge=5)
+    require_non_trivial_filter: bool = True
+
+
+class L2PrescreenResponse(BaseModel):
+    passed: bool
+    reject_code: str | None = None
+    reason: str
+    total_executed: int
+    kept_count: int
+    blocked_count: int
+    kept_ratio: float
+    baseline_expectancy_r: float
+    kept_expectancy_r: float
+    blocked_expectancy_r: float
+    filter_value_add_r: float
+    trimmed_kept_expectancy_r: float
+    pseudo_oos_profitable_fold_ratio: float
+    rule_atoms: int
+    complexity_penalty: float
 

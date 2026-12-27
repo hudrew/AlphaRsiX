@@ -335,3 +335,90 @@ def test_execute_alpha_rsi_funnel_full_three_stages_and_early_exit(tmp_path: Pat
     assert res_floor["stageReached"] == "STRESS"
     assert res_floor["plateauSkipped"] is True
     assert not any(s.startswith("PLATEAU_") for s in floor_stages)
+
+
+def test_aggregate_wfa_uses_true_gross_profit_over_gross_loss() -> None:
+    from alpha_rsi_harness import aggregate_wfa_fold_metrics
+
+    agg = aggregate_wfa_fold_metrics(
+        [
+            {"oosTrades": 20, "netProfit": 900.0, "grossProfit": 1000.0, "grossLoss": -100.0, "oosExpectancy": 45.0, "oosPf": 10.0, "maxDrawdownPct": 2.0},
+            {"oosTrades": 80, "netProfit": -100.0, "grossProfit": 900.0, "grossLoss": -1000.0, "oosExpectancy": -1.25, "oosPf": 0.9, "maxDrawdownPct": 4.0},
+        ],
+        deposit=10000.0,
+    )
+    # True combined PF = (1000 + 900) / (100 + 1000) = 1900 / 1100 = 1.7273 (NOT weighted avg 2.72)
+    assert agg["oosPf"] == pytest.approx(1900.0 / 1100.0, rel=1e-3)
+
+
+def test_slot_plateau_neighbors_and_ini_expert_parameters_parsing(tmp_path: Path) -> None:
+    from alpha_rsi_harness import (
+        build_slot_plateau_neighbors,
+        execute_alpha_rsi_funnel,
+        extract_expert_parameters_filename,
+    )
+
+    ini = "[Tester]\nExpertParameters=n_InpA_plus_rsi_1.set\nModel=4\n"
+    assert extract_expert_parameters_filename(ini, "fallback.set") == "n_InpA_plus_rsi_1.set"
+    assert extract_expert_parameters_filename("[Tester]\nModel=4\n", "fallback.set") == "fallback.set"
+
+    slot_src = (
+        "bool AlphaAllowEntry(const AlphaMarketFeatures &f, const string direction)\n"
+        "{\n"
+        "   if(f.spread_atr_ratio > 0.30) return false;\n"
+        "   if(f.atr_pct_rank_60m < 0.20) return false;\n"
+        "   return true;\n"
+        "}\n"
+    )
+    neighbors = build_slot_plateau_neighbors(slot_src, perturb_ratio=0.10)
+    assert len(neighbors) == 4
+    assert any("0.27" in src for _, src in neighbors)
+    assert any("0.33" in src for _, src in neighbors)
+
+    # End-to-end L2/L3 slot plateau execution restores original slot source after neighbors
+    live_dir = tmp_path / "mt5_live"
+    tester_dir = tmp_path / "mt5_tester"
+    ea_root = tester_dir / "MQL5" / "Experts" / "AlphaRsi"
+    core_dir = ea_root / "Core"
+    live_dir.mkdir(parents=True)
+    core_dir.mkdir(parents=True)
+    (core_dir / "FeatureExtractor.mqh").write_text("// core v1\n", encoding="utf-8")
+
+    compiled_sources: list[str] = []
+
+    def _compile_slot(src: str) -> bool:
+        compiled_sources.append(src)
+        return True
+
+    def _run_ok(ini_text: str, stage_set: str, report_name: str, stage_tag: str):
+        rep = _write_mt5_html(tester_dir / f"{report_name}.htm", trades=60, pf=1.50, exp=10.0, net=600.0, dd_pct=3.0)
+        return rep, None
+
+    day = 86_400_000
+    t0 = 1750000000000
+    res = execute_alpha_rsi_funnel(
+        tester_dir=tester_dir,
+        live_dirs=[live_dir],
+        ea_root=ea_root,
+        core_rel_paths=["Core/FeatureExtractor.mqh"],
+        expert_rel_path="AlphaRsi\\Core\\AlphaRsiMain.ex5",
+        symbol="XAUUSD",
+        period="M1",
+        train_start_utc_ms=t0,
+        valid_end_utc_ms=t0 + 90 * day,
+        wfa_folds=2,
+        embargo_sec=3600,
+        set_content="; base\n",
+        set_filename="cand_l2.set",
+        report_prefix="rep_l2",
+        run_tester_fn=_run_ok,
+        min_oos_trades=100,
+        slot_rel_path="Slots/AlphaEntryFilter.mqh",
+        slot_source=slot_src,
+        compile_slot_fn=_compile_slot,
+        require_live_dir_guards=True,
+    )
+    assert res["stageReached"] == "PLATEAU"
+    assert res["plateauNeighborAvgFitness"] > 0.0
+    assert len(compiled_sources) == 5  # 4 neighbors + 1 restore
+    assert compiled_sources[-1] == slot_src

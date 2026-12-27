@@ -12,6 +12,7 @@ import type {
   EvolutionMemoryRecord,
   ExitDiagnosticsResponse,
   ExportBundleManifest,
+  FactorMiningResponse,
   HarnessConfig,
   HeatmapResponse,
   HoldoutSlotRecord,
@@ -126,6 +127,20 @@ export function fetchReconcile(payload: {
   toleranceSec?: number;
 }): Promise<ReconcileResponse> {
   return apiRequest<ReconcileResponse>('/mt5/alpha-rsi/attribution/reconcile', 'POST', payload);
+}
+
+export function fetchFactorMining(payload: {
+  symbol?: string;
+  runMode?: string;
+  magicNumber?: number | null;
+  fromUtcMs?: number | null;
+  toUtcMs?: number | null;
+  quantileBins?: number;
+  minBucketSamples?: number;
+  fdrAlpha?: number;
+  maxRules?: number;
+}): Promise<FactorMiningResponse> {
+  return apiRequest<FactorMiningResponse>('/mt5/alpha-rsi/attribution/factor-mining', 'POST', payload);
 }
 
 export function triggerAiDiagnosis(payload: {

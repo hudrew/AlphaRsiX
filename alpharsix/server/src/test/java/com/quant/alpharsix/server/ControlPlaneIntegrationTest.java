@@ -229,6 +229,7 @@ class ControlPlaneIntegrationTest {
                         "GET /api/mt5/alpha-rsi/profiles",
                         "POST /api/mt5/alpha-rsi/attribution/ai-diagnose",
                         "POST /api/mt5/alpha-rsi/attribution/exit-diagnostics",
+                        "POST /api/mt5/alpha-rsi/attribution/factor-mining",
                         "POST /api/mt5/alpha-rsi/attribution/heatmap",
                         "POST /api/mt5/alpha-rsi/attribution/reconcile",
                         "POST /api/mt5/alpha-rsi/campaigns",

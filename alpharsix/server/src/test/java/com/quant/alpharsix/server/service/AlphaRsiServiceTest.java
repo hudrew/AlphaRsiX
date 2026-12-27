@@ -604,4 +604,194 @@ class AlphaRsiServiceTest {
         assertEquals(Boolean.TRUE, degradedReport.get("degraded_audit"));
         assertEquals("java-regex-fallback", degradedReport.get("audit_engine"));
     }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void shouldInheritBestGenePassOptunaParamsReflectAndUseChampionInHoldout() throws Exception {
+        var mockSidecar = org.mockito.Mockito.mock(AlphaRsiSidecarClient.class);
+        var mockMt5 = org.mockito.Mockito.mock(com.quant.alpharsix.backtest.admin.Mt5BacktestService.class);
+        org.mockito.Mockito.when(portalCtx.getMt5BacktestService()).thenReturn(mockMt5);
+
+        java.util.List<Map<String, Object>> capturedDualLoopPayloads = new java.util.concurrent.CopyOnWriteArrayList<>();
+        java.util.concurrent.CountDownLatch gen1Queued = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch gen2Queued = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicInteger jobCounter = new java.util.concurrent.atomic.AtomicInteger(0);
+
+        String gen1Set = "InpMaxSpreadAtrRatio=0.25\n";
+        String gen2Set = "InpMaxSpreadAtrRatio=0.22\n";
+
+        org.mockito.Mockito.when(mockSidecar.runDualLoopStrict(org.mockito.ArgumentMatchers.anyMap())).thenAnswer(inv -> {
+            Map<String, Object> req = new java.util.LinkedHashMap<>(inv.getArgument(0));
+            capturedDualLoopPayloads.add(req);
+            int callNo = capturedDualLoopPayloads.size();
+            Map<String, Object> resp = new java.util.LinkedHashMap<>();
+            resp.put("proposed_mutation_type", "L1_SET");
+            resp.put("proposed_artifact_content", callNo == 1 ? gen1Set : gen2Set);
+            resp.put("proposed_diff_text", callNo == 1 ? "-InpMaxSpreadAtrRatio=0.35\n+InpMaxSpreadAtrRatio=0.25" : "-InpMaxSpreadAtrRatio=0.25\n+InpMaxSpreadAtrRatio=0.22");
+            resp.put("artifact_sha256", (callNo == 1 ? "1" : "2").repeat(64));
+            resp.put("mutated_param_keys", List.of("InpMaxSpreadAtrRatio"));
+            resp.put("mutated_params", Map.of("InpMaxSpreadAtrRatio", callNo == 1 ? 0.25 : 0.22));
+            resp.put("hypothesis", Map.of("title", "Tighten spread gen " + callNo, "proposed_change", "Tighten InpMaxSpreadAtrRatio"));
+            resp.put("llm_trace_sha256", "9".repeat(64));
+            resp.put("token_usage", 120);
+            return resp;
+        });
+        org.mockito.Mockito.when(mockSidecar.evaluateGates(org.mockito.ArgumentMatchers.anyMap()))
+                .thenReturn(java.util.Optional.empty());
+        org.mockito.Mockito.when(mockSidecar.reflectTrial(org.mockito.ArgumentMatchers.anyMap()))
+                .thenReturn(java.util.Optional.of(Map.of(
+                        "lesson_type", "SUCCESS_PATTERN",
+                        "summary_text", "Reflected Gen 1 spread gain",
+                        "actionable_rule", "Keep InpMaxSpreadAtrRatio around 0.25 plateau"
+                )));
+        org.mockito.Mockito.when(mockMt5.enqueueAlphaRsiJob(org.mockito.ArgumentMatchers.any())).thenAnswer(inv -> {
+            int n = jobCounter.incrementAndGet();
+            var j = new com.quant.alpharsix.backtest.admin.Mt5BacktestService.BacktestJob();
+            j.jobId = "mt5rsi_gene_" + n;
+            j.status = "QUEUED";
+            if (n == 1) gen1Queued.countDown();
+            if (n == 2) gen2Queued.countDown();
+            return j;
+        });
+
+        var guard = new AlphaRsiPolicyGuard(store, props, portalCtx, mockSidecar);
+        var orch = new AlphaRsiCampaignOrchestrator(store, portalCtx, mockSidecar,
+                (com.quant.alpharsix.server.framework.web.SseEventGateway) null, guard);
+        var promoSvc = new AlphaRsiPromotionService(store, portalCtx, mockSidecar);
+
+        var profile = guard.saveProfile(new AlphaRsiDtos.EaProfileRequest(
+                "ea_gene_test", "GeneEA", "XAUUSD", 777L, "AlphaRsi/Core/AlphaRsiMain.mq5",
+                List.of("Core/FeatureExtractor.mqh"), List.of("Slots/AlphaParams.mqh"),
+                Map.of("InpMaxSpreadAtrRatio", Map.of("min", 0.15, "max", 0.45, "step", 0.05)),
+                "InpMaxSpreadAtrRatio=0.35\n", "ACTIVE", "e".repeat(64)));
+
+        long t0 = 1_750_000_000_000L;
+        long day = 86_400_000L;
+        var camp = orch.createCampaign(new AlphaRsiDtos.CreateCampaignRequest(
+                "Gene Inheritance Test", profile.profileId(), null, "XAUUSD", "L1_SET", "TRAIN_VALID",
+                t0, t0 + 10 * day, t0 + 11 * day, t0 + 20 * day, 4, 5, Map.of(), 3600, null, null, false), "admin");
+
+        orch.startCampaign(camp.campaignId(), "admin");
+        assertTrue(gen1Queued.await(5, java.util.concurrent.TimeUnit.SECONDS), "Gen 1 job should be queued");
+        long waitDeadline = System.currentTimeMillis() + 3000;
+        while (System.currentTimeMillis() < waitDeadline) {
+            var cur = store.getCampaign(camp.campaignId());
+            if (cur != null && "mt5rsi_gene_1".equals(cur.activeMt5JobId())) break;
+            Thread.sleep(10);
+        }
+
+        // Submit passing MT5 Tester receipt for Gen 1 (without repeating hypothesis/diff in receipt)
+        var r1 = orch.ingestTesterReceiptAndAdvance(
+                camp.campaignId(),
+                new AlphaRsiDtos.TesterReceiptRequest(
+                        "mt5rsi_gene_1", null, null, "a".repeat(64), "e".repeat(64), "b".repeat(64),
+                        true, "", 4, 150, 0.40, 0.32, 0.75, 0.25, 1.40, 1.30, 1.05, false,
+                        2.0, 1.60, 0.9, List.of(0.8, -0.3, 0.9, -0.2, 0.7, -0.2, 0.6, 0.5, 0.4, 0.3),
+                        0.2, false, null),
+                "mt5-tester-agent");
+
+        assertEquals("PASSED", r1.trial().finalVerdict());
+        assertEquals("Tighten spread gen 1", r1.trial().hypothesis().get("title"));
+        assertTrue(r1.trial().mutationDiffText().contains("+InpMaxSpreadAtrRatio=0.25"));
+        assertEquals(0.25, ((Number) r1.trial().mutatedParams().get("InpMaxSpreadAtrRatio")).doubleValue(), 1e-6);
+        assertEquals(gen1Set, r1.trial().artifactContent());
+
+        // Reflector output must be persisted into EvolutionMemory
+        var mems = orch.listMemories(camp.campaignId(), 10);
+        assertFalse(mems.isEmpty());
+        assertEquals("Reflected Gen 1 spread gain", mems.get(0).summaryText());
+
+        // Gen 2 must inherit Gen 1's winning .set AND pass Gen 1's structured params to Optuna TPE
+        assertTrue(gen2Queued.await(5, java.util.concurrent.TimeUnit.SECONDS), "Gen 2 job should auto-advance");
+        assertTrue(capturedDualLoopPayloads.size() >= 2);
+        Map<String, Object> gen2Payload = capturedDualLoopPayloads.get(1);
+        assertEquals(gen1Set, gen2Payload.get("base_set_content"), "Gen 2 must inherit Gen 1 winning artifact");
+        List<Map<String, Object>> pastTrials = (List<Map<String, Object>>) gen2Payload.get("past_trials");
+        assertNotNull(pastTrials);
+        assertFalse(pastTrials.isEmpty());
+        Map<String, Object> firstPastParams = (Map<String, Object>) pastTrials.get(0).get("params");
+        assertNotNull(firstPastParams, "past_trials must include structured params for Optuna TPE");
+        assertEquals(0.25, ((Number) firstPastParams.get("InpMaxSpreadAtrRatio")).doubleValue(), 1e-6);
+
+        // Consuming single-use HOLDOUT slot must dispatch champion's mutated .set, NOT profile.baseSetContent()
+        var promo = promoSvc.listCandidates().stream()
+                .filter(p -> r1.trial().trialId().equals(p.trialId()))
+                .findFirst().orElseThrow();
+        var slot = promoSvc.registerHoldoutSlot(new AlphaRsiDtos.CreateHoldoutSlotRequest(
+                "XAUUSD", t0 + 25 * day, t0 + 40 * day, "c".repeat(64)));
+        promoSvc.consumeHoldoutSlot(slot.holdoutSlotId(), promo.promotionId());
+
+        org.mockito.Mockito.verify(mockMt5).enqueueAlphaRsiHoldoutJob(
+                org.mockito.ArgumentMatchers.eq(promo.promotionId()),
+                org.mockito.ArgumentMatchers.eq(slot.holdoutSlotId()),
+                org.mockito.ArgumentMatchers.eq("GeneEA"),
+                org.mockito.ArgumentMatchers.anyString(),
+                org.mockito.ArgumentMatchers.eq("XAUUSD"),
+                org.mockito.ArgumentMatchers.eq(t0 + 25 * day),
+                org.mockito.ArgumentMatchers.eq(t0 + 40 * day),
+                org.mockito.ArgumentMatchers.anyList(),
+                org.mockito.ArgumentMatchers.eq(gen1Set),
+                org.mockito.ArgumentMatchers.eq(""),
+                org.mockito.ArgumentMatchers.eq("")
+        );
+        orch.shutdownOrchestrator();
+    }
+
+    @Test
+    void shouldEnrichDerivedFactorsAutoIngestOosCsvAndEnforceAutoCorrelationGate() {
+        // 1. Snapshot import auto-enriches causal dimensionless derived extra features
+        String csv = "signal_uid,symbol,direction,signal_action,open_time_utc_ms,session_bucket,"
+                + "atr_m1_pips,atr_m5_pips,move_5s_atr_ratio,move_30s_atr_ratio,spread_atr_ratio,dist_ema20_atr,tick_rate_zscore_30s,r_multiple\n"
+                + "drv_1,XAUUSD,SELL,EXECUTED,1767100000000,NY_OVERLAP,10.0,20.0,-0.8,-1.0,0.20,-1.5,1.5,1.2\n";
+        var imp = service.importSnapshots(new AlphaRsiDtos.ImportSnapshotsRequest(
+                "BACKTEST", "TRAIN", "drv_src", null, "CSV", csv));
+        assertEquals(1, imp.inserted());
+        var snap = store.querySnapshots("XAUUSD", "BACKTEST", null, "EXECUTED", null, null).stream()
+                .filter(s -> "drv_1".equals(s.signalUid())).findFirst().orElseThrow();
+        assertEquals(0.5, ((Number) snap.extraFeatures().get("atr_m1_m5_ratio")).doubleValue(), 1e-4);
+        assertEquals(0.8, ((Number) snap.extraFeatures().get("dir_aligned_move_5s")).doubleValue(), 1e-4);
+        assertEquals(1.5, ((Number) snap.extraFeatures().get("dir_aligned_dist_ema20")).doubleValue(), 1e-4);
+        assertEquals(0.5, ((Number) snap.extraFeatures().get("spread_vol_pressure")).doubleValue(), 1e-4);
+
+        // 2. Receipt with oosSnapshotCsv auto-ingests residual snapshots AND auto-computes correlation vs existing active strategy
+        var profile = service.saveProfile(new AlphaRsiDtos.EaProfileRequest(
+                "ea_corr_test", "CorrEA", "XAUUSD", 888L, "AlphaRsi/Core/AlphaRsiMain.mq5",
+                List.of("Core/FeatureExtractor.mqh"), List.of("Slots/AlphaParams.mqh"),
+                Map.of(), "InpMaxSpreadAtrRatio=0.30\n", "ACTIVE", "f".repeat(64)));
+        long t0 = 1_750_000_000_000L;
+        long day = 86_400_000L;
+        var camp = service.createCampaign(new AlphaRsiDtos.CreateCampaignRequest(
+                "Corr & Residual CSV Test", profile.profileId(), null, "XAUUSD", "L1_SET", "TRAIN_VALID",
+                t0, t0 + 10 * day, t0 + 11 * day, t0 + 20 * day, 4, 5, Map.of(), 3600, null, null, false), "admin");
+
+        List<Double> identicalReturns = List.of(0.8, -0.3, 0.9, -0.2, 0.7, -0.2, 0.6, 0.5, 0.4, 0.3, 0.5, -0.1);
+        // Seed an active DEMO_OBSERVE promotion with identical OOS return stream
+        store.appendTrial(new AlphaRsiDtos.TrialRecord(
+                "trl_active_ref", camp.campaignId(), 1, 1, null, Map.of(), "L1_SET", "", "1".repeat(64), null,
+                true, Map.of(), "APPROVED", "ok", true, 0, "job_ref",
+                Map.of("expectancy", 0.4), Map.of("trade_returns_pct", identicalReturns), Map.of(), Map.of(),
+                Map.of("passed", true), 1.5, 1.0, "PASSED", null, null, null, 0, 1L, t0));
+        store.upsertPromotion(new AlphaRsiDtos.CandidatePromotionRecord(
+                "promo_active_ref", "trl_active_ref", profile.profileId(), "XAUUSD", "DEMO_OBSERVE",
+                "prereg_1", true, Map.of("pf", 1.5), "DEMO_1", t0, 35, null, "active", null, null, t0, t0));
+
+        String oosCsv = "signal_uid,symbol,direction,signal_action,open_time_utc_ms,session_bucket,atr_m1_pips,atr_m5_pips,r_multiple\n"
+                + "oos_res_1,XAUUSD,BUY,EXECUTED,1767200000000,LONDON_CORE,12.0,24.0,-0.7\n";
+        // Submit receipt without explicit maxCorrExisting -> must auto-detect corr=1.0 > 0.70 and reject GATE_CORRELATION
+        var rec = service.ingestTesterReceiptAndAdvance(
+                camp.campaignId(),
+                new AlphaRsiDtos.TesterReceiptRequest(
+                        "job_corr_dup", null, null, "a".repeat(64), "f".repeat(64), "b".repeat(64),
+                        true, "", 4, 150, 0.40, 0.32, 0.75, 0.25, 1.40, 1.30, 1.05, false,
+                        2.0, 1.60, 0.9, identicalReturns, null, false, null, oosCsv),
+                "mt5-tester-agent");
+        assertEquals("REJECTED_GATES", rec.trial().finalVerdict());
+        assertEquals("GATE_CORRELATION", rec.trial().rejectCode());
+
+        // Verify oosSnapshotCsv was auto-ingested tagged with sourceRefId = trialId
+        var residualImported = store.querySnapshots("XAUUSD", "BACKTEST", null, "EXECUTED", null, null).stream()
+                .filter(s -> rec.trial().trialId().equals(s.sourceRefId())).toList();
+        assertEquals(1, residualImported.size());
+        assertEquals("oos_res_1", residualImported.get(0).signalUid());
+    }
 }

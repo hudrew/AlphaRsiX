@@ -61,7 +61,8 @@ final class AlphaRsiSnapshotImporter {
                 ? parseJsonl(req.content(), defaultMode, defaultRole, defaultSource, req.profileId(), warnings)
                 : parseCsv(req.content(), defaultMode, defaultRole, defaultSource, req.profileId(), warnings);
 
-        List<AlphaRsiDtos.SnapshotRecord> enriched = enrichWithEconomicCalendar(parsed);
+        List<AlphaRsiDtos.SnapshotRecord> enriched = enrichDerivedDimensionlessFeatures(
+                enrichWithEconomicCalendar(parsed));
         int[] counts = store.insertSnapshots(enriched, System.currentTimeMillis());
         return new AlphaRsiDtos.ImportSnapshotsResult(enriched.size(), counts[0], counts[1], warnings);
     }
@@ -255,7 +256,8 @@ final class AlphaRsiSnapshotImporter {
             ));
         }
 
-        List<AlphaRsiDtos.SnapshotRecord> enriched = enrichWithEconomicCalendar(rows);
+        List<AlphaRsiDtos.SnapshotRecord> enriched = enrichDerivedDimensionlessFeatures(
+                enrichWithEconomicCalendar(rows));
         int[] counts = store.insertSnapshots(enriched, System.currentTimeMillis());
         List<String> warnings = List.of(
                 "已从 MT5 回测存档（" + archiveId + "）零改码导入基础成交归因（时段/星期/持仓时长/财经日历距离/净盈亏）；"
@@ -517,6 +519,50 @@ final class AlphaRsiSnapshotImporter {
             ));
         }
         return enriched;
+    }
+
+    /**
+     * Deterministically derives strictly causal, dimensionless directional & interaction factors into extraFeatures
+     * so Python factor mining (BH-FDR) immediately evaluates richer alpha signals even for existing snapshots.
+     */
+    private List<AlphaRsiDtos.SnapshotRecord> enrichDerivedDimensionlessFeatures(
+            List<AlphaRsiDtos.SnapshotRecord> records) {
+        if (records == null || records.isEmpty()) return List.of();
+        List<AlphaRsiDtos.SnapshotRecord> out = new ArrayList<>(records.size());
+        for (AlphaRsiDtos.SnapshotRecord s : records) {
+            Map<String, Object> extra = new LinkedHashMap<>(s.extraFeatures() != null ? s.extraFeatures() : Map.of());
+            double dirSign = "BUY".equalsIgnoreCase(s.direction()) ? 1.0 : ("SELL".equalsIgnoreCase(s.direction()) ? -1.0 : 0.0);
+            if (!extra.containsKey("atr_m1_m5_ratio")
+                    && s.atrM1Pips() != null && s.atrM5Pips() != null && s.atrM5Pips() > 1e-6) {
+                extra.put("atr_m1_m5_ratio", round4(s.atrM1Pips() / s.atrM5Pips()));
+            }
+            if (!extra.containsKey("move_accel_5s_30s")
+                    && s.move5sAtrRatio() != null && s.move30sAtrRatio() != null) {
+                double denom = Math.max(0.05, Math.abs(s.move30sAtrRatio()));
+                extra.put("move_accel_5s_30s", round4(s.move5sAtrRatio() / denom));
+            }
+            if (dirSign != 0.0 && !extra.containsKey("dir_aligned_move_5s") && s.move5sAtrRatio() != null) {
+                extra.put("dir_aligned_move_5s", round4(dirSign * s.move5sAtrRatio()));
+            }
+            if (dirSign != 0.0 && !extra.containsKey("dir_aligned_dist_ema20") && s.distEma20Atr() != null) {
+                extra.put("dir_aligned_dist_ema20", round4(dirSign * s.distEma20Atr()));
+            }
+            if (!extra.containsKey("spread_vol_pressure")
+                    && s.spreadAtrRatio() != null && s.tickRateZscore30s() != null) {
+                extra.put("spread_vol_pressure", round4(s.spreadAtrRatio() * (1.0 + Math.max(0.0, s.tickRateZscore30s()))));
+            }
+            out.add(new AlphaRsiDtos.SnapshotRecord(
+                    s.schemaVersion(), s.runMode(), s.datasetRole(), s.sourceRefId(), s.profileId(), s.signalUid(),
+                    s.dealTicket(), s.magicNumber(), s.symbol(), s.direction(), s.signalAction(),
+                    s.openTimeUtcMs(), s.closeTimeUtcMs(), s.sessionBucket(), s.hourUtc(), s.weekdayUtc(),
+                    s.atrM1Pips(), s.atrM5Pips(), s.atrPctRank60m(), s.move5sAtrRatio(), s.move30sAtrRatio(),
+                    s.spreadAtrRatio(), s.spreadPips(), s.distEma20Atr(), s.tickRateZscore30s(), s.regimeState(),
+                    s.expectedSlippagePips(), s.netProfitUsd(), s.rMultiple(), s.mfeAtr(), s.maeAtr(),
+                    s.holdDurationSec(), s.minsToHighImpactEvent(), s.minsSinceHighImpactEvent(),
+                    s.shadowRMultiple(), s.shadowMfeAtr(), s.shadowMaeAtr(), extra
+            ));
+        }
+        return out;
     }
 
     private static List<String> splitCsvLine(String line) {

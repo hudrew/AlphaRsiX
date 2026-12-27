@@ -5,7 +5,7 @@ import re
 from typing import Literal
 
 from alpharsix_rsi.agents.mutators.base import EvolutionLevel, MutationContext, MutationResult
-from alpharsix_rsi.domain.schemas import L2DslRenderRequest, L2DslRenderResponse
+from alpharsix_rsi.domain.schemas import L2DslRenderRequest, L2DslRenderResponse, L2DslRule
 from alpharsix_rsi.harness.guardrails.mql5_auditor import audit_mql5_slot_source
 
 _SAFE_ENUM_RE = re.compile(r"^[A-Z0-9_]{1,32}$")
@@ -29,12 +29,44 @@ _FIELD_MAP: dict[str, str] = {
 _VALID_OPS: frozenset[str] = frozenset({"<", "<=", ">", ">=", "==", "!="})
 
 
-def _render_condition(feature: str, op: str, value: float) -> str:
+def _render_condition(
+    feature: str,
+    op: str,
+    value: float,
+    *,
+    abs_value: bool = False,
+    ratio_to_feature: str | None = None,
+) -> str:
     if feature not in _FIELD_MAP:
         raise ValueError(f"Unsupported or non-dimensionless DSL feature: {feature}")
     if op not in _VALID_OPS:
         raise ValueError(f"Unsupported DSL operator: {op}")
-    return f"({_FIELD_MAP[feature]} {op} {value:.6g})"
+    lhs = _FIELD_MAP[feature]
+    if ratio_to_feature is not None:
+        if ratio_to_feature not in _FIELD_MAP:
+            raise ValueError(f"Unsupported or non-dimensionless ratio feature: {ratio_to_feature}")
+        denom = _FIELD_MAP[ratio_to_feature]
+        lhs = f"(({denom} > 1e-9 || {denom} < -1e-9) ? ({lhs} / {denom}) : 0.0)"
+    if abs_value:
+        lhs = f"MathAbs({lhs})"
+    return f"({lhs} {op} {value:.6g})"
+
+
+def _render_rule_expr(rule: L2DslRule) -> str:
+    return _render_condition(
+        rule.feature,
+        rule.op,
+        rule.threshold,
+        abs_value=rule.abs_value,
+        ratio_to_feature=rule.ratio_to_feature,
+    )
+
+
+def _wrap_direction_clause(expr: str, action: Literal["ALLOW", "BLOCK"], direction: Literal["ALL", "BUY", "SELL"]) -> str:
+    cond = expr if action == "BLOCK" else f"!{expr}"
+    if direction in ("BUY", "SELL"):
+        return f'   if(direction == "{direction}" && ({cond})) return false;'
+    return f"   if({cond}) return false;"
 
 
 def render_l2_entry_filter_mqh(req: L2DslRenderRequest) -> L2DslRenderResponse:
@@ -84,12 +116,13 @@ def render_l2_entry_filter_mqh(req: L2DslRenderRequest) -> L2DslRenderResponse:
         )
 
     for rule in req.rules:
-        expr = _render_condition(rule.feature, rule.op, rule.threshold)
-        action: Literal["ALLOW", "BLOCK"] = rule.action
-        if action == "BLOCK":
-            clauses.append(f"   if({expr}) return false;")
-        else:
-            clauses.append(f"   if(!{expr}) return false;")
+        expr = _render_rule_expr(rule)
+        clauses.append(_wrap_direction_clause(expr, rule.action, rule.direction))
+
+    for comp in req.composite_rules:
+        joiner = " && " if comp.combinator == "ALL" else " || "
+        combined = "(" + joiner.join(_render_rule_expr(c) for c in comp.conditions) + ")"
+        clauses.append(_wrap_direction_clause(combined, comp.action, comp.direction))
 
     body = "\n".join(clauses) if clauses else "   // Pass-through baseline filter"
     params_include = '#include "AlphaParams.mqh"\n' if req.preserve_base_params else ""
@@ -123,14 +156,28 @@ class L2DslMutator:
     def mutate(self, ctx: MutationContext) -> MutationResult:
         req = ctx.l2_dsl or L2DslRenderRequest()
         rendered = render_l2_entry_filter_mqh(req)
-        keys = [r.feature for r in req.rules[:3]]
+        keys: list[str] = []
+        mutated_params: dict[str, float] = {}
+        for r in req.rules:
+            if r.feature not in keys:
+                keys.append(r.feature)
+            param_tag = f"{r.direction}_{r.feature}" if r.direction != "ALL" else r.feature
+            mutated_params[param_tag] = round(float(r.threshold), 6)
+        for comp in req.composite_rules:
+            for c in comp.conditions:
+                if c.feature not in keys:
+                    keys.append(c.feature)
+                param_tag = f"{comp.direction}_{c.feature}" if comp.direction != "ALL" else c.feature
+                mutated_params[param_tag] = round(float(c.threshold), 6)
+        total_rules = len(req.rules) + len(req.composite_rules)
         return MutationResult(
             mutation_type="L2_DSL",
             artifact_content=rendered.rendered_source,
             diff_text=rendered.rendered_source,
             artifact_sha256=rendered.artifact_sha256,
             audit_source=rendered.rendered_source,
-            mutated_count=max(1, len(req.rules)),
-            mutated_keys=keys,
+            mutated_count=max(1, total_rules),
+            mutated_keys=keys[:3],
             search_engine="l2-dsl-strategist",
+            mutated_params=mutated_params,
         )
