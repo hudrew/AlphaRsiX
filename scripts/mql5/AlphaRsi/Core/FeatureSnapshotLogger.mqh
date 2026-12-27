@@ -78,6 +78,36 @@ public:
       return escaped;
    }
 
+   static string MergeExtraFeaturesJson(
+      const AlphaMarketFeatures &f,
+      const double sl_atr,
+      const string extra_json)
+   {
+      string base_fields = StringFormat(
+         "\"ema_slope_m5_atr\":%.4f,\"rsi14_m5_norm\":%.4f,\"ret_5bar_m5_atr\":%.4f,\"atr_m1_m5_ratio\":%.4f,\"bar_body_ratio_m1\":%.4f,\"wick_rejection_m1\":%.4f,\"tick_vol_ratio_60\":%.4f",
+         f.ema_slope_m5_atr, f.rsi14_m5_norm, f.ret_5bar_m5_atr, f.atr_m1_m5_ratio,
+         f.bar_body_ratio_m1, f.wick_rejection_m1, f.tick_vol_ratio_60
+      );
+      if(f.tick_buf_overflow)
+         base_fields += ",\"tick_buf_overflow\":1";
+      if(sl_atr > 0.0 && StringFind(extra_json, "\"sl_atr\"") < 0)
+         base_fields += StringFormat(",\"sl_atr\":%.4f", sl_atr);
+
+      string trimmed = extra_json;
+      StringTrimLeft(trimmed);
+      StringTrimRight(trimmed);
+      if(StringLen(trimmed) > 2 && StringGetCharacter(trimmed, 0) == '{'
+         && StringGetCharacter(trimmed, StringLen(trimmed) - 1) == '}')
+      {
+         string inner = StringSubstr(trimmed, 1, StringLen(trimmed) - 2);
+         StringTrimLeft(inner);
+         StringTrimRight(inner);
+         if(StringLen(inner) > 0)
+            return "{" + base_fields + "," + inner + "}";
+      }
+      return "{" + base_fields + "}";
+   }
+
    void LogSignal(
       const string signal_uid,
       const long deal_ticket,
@@ -98,9 +128,7 @@ public:
       string mins_to_str = (f.mins_to_high_impact_event >= 0) ? IntegerToString(f.mins_to_high_impact_event) : "";
       string mins_since_str = (f.mins_since_high_impact_event >= 0) ? IntegerToString(f.mins_since_high_impact_event) : "";
       string sl_atr_str = (sl_atr > 0.0) ? DoubleToString(sl_atr, 4) : "";
-      string merged_extra = extra_json;
-      if(f.tick_buf_overflow && merged_extra == "{}")
-         merged_extra = "{\"tick_buf_overflow\":1}";
+      string merged_extra = MergeExtraFeaturesJson(f, sl_atr, extra_json);
       FileWrite(m_handle,
          "v1",
          m_run_mode,

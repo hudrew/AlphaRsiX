@@ -50,3 +50,24 @@ factors:
   - key: mins_since_high_impact_event
     label: 距上次高影响事件 (分)
     kind: continuous
+  - key: ema_slope_m5_atr
+    label: M5 EMA5-EMA20 斜率 / ATR
+    kind: continuous
+  - key: rsi14_m5_norm
+    label: M5 RSI14 归一化 [-1,1]
+    kind: continuous
+  - key: ret_5bar_m5_atr
+    label: M5 近5根收益 / ATR
+    kind: continuous
+  - key: atr_m1_m5_ratio
+    label: M1/M5 ATR 压缩比
+    kind: continuous
+  - key: bar_body_ratio_m1
+    label: M1 实体强度比
+    kind: continuous
+  - key: wick_rejection_m1
+    label: M1 影线拒绝差
+    kind: continuous
+  - key: tick_vol_ratio_60
+    label: M1 相对量能比 (60根)
+    kind: continuous

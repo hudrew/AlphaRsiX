@@ -190,7 +190,13 @@
     <FactorHeatmapCard :heatmap="heatmap" />
 
     <!-- Multi-Factor BH-FDR Alpha & Rule Mining Lab -->
-    <FactorMiningCard :result="factorMiningResult" :loading="miningFactors" @run="runFactorMining" />
+    <FactorMiningCard
+      :result="factorMiningResult"
+      :loading="miningFactors"
+      :can-launch="isAdmin"
+      @run="runFactorMining"
+      @launch-rule="launchEvolutionFromRule"
+    />
 
     <!-- MFE/MAE Exit Diagnostics, Filter Value-Add & Live/Backtest Reconcile -->
     <ExitDiagnosticsCard :diagnostics="exitDiagnostics" :reconcile="reconcileResult" />
@@ -348,6 +354,7 @@ import type {
   ExitDiagnosticsResponse,
   FactorMiningResponse,
   HeatmapResponse,
+  MinedRuleCandidate,
   ReconcileResponse,
   SeedCampaignDraft
 } from '@/types/alphaRsi';
@@ -750,6 +757,18 @@ async function runDiagnosis(): Promise<void> {
 function openDiagnosis(rec: DiagnosisRecord): void {
   activeDiagnosis.value = rec;
   drawerVisible.value = true;
+}
+
+function launchEvolutionFromRule(rule: MinedRuleCandidate): void {
+  const condLabel = (rule.conditions || [])
+    .map((c) => `${c.abs_value ? `|${c.feature}|` : c.feature}${c.op}${c.threshold}`)
+    .join(' & ');
+  emit('launch-evolution', {
+    diagnosisId: diagnoses.value[0]?.diagnosisId ?? '',
+    campaignName: `L2 挖掘规则 · ${rule.direction} ${condLabel}`.slice(0, 64),
+    evolutionLevel: 'L2_DSL',
+    symbol: filters.symbol || 'XAUUSD'
+  });
 }
 
 async function runFactorMining(): Promise<void> {

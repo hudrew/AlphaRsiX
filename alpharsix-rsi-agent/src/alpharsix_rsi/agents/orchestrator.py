@@ -18,9 +18,10 @@ from alpharsix_rsi.domain.schemas import (
     DualLoopTraceItem,
     HypothesisSpec,
     L2PrescreenRequest,
+    L3PrescreenRequest,
 )
 from alpharsix_rsi.harness.context.holdout_guard import assert_not_holdout
-from alpharsix_rsi.harness.verification.prescreen import prescreen_l2_dsl
+from alpharsix_rsi.harness.verification.prescreen import prescreen_l2_dsl, prescreen_l3_exit
 
 
 @dataclass
@@ -69,6 +70,7 @@ def execute_dual_loop_request(
             failed_lessons=req.failed_lessons,
             l2_dsl_context=req.l2_dsl_context,
             l3_slot_context=req.l3_slot_context,
+            prescreen_snapshots=req.prescreen_snapshots,
             explicit_hypothesis=req.hypothesis,
             explicit_l2_dsl=req.l2_dsl,
             explicit_l3_exit=req.l3_exit,
@@ -115,6 +117,15 @@ def execute_dual_loop_request(
             )
             state.prescreen_report = ps.model_dump()
             state.prescreen_passed = ps.passed
+        elif proposal_type == "L3_SLOT_CODE" and strat.l3_exit is not None and len(req.prescreen_snapshots) >= 10:
+            ps3 = prescreen_l3_exit(
+                L3PrescreenRequest(
+                    snapshots=req.prescreen_snapshots,
+                    l3_exit=strat.l3_exit,
+                )
+            )
+            state.prescreen_report = ps3.model_dump()
+            state.prescreen_passed = ps3.passed
         else:
             state.prescreen_report = None
             state.prescreen_passed = True

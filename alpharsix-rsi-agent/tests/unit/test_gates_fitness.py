@@ -152,3 +152,39 @@ def test_cross_campaign_trials_correlation_and_funnel_skip_plateau() -> None:
     )
     assert high_corr.passed is False
     assert high_corr.reject_code == "GATE_CORRELATION"
+
+
+def test_oos_t_stat_dsr_and_optional_significance_gate() -> None:
+    from alpharsix_rsi.domain.schemas import HarnessPolicy
+    from alpharsix_rsi.harness.verification.gates import compute_oos_t_stat_and_dsr
+
+    strong_returns = [0.65, -0.30, 0.70, -0.25, 0.55] * 24  # 120 trades, high t-stat
+    t1, dsr_n1 = compute_oos_t_stat_and_dsr(strong_returns, total_trials_n=1)
+    t50, dsr_n50 = compute_oos_t_stat_and_dsr(strong_returns, total_trials_n=50)
+    assert t1 is not None and t1 > 2.5
+    assert t1 == t50
+    assert dsr_n1 is not None and dsr_n50 is not None
+    assert dsr_n50 < dsr_n1
+
+    noisy_returns = [1.10, -0.95] * 60  # +0.075R mean (trimmed > 0) over high variance -> low t-stat (~0.80)
+    verdict = evaluate_four_gates(
+        oos_trades=120,
+        is_expectancy=0.05,
+        oos_expectancy=0.03,
+        wfa_profitable_fold_ratio=0.75,
+        stress_expectancy=0.02,
+        stress_pf=1.20,
+        center_fitness=1.2,
+        plateau_neighbor_avg_fitness=1.0,
+        plateau_has_cliff_loss=False,
+        oos_calmar=1.2,
+        oos_pf=1.25,
+        dd_penalty=1.0,
+        total_trials_n=5,
+        oos_trade_returns=noisy_returns,
+        policy=HarnessPolicy(min_oos_t_stat=1.50),
+    )
+    assert verdict.passed is False
+    assert verdict.reject_code == "GATE_OOS_SIGNIFICANCE"
+    assert verdict.oos_t_stat is not None and verdict.oos_t_stat < 1.50
+    assert verdict.deflated_sharpe_ratio is not None

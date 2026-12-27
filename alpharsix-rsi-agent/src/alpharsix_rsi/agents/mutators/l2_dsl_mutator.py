@@ -24,6 +24,13 @@ _FIELD_MAP: dict[str, str] = {
     "weekday_utc": "f.weekday_utc",
     "mins_to_high_impact_event": "f.mins_to_high_impact_event",
     "mins_since_high_impact_event": "f.mins_since_high_impact_event",
+    "ema_slope_m5_atr": "f.ema_slope_m5_atr",
+    "rsi14_m5_norm": "f.rsi14_m5_norm",
+    "ret_5bar_m5_atr": "f.ret_5bar_m5_atr",
+    "atr_m1_m5_ratio": "f.atr_m1_m5_ratio",
+    "bar_body_ratio_m1": "f.bar_body_ratio_m1",
+    "wick_rejection_m1": "f.wick_rejection_m1",
+    "tick_vol_ratio_60": "f.tick_vol_ratio_60",
 }
 
 _VALID_OPS: frozenset[str] = frozenset({"<", "<=", ">", ">=", "==", "!="})

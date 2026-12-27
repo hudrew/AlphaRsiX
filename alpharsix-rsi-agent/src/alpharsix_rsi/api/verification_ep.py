@@ -16,6 +16,8 @@ from alpharsix_rsi.domain.schemas import (
     GatesVerdict,
     L2PrescreenRequest,
     L2PrescreenResponse,
+    L3PrescreenRequest,
+    L3PrescreenResponse,
     MonteCarloRequest,
     MonteCarloResponse,
 )
@@ -23,7 +25,7 @@ from alpharsix_rsi.harness.orchestration.budget import check_campaign_budget
 from alpharsix_rsi.harness.verification.funnel import decide_funnel_action
 from alpharsix_rsi.harness.verification.gates import evaluate_four_gates
 from alpharsix_rsi.harness.verification.monte_carlo import run_monte_carlo_bootstrap
-from alpharsix_rsi.harness.verification.prescreen import prescreen_l2_dsl
+from alpharsix_rsi.harness.verification.prescreen import prescreen_l2_dsl, prescreen_l3_exit
 
 router = APIRouter(
     prefix="/internal/rsi",
@@ -63,6 +65,14 @@ def post_evaluate_gates(req: EvaluateGatesRequest) -> GatesVerdict:
 def post_prescreen_l2(req: L2PrescreenRequest) -> L2PrescreenResponse:
     try:
         return prescreen_l2_dsl(req)
+    except HoldoutAccessDenied as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+
+@router.post("/verification/prescreen-l3", response_model=L3PrescreenResponse)
+def post_prescreen_l3(req: L3PrescreenRequest) -> L3PrescreenResponse:
+    try:
+        return prescreen_l3_exit(req)
     except HoldoutAccessDenied as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
 

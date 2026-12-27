@@ -787,11 +787,31 @@ class AlphaRsiServiceTest {
                 "mt5-tester-agent");
         assertEquals("REJECTED_GATES", rec.trial().finalVerdict());
         assertEquals("GATE_CORRELATION", rec.trial().rejectCode());
+        assertNotNull(rec.trial().gatesVerdict().get("oos_t_stat"));
+        assertTrue(((Number) rec.trial().gatesVerdict().get("oos_t_stat")).doubleValue() > 1.0);
 
         // Verify oosSnapshotCsv was auto-ingested tagged with sourceRefId = trialId
         var residualImported = store.querySnapshots("XAUUSD", "BACKTEST", null, "EXECUTED", null, null).stream()
                 .filter(s -> rec.trial().trialId().equals(s.sourceRefId())).toList();
         assertEquals(1, residualImported.size());
         assertEquals("oos_res_1", residualImported.get(0).signalUid());
+
+        // 3. Durable pending dispatch survives across orchestrator restarts & causal leakage is hard-rejected
+        store.savePendingDispatch(new AlphaRsiDtos.PendingDispatchRecord(
+                "job_causal_fail", camp.campaignId(), null,
+                Map.of("title", "Leaky L2 candidate"), "+rule", Map.of("ema_slope_m5_atr", 0.5),
+                "// slot", "Slots/AlphaEntryFilter.mqh", "7".repeat(64), 90, t0));
+        var causalRec = service.ingestTesterReceiptAndAdvance(
+                camp.campaignId(),
+                new AlphaRsiDtos.TesterReceiptRequest(
+                        "job_causal_fail", null, null, "a".repeat(64), "f".repeat(64), "b".repeat(64),
+                        true, "", 4, 150, 0.45, 0.35, 0.80, 0.25, 1.45, 1.35, 1.10, false,
+                        2.1, 1.65, 0.9, List.of(0.5, -0.2, 0.6, -0.1, 0.4, 0.3, -0.2, 0.5, 0.4, 0.3),
+                        0.1, false, null, null, false),
+                "mt5-tester-agent");
+        assertEquals("REJECTED_GUARDRAIL", causalRec.trial().finalVerdict());
+        assertEquals("CAUSAL_LEAKAGE_DETECTED", causalRec.trial().rejectCode());
+        assertEquals("Leaky L2 candidate", causalRec.trial().hypothesis().get("title"));
+        assertEquals("Slots/AlphaEntryFilter.mqh", causalRec.trial().slotRelPath());
     }
 }

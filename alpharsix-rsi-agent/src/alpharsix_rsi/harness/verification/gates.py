@@ -5,6 +5,101 @@ import math
 from alpharsix_rsi.domain.schemas import GateCheckResult, GatesVerdict, HarnessPolicy
 
 
+def _norm_cdf(x: float) -> float:
+    return 0.5 * (1.0 + math.erf(x / math.sqrt(2.0)))
+
+
+def _norm_ppf(p: float) -> float:
+    """Acklam rational approximation to standard normal inverse CDF for p in (0, 1)."""
+    p = max(1e-12, min(1.0 - 1e-12, p))
+    a = (
+        -3.969683028665376e01,
+        2.209460984245205e02,
+        -2.759285104469687e02,
+        1.383577518672690e02,
+        -3.066479806614716e01,
+        2.506628277459239e00,
+    )
+    b = (
+        -5.447609879822406e01,
+        1.615858368580409e02,
+        -1.556989798598866e02,
+        6.680131188771972e01,
+        -1.328068155288572e01,
+    )
+    c = (
+        -7.784894002430293e-03,
+        -3.223964580411365e-01,
+        -2.400758277161838e00,
+        -2.549732539343734e00,
+        4.374664141464968e00,
+        2.938163982698783e00,
+    )
+    d = (
+        7.784695709041462e-03,
+        3.224671290700398e-01,
+        2.445134137142996e00,
+        3.754408661907416e00,
+    )
+    p_low = 0.02425
+    p_high = 1.0 - p_low
+    if p < p_low:
+        q = math.sqrt(-2.0 * math.log(p))
+        return (((((c[0] * q + c[1]) * q + c[2]) * q + c[3]) * q + c[4]) * q + c[5]) / (
+            (((d[0] * q + d[1]) * q + d[2]) * q + d[3]) * q + 1.0
+        )
+    if p <= p_high:
+        q = p - 0.5
+        r = q * q
+        return (((((a[0] * r + a[1]) * r + a[2]) * r + a[3]) * r + a[4]) * r + a[5]) * q / (
+            ((((b[0] * r + b[1]) * r + b[2]) * r + b[3]) * r + b[4]) * r + 1.0
+        )
+    q = math.sqrt(-2.0 * math.log(1.0 - p))
+    return -(((((c[0] * q + c[1]) * q + c[2]) * q + c[3]) * q + c[4]) * q + c[5]) / (
+        (((d[0] * q + d[1]) * q + d[2]) * q + d[3]) * q + 1.0
+    )
+
+
+def compute_oos_t_stat_and_dsr(
+    oos_trade_returns: list[float] | None,
+    total_trials_n: int,
+) -> tuple[float | None, float | None]:
+    """Compute trade-level OOS t-statistic and Bailey-Lopez de Prado Deflated Sharpe Ratio (DSR in [0, 1])."""
+    if not oos_trade_returns:
+        return None, None
+    xs = [float(r) for r in oos_trade_returns if math.isfinite(float(r))]
+    t_len = len(xs)
+    if t_len < 6:
+        return None, None
+    mean_r = sum(xs) / t_len
+    var_r = sum((x - mean_r) ** 2 for x in xs) / max(1, t_len - 1)
+    if var_r <= 1e-12:
+        t_stat = 0.0 if abs(mean_r) <= 1e-12 else (9.99 if mean_r > 0 else -9.99)
+        return round(t_stat, 4), (1.0 if mean_r > 0 else 0.0)
+    std_r = math.sqrt(var_r)
+    sr = mean_r / std_r
+    t_stat = sr * math.sqrt(t_len)
+
+    # Skewness and kurtosis for non-normal SR standard error
+    m3 = sum(((x - mean_r) / std_r) ** 3 for x in xs) / t_len
+    m4 = sum(((x - mean_r) / std_r) ** 4 for x in xs) / t_len
+
+    n_trials = max(1, int(total_trials_n))
+    if n_trials > 1:
+        euler_gamma = 0.5772156649
+        z1 = _norm_ppf(1.0 - 1.0 / n_trials)
+        z2 = _norm_ppf(1.0 - 1.0 / (n_trials * math.e))
+        # Per-trade expected maximum SR under null (std of SR across trials ~ 1/sqrt(T-1))
+        sr0 = ((1.0 - euler_gamma) * z1 + euler_gamma * z2) / math.sqrt(max(1.0, t_len - 1.0))
+    else:
+        sr0 = 0.0
+
+    denom_sq = max(1e-6, 1.0 - m3 * sr + 0.25 * (m4 - 1.0) * sr * sr)
+    z_dsr = ((sr - sr0) * math.sqrt(max(1.0, t_len - 1.0))) / math.sqrt(denom_sq)
+    dsr = _norm_cdf(z_dsr)
+    return round(t_stat, 4), round(max(0.0, min(1.0, dsr)), 4)
+
+
 def compute_deflated_penalty(total_trials_n: int, alpha: float = 0.15) -> float:
     n = max(1, total_trials_n)
     return round(1.0 / (1.0 + alpha * math.log(n)), 6)
@@ -267,6 +362,22 @@ def evaluate_four_gates(
             )
 
     effective_trials_n = max(total_trials_n, profile_cumulative_trials_n or 0)
+    oos_t_stat, dsr = compute_oos_t_stat_and_dsr(oos_trade_returns, effective_trials_n)
+    if p.min_oos_t_stat > 0.0 and oos_t_stat is not None:
+        g_sig_ok = oos_t_stat >= p.min_oos_t_stat
+        checks.append(
+            GateCheckResult(
+                gate="GATE_OOS_SIGNIFICANCE",
+                passed=g_sig_ok,
+                actual=oos_t_stat,
+                threshold=p.min_oos_t_stat,
+                detail=f"OOS t-stat={oos_t_stat:.2f} (min {p.min_oos_t_stat:.2f}), DSR={dsr if dsr is not None else 0.0:.2%}",
+            )
+        )
+        if not g_sig_ok and reject_code is None:
+            reject_code = "GATE_OOS_SIGNIFICANCE"
+            reject_detail = f"OOS expectancy lacks statistical significance: t={oos_t_stat:.2f} < {p.min_oos_t_stat:.2f}"
+
     resolved_smoothness = (
         path_smoothness
         if path_smoothness is not None
@@ -292,4 +403,6 @@ def evaluate_four_gates(
         checks=checks,
         fitness_score=fitness if reject_code is None else 0.0,
         deflated_penalty=deflated,
+        oos_t_stat=oos_t_stat,
+        deflated_sharpe_ratio=dsr,
     )

@@ -274,6 +274,7 @@ class HarnessPolicy(BaseModel):
     trim_top_fraction: float = 0.02
     trim_min_count: int = 3
     min_embargo_sec: int = 3600
+    min_oos_t_stat: float = 0.0
 
 
 class GateCheckResult(BaseModel):
@@ -291,6 +292,8 @@ class GatesVerdict(BaseModel):
     checks: list[GateCheckResult]
     fitness_score: float
     deflated_penalty: float
+    oos_t_stat: float | None = None
+    deflated_sharpe_ratio: float | None = None
 
 
 class EvaluateGatesRequest(BaseModel):
@@ -630,6 +633,8 @@ class FactorScoreItem(BaseModel):
     monotonicity_score: float
     best_bucket_label: str = ""
     worst_bucket_label: str = ""
+    orthogonal_selected: bool = True
+    redundant_with: str | None = None
 
 
 class MinedRuleCondition(BaseModel):
@@ -649,6 +654,12 @@ class MinedRuleCandidate(BaseModel):
     expectancy_gain_r: float
     net_value_add_r: float
     p_value: float
+    q_value: float = 1.0
+    fdr_significant: bool = False
+    rule_kind: Literal["1D_TAIL", "1D_ABS", "1D_BAND", "2D_INTERACTION"] = "1D_TAIL"
+    confirm_matched_count: int = 0
+    confirm_value_add_r: float | None = None
+    confirm_passed: bool = True
     l2_compilable: bool = True
     rationale: str = ""
 
@@ -660,6 +671,7 @@ class FactorMiningRequest(BaseModel):
     min_bucket_samples: int = Field(default=15, ge=5, le=200)
     fdr_alpha: float = Field(default=0.10, gt=0.0, le=0.50)
     max_rules: int = Field(default=6, ge=1, le=20)
+    embargo_sec: int = Field(default=3600, ge=0, le=604800)
 
 
 class FactorMiningResponse(BaseModel):
@@ -672,6 +684,7 @@ class FactorMiningResponse(BaseModel):
     fdr_significant_count: int
     fdr_alpha: float
     min_bucket_samples: int
+    purged_overlap_count: int = 0
     shadow_filter_net_value_add_r: float | None = None
     ranked_factors: list[FactorScoreItem] = Field(default_factory=list)
     mined_rules: list[MinedRuleCandidate] = Field(default_factory=list)
@@ -719,6 +732,27 @@ class L2PrescreenResponse(BaseModel):
     filter_value_add_r: float
     trimmed_kept_expectancy_r: float
     pseudo_oos_profitable_fold_ratio: float
+    rule_atoms: int
+    complexity_penalty: float
+
+
+class L3PrescreenRequest(BaseModel):
+    snapshots: list[FeatureSnapshot]
+    l3_exit: L3SlotRenderRequest
+    min_triggered_trades: int = Field(default=3, ge=1)
+
+
+class L3PrescreenResponse(BaseModel):
+    passed: bool
+    reject_code: str | None = None
+    reason: str
+    total_executed: int
+    triggered_count: int
+    baseline_expectancy_r: float
+    simulated_expectancy_r: float
+    expectancy_delta_r: float
+    saved_losses_count: int
+    clipped_wins_count: int
     rule_atoms: int
     complexity_penalty: float
 

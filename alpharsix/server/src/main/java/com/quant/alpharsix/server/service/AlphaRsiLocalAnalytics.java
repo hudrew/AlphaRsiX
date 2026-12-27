@@ -568,7 +568,15 @@ final class AlphaRsiLocalAnalytics {
             case "hold_duration_sec" -> s.holdDurationSec() != null ? s.holdDurationSec().doubleValue() : null;
             case "mins_to_high_impact_event" -> s.minsToHighImpactEvent() != null ? s.minsToHighImpactEvent().doubleValue() : null;
             case "mins_since_high_impact_event" -> s.minsSinceHighImpactEvent() != null ? s.minsSinceHighImpactEvent().doubleValue() : null;
-            default -> null;
+            default -> {
+                if (s.extraFeatures() != null) {
+                    Object v = s.extraFeatures().get(factor);
+                    if (v instanceof Number n && Double.isFinite(n.doubleValue())) {
+                        yield n.doubleValue();
+                    }
+                }
+                yield null;
+            }
         };
     }
 

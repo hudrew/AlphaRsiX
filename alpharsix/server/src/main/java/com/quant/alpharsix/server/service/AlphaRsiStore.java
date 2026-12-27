@@ -38,6 +38,7 @@ public class AlphaRsiStore {
     private final Map<String, AlphaRsiDtos.CampaignRecord> memCampaigns = new ConcurrentHashMap<>();
     private final List<AlphaRsiDtos.TrialRecord> memTrials = new CopyOnWriteArrayList<>();
     private final List<AlphaRsiDtos.EvolutionMemoryRecord> memMemories = new CopyOnWriteArrayList<>();
+    private final Map<String, AlphaRsiDtos.PendingDispatchRecord> memPendingDispatches = new ConcurrentHashMap<>();
     private final Map<String, java.util.concurrent.atomic.AtomicInteger> memProfileCumulativeTrials = new ConcurrentHashMap<>();
 
     public AlphaRsiStore(ObjectProvider<JdbcClient> jdbcProvider) {
@@ -754,6 +755,71 @@ public class AlphaRsiStore {
 
     public List<AlphaRsiDtos.CandidatePromotionRecord> listPromotions() {
         return promotionStore.listPromotions();
+    }
+
+    public void savePendingDispatch(AlphaRsiDtos.PendingDispatchRecord rec) {
+        if (rec == null || rec.mt5JobId() == null || rec.mt5JobId().isBlank()) return;
+        if (jdbc != null) {
+            jdbc.sql("""
+                    INSERT INTO t_rsi_pending_dispatch (
+                        mt5_job_id, campaign_id, parent_trial_id, hypothesis_json, mutation_diff_text,
+                        mutated_params_json, artifact_content, slot_rel_path, llm_trace_sha256,
+                        token_usage, created_at_utc_ms
+                    ) VALUES (
+                        :jobId, :campaignId, :parentId, CAST(:hypJson AS jsonb), :diffText,
+                        CAST(:paramsJson AS jsonb), :artContent, :slotRelPath, :traceSha,
+                        :tokenUsage, :createdAt
+                    ) ON CONFLICT (mt5_job_id) DO UPDATE SET
+                        hypothesis_json = EXCLUDED.hypothesis_json,
+                        mutation_diff_text = EXCLUDED.mutation_diff_text,
+                        mutated_params_json = EXCLUDED.mutated_params_json,
+                        artifact_content = EXCLUDED.artifact_content,
+                        slot_rel_path = EXCLUDED.slot_rel_path,
+                        llm_trace_sha256 = EXCLUDED.llm_trace_sha256,
+                        token_usage = EXCLUDED.token_usage
+                    """)
+                    .param("jobId", rec.mt5JobId())
+                    .param("campaignId", rec.campaignId())
+                    .param("parentId", rec.parentTrialId())
+                    .param("hypJson", toJson(rec.hypothesis() != null ? rec.hypothesis() : Map.of()))
+                    .param("diffText", rec.mutationDiffText())
+                    .param("paramsJson", toJson(rec.mutatedParams() != null ? rec.mutatedParams() : Map.of()))
+                    .param("artContent", rec.artifactContent())
+                    .param("slotRelPath", rec.slotRelPath())
+                    .param("traceSha", rec.llmTraceSha256())
+                    .param("tokenUsage", rec.tokenUsage())
+                    .param("createdAt", rec.createdAtUtcMs())
+                    .update();
+            return;
+        }
+        memPendingDispatches.put(rec.mt5JobId(), rec);
+    }
+
+    public AlphaRsiDtos.PendingDispatchRecord consumePendingDispatch(String mt5JobId) {
+        if (mt5JobId == null || mt5JobId.isBlank()) return null;
+        if (jdbc != null) {
+            var rows = jdbc.sql("""
+                    DELETE FROM t_rsi_pending_dispatch
+                    WHERE mt5_job_id = :jobId
+                    RETURNING mt5_job_id, campaign_id, parent_trial_id, hypothesis_json::text,
+                              mutation_diff_text, mutated_params_json::text, artifact_content,
+                              slot_rel_path, llm_trace_sha256, token_usage, created_at_utc_ms
+                    """).param("jobId", mt5JobId).query((rs, rowNum) -> new AlphaRsiDtos.PendingDispatchRecord(
+                    rs.getString("mt5_job_id"),
+                    rs.getString("campaign_id"),
+                    rs.getString("parent_trial_id"),
+                    fromJsonMap(rs.getString("hypothesis_json")),
+                    rs.getString("mutation_diff_text"),
+                    fromJsonMap(rs.getString("mutated_params_json")),
+                    rs.getString("artifact_content"),
+                    rs.getString("slot_rel_path"),
+                    rs.getString("llm_trace_sha256"),
+                    rs.getInt("token_usage"),
+                    rs.getLong("created_at_utc_ms")
+            )).list();
+            return rows.isEmpty() ? null : rows.get(0);
+        }
+        return memPendingDispatches.remove(mt5JobId);
     }
 
     private static Double getNullableDouble(java.sql.ResultSet rs, String col) throws java.sql.SQLException {

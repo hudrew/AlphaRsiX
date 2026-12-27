@@ -31,6 +31,7 @@ import static com.quant.alpharsix.server.service.AlphaRsiPolicyGuard.*;
 public class AlphaRsiCampaignOrchestrator {
 
     private static final int MAX_CONSECUTIVE_COMPILE_RETRIES = 3;
+    private static final int MAX_CONSECUTIVE_PRESCREEN_RETRIES = 3;
 
     private final AlphaRsiStore store;
     private final AlpharsixPortalContext portalContext;
@@ -39,21 +40,9 @@ public class AlphaRsiCampaignOrchestrator {
     private final AlphaRsiPolicyGuard policyGuard;
     private final AlphaRsiSnapshotImporter snapshotImporter;
 
-    private record PendingDispatchContext(
-            String parentTrialId,
-            Map<String, Object> hypothesis,
-            String mutationDiffText,
-            Map<String, Object> mutatedParams,
-            String artifactContent,
-            String slotRelPath,
-            String llmTraceSha256,
-            int tokenUsage
-    ) {}
-
     private final Map<String, java.util.concurrent.atomic.AtomicBoolean> campaignStopFlags =
             new java.util.concurrent.ConcurrentHashMap<>();
     private final Map<String, Object> campaignLocks = new java.util.concurrent.ConcurrentHashMap<>();
-    private final Map<String, PendingDispatchContext> pendingDispatchByJobId = new java.util.concurrent.ConcurrentHashMap<>();
     private final Set<String> activeOrchestrations = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private final AtomicInteger orchestratorThreadSeq = new AtomicInteger(1);
     private final ExecutorService campaignExecutor = Executors.newFixedThreadPool(2, runnable -> {
@@ -314,21 +303,36 @@ public class AlphaRsiCampaignOrchestrator {
                     seedDiag.put("hypotheses", diag.hypotheses());
                 }
             }
-            List<AlphaRsiDtos.SnapshotRecord> allTrainValidSnaps = store.querySnapshots(
-                            c.symbol(), "ALL", profile.magicNumber(), "ALL", c.trainStartUtcMs(), c.validEndUtcMs())
+            // Strictly isolate factor mining & Stage-0 prescreen to PURGED TRAIN window only (zero VALID/HOLDOUT leakage)
+            long embargoMs = Math.max(0L, (long) c.embargoSec()) * 1000L;
+            long trainEndMs = c.trainEndUtcMs() > 0 ? c.trainEndUtcMs() : c.validEndUtcMs();
+            long purgedTrainCutoff = c.trainEndUtcMs() > 0
+                    ? Math.max(c.trainStartUtcMs(), c.trainEndUtcMs() - embargoMs)
+                    : trainEndMs;
+            List<AlphaRsiDtos.SnapshotRecord> allTrainOnlySnaps = store.querySnapshots(
+                            c.symbol(), "ALL", profile.magicNumber(), "ALL", c.trainStartUtcMs(), trainEndMs)
                     .stream()
-                    .filter(s -> s.datasetRole() == null || !FORBIDDEN_ROLES.contains(s.datasetRole().trim().toUpperCase(Locale.ROOT)))
+                    .filter(s -> {
+                        String role = s.datasetRole() == null ? "" : s.datasetRole().trim().toUpperCase(Locale.ROOT);
+                        if (FORBIDDEN_ROLES.contains(role) || "VALID".equals(role)) {
+                            return false;
+                        }
+                        if (s.openTimeUtcMs() > purgedTrainCutoff) {
+                            return false;
+                        }
+                        return s.closeTimeUtcMs() == null || s.closeTimeUtcMs() <= trainEndMs;
+                    })
                     .toList();
-            // Prefer residual snapshots returned by parentBestTrial (Boosting-style iterative residual mining)
+            // Prefer TRAIN-period residual snapshots from parentBestTrial (Boosting-style residual mining without VALID bleed)
             List<AlphaRsiDtos.SnapshotRecord> residualSnaps = List.of();
             if (parentBestTrial != null && parentBestTrial.trialId() != null) {
                 String pId = parentBestTrial.trialId();
-                residualSnaps = allTrainValidSnaps.stream()
+                residualSnaps = allTrainOnlySnaps.stream()
                         .filter(s -> pId.equals(s.sourceRefId()))
                         .toList();
             }
             List<AlphaRsiDtos.SnapshotRecord> activeMiningSnaps =
-                    residualSnaps.size() >= 20 ? residualSnaps : allTrainValidSnaps;
+                    residualSnaps.size() >= 20 ? residualSnaps : allTrainOnlySnaps;
             if (activeMiningSnaps.size() >= 20) {
                 List<Map<String, Object>> snapMaps = activeMiningSnaps.stream()
                         .limit(600)
@@ -338,8 +342,9 @@ public class AlphaRsiCampaignOrchestrator {
                 fmPayload.put("symbol", c.symbol());
                 fmPayload.put("snapshots", snapMaps);
                 fmPayload.put("max_rules", 6);
+                fmPayload.put("embargo_sec", Math.max(0, c.embargoSec()));
                 sidecarClient.runFactorMining(fmPayload).ifPresent(fm -> seedDiag.put("factor_mining", fm));
-                if ("L2_DSL".equals(canonicalLevel)) {
+                if ("L2_DSL".equals(canonicalLevel) || "L3_SLOT_CODE".equals(canonicalLevel)) {
                     // Stage 0 millisecond counterfactual prescreen before spending MT5 Model=4 compute
                     pyPayload.put("prescreen_snapshots", snapMaps);
                 }
@@ -447,7 +452,8 @@ public class AlphaRsiCampaignOrchestrator {
                 broadcastCampaignState(campaignId, "BUDGET_EXCEEDED", reason, ts);
                 return;
             }
-            // Stage 0 counterfactual prescreen / guardrail short-circuit: do NOT spend MT5 Model=4 compute
+            // Stage 0 counterfactual prescreen / guardrail short-circuit: do NOT spend MT5 Model=4 compute;
+            // persist lesson and auto-advance next generation so unattended campaigns keep evolving.
             if (!m.isEmpty() && Boolean.FALSE.equals(m.get("awaiting_mt5_harness"))) {
                 long ts = System.currentTimeMillis();
                 Map<String, Object> psRep = asMap(m.get("prescreen_report"));
@@ -456,6 +462,9 @@ public class AlphaRsiCampaignOrchestrator {
                 int nextGen = c.currentGeneration() + 1;
                 int nextSeq = c.totalTrialsN() + 1;
                 String trialId = "trl_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+                String slotRelRejected = "L2_DSL".equals(proposedMutationType)
+                        ? "Slots/AlphaEntryFilter.mqh"
+                        : ("L3_SLOT_CODE".equals(proposedMutationType) ? "Slots/AlphaExitRule.mqh" : null);
                 AlphaRsiDtos.TrialRecord rejectedTrial = new AlphaRsiDtos.TrialRecord(
                         trialId, campaignId, nextGen, nextSeq,
                         parentBestTrial != null ? parentBestTrial.trialId() : null,
@@ -467,8 +476,7 @@ public class AlphaRsiCampaignOrchestrator {
                         Map.of("passed", false, "reject_code", psCode, "reject_detail", psReason),
                         0.0, 1.0, "REJECTED_GATES", psCode, psReason,
                         proposedTraceSha, (int) Math.min(Integer.MAX_VALUE, addedTokens), 1L, ts,
-                        proposedMutatedParams, proposedArtifact,
-                        "L2_DSL".equals(proposedMutationType) ? "Slots/AlphaEntryFilter.mqh" : null
+                        proposedMutatedParams, proposedArtifact, slotRelRejected
                 );
                 store.appendTrial(rejectedTrial);
                 store.appendMemory(new AlphaRsiDtos.EvolutionMemoryRecord(
@@ -476,14 +484,58 @@ public class AlphaRsiCampaignOrchestrator {
                         campaignId, trialId, c.symbol(), "OVERFIT_TRAP",
                         List.of(proposedMutationType, psCode),
                         "Gen " + nextGen + " Stage-0 Prescreen Rejected: " + psReason,
-                        "调整规则阈值以保留足够样本并提升净救回 Value-Add R",
+                        "规避 " + psCode + "，调整阈值保留样本并提升净救回 Value-Add R",
                         0.80, ts
                 ));
-                String nextStatus = (nextGen >= c.maxGenerations()) ? "COMPLETED"
-                        : ((consecutiveNoImprove + 1 >= patience) ? "EARLY_STOPPED" : "STOPPED");
-                markCampaignTerminalLocked(campaignId, nextStatus,
-                        "Stage 0 预筛拦截（已节省 MT5 算力）：" + psReason, updatedTokenTotal, ts);
-                broadcastCampaignState(campaignId, nextStatus, psReason, ts);
+                int consecutivePrescreen = computeConsecutivePrescreenFailures(store.listTrials(campaignId));
+                int nextNoImprove = consecutiveNoImprove + 1;
+                boolean shouldContinue = !stopFlag.get()
+                        && nextGen < c.maxGenerations()
+                        && nextNoImprove < patience
+                        && consecutivePrescreen < MAX_CONSECUTIVE_PRESCREEN_RETRIES;
+                String nextStatus;
+                String note;
+                if (stopFlag.get()) {
+                    nextStatus = "STOPPED";
+                    note = "检测到人工中止指令，已停止 Stage 0 自动推进";
+                } else if (nextGen >= c.maxGenerations()) {
+                    nextStatus = "COMPLETED";
+                    note = "已达到最大代数，战役自动完成";
+                } else if (nextNoImprove >= patience) {
+                    nextStatus = "EARLY_STOPPED";
+                    note = "连续 " + nextNoImprove + " 代无 OOS Fitness 提升，自动早停收敛";
+                } else if (consecutivePrescreen >= MAX_CONSECUTIVE_PRESCREEN_RETRIES) {
+                    nextStatus = "EARLY_STOPPED";
+                    note = "连续 " + consecutivePrescreen + " 次 Stage 0 预筛拦截（已节省 MT5 算力），自动收敛以防空耗：" + psReason;
+                } else {
+                    nextStatus = "RUNNING";
+                    note = "Gen " + nextGen + " Stage 0 预筛拦截（已节省 MT5 算力），自动推进下一代：" + psReason;
+                }
+                Object lock = campaignLocks.computeIfAbsent(campaignId, k -> new Object());
+                synchronized (lock) {
+                    AlphaRsiDtos.CampaignRecord latest = store.getCampaign(campaignId);
+                    if (latest != null) {
+                        store.upsertCampaign(new AlphaRsiDtos.CampaignRecord(
+                                latest.campaignId(), latest.campaignName(), latest.profileId(), latest.seedDiagnosisId(), latest.symbol(),
+                                latest.evolutionLevel(), latest.datasetRole(), latest.trainStartUtcMs(), latest.trainEndUtcMs(),
+                                latest.validStartUtcMs(), latest.validEndUtcMs(), latest.embargoSec(), latest.wfaFolds(), latest.harnessPolicy(), latest.budgetConfig(),
+                                latest.maxGenerations(), nextGen, nextSeq, Math.max(latest.tokenUsageTotal(), updatedTokenTotal),
+                                latest.bestTrialId(), latest.bestFitnessScore(), nextStatus, note,
+                                latest.createdBy(), latest.createdAtUtcMs(), ts, latest.datasetVersionSha256(), latest.regimeFilter(), null
+                        ));
+                    }
+                    if (!shouldContinue) {
+                        cleanupCampaignMemoryState(campaignId);
+                    }
+                }
+                broadcastCampaignState(campaignId, nextStatus, note, ts);
+                if (shouldContinue) {
+                    campaignExecutor.submit(() -> {
+                        if (activeOrchestrations.add(campaignId)) {
+                            runDualLoopOrchestration(campaignId, stopFlag, actor);
+                        }
+                    });
+                }
                 return;
             }
             String activeJobId = null;
@@ -535,19 +587,19 @@ public class AlphaRsiCampaignOrchestrator {
                         )
                 );
                 activeJobId = queuedJob.jobId;
-                pendingDispatchByJobId.put(
+                store.savePendingDispatch(new AlphaRsiDtos.PendingDispatchRecord(
                         activeJobId,
-                        new PendingDispatchContext(
-                                parentBestTrial != null ? parentBestTrial.trialId() : null,
-                                proposedHypothesis,
-                                proposedDiffText,
-                                proposedMutatedParams,
-                                proposedArtifact,
-                                slotRel,
-                                proposedTraceSha,
-                                (int) Math.min(Integer.MAX_VALUE, addedTokens)
-                        )
-                );
+                        campaignId,
+                        parentBestTrial != null ? parentBestTrial.trialId() : null,
+                        proposedHypothesis,
+                        proposedDiffText,
+                        proposedMutatedParams,
+                        proposedArtifact,
+                        slotRel,
+                        proposedTraceSha,
+                        (int) Math.min(Integer.MAX_VALUE, addedTokens),
+                        System.currentTimeMillis()
+                ));
                 statusMsg = statusMsg + " · Job=" + queuedJob.jobId;
             }
             long ts = System.currentTimeMillis();
@@ -682,8 +734,8 @@ public class AlphaRsiCampaignOrchestrator {
             double deflatedPenalty = round4(1.0 / (1.0 + 0.15 * Math.log(Math.max(1, Math.max(nextSeq, profileCumulativeN)))));
             Map<String, Object> gatesVerdictMap;
 
-            PendingDispatchContext dispatched = normalizedJobId != null
-                    ? pendingDispatchByJobId.remove(normalizedJobId)
+            AlphaRsiDtos.PendingDispatchRecord dispatched = normalizedJobId != null
+                    ? store.consumePendingDispatch(normalizedJobId)
                     : null;
             String resolvedParentTrialId = (req.parentTrialId() != null && !req.parentTrialId().isBlank())
                     ? req.parentTrialId().trim()
@@ -720,6 +772,11 @@ public class AlphaRsiCampaignOrchestrator {
                 rejectDetail = (req.compileLog() != null && !req.compileLog().isBlank())
                         ? req.compileLog().substring(0, Math.min(400, req.compileLog().length()))
                         : "MetaEditor 编译失败，已回传错误日志待自愈重试。";
+                gatesVerdictMap = Map.of("passed", false, "reject_code", rejectCode, "reject_detail", rejectDetail);
+            } else if (Boolean.FALSE.equals(req.causalCheckPassed())) {
+                finalVerdict = "REJECTED_GUARDRAIL";
+                rejectCode = "CAUSAL_LEAKAGE_DETECTED";
+                rejectDetail = "动态因果前缀自检未通过：截断点前历史信号在截断窗口回测中出现漂移（疑似未来函数/重绘指标）。";
                 gatesVerdictMap = Map.of("passed", false, "reject_code", rejectCode, "reject_detail", rejectDetail);
             } else {
                 AlphaRsiDtos.StepCampaignRequest evalReq = new AlphaRsiDtos.StepCampaignRequest(
@@ -1475,6 +1532,19 @@ public class AlphaRsiCampaignOrchestrator {
         return count;
     }
 
+    private static int computeConsecutivePrescreenFailures(List<AlphaRsiDtos.TrialRecord> trialsDesc) {
+        if (trialsDesc == null || trialsDesc.isEmpty()) return 0;
+        int count = 0;
+        for (AlphaRsiDtos.TrialRecord t : trialsDesc) {
+            if (t.rejectCode() != null && t.rejectCode().startsWith("PRESCREEN_")) {
+                count++;
+            } else {
+                break;
+            }
+        }
+        return count;
+    }
+
     private Map<String, Object> evaluateGates(
             AlphaRsiDtos.StepCampaignRequest req,
             int totalTrialsN,
@@ -1605,8 +1675,30 @@ public class AlphaRsiCampaignOrchestrator {
         out.put("deflated_penalty", deflated);
         out.put("corr_penalty", corrPenalty);
         out.put("path_smoothness", pathSmoothness);
+        Double oosTStat = computeOosTStat(req.oosTradeReturns());
+        if (oosTStat != null) {
+            out.put("oos_t_stat", oosTStat);
+        }
         out.put("computed_by", "java-deterministic-fallback");
         return out;
+    }
+
+    private static Double computeOosTStat(List<Double> returns) {
+        if (returns == null) return null;
+        List<Double> xs = returns.stream().filter(v -> v != null && Double.isFinite(v)).toList();
+        int n = xs.size();
+        if (n < 6) return null;
+        double mean = xs.stream().mapToDouble(Double::doubleValue).average().orElse(0.0);
+        double sumSq = 0.0;
+        for (double x : xs) {
+            double d = x - mean;
+            sumSq += d * d;
+        }
+        double var = sumSq / Math.max(1, n - 1);
+        if (var <= 1e-12) {
+            return Math.abs(mean) <= 1e-12 ? 0.0 : (mean > 0 ? 9.99 : -9.99);
+        }
+        return round4((mean / Math.sqrt(var)) * Math.sqrt(n));
     }
 
     private static double computeCorrelationPenalty(Double maxCorrExisting, double maxAllowedCorr) {

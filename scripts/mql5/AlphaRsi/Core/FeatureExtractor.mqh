@@ -26,6 +26,14 @@ struct AlphaMarketFeatures
    int      mins_to_high_impact_event;
    int      mins_since_high_impact_event;
    bool     tick_buf_overflow;
+   // Dimensionless directional & microstructure alpha factors (strictly shift >= 1 closed bars)
+   double   ema_slope_m5_atr;
+   double   rsi14_m5_norm;
+   double   ret_5bar_m5_atr;
+   double   atr_m1_m5_ratio;
+   double   bar_body_ratio_m1;
+   double   wick_rejection_m1;
+   double   tick_vol_ratio_60;
 };
 
 class CAlphaFeatureExtractor
@@ -219,11 +227,23 @@ public:
       out.mins_since_high_impact_event = mins_since_high_impact_event;
       out.tick_buf_overflow = m_tick_buf_overflow;
       m_tick_buf_overflow = false;
+      PopulateExtendedAlphaFactors(out);
       return true;
    }
 
    // Build strictly causal (shift >= 1 closed bars only) dimensionless directional & microstructure extra factors JSON
-   string BuildExtraFeaturesJson(const AlphaMarketFeatures &f)
+   string BuildExtraFeaturesJson(const AlphaMarketFeatures &f) const
+   {
+      return StringFormat(
+         "{\"ema_slope_m5_atr\":%.4f,\"rsi14_m5_norm\":%.4f,\"ret_5bar_m5_atr\":%.4f,\"atr_m1_m5_ratio\":%.4f,\"bar_body_ratio_m1\":%.4f,\"wick_rejection_m1\":%.4f,\"tick_vol_ratio_60\":%.4f%s}",
+         f.ema_slope_m5_atr, f.rsi14_m5_norm, f.ret_5bar_m5_atr, f.atr_m1_m5_ratio,
+         f.bar_body_ratio_m1, f.wick_rejection_m1, f.tick_vol_ratio_60,
+         f.tick_buf_overflow ? ",\"tick_buf_overflow\":1" : ""
+      );
+   }
+
+private:
+   void PopulateExtendedAlphaFactors(AlphaMarketFeatures &out)
    {
       double ema5_buf[2];
       double ema20_buf[2];
@@ -238,28 +258,28 @@ public:
       ArraySetAsSeries(m5_rates, true);
       ArraySetAsSeries(m1_rates, true);
 
-      double ema_slope_m5_atr = 0.0;
-      double rsi14_m5_norm = 0.0;
-      double ret_5bar_m5_atr = 0.0;
-      double atr_m1_m5_ratio = (f.atr_m5_pips > 1e-9) ? (f.atr_m1_pips / f.atr_m5_pips) : 0.0;
-      double bar_body_ratio_m1 = 0.0;
-      double wick_rejection_m1 = 0.0;
-      double tick_vol_ratio_60 = 1.0;
+      out.ema_slope_m5_atr = 0.0;
+      out.rsi14_m5_norm = 0.0;
+      out.ret_5bar_m5_atr = 0.0;
+      out.atr_m1_m5_ratio = (out.atr_m5_pips > 1e-9) ? (out.atr_m1_pips / out.atr_m5_pips) : 0.0;
+      out.bar_body_ratio_m1 = 0.0;
+      out.wick_rejection_m1 = 0.0;
+      out.tick_vol_ratio_60 = 1.0;
 
       if(CopyBuffer(m_ema5_m5_handle, 0, 1, 1, ema5_buf) >= 1
          && CopyBuffer(m_ema20_m5_handle, 0, 1, 1, ema20_buf) >= 1
          && CopyBuffer(m_atr_m5_handle, 0, 1, 1, atr5_buf) >= 1
          && atr5_buf[0] > 1e-9)
       {
-         ema_slope_m5_atr = (ema5_buf[0] - ema20_buf[0]) / atr5_buf[0];
+         out.ema_slope_m5_atr = (ema5_buf[0] - ema20_buf[0]) / atr5_buf[0];
          if(CopyRates(m_symbol, PERIOD_M5, 1, 6, m5_rates) >= 6)
          {
-            ret_5bar_m5_atr = (m5_rates[0].close - m5_rates[5].close) / atr5_buf[0];
+            out.ret_5bar_m5_atr = (m5_rates[0].close - m5_rates[5].close) / atr5_buf[0];
          }
       }
       if(CopyBuffer(m_rsi14_m5_handle, 0, 1, 1, rsi_buf) >= 1)
       {
-         rsi14_m5_norm = (rsi_buf[0] - 50.0) / 50.0;
+         out.rsi14_m5_norm = (rsi_buf[0] - 50.0) / 50.0;
       }
       if(CopyRates(m_symbol, PERIOD_M1, 1, 60, m1_rates) >= 60)
       {
@@ -269,21 +289,14 @@ public:
             double body = m1_rates[0].close - m1_rates[0].open;
             double upper_wick = m1_rates[0].high - MathMax(m1_rates[0].open, m1_rates[0].close);
             double lower_wick = MathMin(m1_rates[0].open, m1_rates[0].close) - m1_rates[0].low;
-            bar_body_ratio_m1 = body / rng;
-            wick_rejection_m1 = (upper_wick - lower_wick) / rng;
+            out.bar_body_ratio_m1 = body / rng;
+            out.wick_rejection_m1 = (upper_wick - lower_wick) / rng;
          }
          double sum_vol = 0.0;
          for(int i = 0; i < 60; i++) sum_vol += (double)m1_rates[i].tick_volume;
          double avg_vol = sum_vol / 60.0;
-         if(avg_vol > 1e-9) tick_vol_ratio_60 = (double)m1_rates[0].tick_volume / avg_vol;
+         if(avg_vol > 1e-9) out.tick_vol_ratio_60 = (double)m1_rates[0].tick_volume / avg_vol;
       }
-
-      return StringFormat(
-         "{\"ema_slope_m5_atr\":%.4f,\"rsi14_m5_norm\":%.4f,\"ret_5bar_m5_atr\":%.4f,\"atr_m1_m5_ratio\":%.4f,\"bar_body_ratio_m1\":%.4f,\"wick_rejection_m1\":%.4f,\"tick_vol_ratio_60\":%.4f%s}",
-         ema_slope_m5_atr, rsi14_m5_norm, ret_5bar_m5_atr, atr_m1_m5_ratio,
-         bar_body_ratio_m1, wick_rejection_m1, tick_vol_ratio_60,
-         f.tick_buf_overflow ? ",\"tick_buf_overflow\":1" : ""
-      );
    }
 
 private:

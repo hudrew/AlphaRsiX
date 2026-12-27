@@ -275,6 +275,8 @@ export interface FactorScoreItem {
   monotonicity_score: number;
   best_bucket_label?: string;
   worst_bucket_label?: string;
+  orthogonal_selected?: boolean;
+  redundant_with?: string | null;
 }
 
 export interface MinedRuleCondition {
@@ -294,6 +296,12 @@ export interface MinedRuleCandidate {
   expectancy_gain_r: number;
   net_value_add_r: number;
   p_value: number;
+  q_value?: number;
+  fdr_significant?: boolean;
+  rule_kind?: '1D_TAIL' | '1D_ABS' | '1D_BAND' | '2D_INTERACTION' | string;
+  confirm_matched_count?: number;
+  confirm_value_add_r?: number | null;
+  confirm_passed?: boolean;
   l2_compilable?: boolean;
   rationale?: string;
 }
@@ -308,6 +316,7 @@ export interface FactorMiningResponse {
   fdr_significant_count: number;
   fdr_alpha?: number;
   min_bucket_samples?: number;
+  purged_overlap_count?: number;
   shadow_filter_net_value_add_r?: number | null;
   ranked_factors: FactorScoreItem[];
   mined_rules: MinedRuleCandidate[];

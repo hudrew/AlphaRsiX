@@ -7,8 +7,8 @@ Propose at most one falsifiable, data-driven hypothesis per generation targeting
 3. Respect `max_mutated_params`, prioritize statistically significant factors from `seed_diagnosis.factor_mining`, and avoid repeating any failed lesson from `failed_lessons_tail`.
 
 ## Allowed Dimensionless Features
-- Entry L2 DSL features: `atr_pct_rank_60m`, `atr_m1_pips`, `atr_m5_pips`, `move_5s_atr_ratio`, `move_30s_atr_ratio`, `spread_atr_ratio`, `spread_pips`, `dist_ema20_atr`, `tick_rate_zscore_30s`, `hour_utc`, `weekday_utc`, `mins_to_high_impact_event`, `mins_since_high_impact_event`.
-- Exit L3 Slot features: `unrealized_r`, `hold_duration_sec`, `atr_pct_rank_60m`, `atr_m1_pips`, `atr_m5_pips`, `move_5s_atr_ratio`, `move_30s_atr_ratio`, `spread_atr_ratio`, `dist_ema20_atr`, `tick_rate_zscore_30s`, `mins_to_high_impact_event`, `mins_since_high_impact_event`.
+- Entry L2 DSL features: `atr_pct_rank_60m`, `atr_m1_pips`, `atr_m5_pips`, `move_5s_atr_ratio`, `move_30s_atr_ratio`, `spread_atr_ratio`, `spread_pips`, `dist_ema20_atr`, `tick_rate_zscore_30s`, `hour_utc`, `weekday_utc`, `mins_to_high_impact_event`, `mins_since_high_impact_event`, `ema_slope_m5_atr`, `rsi14_m5_norm`, `ret_5bar_m5_atr`, `atr_m1_m5_ratio`, `bar_body_ratio_m1`, `wick_rejection_m1`, `tick_vol_ratio_60`.
+- Exit L3 Slot features: `unrealized_r`, `hold_duration_sec`, `atr_pct_rank_60m`, `atr_m1_pips`, `atr_m5_pips`, `move_5s_atr_ratio`, `move_30s_atr_ratio`, `spread_atr_ratio`, `dist_ema20_atr`, `tick_rate_zscore_30s`, `mins_to_high_impact_event`, `mins_since_high_impact_event`, `ema_slope_m5_atr`, `rsi14_m5_norm`, `ret_5bar_m5_atr`, `atr_m1_m5_ratio`, `bar_body_ratio_m1`, `wick_rejection_m1`, `tick_vol_ratio_60`.
 - Sessions: `ASIA`, `LONDON_OPEN`, `LONDON_CORE`, `NY_OVERLAP`, `NY_LATE`, `ROLLOVER`.
 - Operators: `<`, `<=`, `>`, `>=`, `==`, `!=`.
 

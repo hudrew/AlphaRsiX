@@ -833,7 +833,8 @@ public final class AlphaRsiDtos {
             Double maxCorrExisting,
             Boolean skipPlateau,
             Map<String, Object> hypothesis,
-            String oosSnapshotCsv
+            String oosSnapshotCsv,
+            Boolean causalCheckPassed
     ) {
         public TesterReceiptRequest(
                 String jobId,
@@ -865,9 +866,57 @@ public final class AlphaRsiDtos {
                     compilePassed, compileLog, wfaFoldCount, oosTrades, isExpectancy, oosExpectancy,
                     wfaProfitableFoldRatio, stressExpectancy, stressPf, centerFitness,
                     plateauNeighborAvgFitness, plateauHasCliffLoss, oosCalmar, oosPf, ddPenalty,
-                    oosTradeReturns, maxCorrExisting, skipPlateau, hypothesis, null);
+                    oosTradeReturns, maxCorrExisting, skipPlateau, hypothesis, null, null);
+        }
+
+        public TesterReceiptRequest(
+                String jobId,
+                String trialId,
+                String parentTrialId,
+                String artifactSha256,
+                String coreManifestSha256,
+                String reportSha256,
+                boolean compilePassed,
+                String compileLog,
+                Integer wfaFoldCount,
+                int oosTrades,
+                double isExpectancy,
+                double oosExpectancy,
+                double wfaProfitableFoldRatio,
+                double stressExpectancy,
+                double stressPf,
+                double centerFitness,
+                double plateauNeighborAvgFitness,
+                boolean plateauHasCliffLoss,
+                double oosCalmar,
+                double oosPf,
+                Double ddPenalty,
+                List<Double> oosTradeReturns,
+                Double maxCorrExisting,
+                Boolean skipPlateau,
+                Map<String, Object> hypothesis,
+                String oosSnapshotCsv) {
+            this(jobId, trialId, parentTrialId, artifactSha256, coreManifestSha256, reportSha256,
+                    compilePassed, compileLog, wfaFoldCount, oosTrades, isExpectancy, oosExpectancy,
+                    wfaProfitableFoldRatio, stressExpectancy, stressPf, centerFitness,
+                    plateauNeighborAvgFitness, plateauHasCliffLoss, oosCalmar, oosPf, ddPenalty,
+                    oosTradeReturns, maxCorrExisting, skipPlateau, hypothesis, oosSnapshotCsv, null);
         }
     }
+
+    public record PendingDispatchRecord(
+            String mt5JobId,
+            String campaignId,
+            String parentTrialId,
+            Map<String, Object> hypothesis,
+            String mutationDiffText,
+            Map<String, Object> mutatedParams,
+            String artifactContent,
+            String slotRelPath,
+            String llmTraceSha256,
+            int tokenUsage,
+            long createdAtUtcMs
+    ) {}
 
     public record TesterReceiptResponse(
             TrialRecord trial,

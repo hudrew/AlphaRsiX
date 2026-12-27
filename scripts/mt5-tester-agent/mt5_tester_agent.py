@@ -547,6 +547,7 @@ def run_alpha_rsi_compile_and_backtest_job(
             slot_rel_path=slot_rel,
             slot_source=slot_source if isinstance(slot_source, str) else "",
             compile_slot_fn=(lambda src: _write_and_compile_slot(src)[0]) if (slot_rel and isinstance(slot_source, str) and slot_source.strip()) else None,
+            run_causal_check=bool(slot_rel and isinstance(slot_source, str) and slot_source.strip()),
         )
 
     report_path: Optional[Path] = funnel_result.get("lastReportPath")
@@ -584,6 +585,8 @@ def run_alpha_rsi_compile_and_backtest_job(
             payload[k] = funnel_result[k]
     if funnel_result.get("plateauSkipped"):
         payload["skipPlateau"] = True
+    if "causalCheckPassed" in funnel_result:
+        payload["causalCheckPassed"] = bool(funnel_result["causalCheckPassed"])
     if funnel_result.get("oosTradeReturns"):
         payload["oosTradeReturns"] = funnel_result["oosTradeReturns"]
     if snapshot_csv_path and snapshot_csv_path.is_file():

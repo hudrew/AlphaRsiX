@@ -9,6 +9,9 @@ from alpharsix_rsi.domain.schemas import (
     L2DslRule,
     L2PrescreenRequest,
     L2PrescreenResponse,
+    L3PrescreenRequest,
+    L3PrescreenResponse,
+    L3SlotRenderRequest,
 )
 from alpharsix_rsi.harness.context.holdout_guard import assert_no_holdout
 from alpharsix_rsi.harness.verification.gates import compute_trimmed_expectancy
@@ -30,16 +33,25 @@ def _eval_numeric_op(lhs: float, op: str, thr: float) -> bool:
     return False
 
 
+def _read_snap_numeric(snap: FeatureSnapshot, feature: str) -> float | None:
+    raw = getattr(snap, feature, None)
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool) and math.isfinite(float(raw)):
+        return float(raw)
+    extra = snap.extra_features_json or {}
+    ev = extra.get(feature)
+    if isinstance(ev, (int, float)) and not isinstance(ev, bool) and math.isfinite(float(ev)):
+        return float(ev)
+    return None
+
+
 def _eval_single_rule(snap: FeatureSnapshot, rule: L2DslRule) -> bool | None:
-    raw = getattr(snap, rule.feature, None)
-    if not isinstance(raw, (int, float)) or not math.isfinite(float(raw)):
+    lhs = _read_snap_numeric(snap, rule.feature)
+    if lhs is None:
         return None
-    lhs = float(raw)
     if rule.ratio_to_feature:
-        denom_raw = getattr(snap, rule.ratio_to_feature, None)
-        if not isinstance(denom_raw, (int, float)) or not math.isfinite(float(denom_raw)):
+        denom = _read_snap_numeric(snap, rule.ratio_to_feature)
+        if denom is None:
             return None
-        denom = float(denom_raw)
         lhs = (lhs / denom) if abs(denom) > 1e-9 else 0.0
     if rule.abs_value:
         lhs = abs(lhs)
@@ -230,6 +242,148 @@ def prescreen_l2_dsl(req: L2PrescreenRequest) -> L2PrescreenResponse:
         filter_value_add_r=value_add_r,
         trimmed_kept_expectancy_r=trimmed_kept,
         pseudo_oos_profitable_fold_ratio=fold_ratio,
+        rule_atoms=atoms,
+        complexity_penalty=complexity_penalty,
+    )
+
+
+def _estimate_mfe_r(snap: FeatureSnapshot) -> float | None:
+    extra = snap.extra_features_json or {}
+    raw_mfe_r = extra.get("mfe_r")
+    if isinstance(raw_mfe_r, (int, float)) and not isinstance(raw_mfe_r, bool) and math.isfinite(float(raw_mfe_r)):
+        return float(raw_mfe_r)
+    raw_sl_atr = extra.get("sl_atr")
+    sl_atr = (
+        float(raw_sl_atr)
+        if isinstance(raw_sl_atr, (int, float)) and not isinstance(raw_sl_atr, bool) and float(raw_sl_atr) > 1e-6
+        else 1.0
+    )
+    if snap.mfe_atr is not None and math.isfinite(float(snap.mfe_atr)):
+        return max(0.0, float(snap.mfe_atr) / sl_atr)
+    return None
+
+
+def _simulate_l3_trade_r(snap: FeatureSnapshot, l3: L3SlotRenderRequest) -> tuple[float, bool]:
+    """Conservative counterfactual simulation of L3 exit rules using realized R, MFE_R, and hold_duration_sec."""
+    realized_r = float(snap.r_multiple or 0.0)
+    mfe_r = _estimate_mfe_r(snap)
+    hold_sec = float(snap.hold_duration_sec or 0)
+
+    for rule in l3.rules:
+        if rule.action == "ALPHA_EXIT_HOLD":
+            continue
+        cond_results: list[bool] = []
+        for cond in rule.conditions:
+            if cond.feature == "unrealized_r":
+                # Could unrealized_r reach this threshold during the trade's lifetime?
+                if cond.op in (">", ">="):
+                    probe = mfe_r if mfe_r is not None else max(0.0, realized_r)
+                else:
+                    probe = realized_r
+                cond_results.append(_eval_numeric_op(probe, cond.op, cond.threshold))
+            elif cond.feature == "hold_duration_sec":
+                cond_results.append(_eval_numeric_op(hold_sec, cond.op, cond.threshold))
+            else:
+                val = _read_snap_numeric(snap, cond.feature)
+                if val is None:
+                    cond_results.append(False)
+                else:
+                    cond_results.append(_eval_numeric_op(val, cond.op, cond.threshold))
+        matched = all(cond_results) if rule.combinator == "ALL" else any(cond_results)
+        if not matched:
+            continue
+
+        if rule.action == "ALPHA_EXIT_TRAIL_BE":
+            # Breakeven stop saves losers that reached MFE trigger (to ~0.0R),
+            # but risks prematurely stopping out some winners that experienced pullback.
+            if realized_r < 0.0:
+                return 0.0, True
+            if realized_r > 0.0 and snap.mae_atr is not None and snap.mae_atr > 0.5:
+                return round(realized_r * 0.65, 4), True
+            return realized_r, True
+
+        if rule.action == "ALPHA_EXIT_CLOSE_NOW":
+            # Closing stale/adverse trade cuts tail loss conservatively (~50% of realized loss) or locks modest gain
+            if realized_r < 0.0:
+                return round(realized_r * 0.50, 4), True
+            return round(realized_r * 0.80, 4), True
+
+    return realized_r, False
+
+
+def prescreen_l3_exit(req: L3PrescreenRequest) -> L3PrescreenResponse:
+    """Stage-0 millisecond counterfactual prescreen for L3 AlphaExitRule.mqh candidates."""
+    assert_no_holdout(req.snapshots)
+
+    executed = [
+        s
+        for s in req.snapshots
+        if s.signal_action == "EXECUTED"
+        and s.r_multiple is not None
+        and math.isfinite(float(s.r_multiple))
+    ]
+    n_total = len(executed)
+    atoms = max(1, sum(len(r.conditions) for r in req.l3_exit.rules))
+    complexity_penalty = round(1.0 / (1.0 + 0.05 * max(0, atoms - 3)), 4)
+
+    if n_total < 10:
+        return L3PrescreenResponse(
+            passed=True,
+            reject_code=None,
+            reason="历史成交样本不足 10 笔，放行至 MT5 隔离回测验证。",
+            total_executed=n_total,
+            triggered_count=0,
+            baseline_expectancy_r=0.0,
+            simulated_expectancy_r=0.0,
+            expectancy_delta_r=0.0,
+            saved_losses_count=0,
+            clipped_wins_count=0,
+            rule_atoms=atoms,
+            complexity_penalty=complexity_penalty,
+        )
+
+    base_rs = [float(s.r_multiple or 0.0) for s in executed]
+    sim_rs: list[float] = []
+    triggered = 0
+    saved_losses = 0
+    clipped_wins = 0
+    for snap, orig_r in zip(executed, base_rs):
+        new_r, did_trig = _simulate_l3_trade_r(snap, req.l3_exit)
+        sim_rs.append(new_r)
+        if did_trig:
+            triggered += 1
+            if orig_r < 0.0 and new_r > orig_r + 1e-6:
+                saved_losses += 1
+            elif orig_r > 0.0 and new_r < orig_r - 1e-6:
+                clipped_wins += 1
+
+    base_exp = round(sum(base_rs) / n_total, 4)
+    sim_exp = round(sum(sim_rs) / n_total, 4)
+    delta = round(sim_exp - base_exp, 4)
+
+    reject_code: str | None = None
+    reason = f"Stage 0 L3 出场预筛通过：触发 {triggered} 笔，模拟期望变化 {delta:+.4f}R。"
+    if triggered < req.min_triggered_trades:
+        reject_code = "PRESCREEN_L3_NO_OP"
+        reason = f"Stage 0 L3 拦截：规则仅触发 {triggered} 笔（< {req.min_triggered_trades}），基本无实效。"
+    elif delta < -0.02:
+        reject_code = "PRESCREEN_L3_DEGRADED"
+        reason = (
+            f"Stage 0 L3 拦截：出场规则过度截断盈利尾部（截断 {clipped_wins} 笔盈利 vs 救回 {saved_losses} 笔亏损），"
+            f"模拟期望变化 {delta:+.4f}R。"
+        )
+
+    return L3PrescreenResponse(
+        passed=reject_code is None,
+        reject_code=reject_code,
+        reason=reason,
+        total_executed=n_total,
+        triggered_count=triggered,
+        baseline_expectancy_r=base_exp,
+        simulated_expectancy_r=sim_exp,
+        expectancy_delta_r=delta,
+        saved_losses_count=saved_losses,
+        clipped_wins_count=clipped_wins,
         rule_atoms=atoms,
         complexity_penalty=complexity_penalty,
     )

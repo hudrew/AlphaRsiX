@@ -92,6 +92,12 @@ def _extract_factor(snap: FeatureSnapshot, factor: str) -> str | float | None:
     if factor not in ALLOWED_FACTOR_KEYS:
         raise UnsupportedFactorError(f"Factor '{factor}' is not in the dimensionless whitelist.")
     val = getattr(snap, factor, None)
+    if val is None and snap.extra_features_json:
+        extra_v = snap.extra_features_json.get(factor)
+        if isinstance(extra_v, (int, float)) and not isinstance(extra_v, bool):
+            return float(extra_v)
+        if isinstance(extra_v, str):
+            return extra_v
     return val
 
 

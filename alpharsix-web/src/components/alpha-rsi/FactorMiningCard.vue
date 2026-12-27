@@ -29,7 +29,7 @@
     />
 
     <div v-if="!result" class="empty-hint">
-      点击右上角「运行全因子扫描」，自动对全部 16 个内置无量纲因子及扩展因子（<code>extra_features_json</code>）执行 BH-FDR 显著性筛选与 1D/2D 交互规则挖掘（物理隔离 HOLDOUT）。
+      点击右上角「运行全因子扫描」，自动对全部 23 个内置无量纲因子及扩展因子（<code>extra_features_json</code>）执行 BH-FDR 显著性筛选、正交去冗余与 1D/区间/2D 交互规则挖掘（含 Purge 隔断，物理隔离 HOLDOUT）。
     </div>
 
     <div v-else class="mining-body">
@@ -37,6 +37,9 @@
         <span>样本 n={{ result.executed_count }}</span>
         <span>基线期望 {{ fmtSigned(result.baseline_expectancy_r, 3) }}R</span>
         <span>扩展因子 {{ result.extra_factors_scanned ?? 0 }} 个</span>
+        <span v-if="(result.purged_overlap_count ?? 0) > 0">
+          Purge 隔断剔除 {{ result.purged_overlap_count }} 笔
+        </span>
         <span v-if="result.shadow_filter_net_value_add_r != null">
           影子过滤净增 {{ fmtSigned(result.shadow_filter_net_value_add_r, 2) }}R
         </span>
@@ -56,6 +59,15 @@
             </el-tag>
             <el-tag v-if="row.directional_asymmetry" size="small" type="warning" effect="plain" style="margin-left: 4px">
               多空不对称
+            </el-tag>
+            <el-tag
+              v-if="row.orthogonal_selected === false && row.redundant_with"
+              size="small"
+              type="info"
+              effect="plain"
+              style="margin-left: 4px"
+            >
+              与 {{ row.redundant_with }} 冗余
             </el-tag>
           </template>
         </el-table-column>
@@ -102,15 +114,43 @@
         <div class="rules-grid">
           <div v-for="rule in result.mined_rules" :key="rule.rule_id" class="rule-item">
             <div class="rule-hdr">
-              <el-tag size="small" type="danger" effect="plain">{{ rule.action }} · {{ rule.direction }}</el-tag>
+              <div class="rule-tags">
+                <el-tag size="small" type="danger" effect="plain">{{ rule.action }} · {{ rule.direction }}</el-tag>
+                <el-tag v-if="rule.rule_kind === '1D_BAND'" size="small" type="info" effect="plain">
+                  区间止血
+                </el-tag>
+                <el-tag v-if="rule.fdr_significant" size="small" type="success" effect="plain">
+                  FDR显著
+                </el-tag>
+                <el-tag
+                  v-if="rule.confirm_value_add_r != null"
+                  size="small"
+                  :type="rule.confirm_passed ? 'success' : 'warning'"
+                  effect="plain"
+                >
+                  {{ rule.confirm_passed ? '双折确认' : 'Confirm衰减' }}
+                </el-tag>
+              </div>
               <span class="mono rule-metric">
-                净救回 {{ fmtSigned(rule.net_value_add_r, 2) }}R · 期望增益 {{ fmtSigned(rule.expectancy_gain_r, 3) }}R · p={{ rule.p_value.toFixed(3) }}
+                净救回 {{ fmtSigned(rule.net_value_add_r, 2) }}R · 期望增益 {{ fmtSigned(rule.expectancy_gain_r, 3) }}R · {{ rule.q_value != null ? `q=${rule.q_value.toFixed(3)}` : `p=${rule.p_value.toFixed(3)}` }}
               </span>
             </div>
             <div class="rule-expr mono">
               {{ formatConditions(rule) }}
             </div>
-            <div v-if="rule.rationale" class="rule-note">{{ rule.rationale }}</div>
+            <div class="rule-footer">
+              <span v-if="rule.rationale" class="rule-note">{{ rule.rationale }}</span>
+              <el-button
+                v-if="rule.l2_compilable !== false"
+                size="small"
+                type="primary"
+                link
+                :disabled="!canLaunch"
+                @click="$emit('launch-rule', rule)"
+              >
+                以此规则发起 L2 战役
+              </el-button>
+            </div>
           </div>
         </div>
       </div>
@@ -124,10 +164,12 @@ import type { FactorMiningResponse, MinedRuleCandidate } from '@/types/alphaRsi'
 defineProps<{
   result: FactorMiningResponse | null;
   loading: boolean;
+  canLaunch?: boolean;
 }>();
 
 defineEmits<{
   (e: 'run'): void;
+  (e: 'launch-rule', rule: MinedRuleCandidate): void;
 }>();
 
 function fmtSigned(v: number | null | undefined, digits: number): string {
@@ -189,6 +231,18 @@ function formatConditions(rule: MinedRuleCandidate): string {
   align-items: center;
   justify-content: space-between;
   gap: 6px;
+  flex-wrap: wrap;
+}
+.rule-tags {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.rule-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   flex-wrap: wrap;
 }
 .rule-metric {

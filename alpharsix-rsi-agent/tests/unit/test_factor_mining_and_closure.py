@@ -284,3 +284,179 @@ def test_stage0_prescreen_filters_bad_l2_rules_and_cost_stress_gate() -> None:
     assert orch_bad.awaiting_mt5_harness is False
     assert orch_bad.prescreen_report is not None
     assert orch_bad.prescreen_report["reject_code"] == "PRESCREEN_OVER_FILTER"
+
+
+def test_extended_directional_factors_orthogonal_dedup_confirm_fold_and_l3_prescreen() -> None:
+    from alpharsix_rsi.domain.schemas import (
+        L3ExitCondition,
+        L3ExitRule,
+        L3PrescreenRequest,
+        L3SlotRenderRequest,
+    )
+    from alpharsix_rsi.harness.verification.prescreen import prescreen_l3_exit
+
+    snaps = _make_alpha_snapshots(120)
+    # 1. Inject new MQL5 directional/microstructure factors into extra_features_json + collinear duplicate
+    for idx, s in enumerate(snaps):
+        s.extra_features_json["ema_slope_m5_atr"] = round(float(s.move_5s_atr_ratio or 0.0) * 1.1, 4)
+        s.extra_features_json["wick_rejection_m1"] = round(((idx % 9) - 4) * 0.2, 4)
+
+    res = run_factor_mining(FactorMiningRequest(symbol="XAUUSD", snapshots=snaps, min_bucket_samples=10))
+    # Collinear factors (move_5s_atr_ratio, move_30s_atr_ratio, ema_slope_m5_atr) must be orthogonally deduplicated
+    redundant_items = [f for f in res.ranked_factors if not f.orthogonal_selected]
+    assert len(redundant_items) >= 1
+    assert all(f.redundant_with is not None for f in redundant_items)
+
+    # Confirm-fold validation populates confirm_value_add_r on mined rules
+    assert any(r.confirm_value_add_r is not None for r in res.mined_rules)
+
+    # 2. Newly promoted 7 directional/microstructure factors compile natively into L2 AlphaEntryFilter.mqh
+    ext_l2 = L2DslRenderRequest(
+        rules=[
+            L2DslRule(feature="ema_slope_m5_atr", op="<", threshold=-0.8, action="BLOCK", direction="BUY"),
+            L2DslRule(feature="wick_rejection_m1", op=">", threshold=0.65, action="BLOCK", direction="BUY"),
+            L2DslRule(feature="tick_vol_ratio_60", op="<", threshold=0.40, action="BLOCK", direction="ALL"),
+        ]
+    )
+    rendered = render_l2_entry_filter_mqh(ext_l2)
+    assert rendered.audit_report.passed is True
+    assert "f.ema_slope_m5_atr" in rendered.rendered_source
+    assert "f.wick_rejection_m1" in rendered.rendered_source
+    assert "f.tick_vol_ratio_60" in rendered.rendered_source
+
+    # 3. L3 Stage-0 counterfactual prescreen passes profit-protecting BE rule and rejects no-op rule
+    be_l3 = L3SlotRenderRequest(
+        rules=[
+            L3ExitRule(
+                combinator="ALL",
+                conditions=[L3ExitCondition(feature="unrealized_r", op=">=", threshold=1.2)],
+                action="ALPHA_EXIT_TRAIL_BE",
+            )
+        ]
+    )
+    l3_ok = prescreen_l3_exit(L3PrescreenRequest(snapshots=snaps, l3_exit=be_l3))
+    assert l3_ok.passed is True
+    assert l3_ok.triggered_count > 0
+
+    noop_l3 = L3SlotRenderRequest(
+        rules=[
+            L3ExitRule(
+                combinator="ALL",
+                conditions=[L3ExitCondition(feature="unrealized_r", op=">=", threshold=99.0)],
+                action="ALPHA_EXIT_CLOSE_NOW",
+            )
+        ]
+    )
+    l3_noop = prescreen_l3_exit(L3PrescreenRequest(snapshots=snaps, l3_exit=noop_l3))
+    assert l3_noop.passed is False
+    assert l3_noop.reject_code == "PRESCREEN_L3_NO_OP"
+
+
+def test_non_monotonic_band_mining_embargo_rule_fdr_and_strategist_dedup() -> None:
+    from alpharsix_rsi.agents.nodes.strategist import propose_strategy_hypothesis
+
+    # Construct 120 snapshots with U-shaped profitability on rsi14_m5_norm:
+    # middle dead-zone (0.35..0.65) bleeds -0.8R, extreme tails (<0.30 or >0.70) earn +0.75R.
+    snaps: list[FeatureSnapshot] = []
+    base_ms = 1_760_000_000_000
+    for i in range(120):
+        slot = i % 10
+        if slot in (0, 1, 2):
+            rsi_norm = 0.15 + slot * 0.04
+            r_val = 0.75
+        elif slot in (7, 8, 9):
+            rsi_norm = 0.75 + (slot - 7) * 0.06
+            r_val = 0.75
+        else:
+            rsi_norm = 0.40 + (slot - 3) * 0.05
+            r_val = -0.85
+        open_ms = base_ms + i * 3_600_000  # 1 hour apart
+        snaps.append(
+            FeatureSnapshot(
+                run_mode="BACKTEST",
+                dataset_role="TRAIN",
+                source_ref_id="band_ref",
+                signal_uid=f"band_{i}",
+                symbol="XAUUSD",
+                direction="BUY" if i % 2 == 0 else "SELL",
+                signal_action="EXECUTED",
+                open_time_utc_ms=open_ms,
+                close_time_utc_ms=open_ms + 5_400_000,  # 1.5h hold overlapping next bar
+                session_bucket="LONDON",
+                hour_utc=10,
+                weekday_utc=3,
+                atr_m1_pips=4.5,
+                atr_m5_pips=9.0,
+                atr_pct_rank_60m=0.5,
+                spread_atr_ratio=0.12,
+                r_multiple=r_val,
+                mfe_atr=1.6 if r_val < 0 else 2.2,
+                mae_atr=1.1,
+                hold_duration_sec=2700,
+                extra_features_json={"rsi14_m5_norm": round(rsi_norm, 4)},
+            )
+        )
+
+    res = run_factor_mining(
+        FactorMiningRequest(
+            symbol="XAUUSD",
+            snapshots=snaps,
+            min_bucket_samples=8,
+            embargo_sec=7200,
+            max_rules=10,
+        )
+    )
+    assert res.purged_overlap_count >= 1
+    band_rules = [r for r in res.mined_rules if r.rule_kind == "1D_BAND"]
+    assert len(band_rules) >= 1
+    assert any(r.fdr_significant and r.q_value <= 0.10 for r in res.mined_rules)
+
+    # Strategist L2 dedup avoids repeating an already-tried parameter set and calibrates via prescreen_snapshots
+    first_out = propose_strategy_hypothesis(
+        symbol="XAUUSD",
+        evolution_level="L2_DSL",
+        generation=1,
+        seed_diagnosis={"factor_mining": res.model_dump()},
+        prescreen_snapshots=snaps,
+    )
+    assert first_out.l2_dsl is not None
+    first_params: dict[str, float] = {}
+    for r in first_out.l2_dsl.rules:
+        first_params[f"{r.direction}_{r.feature}" if r.direction != "ALL" else r.feature] = r.threshold
+    for comp in first_out.l2_dsl.composite_rules:
+        for c in comp.conditions:
+            first_params[f"{comp.direction}_{c.feature}" if comp.direction != "ALL" else c.feature] = c.threshold
+
+    second_out = propose_strategy_hypothesis(
+        symbol="XAUUSD",
+        evolution_level="L2_DSL",
+        generation=2,
+        seed_diagnosis={"factor_mining": res.model_dump()},
+        past_trials=[{"trial_id": "t1", "params": first_params}],
+        prescreen_snapshots=snaps,
+    )
+    assert second_out.l2_dsl is not None
+    assert second_out.l2_dsl.model_dump() != first_out.l2_dsl.model_dump()
+
+    # Strategist L3 calibrates over prescreen_snapshots and deduplicates past_trials
+    l3_first = propose_strategy_hypothesis(
+        symbol="XAUUSD",
+        evolution_level="L3_SLOT_CODE",
+        generation=1,
+        prescreen_snapshots=snaps,
+    )
+    assert l3_first.l3_exit is not None
+    l3_p = {
+        f"r{idx}_{c.feature}": c.threshold
+        for idx, r in enumerate(l3_first.l3_exit.rules, start=1)
+        for c in r.conditions
+    }
+    l3_second = propose_strategy_hypothesis(
+        symbol="XAUUSD",
+        evolution_level="L3_SLOT_CODE",
+        generation=2,
+        past_trials=[{"trial_id": "t_l3_1", "params": l3_p}],
+        prescreen_snapshots=snaps,
+    )
+    assert l3_second.l3_exit is not None
+    assert l3_second.l3_exit.model_dump() != l3_first.l3_exit.model_dump()

@@ -422,3 +422,41 @@ def test_slot_plateau_neighbors_and_ini_expert_parameters_parsing(tmp_path: Path
     assert res["plateauNeighborAvgFitness"] > 0.0
     assert len(compiled_sources) == 5  # 4 neighbors + 1 restore
     assert compiled_sources[-1] == slot_src
+
+
+def test_dynamic_causal_prefix_invariance_passes_and_catches_leakage(tmp_path: Path) -> None:
+    from alpha_rsi_harness import verify_causal_prefix_invariance
+
+    cutoff = 1_750_005_000_000
+    full_csv = tmp_path / "full.csv"
+    trunc_ok = tmp_path / "trunc_ok.csv"
+    trunc_leak = tmp_path / "trunc_leak.csv"
+
+    header = "signal_uid,open_time_utc_ms,signal_action,direction,session_bucket,atr_pct_rank_60m,move_5s_atr_ratio,spread_atr_ratio,dist_ema20_atr\n"
+    full_csv.write_text(
+        header
+        + "s1,1750001000000,EXECUTED,BUY,NY_OVERLAP,0.45,0.20,0.15,0.50\n"
+        + "s2,1750003000000,FILTERED_BY_SLOT,SELL,NY_OVERLAP,0.80,1.20,0.42,-0.80\n"
+        + "s3,1750009000000,EXECUTED,BUY,NY_LATE,0.50,0.10,0.12,0.10\n",
+        encoding="utf-8",
+    )
+    trunc_ok.write_text(
+        header
+        + "s1,1750001000000,EXECUTED,BUY,NY_OVERLAP,0.45,0.20,0.15,0.50\n"
+        + "s2,1750003000000,FILTERED_BY_SLOT,SELL,NY_OVERLAP,0.80,1.20,0.42,-0.80\n",
+        encoding="utf-8",
+    )
+    trunc_leak.write_text(
+        header
+        + "s1,1750001000000,FILTERED_BY_SLOT,BUY,NY_OVERLAP,0.45,0.20,0.15,0.50\n"
+        + "s2,1750003000000,FILTERED_BY_SLOT,SELL,NY_OVERLAP,0.80,1.20,0.42,-0.80\n",
+        encoding="utf-8",
+    )
+
+    ok, msg = verify_causal_prefix_invariance(full_csv, trunc_ok, cutoff)
+    assert ok is True
+    assert "2 signals invariant" in msg
+
+    bad, bad_msg = verify_causal_prefix_invariance(full_csv, trunc_leak, cutoff)
+    assert bad is False
+    assert "Causal leakage" in bad_msg

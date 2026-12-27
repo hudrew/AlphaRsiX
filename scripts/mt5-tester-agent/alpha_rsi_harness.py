@@ -317,6 +317,58 @@ def aggregate_wfa_fold_metrics(
     }
 
 
+def verify_causal_prefix_invariance(
+    full_csv_path: Path,
+    truncated_csv_path: Path,
+    cutoff_utc_ms: int,
+    *,
+    abs_tol: float = 1e-6,
+) -> tuple[bool, str]:
+    """Verify every signal emitted at t <= cutoff_utc_ms is identical between full-window and truncated-window runs."""
+    import csv
+    import math
+
+    if not full_csv_path.is_file() or not truncated_csv_path.is_file():
+        return True, "Causal check skipped (snapshot CSV unavailable)"
+
+    def _load_prefix(path: Path) -> dict[str, dict[str, str]]:
+        out: dict[str, dict[str, str]] = {}
+        with path.open("r", encoding="utf-8", errors="replace", newline="") as f:
+            for row in csv.DictReader(f):
+                try:
+                    ts = int(float(row.get("open_time_utc_ms") or 0))
+                except ValueError:
+                    continue
+                if ts <= cutoff_utc_ms:
+                    uid = str(row.get("signal_uid") or f"ts:{ts}:{row.get('direction', '')}")
+                    out[uid] = row
+        return out
+
+    full_map = _load_prefix(full_csv_path)
+    trunc_map = _load_prefix(truncated_csv_path)
+    if set(full_map.keys()) != set(trunc_map.keys()):
+        missing = sorted(set(full_map.keys()) ^ set(trunc_map.keys()))[:3]
+        return False, f"Causal leakage: prefix signal set diverged at t <= {cutoff_utc_ms} (diff={missing})"
+
+    for uid in sorted(full_map.keys()):
+        a, b = full_map[uid], trunc_map[uid]
+        for key in ("signal_action", "direction", "session_bucket"):
+            if (a.get(key) or "").strip() != (b.get(key) or "").strip():
+                return False, f"Causal leakage on {uid}.{key}: '{a.get(key)}' != '{b.get(key)}'"
+        for key in ("atr_pct_rank_60m", "move_5s_atr_ratio", "spread_atr_ratio", "dist_ema20_atr"):
+            ra, rb = (a.get(key) or "").strip(), (b.get(key) or "").strip()
+            if not ra and not rb:
+                continue
+            try:
+                fa, fb = float(ra), float(rb)
+                if not (math.isfinite(fa) and math.isfinite(fb)) or abs(fa - fb) > abs_tol:
+                    return False, f"Causal numeric drift on {uid}.{key}: {fa} != {fb}"
+            except ValueError:
+                if ra != rb:
+                    return False, f"Causal value drift on {uid}.{key}: {ra} != {rb}"
+    return True, f"Causal prefix verified ({len(full_map)} signals invariant at t <= {cutoff_utc_ms})"
+
+
 def parse_snapshot_csv_returns(csv_path: Path) -> list[float]:
     """Extract finite r_multiple returns for EXECUTED deals from Feature Snapshot CSV."""
     import csv
@@ -491,6 +543,7 @@ def execute_alpha_rsi_funnel(
     slot_rel_path: str = "",
     slot_source: str = "",
     compile_slot_fn=None,
+    run_causal_check: bool = False,
 ) -> dict:
     """Execute isolated 3-stage MT5 Model=4 funnel:
     Stage A: IS + OOS WFA (with fast early-exit on insufficient trades or non-positive OOS expectancy)
@@ -713,6 +766,34 @@ def execute_alpha_rsi_funnel(
     result["plateauHasCliffLoss"] = has_cliff_loss
     result["lastReportPath"] = last_report_path
     result["lastSnapshotPath"] = last_snapshot_path
+
+    # Optional Stage D: Dynamic causal prefix invariance check for L2/L3 slot code
+    if run_causal_check and last_snapshot_path is not None and last_snapshot_path.is_file():
+        cutoff_ms = oos_span_start + int((oos_span_end - oos_span_start) * 0.70)
+        if cutoff_ms > oos_span_start + _MS_PER_DAY:
+            # Copy full snapshot before truncated re-run overwrites the shared CSV file
+            full_copy = tester_dir / f"{report_prefix}_causal_full.csv"
+            full_copy.write_bytes(last_snapshot_path.read_bytes())
+            c_rep_name = f"{report_prefix}_causal_trunc"
+            c_ini = render_tester_ini(
+                expert_rel_path=expert_rel_path,
+                symbol=symbol,
+                period=period,
+                from_utc_ms=oos_span_start,
+                to_utc_ms=cutoff_ms,
+                set_filename=set_filename,
+                report_name=c_rep_name,
+                deposit=int(deposit),
+                execution_mode_ms=base_execution_mode_ms,
+            )
+            _, trunc_snap = run_tester_fn(c_ini, set_content, c_rep_name, "CAUSAL_PREFIX")
+            if trunc_snap and trunc_snap.is_file():
+                c_ok, c_msg = verify_causal_prefix_invariance(full_copy, trunc_snap, cutoff_ms)
+                result["causalCheckPassed"] = c_ok
+                result["causalCheckDetail"] = c_msg
+                # Restore full snapshot bytes so subsequent receipt upload keeps full OOS CSV
+                last_snapshot_path.write_bytes(full_copy.read_bytes())
+
     return result
 
 
