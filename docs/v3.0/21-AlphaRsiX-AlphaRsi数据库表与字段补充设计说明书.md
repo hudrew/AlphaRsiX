@@ -351,6 +351,33 @@ ALTER TABLE t_rsi_trial
 - **`artifact_content`**：完整变异 `.set` 文本或 `Slots/*.mqh` 源码，用于代际继承与一次性 HOLDOUT 冠军回测派发（避免盲测误跑基线 `.set`）。
 - **`slot_rel_path`**：目标插槽相对路径（`L1_SET` 为空，`L2_DSL` 指向 `Slots/AlphaEntryFilter.mqh`，`L3_SLOT_CODE` 指向 `Slots/AlphaExitRule.mqh`）。
 
+### 3.11 在途派发持久化迁移（`V11__alpha_rsi_pending_dispatch.sql`）
+
+解决无人值守战役在 Java 控制面重启或滚动升级后，内存态在途任务元数据丢失导致 MT5 回执缺失假设单、变异源码与 LLM 追踪哈希的问题：
+
+```sql
+CREATE TABLE IF NOT EXISTS t_rsi_pending_dispatch (
+    mt5_job_id           VARCHAR(64) PRIMARY KEY,
+    campaign_id          VARCHAR(64) NOT NULL REFERENCES t_rsi_campaign (campaign_id) ON DELETE CASCADE,
+    parent_trial_id      VARCHAR(64),
+    hypothesis_json      JSONB NOT NULL DEFAULT '{}'::jsonb
+                         CHECK (jsonb_typeof(hypothesis_json) = 'object'),
+    mutation_diff_text   TEXT NOT NULL DEFAULT '',
+    mutated_params_json  JSONB NOT NULL DEFAULT '{}'::jsonb
+                         CHECK (jsonb_typeof(mutated_params_json) = 'object'),
+    artifact_content     TEXT NOT NULL DEFAULT '',
+    slot_rel_path        VARCHAR(255) NOT NULL DEFAULT '',
+    llm_trace_sha256     TEXT,
+    token_usage          INTEGER NOT NULL DEFAULT 0 CHECK (token_usage >= 0),
+    created_at_utc_ms    BIGINT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_rsi_pending_dispatch_campaign
+    ON t_rsi_pending_dispatch (campaign_id, created_at_utc_ms DESC);
+```
+
+- 派发 MT5 回测作业时写入 `t_rsi_pending_dispatch`，接收回执消费并入账 `t_rsi_trial` 后原子移除；保证进程重启前后试验血缘与完整源码产物零丢失。
+
 ---
 
 ## 4. 索引、容量与演进考量
@@ -358,5 +385,5 @@ ALTER TABLE t_rsi_trial
 1. **容量评估**：单策略年均信号约 5,000～30,000 条，10 次战役 × 50 轮回测产生的快照在百万行级以内，PostgreSQL 16 普通 B-Tree + GIN 索引可轻松实现亚百毫秒聚合查询；若未来快照超千万行，可无痛按 `open_time_utc_ms` 做原生声明式按月分区（Declarative Partitioning）。
 2. **与 `03` / `09` 号文档的演进衔接**：当前 `t_rsi_*` 表直接服务于 `public` Schema 下的单体数据库（与 `V2`–`V6` 保持完全一致）；未来若升级至 `03` 号文档规划的多租户 `ah.*` Schema，仅需增加 `workspace_id` 字段并建立视图映射即可平滑兼容。
 3. **验证与回退**：
-   - Flyway 升级前使用隔离 PG 测试库（如配置 `ALPHARSIX_PG_TEST_URL` 运行 `AlphaRsiStorePgIT`）验证 `V1..V10` 顺序迁移、跨表事务回滚及 HOLDOUT 并发 CAS 防双花；
-   - `V7`–`V10` 均为前向增量（零破坏既有行情与 MT5 监控表），其中 `V9`–`V10` 仅新增可空列与唯一索引，应用代码回退至上一版本时可保持向后兼容。
+   - Flyway 升级前使用隔离 PG 测试库（如配置 `ALPHARSIX_PG_TEST_URL` 运行 `AlphaRsiStorePgIT`）验证 `V1..V11` 顺序迁移、跨表事务回滚及 HOLDOUT 并发 CAS 防双花；
+   - `V7`–`V11` 均为前向增量（零破坏既有行情与 MT5 监控表），其中 `V9`–`V11` 仅新增可空列、独立新表与唯一索引，应用代码回退至上一版本时可保持向后兼容。

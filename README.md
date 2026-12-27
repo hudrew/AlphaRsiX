@@ -24,9 +24,9 @@ cd alpharsix-web && npm run typecheck && npm test && npm run build
 
 若修改了 `alpharsix-rsi-agent/`，可在该目录下运行 `uv run pytest && uv run ruff check && uv run mypy src` 校验离线归因、BH-FDR 因子挖掘、Stage-0 预筛、四道裁判门、MQL5 静态审计与盲测隔离逻辑；若修改了 `scripts/mt5-tester-agent/`，运行 `pytest` 校验隔离四阶段回测漏斗。
 
-Java 镜像从工作区根目录构建，前端镜像从 `alpharsix-web/` 构建，α-Rsi 协处理器镜像从 `alpharsix-rsi-agent/` 构建。打开 `alpharsix/pom.xml` 导入 Java 六个模块，命令行构建使用 `mvn -f alpharsix/pom.xml verify`。数据库基线位于 [服务端标准资源目录](alpharsix/server/src/main/resources/db/schema.sql)，增量迁移位于 `alpharsix/server/src/main/resources/db/migration/`（V2～V10），应用打包和 PostgreSQL 初始化使用同一份基线文件。
+Java 镜像从工作区根目录构建，前端镜像从 `alpharsix-web/` 构建，α-Rsi 协处理器镜像从 `alpharsix-rsi-agent/` 构建。打开 `alpharsix/pom.xml` 导入 Java 六个模块，命令行构建使用 `mvn -f alpharsix/pom.xml verify`。数据库基线位于 [服务端标准资源目录](alpharsix/server/src/main/resources/db/schema.sql)，增量迁移位于 `alpharsix/server/src/main/resources/db/migration/`（V2～V11），应用打包和 PostgreSQL 初始化使用同一份基线文件。
 
-使用回测 CLI 的 `--db-url` 时，先用同一个 PostgreSQL 库启动开启 `ALPHARSIX_DB_ENABLED=true` 的控制面，等 Flyway 完成普通库迁移。Compose 的 `db` profile 只负责初始化 V1 基线。升级、历史数据识别及 Webhook 密钥要求见[数据库设计说明书](docs/v3.0/03-AlphaRsiX-数据库与表字段设计说明书.md#phase1-archive)，α-Rsi 补充表结构（V7～V10）见[α-Rsi 数据库补充设计](docs/v3.0/21-AlphaRsiX-AlphaRsi数据库表与字段补充设计说明书.md)。
+使用回测 CLI 的 `--db-url` 时，先用同一个 PostgreSQL 库启动开启 `ALPHARSIX_DB_ENABLED=true` 的控制面，等 Flyway 完成普通库迁移。Compose 的 `db` profile 只负责初始化 V1 基线。升级、历史数据识别及 Webhook 密钥要求见[数据库设计说明书](docs/v3.0/03-AlphaRsiX-数据库与表字段设计说明书.md#phase1-archive)，α-Rsi 补充表结构（V7～V11）见[α-Rsi 数据库补充设计](docs/v3.0/21-AlphaRsiX-AlphaRsi数据库表与字段补充设计说明书.md)。
 
 ```bash
 docker build -f alpharsix/Dockerfile .
