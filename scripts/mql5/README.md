@@ -1,11 +1,22 @@
+# MT5 MQL5 桥接与研究脚本目录指南（本机 Windows 零 DLL）
+
+## 目录索引
+
+| 路径 | 用途 | 适用环境与边界 |
+|---|---|---|
+| `AlpharsixBridgeEA.mq5` / `AlpharsixSwitchClient.mqh` | 轻量心跳桥接 EA 与业务 EA 三行开仓许可头文件（`X-MT5-Control-Protocol: 2`） | 实盘/模拟盘只读监控与策略开关（仅控新开仓，不远程下单或强平） |
+| `AlpharsixExportTrain.mq5` / `AlpharsixBacktestExporter.mqh` / `AlpharsixBacktestCurve.mqh` | MT5 回测净值曲线与训练样本导出工具 | 离线回测导出 |
+| [AlphaRsi/](AlphaRsi/README.md) | α-Rsi 策略自进化公共无业务 SDK（`Core/` 只读 SHA-256 锁定 + `Slots/` 受控变异 + `CAlphaDealLifecycleTracker` 开平仓配对） | 回测/实盘同源埋点与隔离 Portable Tester 自进化（零 DLL、严格 `shift >= 1`） |
+| [AlphaRsiNewsDemo/](AlphaRsiNewsDemo/README.md) | 黄金高影响新闻事件三秒顺势研究试点独立 DEMO EA（含日历门禁、执行护栏与日志） | **仅限隔离 DEMO 账户研究验证**，严禁直接用于实盘 |
+
+---
+
 # MT5 策略开关与实盘盈亏桥接部署指南（本机 Windows 零 DLL）
 
-本目录提供两个零外部依赖的 MQL5 文件。它们通过终端开关提供新开仓许可，并上报只读盈亏。
+本目录根目录提供两个零外部依赖的 MQL5 桥接文件。它们通过终端开关提供新开仓许可，并上报只读盈亏。
 
 * `AlpharsixBridgeEA.mq5` — 挂在 MT5 任意一个图表上的轻量心跳桥接 EA（每秒上报账户/持仓/今日平仓盈亏，并拉取网页端策略开关写入 MT5 全局变量）。
 * `AlpharsixSwitchClient.mqh` — 业务 EA 引入的 3 行开关读取头文件。
-
----
 
 ## 快速接入（3 步）
 
