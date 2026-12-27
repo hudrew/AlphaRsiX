@@ -44,6 +44,13 @@ _DEFAULT_FACTOR_KEYS: frozenset[str] = frozenset(
         "hold_duration_sec",
         "mins_to_high_impact_event",
         "mins_since_high_impact_event",
+        "ema_slope_m5_atr",
+        "rsi14_m5_norm",
+        "ret_5bar_m5_atr",
+        "atr_m1_m5_ratio",
+        "bar_body_ratio_m1",
+        "wick_rejection_m1",
+        "tick_vol_ratio_60",
     }
 )
 
