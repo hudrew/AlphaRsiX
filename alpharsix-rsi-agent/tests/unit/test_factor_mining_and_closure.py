@@ -460,3 +460,70 @@ def test_non_monotonic_band_mining_embargo_rule_fdr_and_strategist_dedup() -> No
     )
     assert l3_second.l3_exit is not None
     assert l3_second.l3_exit.model_dump() != l3_first.l3_exit.model_dump()
+
+
+def test_rejection_aware_pareto_optuna_and_redteam_critic_hardening() -> None:
+    from alpharsix_rsi.agents.nodes.critic import evaluate_hypothesis_critic
+    from alpharsix_rsi.analytics.optuna_search import (
+        compute_pareto_front_indices,
+        suggest_l1_params_with_engine,
+    )
+    from alpharsix_rsi.domain.schemas import CriticReviewRequest, HypothesisSpec
+
+    # 1. 3D non-dominated Pareto front separates trade-off elites from dominated trials
+    trials = [
+        {"final_verdict": "PASSED", "fitness_score": 2.0, "oos_metrics": {"wfa_profitable_fold_ratio": 0.70}, "stress_metrics": {"pf": 1.25}, "params": {"p_hot": 0.2, "p_cold": 5.0}},
+        {"final_verdict": "PASSED", "fitness_score": 1.6, "oos_metrics": {"wfa_profitable_fold_ratio": 0.90}, "stress_metrics": {"pf": 1.45}, "params": {"p_hot": 0.3, "p_cold": 5.0}},
+        {"final_verdict": "PASSED", "fitness_score": 1.4, "oos_metrics": {"wfa_profitable_fold_ratio": 0.65}, "stress_metrics": {"pf": 1.20}, "params": {"p_hot": 0.25, "p_cold": 5.0}},  # dominated by #0
+        {"final_verdict": "REJECTED_GATES", "reject_code": "GATE_PLATEAU", "fitness_score": 0.0, "params": {"p_hot": 0.9, "p_cold": 5.0}},
+    ]
+    front = compute_pareto_front_indices(trials)
+    assert front == [0, 1]
+
+    bounds = {
+        "p_hot": {"min": 0.1, "max": 1.0, "step": 0.05},
+        "p_cold": {"min": 1.0, "max": 10.0, "step": 0.5},
+        "p_unused": {"min": 1.0, "max": 5.0, "step": 0.5},
+    }
+    suggested, engine = suggest_l1_params_with_engine(bounds, trials, max_mutated_params=2, seed=7)
+    assert len(suggested) == 2
+    assert engine in {"optuna-tpe", "deterministic-local-fallback"}
+    for k, v in suggested.items():
+        assert bounds[k]["min"] <= v <= bounds[k]["max"]
+
+    # 2. Red-team Critic rejects HOLDOUT-peeking, single-date overfit, and $price hardcoding
+    holdout_hyp = HypothesisSpec(
+        title="Tune threshold using HOLDOUT window",
+        target_slot="L2_DSL",
+        rationale="Use holdout to optimize spread cutoff",
+        evidence_summary="Observed 100 trades on XAUUSD",
+        proposed_change="Calibrate spread_atr_ratio on holdout set",
+        falsification_criteria="OOS expectancy > 0.15R and stress PF >= 1.20",
+    )
+    res_ho = evaluate_hypothesis_critic(CriticReviewRequest(hypothesis=holdout_hyp, mutated_param_count=1))
+    assert res_ho.verdict == "REJECTED"
+    assert any("HOLDOUT" in r for r in res_ho.reasons)
+
+    date_hyp = HypothesisSpec(
+        title="Skip bad historical day",
+        target_slot="L2_DSL",
+        rationale="Exclude outlier drawdown day",
+        evidence_summary="Observed 120 trades with drawdown on one date",
+        proposed_change="exclude 2026-03-12 from entry filter",
+        falsification_criteria="WFA OOS expectancy > 0.10R across >= 60% folds",
+    )
+    res_dt = evaluate_hypothesis_critic(CriticReviewRequest(hypothesis=date_hyp, mutated_param_count=1))
+    assert res_dt.verdict == "REJECTED"
+    assert any("单一历史日期" in r for r in res_dt.reasons)
+
+    dollar_hyp = HypothesisSpec(
+        title="Gold level cap",
+        target_slot="L2_DSL",
+        rationale="Avoid entries above $2850",
+        evidence_summary="Observed 120 trades on XAUUSD",
+        proposed_change="Block buys when price exceeds $2850",
+        falsification_criteria="WFA OOS expectancy > 0.10R across >= 60% folds",
+    )
+    res_px = evaluate_hypothesis_critic(CriticReviewRequest(hypothesis=dollar_hyp, mutated_param_count=1))
+    assert res_px.verdict == "REJECTED"
+    assert any("绝对价位" in r for r in res_px.reasons)

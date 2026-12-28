@@ -813,5 +813,50 @@ class AlphaRsiServiceTest {
         assertEquals("CAUSAL_LEAKAGE_DETECTED", causalRec.trial().rejectCode());
         assertEquals("Leaky L2 candidate", causalRec.trial().hypothesis().get("title"));
         assertEquals("Slots/AlphaEntryFilter.mqh", causalRec.trial().slotRelPath());
+
+        // 4. 3D Pareto front filtering retains non-dominated elites and drops dominated candidates
+        var tDomA = new AlphaRsiDtos.TrialRecord(
+                "trl_p1", camp.campaignId(), 1, 10, null, Map.of(), "L2_DSL", "", "1".repeat(64), null,
+                true, Map.of(), "APPROVED", "ok", true, 0, null,
+                Map.of(), Map.of("wfa_profitable_fold_ratio", 0.70), Map.of("pf", 1.25), Map.of(),
+                Map.of("passed", true), 2.0, 0.9, "PASSED", null, null, null, 0, 1L, t0);
+        var tDomB = new AlphaRsiDtos.TrialRecord(
+                "trl_p2", camp.campaignId(), 2, 11, null, Map.of(), "L2_DSL", "", "2".repeat(64), null,
+                true, Map.of(), "APPROVED", "ok", true, 0, null,
+                Map.of(), Map.of("wfa_profitable_fold_ratio", 0.90), Map.of("pf", 1.50), Map.of(),
+                Map.of("passed", true), 1.6, 0.9, "PASSED", null, null, null, 0, 1L, t0);
+        var tDominated = new AlphaRsiDtos.TrialRecord(
+                "trl_p3", camp.campaignId(), 3, 12, null, Map.of(), "L2_DSL", "", "3".repeat(64), null,
+                true, Map.of(), "APPROVED", "ok", true, 0, null,
+                Map.of(), Map.of("wfa_profitable_fold_ratio", 0.65), Map.of("pf", 1.20), Map.of(),
+                Map.of("passed", true), 1.5, 0.9, "PASSED", null, null, null, 0, 1L, t0);
+        var pareto = AlphaRsiCampaignOrchestrator.computeParetoFront(List.of(tDomA, tDomB, tDominated));
+        assertEquals(2, pareto.size());
+        assertTrue(pareto.stream().anyMatch(t -> "trl_p1".equals(t.trialId())));
+        assertTrue(pareto.stream().anyMatch(t -> "trl_p2".equals(t.trialId())));
+
+        // 5. Online drift RETIRE_SUGGESTED idempotently queues an OFFLINE CREATED retrain campaign (never auto-runs/live-edits)
+        int beforeCampaigns = store.listCampaigns().size();
+        var drift1 = service.evaluateAndSaveDrift(new AlphaRsiDtos.EvaluateDriftRequest(
+                "promo_active_ref", "DEMO", "DEMO_1", 0.35,
+                List.of(-0.9, -0.8, -0.7, -0.9, -0.6, -0.8, -0.7, -0.9, -0.8, -0.7),
+                List.of(0.1, 0.2, 0.3, 0.4, 0.5, 0.6),
+                List.of(0.9, 0.95, 0.92, 0.88, 0.96, 0.91),
+                0.5, 1.4));
+        assertEquals("RETIRE_SUGGESTED", drift1.driftState());
+        var retrainCamps = store.listCampaigns().stream()
+                .filter(c -> c.campaignName() != null && c.campaignName().startsWith("[Auto-Retrain]"))
+                .toList();
+        assertEquals(1, retrainCamps.size());
+        assertEquals("CREATED", retrainCamps.get(0).status());
+        assertEquals(beforeCampaigns + 1, store.listCampaigns().size());
+        // Second RETIRE_SUGGESTED drift event must be idempotent (does NOT duplicate queued retrain campaign)
+        service.evaluateAndSaveDrift(new AlphaRsiDtos.EvaluateDriftRequest(
+                "promo_active_ref", "DEMO", "DEMO_1", 0.35,
+                List.of(-0.9, -0.8, -0.7, -0.9, -0.6, -0.8, -0.7, -0.9, -0.8, -0.7),
+                List.of(0.1, 0.2, 0.3, 0.4, 0.5, 0.6),
+                List.of(0.9, 0.95, 0.92, 0.88, 0.96, 0.91),
+                0.5, 1.4));
+        assertEquals(beforeCampaigns + 1, store.listCampaigns().size());
     }
 }

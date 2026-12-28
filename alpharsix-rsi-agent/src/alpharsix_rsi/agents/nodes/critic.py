@@ -9,13 +9,22 @@ from alpharsix_rsi.harness.orchestration.memory_store import (
 )
 
 _ABS_PRICE_HINT_RE = re.compile(
-    r"(?:price|价位|价格|bid|ask|gold|xauusd)\s*(?:>|>=|<|<=|==|高于|低于|在)\s*[1-9]\d{2,}",
+    r"(?:(?:price|价位|价格|bid|ask|gold|xauusd)\s*(?:>|>=|<|<=|==|高于|低于|在)\s*[1-9]\d{2,}|\$[1-9]\d{2,})",
+    re.IGNORECASE,
+)
+_HOLDOUT_PEEK_RE = re.compile(
+    r"(?:holdout|blind\s*test|final_test|盲测集|盲测期).*(?:调参|选阈值|校准|fit|tune|optimize|calibrate)"
+    r"|(?:调参|选阈值|校准|fit|tune|optimize|calibrate).*(?:holdout|blind\s*test|final_test|盲测集|盲测期)",
+    re.IGNORECASE,
+)
+_SINGLE_DATE_OVERFIT_RE = re.compile(
+    r"(?:排除|跳过|避开|exclude|skip|block|filter\s+out)\s*(?:20\d{2}[-/]\d{1,2}[-/]\d{1,2})",
     re.IGNORECASE,
 )
 
 
 def evaluate_hypothesis_critic(req: CriticReviewRequest) -> CriticReviewResponse:
-    """Layer 2/4 Red-Team Critic: rejects non-falsifiable, absolute-price, high-DoF, or duplicate hypotheses."""
+    """Layer 2/4 Red-Team Critic: rejects non-falsifiable, absolute-price, HOLDOUT-peeking, date-overfit, high-DoF, or duplicate hypotheses."""
     reasons: list[str] = []
     hyp = req.hypothesis
 
@@ -28,6 +37,12 @@ def evaluate_hypothesis_critic(req: CriticReviewRequest) -> CriticReviewResponse
     combined = f"{hyp.title} {hyp.rationale} {hyp.proposed_change}"
     if _ABS_PRICE_HINT_RE.search(combined):
         reasons.append("检测到非平稳绝对价位硬编码倾向，请改用 ATR / EMA 无量纲特征。")
+
+    if _HOLDOUT_PEEK_RE.search(f"{combined} {hyp.evidence_summary}"):
+        reasons.append("红线拦截：检测到利用 HOLDOUT/盲测期 调参或选阈值企图（必须严格物理隔离）。")
+
+    if _SINGLE_DATE_OVERFIT_RE.search(combined):
+        reasons.append("检测到针对单一历史日期硬编码剔除的过拟合倾向，请改用无量纲波动/事件窗口特征。")
 
     if req.mutated_param_count > req.max_mutated_params:
         reasons.append(

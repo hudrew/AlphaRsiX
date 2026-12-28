@@ -30,18 +30,125 @@ def _extract_trial_params(trial: dict[str, Any]) -> dict[str, Any]:
     return parsed
 
 
+def _effective_trial_objective(trial: dict[str, Any]) -> float | None:
+    """Distinguish passing fitness (>0) from rejected trap zones (<0) for rejection-aware search."""
+    verdict = str(trial.get("final_verdict") or "").upper()
+    reject_code = str(trial.get("reject_code") or "").upper()
+    score = trial.get("fitness_score")
+    if isinstance(score, (int, float)) and math.isfinite(float(score)) and float(score) > 0.0:
+        return float(score)
+    if verdict in ("REJECTED_GATES", "REJECTED_GUARDRAIL", "FAILED_COMPILE"):
+        if reject_code in ("GATE_PLATEAU", "GATE_STRESS_COST", "CAUSAL_LEAKAGE_DETECTED", "GATE_CORRELATION"):
+            return -0.25
+        if reject_code in ("GATE_MIN_TRADES", "GATE_WFA_DECAY", "GATE_TRIMMED_EXPECTANCY"):
+            return -0.15
+        return -0.10
+    if isinstance(score, (int, float)) and math.isfinite(float(score)):
+        return float(score)
+    return None
+
+
+def _trial_objectives_3d(trial: dict[str, Any]) -> tuple[float, float, float]:
+    fit = float(trial.get("fitness_score") or 0.0)
+    raw_oos = trial.get("oos_metrics")
+    raw_stress = trial.get("stress_metrics")
+    oos_m: dict[str, Any] = raw_oos if isinstance(raw_oos, dict) else {}
+    stress_m: dict[str, Any] = raw_stress if isinstance(raw_stress, dict) else {}
+    wfa = float(oos_m.get("wfa_profitable_fold_ratio") or trial.get("wfa_profitable_fold_ratio") or 0.0)
+    spf = float(stress_m.get("pf") or trial.get("stress_pf") or 0.0)
+    return (fit, wfa, spf)
+
+
+def compute_pareto_front_indices(trials: list[dict[str, Any]]) -> list[int]:
+    """Return indices of non-dominated PASSED trials across (fitness, wfa_fold_ratio, stress_pf)."""
+    candidates: list[tuple[int, tuple[float, float, float]]] = []
+    for idx, t in enumerate(trials):
+        verdict = str(t.get("final_verdict") or "PASSED").upper()
+        fit = t.get("fitness_score")
+        if verdict == "PASSED" and isinstance(fit, (int, float)) and math.isfinite(float(fit)) and float(fit) > 0.0:
+            candidates.append((idx, _trial_objectives_3d(t)))
+    if not candidates:
+        return []
+
+    front: list[int] = []
+    for i_idx, obj_i in candidates:
+        dominated = False
+        for j_idx, obj_j in candidates:
+            if i_idx == j_idx:
+                continue
+            if (
+                obj_j[0] >= obj_i[0]
+                and obj_j[1] >= obj_i[1]
+                and obj_j[2] >= obj_i[2]
+                and (obj_j[0] > obj_i[0] or obj_j[1] > obj_i[1] or obj_j[2] > obj_i[2])
+            ):
+                dominated = True
+                break
+        if not dominated:
+            front.append(i_idx)
+    front.sort(key=lambda idx: float(trials[idx].get("fitness_score") or 0.0), reverse=True)
+    return front
+
+
+def _select_sensitive_keys(
+    candidate_keys: list[str],
+    past_trials: list[dict[str, Any]],
+    max_k: int,
+    rng: random.Random,
+) -> list[str]:
+    """Sensitivity-guided ε-greedy coordinate selection: 75% high-impact params, 25% under-explored params."""
+    if len(candidate_keys) <= max_k:
+        return list(candidate_keys)
+    scores: list[tuple[float, int, str]] = []
+    for k in candidate_keys:
+        xs: list[float] = []
+        ys: list[float] = []
+        for t in past_trials:
+            obj = _effective_trial_objective(t)
+            params = _extract_trial_params(t)
+            if obj is None or k not in params:
+                continue
+            try:
+                xv = float(params[k])
+            except (TypeError, ValueError):
+                continue
+            if math.isfinite(xv):
+                xs.append(xv)
+                ys.append(obj)
+        n = len(xs)
+        if n < 3:
+            # Give unexplored keys a slight exploration bonus so every parameter gets probed
+            scores.append((0.15, n, k))
+            continue
+        mx = sum(xs) / n
+        my = sum(ys) / n
+        cov = sum((x - mx) * (y - my) for x, y in zip(xs, ys))
+        vx = sum((x - mx) ** 2 for x in xs)
+        vy = sum((y - my) ** 2 for y in ys)
+        corr = abs(cov / math.sqrt(vx * vy)) if vx > 1e-12 and vy > 1e-12 else 0.0
+        scores.append((corr, n, k))
+
+    # 25% pure exploration on least-sampled coordinates; 75% top sensitivity
+    if rng.random() < 0.25:
+        scores.sort(key=lambda it: (it[1], rng.random()))
+    else:
+        scores.sort(key=lambda it: (-it[0], it[1], it[2]))
+    return [k for _, _, k in scores[:max_k]]
+
+
 def suggest_l1_params_with_engine(
     param_bounds: dict[str, Any],
     past_trials: list[dict[str, Any]],
     max_mutated_params: int = 3,
     seed: int = 42,
 ) -> tuple[dict[str, float], str]:
-    """Bounded L1 parameter suggestion using Optuna TPESampler when installed, with deterministic fallback."""
+    """Bounded L1 parameter suggestion using rejection-aware Optuna TPE + sensitivity coordinate selection."""
     if not param_bounds:
         return {}, "empty"
 
     keys = sorted(param_bounds.keys())
     max_k = max(1, min(max_mutated_params, len(keys)))
+    rng = random.Random(seed + len(past_trials) * 31)
 
     try:
         import optuna  # type: ignore[import-not-found]
@@ -74,11 +181,9 @@ def suggest_l1_params_with_engine(
 
         if distributions:
             for t in past_trials:
-                score = t.get("fitness_score")
+                obj = _effective_trial_objective(t)
                 raw_params = _extract_trial_params(t)
-                if not isinstance(score, (int, float)) or not math.isfinite(float(score)):
-                    continue
-                if not raw_params:
+                if obj is None or not raw_params:
                     continue
                 obs_params: dict[str, Any] = {}
                 obs_dists: dict[str, Any] = {}
@@ -100,52 +205,93 @@ def suggest_l1_params_with_engine(
                     frozen = optuna.trial.create_trial(
                         params=obs_params,
                         distributions=obs_dists,
-                        value=float(score),
+                        value=obj,
                     )
                     study.add_trial(frozen)
 
             trial = study.ask(distributions)
-            rng = random.Random(seed + len(past_trials) * 31)
-            chosen = rng.sample(sorted(distributions.keys()), k=min(max_k, len(distributions)))
+            chosen = _select_sensitive_keys(sorted(distributions.keys()), past_trials, min(max_k, len(distributions)), rng)
             return {k: round(float(trial.params[k]), 6) for k in chosen}, "optuna-tpe"
     except ImportError:
-        logger.debug("optuna is not installed; using deterministic local refinement fallback.")
+        logger.debug("optuna is not installed; using deterministic Pareto + repulsion fallback.")
     except (RuntimeError, ValueError, TypeError) as exc:
         logger.warning("Optuna TPE suggestion failed (%s); falling back to deterministic search.", exc)
 
-    rng = random.Random(seed + len(past_trials) * 31)
-    chosen = rng.sample(keys, k=max_k)
+    chosen = _select_sensitive_keys(keys, past_trials, max_k, rng)
 
-    best_trial = None
-    best_score = -1e18
+    pareto_indices = compute_pareto_front_indices(past_trials)
+    best_trial: dict[str, Any] | None = None
+    if pareto_indices:
+        best_trial = past_trials[pareto_indices[len(past_trials) % len(pareto_indices)]]
+    else:
+        best_score = -1e18
+        for t in past_trials:
+            obj = _effective_trial_objective(t)
+            if obj is not None and obj > best_score:
+                best_score = obj
+                best_trial = t
+
+    failed_param_sets: list[dict[str, float]] = []
     for t in past_trials:
-        score = t.get("fitness_score")
-        if isinstance(score, (int, float)) and math.isfinite(float(score)) and float(score) > best_score:
-            best_score = float(score)
-            best_trial = t
+        obj = _effective_trial_objective(t)
+        if obj is not None and obj < 0.0:
+            fp = _extract_trial_params(t)
+            if fp:
+                failed_param_sets.append({k: float(v) for k, v in fp.items() if isinstance(v, (int, float))})
 
-    suggested: dict[str, float] = {}
-    for k in chosen:
-        b = param_bounds.get(k, {})
-        if not isinstance(b, dict):
-            continue
-        lo = float(b.get("min", 0.0))
-        hi = float(b.get("max", 1.0))
-        if hi <= lo:
-            continue
-        step = float(b["step"]) if b.get("step") else None
+    def _sample_one() -> dict[str, float]:
+        cand: dict[str, float] = {}
         best_params = _extract_trial_params(best_trial) if best_trial else {}
-        if k in best_params:
-            center = float(best_params[k])
-            span = (hi - lo) * 0.15
-            val = min(hi, max(lo, center + rng.uniform(-span, span)))
-        else:
-            val = rng.uniform(lo, hi)
-        if step and step > 0:
-            val = lo + round((val - lo) / step) * step
-            val = min(hi, max(lo, val))
-        suggested[k] = round(val, 6)
-    return suggested, "deterministic-local-fallback"
+        for k in chosen:
+            b = param_bounds.get(k, {})
+            if not isinstance(b, dict):
+                continue
+            lo = float(b.get("min", 0.0))
+            hi = float(b.get("max", 1.0))
+            if hi <= lo:
+                continue
+            step = float(b["step"]) if b.get("step") else None
+            if k in best_params:
+                center = float(best_params[k])
+                span = (hi - lo) * 0.15
+                val = min(hi, max(lo, center + rng.uniform(-span, span)))
+            else:
+                val = rng.uniform(lo, hi)
+            if step and step > 0:
+                val = lo + round((val - lo) / step) * step
+                val = min(hi, max(lo, val))
+            cand[k] = round(val, 6)
+        return cand
+
+    def _min_norm_dist_to_failed(cand: dict[str, float]) -> float:
+        if not failed_param_sets:
+            return 1.0
+        min_d = 1e9
+        for fp in failed_param_sets:
+            sq = 0.0
+            cnt = 0
+            for k, val in cand.items():
+                if k in fp and isinstance(param_bounds.get(k), dict):
+                    lo = float(param_bounds[k].get("min", 0.0))
+                    hi = float(param_bounds[k].get("max", 1.0))
+                    span = max(1e-9, hi - lo)
+                    sq += ((val - fp[k]) / span) ** 2
+                    cnt += 1
+            if cnt > 0:
+                min_d = min(min_d, math.sqrt(sq / cnt))
+        return min_d
+
+    # Repulsion sampling: generate up to 8 candidates and pick the one farthest from rejected trap zones
+    best_cand = _sample_one()
+    best_dist = _min_norm_dist_to_failed(best_cand)
+    if failed_param_sets:
+        for _ in range(7):
+            c = _sample_one()
+            d = _min_norm_dist_to_failed(c)
+            if d > best_dist:
+                best_dist = d
+                best_cand = c
+    return best_cand, "deterministic-local-fallback"
 
 
 def suggest_l1_params(

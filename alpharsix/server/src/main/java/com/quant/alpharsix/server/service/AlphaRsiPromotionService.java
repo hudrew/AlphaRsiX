@@ -160,59 +160,78 @@ public class AlphaRsiPromotionService {
         Double expectedSlip = req.expectedSlippagePips();
         Double liveAvgSlip = req.liveAvgSlippagePips();
 
-        // WP-2.4 auto-query mode: pull recent LIVE/DEMO EXECUTED snapshots & trial OOS baseline when arrays omitted
-        if (liveRs.isEmpty()) {
-            AlphaRsiDtos.CandidatePromotionRecord promo = store.getPromotion(promoId);
-            if (promo != null) {
-                AlphaRsiDtos.EaProfileRecord profile = store.getProfile(promo.profileId());
-                Long magic = profile != null ? profile.magicNumber() : null;
-                List<AlphaRsiDtos.SnapshotRecord> recent = store.querySnapshots(
-                        promo.symbol(), runMode, magic, "EXECUTED", null, null);
-                int windowSize = Math.min(30, recent.size());
-                List<AlphaRsiDtos.SnapshotRecord> tail = windowSize > 0
-                        ? recent.subList(recent.size() - windowSize, recent.size())
-                        : List.of();
-                liveRs = tail.stream()
-                        .map(AlphaRsiDtos.SnapshotRecord::rMultiple)
+        // WP-2.4 auto-query mode: pull recent LIVE/DEMO EXECUTED snapshots, multi-factor worst-case PSI, & trial OOS baseline
+        AlphaRsiDtos.CandidatePromotionRecord promo = store.getPromotion(promoId);
+        if (liveRs.isEmpty() && promo != null) {
+            AlphaRsiDtos.EaProfileRecord profile = store.getProfile(promo.profileId());
+            Long magic = profile != null ? profile.magicNumber() : null;
+            List<AlphaRsiDtos.SnapshotRecord> recent = store.querySnapshots(
+                    promo.symbol(), runMode, magic, "EXECUTED", null, null);
+            int windowSize = Math.min(30, recent.size());
+            List<AlphaRsiDtos.SnapshotRecord> tail = windowSize > 0
+                    ? recent.subList(recent.size() - windowSize, recent.size())
+                    : List.of();
+            liveRs = tail.stream()
+                    .map(AlphaRsiDtos.SnapshotRecord::rMultiple)
+                    .filter(v -> v != null && Double.isFinite(v))
+                    .toList();
+            if (liveAvgSlip == null) {
+                var slips = tail.stream()
+                        .map(AlphaRsiDtos.SnapshotRecord::expectedSlippagePips)
                         .filter(v -> v != null && Double.isFinite(v))
                         .toList();
+                if (!slips.isEmpty()) {
+                    liveAvgSlip = round4(slips.stream().mapToDouble(Double::doubleValue).average().orElse(0.0));
+                }
+            }
+            List<AlphaRsiDtos.SnapshotRecord> btSnaps = (baselineFeatures.isEmpty() || expectedSlip == null)
+                    ? store.querySnapshots(promo.symbol(), "BACKTEST", magic, "EXECUTED", null, null)
+                    : List.of();
+            if (expectedSlip == null && !btSnaps.isEmpty()) {
+                var btSlips = btSnaps.stream()
+                        .map(AlphaRsiDtos.SnapshotRecord::expectedSlippagePips)
+                        .filter(v -> v != null && Double.isFinite(v))
+                        .toList();
+                if (!btSlips.isEmpty()) {
+                    expectedSlip = round4(btSlips.stream().mapToDouble(Double::doubleValue).average().orElse(0.5));
+                }
+            }
+            if (liveFeatures.isEmpty() && baselineFeatures.isEmpty() && !tail.isEmpty() && !btSnaps.isEmpty()) {
+                // Evaluate 3 orthogonal feature dimensions (ATR rank, spread ratio, 5s impulse) and monitor worst-drifted dimension
+                List<java.util.function.Function<AlphaRsiDtos.SnapshotRecord, Double>> extractors = List.of(
+                        AlphaRsiDtos.SnapshotRecord::atrPctRank60m,
+                        AlphaRsiDtos.SnapshotRecord::spreadAtrRatio,
+                        AlphaRsiDtos.SnapshotRecord::move5sAtrRatio
+                );
+                double worstPsi = -1.0;
+                for (var ext : extractors) {
+                    List<Double> bVals = btSnaps.stream().map(ext).filter(v -> v != null && Double.isFinite(v)).toList();
+                    List<Double> lVals = tail.stream().map(ext).filter(v -> v != null && Double.isFinite(v)).toList();
+                    double candPsi = computePsiLocally(bVals, lVals);
+                    if (candPsi > worstPsi) {
+                        worstPsi = candPsi;
+                        baselineFeatures = bVals;
+                        liveFeatures = lVals;
+                    }
+                }
+            } else {
                 if (liveFeatures.isEmpty()) {
                     liveFeatures = tail.stream()
                             .map(AlphaRsiDtos.SnapshotRecord::atrPctRank60m)
                             .filter(v -> v != null && Double.isFinite(v))
                             .toList();
                 }
-                if (liveAvgSlip == null) {
-                    var slips = tail.stream()
-                            .map(AlphaRsiDtos.SnapshotRecord::expectedSlippagePips)
-                            .filter(v -> v != null && Double.isFinite(v))
-                            .toList();
-                    if (!slips.isEmpty()) {
-                        liveAvgSlip = round4(slips.stream().mapToDouble(Double::doubleValue).average().orElse(0.0));
-                    }
-                }
                 if (baselineFeatures.isEmpty()) {
-                    List<AlphaRsiDtos.SnapshotRecord> btSnaps = store.querySnapshots(
-                            promo.symbol(), "BACKTEST", magic, "EXECUTED", null, null);
                     baselineFeatures = btSnaps.stream()
                             .map(AlphaRsiDtos.SnapshotRecord::atrPctRank60m)
                             .filter(v -> v != null && Double.isFinite(v))
                             .toList();
-                    if (expectedSlip == null) {
-                        var btSlips = btSnaps.stream()
-                                .map(AlphaRsiDtos.SnapshotRecord::expectedSlippagePips)
-                                .filter(v -> v != null && Double.isFinite(v))
-                                .toList();
-                        if (!btSlips.isEmpty()) {
-                            expectedSlip = round4(btSlips.stream().mapToDouble(Double::doubleValue).average().orElse(0.5));
-                        }
-                    }
                 }
-                AlphaRsiDtos.TrialRecord trial = store.getTrial(promo.trialId());
-                if (Math.abs(oosBaselineExp) < 1e-9 && trial != null && trial.oosMetrics() != null) {
-                    Double expVal = nullableDouble(trial.oosMetrics(), "expectancy");
-                    if (expVal != null) oosBaselineExp = expVal;
-                }
+            }
+            AlphaRsiDtos.TrialRecord trial = store.getTrial(promo.trialId());
+            if (Math.abs(oosBaselineExp) < 1e-9 && trial != null && trial.oosMetrics() != null) {
+                Double expVal = nullableDouble(trial.oosMetrics(), "expectancy");
+                if (expVal != null) oosBaselineExp = expVal;
             }
         }
 
@@ -265,6 +284,12 @@ public class AlphaRsiPromotionService {
         );
         AlphaRsiDtos.DriftSnapshotRecord saved = store.insertDriftSnapshot(rec);
 
+        // Online decay -> idempotently queue OFFLINE retrain campaign in CREATED state (NEVER auto-starts or touches LIVE)
+        String queuedRetrainCampaignId = null;
+        if ("RETIRE_SUGGESTED".equals(state) && promo != null) {
+            queuedRetrainCampaignId = ensureOfflineRetrainQueued(promo, saved);
+        }
+
         // Read-only drift alert notification via AdminEventBus (NEVER modifies live parameters or disables trading)
         if (("WARN".equals(state) || "RETIRE_SUGGESTED".equals(state)) && portalContext != null) {
             Map<String, Object> alertPayload = new LinkedHashMap<>();
@@ -277,9 +302,76 @@ public class AlphaRsiPromotionService {
             alertPayload.put("cusumStat", saved.cusumStat());
             alertPayload.put("slippageOverrunRatio", saved.slippageOverrunRatio());
             alertPayload.put("autoLiveChangeAllowed", false);
+            if (queuedRetrainCampaignId != null) {
+                alertPayload.put("queuedRetrainCampaignId", queuedRetrainCampaignId);
+            }
             portalContext.publishEvent("ALPHA_RSI_DRIFT_ALERT", alertPayload);
         }
         return saved;
+    }
+
+    private String ensureOfflineRetrainQueued(
+            AlphaRsiDtos.CandidatePromotionRecord promo,
+            AlphaRsiDtos.DriftSnapshotRecord drift) {
+        if (promo == null || promo.profileId() == null || promo.profileId().isBlank()) {
+            return null;
+        }
+        AlphaRsiDtos.EaProfileRecord profile = store.getProfile(promo.profileId());
+        if (profile == null) {
+            return null;
+        }
+        for (AlphaRsiDtos.CampaignRecord existing : store.listCampaigns()) {
+            if (promo.profileId().equals(existing.profileId())
+                    && ("CREATED".equals(existing.status()) || "RUNNING".equals(existing.status()))
+                    && existing.campaignName() != null && existing.campaignName().startsWith("[Auto-Retrain]")) {
+                return existing.campaignId();
+            }
+        }
+        long now = System.currentTimeMillis();
+        long dayMs = 86_400_000L;
+        long validEnd = now;
+        long validStart = validEnd - 14 * dayMs;
+        int embargoSec = 3600;
+        long trainEnd = validStart - (long) embargoSec * 1000L;
+        long trainStart = trainEnd - 30 * dayMs;
+        String campId = "camp_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+        String reason = "在线漂移衰退 (" + drift.driftId() + ", PSI=" + drift.psiScore()
+                + ", CUSUM=" + drift.cusumStat() + ") 自动排队离线再进化（CREATED 待审，严禁自动热改实盘）";
+        AlphaRsiDtos.CampaignRecord queued = new AlphaRsiDtos.CampaignRecord(
+                campId,
+                "[Auto-Retrain] " + promo.symbol() + " (" + drift.driftId() + ")",
+                promo.profileId(),
+                null,
+                promo.symbol(),
+                "L2_DSL",
+                "TRAIN_VALID",
+                trainStart,
+                trainEnd,
+                validStart,
+                validEnd,
+                embargoSec,
+                4,
+                Map.of(),
+                Map.of("maxTotalTokens", 200_000, "earlyStopPatience", 5, "maxWallTimeMin", 120),
+                10,
+                0,
+                0,
+                0L,
+                null,
+                null,
+                "CREATED",
+                reason,
+                "drift-radar-auto-queue",
+                now,
+                now,
+                null,
+                null,
+                null
+        );
+        store.upsertCampaign(queued);
+        log.info("Queued offline α-Rsi retrain campaign {} for profile {} after RETIRE_SUGGESTED drift {}",
+                campId, promo.profileId(), drift.driftId());
+        return campId;
     }
 
     private static double computePsiLocally(List<Double> expectedRaw, List<Double> actualRaw) {

@@ -185,17 +185,31 @@
             <span class="mono">{{ formatTrialGeneSummary(row) }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="结果" width="140">
+        <el-table-column label="结果" width="175">
           <template #default="{ row }">
             <el-tag size="small" :type="row.finalVerdict === 'PASSED' ? 'success' : 'danger'">
               {{ row.finalVerdict }}
             </el-tag>
+            <el-tag
+              v-if="paretoTrialIds.has(row.trialId)"
+              size="small"
+              type="warning"
+              effect="plain"
+              style="margin-left: 4px"
+            >
+              Pareto
+            </el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="Fitness" width="95">
+        <el-table-column label="Fitness" width="90">
           <template #default="{ row }">{{ row.fitnessScore != null ? row.fitnessScore.toFixed(4) : '-' }}</template>
         </el-table-column>
-        <el-table-column label="多重检验折损" width="105">
+        <el-table-column label="OOS t / DSR" width="115">
+          <template #default="{ row }">
+            <span class="mono">{{ formatOosSignificance(row) }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="多重检验折损" width="100">
           <template #default="{ row }">{{ row.deflatedPenalty != null ? row.deflatedPenalty.toFixed(4) : '-' }}</template>
         </el-table-column>
         <el-table-column prop="rejectDetail" label="门禁/拦截说明" min-width="200" show-overflow-tooltip />
@@ -277,6 +291,46 @@ function formatTrialGeneSummary(row: TrialRecord): string {
     .join(', ');
   return `${parentTag} · ${kv}`;
 }
+
+function formatOosSignificance(row: TrialRecord): string {
+  const gv = row.gatesVerdict as Record<string, unknown> | undefined;
+  const tVal = gv && typeof gv.oos_t_stat === 'number' ? gv.oos_t_stat : null;
+  const dsr = gv && typeof gv.deflated_sharpe_ratio === 'number' ? gv.deflated_sharpe_ratio : null;
+  if (tVal == null && dsr == null) return '-';
+  const tStr = tVal != null ? `t=${tVal.toFixed(2)}` : '';
+  const dStr = dsr != null ? `${Math.round(dsr * 100)}%` : '';
+  return [tStr, dStr].filter(Boolean).join(' / ');
+}
+
+const paretoTrialIds = computed<Set<string>>(() => {
+  const passed = trials.value.filter(
+    (t) => t.finalVerdict === 'PASSED' && typeof t.fitnessScore === 'number' && t.fitnessScore > 0
+  );
+  const objs = passed.map((t) => {
+    const oos = (t.oosMetrics || {}) as Record<string, unknown>;
+    const stress = (t.stressMetrics || {}) as Record<string, unknown>;
+    return [
+      Number(t.fitnessScore ?? 0),
+      Number(oos.wfa_profitable_fold_ratio ?? 0),
+      Number(stress.pf ?? 0)
+    ];
+  });
+  const ids = new Set<string>();
+  for (let i = 0; i < passed.length; i++) {
+    const a = objs[i];
+    let dominated = false;
+    for (let j = 0; j < passed.length; j++) {
+      if (i === j) continue;
+      const b = objs[j];
+      if (b[0] >= a[0] && b[1] >= a[1] && b[2] >= a[2] && (b[0] > a[0] || b[1] > a[1] || b[2] > a[2])) {
+        dominated = true;
+        break;
+      }
+    }
+    if (!dominated) ids.add(passed[i].trialId);
+  }
+  return ids;
+});
 const loading = ref(false);
 const createVisible = ref(false);
 const activeSeedDraft = ref<SeedCampaignDraft | null>(null);

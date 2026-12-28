@@ -284,6 +284,12 @@ public class AlphaRsiCampaignOrchestrator {
                 item.put("reject_code", tr.rejectCode());
                 item.put("fitness_score", tr.fitnessScore());
                 item.put("mutation_diff_text", tr.mutationDiffText());
+                if (tr.oosMetrics() != null && !tr.oosMetrics().isEmpty()) {
+                    item.put("oos_metrics", tr.oosMetrics());
+                }
+                if (tr.stressMetrics() != null && !tr.stressMetrics().isEmpty()) {
+                    item.put("stress_metrics", tr.stressMetrics());
+                }
                 if (tr.mutatedParams() != null && !tr.mutatedParams().isEmpty()) {
                     item.put("params", tr.mutatedParams());
                 }
@@ -1751,22 +1757,98 @@ public class AlphaRsiCampaignOrchestrator {
             AlphaRsiDtos.CampaignRecord campaign,
             List<AlphaRsiDtos.TrialRecord> historyTrials,
             int consecutiveNoImprove) {
-        List<AlphaRsiDtos.TrialRecord> elites = historyTrials.stream()
+        List<AlphaRsiDtos.TrialRecord> passed = historyTrials.stream()
                 .filter(t -> "PASSED".equals(t.finalVerdict())
                         && t.artifactContent() != null && !t.artifactContent().isBlank()
-                        && t.fitnessScore() != null)
-                .sorted(java.util.Comparator.comparingDouble(
-                        (AlphaRsiDtos.TrialRecord t) -> t.fitnessScore() != null ? t.fitnessScore() : 0.0).reversed())
-                .limit(3)
+                        && t.fitnessScore() != null && t.fitnessScore() > 0.0)
                 .toList();
-        if (!elites.isEmpty()) {
-            // Exploit best elite normally; rotate through Top-3 elite pool when stalled >= 2 generations
-            int idx = consecutiveNoImprove >= 2 ? ((campaign.currentGeneration() + consecutiveNoImprove) % elites.size()) : 0;
-            return elites.get(idx);
+        if (!passed.isEmpty()) {
+            List<AlphaRsiDtos.TrialRecord> paretoFront = computeParetoFront(passed);
+            List<AlphaRsiDtos.TrialRecord> pool = !paretoFront.isEmpty() ? paretoFront : passed;
+            if (consecutiveNoImprove >= 2 && pool.size() > 1) {
+                // Escape local optima by rotating across Pareto front ordered by crowding distance
+                List<AlphaRsiDtos.TrialRecord> diverse = orderByCrowdingDistanceDesc(pool);
+                int idx = (campaign.currentGeneration() + consecutiveNoImprove) % diverse.size();
+                return diverse.get(idx);
+            }
+            return pool.stream()
+                    .max(java.util.Comparator.comparingDouble(t -> t.fitnessScore() != null ? t.fitnessScore() : 0.0))
+                    .orElse(pool.get(0));
         }
         return (campaign.bestTrialId() != null && !campaign.bestTrialId().isBlank())
                 ? store.getTrial(campaign.bestTrialId())
                 : null;
+    }
+
+    static List<AlphaRsiDtos.TrialRecord> computeParetoFront(List<AlphaRsiDtos.TrialRecord> trials) {
+        if (trials == null || trials.isEmpty()) return List.of();
+        List<double[]> objs = new ArrayList<>(trials.size());
+        for (AlphaRsiDtos.TrialRecord t : trials) {
+            double fit = t.fitnessScore() != null ? t.fitnessScore() : 0.0;
+            double wfa = (t.oosMetrics() != null && nullableDouble(t.oosMetrics(), "wfa_profitable_fold_ratio") != null)
+                    ? nullableDouble(t.oosMetrics(), "wfa_profitable_fold_ratio") : 0.0;
+            double spf = (t.stressMetrics() != null && nullableDouble(t.stressMetrics(), "pf") != null)
+                    ? nullableDouble(t.stressMetrics(), "pf") : 0.0;
+            objs.add(new double[]{fit, wfa, spf});
+        }
+        List<AlphaRsiDtos.TrialRecord> front = new ArrayList<>();
+        for (int i = 0; i < trials.size(); i++) {
+            double[] a = objs.get(i);
+            boolean dominated = false;
+            for (int j = 0; j < trials.size(); j++) {
+                if (i == j) continue;
+                double[] b = objs.get(j);
+                if (b[0] >= a[0] && b[1] >= a[1] && b[2] >= a[2]
+                        && (b[0] > a[0] || b[1] > a[1] || b[2] > a[2])) {
+                    dominated = true;
+                    break;
+                }
+            }
+            if (!dominated) {
+                front.add(trials.get(i));
+            }
+        }
+        return front;
+    }
+
+    private static List<AlphaRsiDtos.TrialRecord> orderByCrowdingDistanceDesc(List<AlphaRsiDtos.TrialRecord> front) {
+        int m = front.size();
+        if (m <= 2) return front;
+        double[][] objs = new double[m][3];
+        for (int i = 0; i < m; i++) {
+            AlphaRsiDtos.TrialRecord t = front.get(i);
+            objs[i][0] = t.fitnessScore() != null ? t.fitnessScore() : 0.0;
+            objs[i][1] = (t.oosMetrics() != null && nullableDouble(t.oosMetrics(), "wfa_profitable_fold_ratio") != null)
+                    ? nullableDouble(t.oosMetrics(), "wfa_profitable_fold_ratio") : 0.0;
+            objs[i][2] = (t.stressMetrics() != null && nullableDouble(t.stressMetrics(), "pf") != null)
+                    ? nullableDouble(t.stressMetrics(), "pf") : 0.0;
+        }
+        double[] dist = new double[m];
+        for (int dim = 0; dim < 3; dim++) {
+            final int d = dim;
+            List<Integer> idxOrder = new ArrayList<>(m);
+            for (int i = 0; i < m; i++) idxOrder.add(i);
+            idxOrder.sort(java.util.Comparator.comparingDouble(i -> objs[i][d]));
+            dist[idxOrder.get(0)] = Double.POSITIVE_INFINITY;
+            dist[idxOrder.get(m - 1)] = Double.POSITIVE_INFINITY;
+            double span = objs[idxOrder.get(m - 1)][d] - objs[idxOrder.get(0)][d];
+            if (span <= 1e-12) continue;
+            for (int k = 1; k < m - 1; k++) {
+                int cur = idxOrder.get(k);
+                if (Double.isFinite(dist[cur])) {
+                    dist[cur] += (objs[idxOrder.get(k + 1)][d] - objs[idxOrder.get(k - 1)][d]) / span;
+                }
+            }
+        }
+        List<Integer> ranked = new ArrayList<>(m);
+        for (int i = 0; i < m; i++) ranked.add(i);
+        ranked.sort((a, b) -> {
+            int cmp = Double.compare(dist[b], dist[a]);
+            return cmp != 0 ? cmp : Double.compare(objs[b][0], objs[a][0]);
+        });
+        List<AlphaRsiDtos.TrialRecord> out = new ArrayList<>(m);
+        for (int i : ranked) out.add(front.get(i));
+        return out;
     }
 
     private Double computeMaxCorrelationWithActiveStrategies(
