@@ -527,3 +527,43 @@ def test_rejection_aware_pareto_optuna_and_redteam_critic_hardening() -> None:
     res_px = evaluate_hypothesis_critic(CriticReviewRequest(hypothesis=dollar_hyp, mutated_param_count=1))
     assert res_px.verdict == "REJECTED"
     assert any("绝对价位" in r for r in res_px.reasons)
+
+    # 3. Rejection-aware objective must penalize rejected trials even when they have positive fitness_score
+    from alpharsix_rsi.analytics.optuna_search import _effective_trial_objective
+
+    rejected_pos = {
+        "final_verdict": "REJECTED_GATES",
+        "reject_code": "GATE_PLATEAU",
+        "fitness_score": 2.4,
+    }
+    assert _effective_trial_objective(rejected_pos) == -0.25
+
+    # 4. Missing verdict and NaN metrics must NOT pollute Pareto front
+    dirty_trials = [
+        {"fitness_score": 3.0, "oos_metrics": {"wfa_profitable_fold_ratio": 0.95}, "stress_metrics": {"pf": 1.8}},
+        {
+            "final_verdict": "PASSED",
+            "fitness_score": 1.8,
+            "oos_metrics": {"wfa_profitable_fold_ratio": float("nan")},
+            "stress_metrics": {"pf": 1.2},
+        },
+        {
+            "final_verdict": "PASSED",
+            "fitness_score": 2.0,
+            "oos_metrics": {"wfa_profitable_fold_ratio": 0.75},
+            "stress_metrics": {"pf": 1.3},
+        },
+    ]
+    assert compute_pareto_front_indices(dirty_trials) == [2]
+
+    # 5. Critic should NOT false-positive on risk money amounts or cross-sentence holdout isolation
+    safe_hyp = HypothesisSpec(
+        title="Tighten ATR spread gate with risk budget",
+        target_slot="L2_DSL",
+        rationale="Keep max loss $500 per day and strictly isolate holdout. Tune spread_atr_ratio on train only.",
+        evidence_summary="Observed 120 trades on XAUUSD with high spread drawdown",
+        proposed_change="Block entries when spread_atr_ratio > 0.25",
+        falsification_criteria="WFA OOS expectancy > 0.12R across >= 60% folds",
+    )
+    res_safe = evaluate_hypothesis_critic(CriticReviewRequest(hypothesis=safe_hyp, mutated_param_count=1))
+    assert res_safe.verdict == "APPROVED", f"Unexpected rejection: {res_safe.reasons}"
