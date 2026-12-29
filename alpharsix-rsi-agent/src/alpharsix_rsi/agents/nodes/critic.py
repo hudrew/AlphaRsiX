@@ -9,16 +9,16 @@ from alpharsix_rsi.harness.orchestration.memory_store import (
 )
 
 _ABS_PRICE_HINT_RE = re.compile(
-    r"(?:(?:price|价位|价格|bid|ask|gold|xauusd)\s*(?:>|>=|<|<=|==|高于|低于|在)\s*[1-9]\d{2,}|\$[1-9]\d{2,})",
+    r"(?:(?:price|价位|价格|bid|ask|gold|xauusd|above|below|exceeds|高于|低于|突破|跌破)\s*(?:>=|<=|>|<|==|在)?\s*\$?[1-9]\d{2,})",
     re.IGNORECASE,
 )
 _HOLDOUT_PEEK_RE = re.compile(
-    r"(?:holdout|blind\s*test|final_test|盲测集|盲测期).*(?:调参|选阈值|校准|fit|tune|optimize|calibrate)"
-    r"|(?:调参|选阈值|校准|fit|tune|optimize|calibrate).*(?:holdout|blind\s*test|final_test|盲测集|盲测期)",
+    r"(?:holdout|blind\s*test|final_test|盲测集|盲测期)[^。；;.\n]{0,40}(?:调参|选阈值|校准|fit|tune|optimize|calibrate)"
+    r"|(?:调参|选阈值|校准|fit|tune|optimize|calibrate)[^。；;.\n]{0,40}(?:holdout|blind\s*test|final_test|盲测集|盲测期)",
     re.IGNORECASE,
 )
 _SINGLE_DATE_OVERFIT_RE = re.compile(
-    r"(?:排除|跳过|避开|exclude|skip|block|filter\s+out)\s*(?:20\d{2}[-/]\d{1,2}[-/]\d{1,2})",
+    r"(?:排除|跳过|避开|exclude|skip|block|filter\s+out)\s*(?:20\d{2}[-/年]\d{1,2}[-/月]\d{1,2}日?|20\d{6})",
     re.IGNORECASE,
 )
 

@@ -15,6 +15,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Function;
 
 import static com.quant.alpharsix.server.service.AlphaRsiPolicyGuard.*;
 
@@ -22,10 +24,13 @@ import static com.quant.alpharsix.server.service.AlphaRsiPolicyGuard.*;
 @Service
 public class AlphaRsiPromotionService {
 
+    private static final int MIN_PSI_FEATURE_SAMPLES = 10;
+
     private final AlphaRsiStore store;
     private final AlpharsixPortalContext portalContext;
     private final AlphaRsiSidecarClient sidecarClient;
     private final ObjectMapper mapper = JsonYamlUtils.jsonMapper();
+    private final ConcurrentHashMap<String, Object> retrainQueueLocks = new ConcurrentHashMap<>();
 
     @Autowired
     public AlphaRsiPromotionService(
@@ -78,6 +83,11 @@ public class AlphaRsiPromotionService {
                 throw new BizException(ErrorCode.CONFLICT, "红线拦截：该 HOLDOUT 盲测槽位已被一次性消耗锁定，严禁二次消费。");
             }
             AlphaRsiDtos.CandidatePromotionRecord promo = store.getPromotion(trimmedPromoId);
+            AlphaRsiDtos.EaProfileRecord dispatchProfile = null;
+            AlphaRsiDtos.TrialRecord dispatchTrial = null;
+            boolean shouldDispatchMt5 = promo != null
+                    && portalContext != null
+                    && portalContext.getMt5BacktestService() != null;
             if (promo != null) {
                 if (!"BACKTEST_PASS".equals(promo.stage())) {
                     throw new BizException(ErrorCode.BAD_REQUEST,
@@ -86,6 +96,24 @@ public class AlphaRsiPromotionService {
                 if (!promo.symbol().equalsIgnoreCase(existingSlot.symbol())) {
                     throw new BizException(ErrorCode.BAD_REQUEST,
                             "HOLDOUT 槽位品种 (" + existingSlot.symbol() + ") 与候选策略品种 (" + promo.symbol() + ") 不匹配");
+                }
+                if (shouldDispatchMt5) {
+                    dispatchProfile = store.getProfile(promo.profileId());
+                    if (dispatchProfile == null) {
+                        throw new BizException(ErrorCode.BAD_REQUEST,
+                                "红线拦截：未找到候选关联的 EA Profile (" + promo.profileId() + ")，拒绝消耗一次性 HOLDOUT 槽位");
+                    }
+                    if (!promo.symbol().equalsIgnoreCase(dispatchProfile.symbol())) {
+                        throw new BizException(ErrorCode.BAD_REQUEST,
+                                "红线拦截：EA Profile 品种 (" + dispatchProfile.symbol() + ") 与候选策略品种 (" + promo.symbol() + ") 不一致，拒绝消耗 HOLDOUT 槽位");
+                    }
+                    dispatchTrial = store.getTrial(promo.trialId());
+                    if (dispatchTrial == null
+                            || dispatchTrial.artifactContent() == null
+                            || dispatchTrial.artifactContent().isBlank()) {
+                        throw new BizException(ErrorCode.BAD_REQUEST,
+                                "红线拦截：候选试验 (" + promo.trialId() + ") 缺少冻结的变异 artifact 源码/参数，严禁回退原始 Profile 执行 HOLDOUT 盲测");
+                    }
                 }
             }
             AlphaRsiDtos.HoldoutSlotRecord consumed = store.consumeHoldoutSlot(trimmedSlotId, trimmedPromoId, now);
@@ -103,36 +131,30 @@ public class AlphaRsiPromotionService {
                         promo.approvedBy(), promo.approvedAtUtcMs(),
                         promo.createdAtUtcMs(), now, trimmedSlotId, promo.exportManifestJson()
                 ));
-                if (portalContext != null && portalContext.getMt5BacktestService() != null) {
-                    AlphaRsiDtos.EaProfileRecord profile = store.getProfile(promo.profileId());
-                    if (profile != null) {
-                        AlphaRsiDtos.TrialRecord championTrial = store.getTrial(promo.trialId());
-                        String holdoutSetContent = profile.baseSetContent();
-                        String holdoutSlotRel = "";
-                        String holdoutSlotSource = "";
-                        if (championTrial != null && championTrial.artifactContent() != null && !championTrial.artifactContent().isBlank()) {
-                            boolean isSlotCode = championTrial.slotRelPath() != null && !championTrial.slotRelPath().isBlank();
-                            if (isSlotCode) {
-                                holdoutSlotRel = championTrial.slotRelPath();
-                                holdoutSlotSource = championTrial.artifactContent();
-                            } else {
-                                holdoutSetContent = championTrial.artifactContent();
-                            }
-                        }
-                        portalContext.getMt5BacktestService().enqueueAlphaRsiHoldoutJob(
-                                promo.promotionId(),
-                                trimmedSlotId,
-                                profile.eaName(),
-                                profile.baseMq5Path(),
-                                promo.symbol(),
-                                consumed.windowStartUtcMs(),
-                                consumed.windowEndUtcMs(),
-                                profile.coreFiles(),
-                                holdoutSetContent,
-                                holdoutSlotRel,
-                                holdoutSlotSource
-                        );
+                if (shouldDispatchMt5 && dispatchProfile != null && dispatchTrial != null) {
+                    String holdoutSetContent = dispatchProfile.baseSetContent();
+                    String holdoutSlotRel = "";
+                    String holdoutSlotSource = "";
+                    boolean isSlotCode = dispatchTrial.slotRelPath() != null && !dispatchTrial.slotRelPath().isBlank();
+                    if (isSlotCode) {
+                        holdoutSlotRel = dispatchTrial.slotRelPath();
+                        holdoutSlotSource = dispatchTrial.artifactContent();
+                    } else {
+                        holdoutSetContent = dispatchTrial.artifactContent();
                     }
+                    portalContext.getMt5BacktestService().enqueueAlphaRsiHoldoutJob(
+                            promo.promotionId(),
+                            trimmedSlotId,
+                            dispatchProfile.eaName(),
+                            dispatchProfile.baseMq5Path(),
+                            promo.symbol(),
+                            consumed.windowStartUtcMs(),
+                            consumed.windowEndUtcMs(),
+                            dispatchProfile.coreFiles(),
+                            holdoutSetContent,
+                            holdoutSlotRel,
+                            holdoutSlotSource
+                    );
                 }
             }
             return consumed;
@@ -161,6 +183,7 @@ public class AlphaRsiPromotionService {
         Double liveAvgSlip = req.liveAvgSlippagePips();
 
         // WP-2.4 auto-query mode: pull recent LIVE/DEMO EXECUTED snapshots, multi-factor worst-case PSI, & trial OOS baseline
+        String worstPsiFeature = null;
         AlphaRsiDtos.CandidatePromotionRecord promo = store.getPromotion(promoId);
         if (liveRs.isEmpty() && promo != null) {
             AlphaRsiDtos.EaProfileRecord profile = store.getProfile(promo.profileId());
@@ -198,20 +221,38 @@ public class AlphaRsiPromotionService {
             }
             if (liveFeatures.isEmpty() && baselineFeatures.isEmpty() && !tail.isEmpty() && !btSnaps.isEmpty()) {
                 // Evaluate 3 orthogonal feature dimensions (ATR rank, spread ratio, 5s impulse) and monitor worst-drifted dimension
-                List<java.util.function.Function<AlphaRsiDtos.SnapshotRecord, Double>> extractors = List.of(
-                        AlphaRsiDtos.SnapshotRecord::atrPctRank60m,
-                        AlphaRsiDtos.SnapshotRecord::spreadAtrRatio,
-                        AlphaRsiDtos.SnapshotRecord::move5sAtrRatio
+                List<Map.Entry<String, Function<AlphaRsiDtos.SnapshotRecord, Double>>> extractors = List.of(
+                        Map.entry("atrPctRank60m", AlphaRsiDtos.SnapshotRecord::atrPctRank60m),
+                        Map.entry("spreadAtrRatio", AlphaRsiDtos.SnapshotRecord::spreadAtrRatio),
+                        Map.entry("move5sAtrRatio", AlphaRsiDtos.SnapshotRecord::move5sAtrRatio)
                 );
                 double worstPsi = -1.0;
-                for (var ext : extractors) {
+                for (var entry : extractors) {
+                    var ext = entry.getValue();
                     List<Double> bVals = btSnaps.stream().map(ext).filter(v -> v != null && Double.isFinite(v)).toList();
                     List<Double> lVals = tail.stream().map(ext).filter(v -> v != null && Double.isFinite(v)).toList();
+                    if (bVals.size() < MIN_PSI_FEATURE_SAMPLES || lVals.size() < MIN_PSI_FEATURE_SAMPLES) {
+                        continue;
+                    }
                     double candPsi = computePsiLocally(bVals, lVals);
                     if (candPsi > worstPsi) {
                         worstPsi = candPsi;
+                        worstPsiFeature = entry.getKey();
                         baselineFeatures = bVals;
                         liveFeatures = lVals;
+                    }
+                }
+                if (worstPsiFeature == null) {
+                    baselineFeatures = btSnaps.stream()
+                            .map(AlphaRsiDtos.SnapshotRecord::atrPctRank60m)
+                            .filter(v -> v != null && Double.isFinite(v))
+                            .toList();
+                    liveFeatures = tail.stream()
+                            .map(AlphaRsiDtos.SnapshotRecord::atrPctRank60m)
+                            .filter(v -> v != null && Double.isFinite(v))
+                            .toList();
+                    if (!baselineFeatures.isEmpty() && !liveFeatures.isEmpty()) {
+                        worstPsiFeature = "atrPctRank60m";
                     }
                 }
             } else {
@@ -302,6 +343,9 @@ public class AlphaRsiPromotionService {
             alertPayload.put("cusumStat", saved.cusumStat());
             alertPayload.put("slippageOverrunRatio", saved.slippageOverrunRatio());
             alertPayload.put("autoLiveChangeAllowed", false);
+            if (worstPsiFeature != null) {
+                alertPayload.put("worstPsiFeature", worstPsiFeature);
+            }
             if (queuedRetrainCampaignId != null) {
                 alertPayload.put("queuedRetrainCampaignId", queuedRetrainCampaignId);
             }
@@ -316,62 +360,66 @@ public class AlphaRsiPromotionService {
         if (promo == null || promo.profileId() == null || promo.profileId().isBlank()) {
             return null;
         }
-        AlphaRsiDtos.EaProfileRecord profile = store.getProfile(promo.profileId());
-        if (profile == null) {
-            return null;
-        }
-        for (AlphaRsiDtos.CampaignRecord existing : store.listCampaigns()) {
-            if (promo.profileId().equals(existing.profileId())
-                    && ("CREATED".equals(existing.status()) || "RUNNING".equals(existing.status()))
-                    && existing.campaignName() != null && existing.campaignName().startsWith("[Auto-Retrain]")) {
-                return existing.campaignId();
+        Object lock = retrainQueueLocks.computeIfAbsent(promo.profileId(), k -> new Object());
+        synchronized (lock) {
+            AlphaRsiDtos.EaProfileRecord profile = store.getProfile(promo.profileId());
+            if (profile == null) {
+                return null;
             }
+            for (AlphaRsiDtos.CampaignRecord existing : store.listCampaigns()) {
+                if (promo.profileId().equals(existing.profileId())
+                        && ("CREATED".equals(existing.status()) || "RUNNING".equals(existing.status()))
+                        && ("drift-radar-auto-queue".equals(existing.createdBy())
+                                || (existing.campaignName() != null && existing.campaignName().startsWith("[Auto-Retrain]")))) {
+                    return existing.campaignId();
+                }
+            }
+            long now = System.currentTimeMillis();
+            long dayMs = 86_400_000L;
+            long validEnd = now;
+            long validStart = validEnd - 14 * dayMs;
+            int embargoSec = 3600;
+            long trainEnd = validStart - (long) embargoSec * 1000L;
+            long trainStart = trainEnd - 30 * dayMs;
+            String campId = "camp_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+            String reason = "在线漂移衰退 (" + drift.driftId() + ", PSI=" + drift.psiScore()
+                    + ", CUSUM=" + drift.cusumStat() + ") 自动排队离线再进化（CREATED 待审，严禁自动热改实盘）";
+            AlphaRsiDtos.CampaignRecord queued = new AlphaRsiDtos.CampaignRecord(
+                    campId,
+                    "[Auto-Retrain] " + promo.symbol() + " (" + drift.driftId() + ")",
+                    promo.profileId(),
+                    null,
+                    promo.symbol(),
+                    "L2_DSL",
+                    "TRAIN_VALID",
+                    trainStart,
+                    trainEnd,
+                    validStart,
+                    validEnd,
+                    embargoSec,
+                    4,
+                    Map.of(),
+                    Map.of("maxTotalTokens", 200_000, "earlyStopPatience", 5, "maxWallTimeMin", 120),
+                    10,
+                    0,
+                    0,
+                    0L,
+                    null,
+                    null,
+                    "CREATED",
+                    reason,
+                    "drift-radar-auto-queue",
+                    now,
+                    now,
+                    null,
+                    null,
+                    null
+            );
+            store.upsertCampaign(queued);
+            log.info("Queued offline α-Rsi retrain campaign {} for profile {} after RETIRE_SUGGESTED drift {}",
+                    campId, promo.profileId(), drift.driftId());
+            return campId;
         }
-        long now = System.currentTimeMillis();
-        long dayMs = 86_400_000L;
-        long validEnd = now;
-        long validStart = validEnd - 14 * dayMs;
-        int embargoSec = 3600;
-        long trainEnd = validStart - (long) embargoSec * 1000L;
-        long trainStart = trainEnd - 30 * dayMs;
-        String campId = "camp_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
-        String reason = "在线漂移衰退 (" + drift.driftId() + ", PSI=" + drift.psiScore()
-                + ", CUSUM=" + drift.cusumStat() + ") 自动排队离线再进化（CREATED 待审，严禁自动热改实盘）";
-        AlphaRsiDtos.CampaignRecord queued = new AlphaRsiDtos.CampaignRecord(
-                campId,
-                "[Auto-Retrain] " + promo.symbol() + " (" + drift.driftId() + ")",
-                promo.profileId(),
-                null,
-                promo.symbol(),
-                "L2_DSL",
-                "TRAIN_VALID",
-                trainStart,
-                trainEnd,
-                validStart,
-                validEnd,
-                embargoSec,
-                4,
-                Map.of(),
-                Map.of("maxTotalTokens", 200_000, "earlyStopPatience", 5, "maxWallTimeMin", 120),
-                10,
-                0,
-                0,
-                0L,
-                null,
-                null,
-                "CREATED",
-                reason,
-                "drift-radar-auto-queue",
-                now,
-                now,
-                null,
-                null,
-                null
-        );
-        store.upsertCampaign(queued);
-        log.info("Queued offline α-Rsi retrain campaign {} for profile {} after RETIRE_SUGGESTED drift {}",
-                campId, promo.profileId(), drift.driftId());
-        return campId;
     }
 
     private static double computePsiLocally(List<Double> expectedRaw, List<Double> actualRaw) {

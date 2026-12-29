@@ -835,6 +835,45 @@ class AlphaRsiServiceTest {
         assertTrue(pareto.stream().anyMatch(t -> "trl_p1".equals(t.trialId())));
         assertTrue(pareto.stream().anyMatch(t -> "trl_p2".equals(t.trialId())));
 
+        // 4b. 2-elite Pareto pool must rotate across both elites on consecutive stalled generations (no +2 parity stall)
+        var tDomAWithArt = new AlphaRsiDtos.TrialRecord(
+                "trl_p1", camp.campaignId(), 1, 10, null, Map.of(), "L2_DSL", "", "1".repeat(64), null,
+                true, Map.of(), "APPROVED", "ok", true, 0, null,
+                Map.of(), Map.of("wfa_profitable_fold_ratio", 0.70), Map.of("pf", 1.25), Map.of(),
+                Map.of("passed", true), 2.0, 0.9, "PASSED", null, null, null, 0, 1L, t0,
+                Map.of(), "// art A", "Slots/AlphaEntryFilter.mqh");
+        var tDomBWithArt = new AlphaRsiDtos.TrialRecord(
+                "trl_p2", camp.campaignId(), 2, 11, null, Map.of(), "L2_DSL", "", "2".repeat(64), null,
+                true, Map.of(), "APPROVED", "ok", true, 0, null,
+                Map.of(), Map.of("wfa_profitable_fold_ratio", 0.90), Map.of("pf", 1.50), Map.of(),
+                Map.of("passed", true), 1.6, 0.9, "PASSED", null, null, null, 0, 1L, t0,
+                Map.of(), "// art B", "Slots/AlphaEntryFilter.mqh");
+        var mockSidecarForPareto = mock(AlphaRsiSidecarClient.class);
+        var guardForPareto = new AlphaRsiPolicyGuard(store, props, portalCtx, mockSidecarForPareto);
+        var orchForPareto = new AlphaRsiCampaignOrchestrator(store, portalCtx, mockSidecarForPareto,
+                (com.quant.alpharsix.server.framework.web.SseEventGateway) null, guardForPareto);
+        var pickGen3 = orchForPareto.selectEliteParentTrial(camp, List.of(tDomAWithArt, tDomBWithArt), 2);
+        var pickGen4 = orchForPareto.selectEliteParentTrial(camp, List.of(tDomAWithArt, tDomBWithArt), 3);
+        assertNotNull(pickGen3);
+        assertNotNull(pickGen4);
+        assertNotEquals(pickGen3.trialId(), pickGen4.trialId(), "2-elite Pareto rotation must alternate across stalled gens");
+        orchForPareto.shutdownOrchestrator();
+
+        // 4c. Fail-closed HOLDOUT dispatch: missing candidate artifact must reject BEFORE consuming single-use HOLDOUT slot
+        var mockMt5ForGuard = mock(com.quant.alpharsix.backtest.admin.Mt5BacktestService.class);
+        var wiredPortal = mock(AlpharsixPortalContext.class);
+        when(wiredPortal.getMt5BacktestService()).thenReturn(mockMt5ForGuard);
+        var promoSvcGuard = new AlphaRsiPromotionService(store, wiredPortal, mockSidecarForPareto);
+        store.appendTrial(tDomA); // artifactContent is null
+        store.upsertPromotion(new AlphaRsiDtos.CandidatePromotionRecord(
+                "promo_no_art", tDomA.trialId(), camp.profileId(), "XAUUSD", "BACKTEST_PASS",
+                null, null, Map.of(), null, null, 0, null, "ok", null, null, t0, t0, null, null));
+        var guardSlot = promoSvcGuard.registerHoldoutSlot(new AlphaRsiDtos.CreateHoldoutSlotRequest(
+                "XAUUSD", t0 + 30 * day, t0 + 40 * day, "e".repeat(64)));
+        assertThrows(BizException.class, () -> promoSvcGuard.consumeHoldoutSlot(guardSlot.holdoutSlotId(), "promo_no_art"));
+        assertEquals("AVAILABLE", store.getHoldoutSlot(guardSlot.holdoutSlotId()).status(),
+                "Failed fail-closed HOLDOUT check must NOT consume single-use slot");
+
         // 5. Online drift RETIRE_SUGGESTED idempotently queues an OFFLINE CREATED retrain campaign (never auto-runs/live-edits)
         int beforeCampaigns = store.listCampaigns().size();
         var drift1 = service.evaluateAndSaveDrift(new AlphaRsiDtos.EvaluateDriftRequest(

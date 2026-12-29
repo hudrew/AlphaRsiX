@@ -1753,22 +1753,22 @@ public class AlphaRsiCampaignOrchestrator {
         return sum / kept;
     }
 
-    private AlphaRsiDtos.TrialRecord selectEliteParentTrial(
+    AlphaRsiDtos.TrialRecord selectEliteParentTrial(
             AlphaRsiDtos.CampaignRecord campaign,
             List<AlphaRsiDtos.TrialRecord> historyTrials,
             int consecutiveNoImprove) {
         List<AlphaRsiDtos.TrialRecord> passed = historyTrials.stream()
                 .filter(t -> "PASSED".equals(t.finalVerdict())
                         && t.artifactContent() != null && !t.artifactContent().isBlank()
-                        && t.fitnessScore() != null && t.fitnessScore() > 0.0)
+                        && t.fitnessScore() != null && Double.isFinite(t.fitnessScore()) && t.fitnessScore() > 0.0)
                 .toList();
         if (!passed.isEmpty()) {
             List<AlphaRsiDtos.TrialRecord> paretoFront = computeParetoFront(passed);
             List<AlphaRsiDtos.TrialRecord> pool = !paretoFront.isEmpty() ? paretoFront : passed;
             if (consecutiveNoImprove >= 2 && pool.size() > 1) {
-                // Escape local optima by rotating across Pareto front ordered by crowding distance
+                // Escape local optima by rotating across Pareto front ordered by crowding distance (+1 step per stalled gen)
                 List<AlphaRsiDtos.TrialRecord> diverse = orderByCrowdingDistanceDesc(pool);
-                int idx = (campaign.currentGeneration() + consecutiveNoImprove) % diverse.size();
+                int idx = Math.floorMod(consecutiveNoImprove - 2, diverse.size());
                 return diverse.get(idx);
             }
             return pool.stream()
@@ -1780,16 +1780,20 @@ public class AlphaRsiCampaignOrchestrator {
                 : null;
     }
 
+    private static double[] extractObjectives3d(AlphaRsiDtos.TrialRecord t) {
+        double fit = (t.fitnessScore() != null && Double.isFinite(t.fitnessScore())) ? t.fitnessScore() : 0.0;
+        Double wfaVal = t.oosMetrics() != null ? nullableDouble(t.oosMetrics(), "wfa_profitable_fold_ratio") : null;
+        double wfa = (wfaVal != null && Double.isFinite(wfaVal)) ? wfaVal : 0.0;
+        Double spfVal = t.stressMetrics() != null ? nullableDouble(t.stressMetrics(), "pf") : null;
+        double spf = (spfVal != null && Double.isFinite(spfVal)) ? spfVal : 0.0;
+        return new double[]{fit, wfa, spf};
+    }
+
     static List<AlphaRsiDtos.TrialRecord> computeParetoFront(List<AlphaRsiDtos.TrialRecord> trials) {
         if (trials == null || trials.isEmpty()) return List.of();
         List<double[]> objs = new ArrayList<>(trials.size());
         for (AlphaRsiDtos.TrialRecord t : trials) {
-            double fit = t.fitnessScore() != null ? t.fitnessScore() : 0.0;
-            double wfa = (t.oosMetrics() != null && nullableDouble(t.oosMetrics(), "wfa_profitable_fold_ratio") != null)
-                    ? nullableDouble(t.oosMetrics(), "wfa_profitable_fold_ratio") : 0.0;
-            double spf = (t.stressMetrics() != null && nullableDouble(t.stressMetrics(), "pf") != null)
-                    ? nullableDouble(t.stressMetrics(), "pf") : 0.0;
-            objs.add(new double[]{fit, wfa, spf});
+            objs.add(extractObjectives3d(t));
         }
         List<AlphaRsiDtos.TrialRecord> front = new ArrayList<>();
         for (int i = 0; i < trials.size(); i++) {
@@ -1816,12 +1820,7 @@ public class AlphaRsiCampaignOrchestrator {
         if (m <= 2) return front;
         double[][] objs = new double[m][3];
         for (int i = 0; i < m; i++) {
-            AlphaRsiDtos.TrialRecord t = front.get(i);
-            objs[i][0] = t.fitnessScore() != null ? t.fitnessScore() : 0.0;
-            objs[i][1] = (t.oosMetrics() != null && nullableDouble(t.oosMetrics(), "wfa_profitable_fold_ratio") != null)
-                    ? nullableDouble(t.oosMetrics(), "wfa_profitable_fold_ratio") : 0.0;
-            objs[i][2] = (t.stressMetrics() != null && nullableDouble(t.stressMetrics(), "pf") != null)
-                    ? nullableDouble(t.stressMetrics(), "pf") : 0.0;
+            objs[i] = extractObjectives3d(front.get(i));
         }
         double[] dist = new double[m];
         for (int dim = 0; dim < 3; dim++) {

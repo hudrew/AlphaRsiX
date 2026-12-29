@@ -30,32 +30,44 @@ def _extract_trial_params(trial: dict[str, Any]) -> dict[str, Any]:
     return parsed
 
 
+def _safe_finite(val: Any, default: float = 0.0) -> float:
+    try:
+        f = float(val)
+        return f if math.isfinite(f) else default
+    except (TypeError, ValueError):
+        return default
+
+
 def _effective_trial_objective(trial: dict[str, Any]) -> float | None:
     """Distinguish passing fitness (>0) from rejected trap zones (<0) for rejection-aware search."""
     verdict = str(trial.get("final_verdict") or "").upper()
     reject_code = str(trial.get("reject_code") or "").upper()
-    score = trial.get("fitness_score")
-    if isinstance(score, (int, float)) and math.isfinite(float(score)) and float(score) > 0.0:
-        return float(score)
     if verdict in ("REJECTED_GATES", "REJECTED_GUARDRAIL", "FAILED_COMPILE"):
         if reject_code in ("GATE_PLATEAU", "GATE_STRESS_COST", "CAUSAL_LEAKAGE_DETECTED", "GATE_CORRELATION"):
             return -0.25
         if reject_code in ("GATE_MIN_TRADES", "GATE_WFA_DECAY", "GATE_TRIMMED_EXPECTANCY"):
             return -0.15
         return -0.10
+    score = trial.get("fitness_score")
     if isinstance(score, (int, float)) and math.isfinite(float(score)):
         return float(score)
     return None
 
 
 def _trial_objectives_3d(trial: dict[str, Any]) -> tuple[float, float, float]:
-    fit = float(trial.get("fitness_score") or 0.0)
+    fit = _safe_finite(trial.get("fitness_score"), 0.0)
     raw_oos = trial.get("oos_metrics")
     raw_stress = trial.get("stress_metrics")
     oos_m: dict[str, Any] = raw_oos if isinstance(raw_oos, dict) else {}
     stress_m: dict[str, Any] = raw_stress if isinstance(raw_stress, dict) else {}
-    wfa = float(oos_m.get("wfa_profitable_fold_ratio") or trial.get("wfa_profitable_fold_ratio") or 0.0)
-    spf = float(stress_m.get("pf") or trial.get("stress_pf") or 0.0)
+    wfa_raw = oos_m.get("wfa_profitable_fold_ratio")
+    if wfa_raw is None:
+        wfa_raw = trial.get("wfa_profitable_fold_ratio")
+    spf_raw = stress_m.get("pf")
+    if spf_raw is None:
+        spf_raw = trial.get("stress_pf")
+    wfa = _safe_finite(wfa_raw, 0.0)
+    spf = _safe_finite(spf_raw, 0.0)
     return (fit, wfa, spf)
 
 
@@ -63,7 +75,7 @@ def compute_pareto_front_indices(trials: list[dict[str, Any]]) -> list[int]:
     """Return indices of non-dominated PASSED trials across (fitness, wfa_fold_ratio, stress_pf)."""
     candidates: list[tuple[int, tuple[float, float, float]]] = []
     for idx, t in enumerate(trials):
-        verdict = str(t.get("final_verdict") or "PASSED").upper()
+        verdict = str(t.get("final_verdict") or "").upper()
         fit = t.get("fitness_score")
         if verdict == "PASSED" and isinstance(fit, (int, float)) and math.isfinite(float(fit)) and float(fit) > 0.0:
             candidates.append((idx, _trial_objectives_3d(t)))
@@ -86,7 +98,7 @@ def compute_pareto_front_indices(trials: list[dict[str, Any]]) -> list[int]:
                 break
         if not dominated:
             front.append(i_idx)
-    front.sort(key=lambda idx: float(trials[idx].get("fitness_score") or 0.0), reverse=True)
+    front.sort(key=lambda idx: _safe_finite(trials[idx].get("fitness_score"), 0.0), reverse=True)
     return front
 
 
@@ -99,14 +111,21 @@ def _select_sensitive_keys(
     """Sensitivity-guided ε-greedy coordinate selection: 75% high-impact params, 25% under-explored params."""
     if len(candidate_keys) <= max_k:
         return list(candidate_keys)
+    parsed_trials: list[tuple[float, dict[str, Any]]] = []
+    for t in past_trials:
+        obj = _effective_trial_objective(t)
+        if obj is None:
+            continue
+        params = _extract_trial_params(t)
+        if params:
+            parsed_trials.append((obj, params))
+
     scores: list[tuple[float, int, str]] = []
     for k in candidate_keys:
         xs: list[float] = []
         ys: list[float] = []
-        for t in past_trials:
-            obj = _effective_trial_objective(t)
-            params = _extract_trial_params(t)
-            if obj is None or k not in params:
+        for obj, params in parsed_trials:
+            if k not in params:
                 continue
             try:
                 xv = float(params[k])

@@ -303,16 +303,23 @@ function formatOosSignificance(row: TrialRecord): string {
 }
 
 const paretoTrialIds = computed<Set<string>>(() => {
+  const safeNum = (v: unknown): number => {
+    const n = Number(v ?? 0);
+    return Number.isFinite(n) ? n : 0;
+  };
   const passed = trials.value.filter(
-    (t) => t.finalVerdict === 'PASSED' && typeof t.fitnessScore === 'number' && t.fitnessScore > 0
+    (t) => t.finalVerdict === 'PASSED'
+      && typeof t.fitnessScore === 'number'
+      && Number.isFinite(t.fitnessScore)
+      && t.fitnessScore > 0
   );
   const objs = passed.map((t) => {
     const oos = (t.oosMetrics || {}) as Record<string, unknown>;
     const stress = (t.stressMetrics || {}) as Record<string, unknown>;
     return [
-      Number(t.fitnessScore ?? 0),
-      Number(oos.wfa_profitable_fold_ratio ?? 0),
-      Number(stress.pf ?? 0)
+      safeNum(t.fitnessScore),
+      safeNum(oos.wfa_profitable_fold_ratio),
+      safeNum(stress.pf)
     ];
   });
   const ids = new Set<string>();
