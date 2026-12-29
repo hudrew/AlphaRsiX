@@ -20,6 +20,7 @@
 | 如何看黄金分时、长短周期与图表工具 | [17 黄金分时与多周期图表实施方案](17-AlphaRsiX-黄金分时与多周期图表实施方案.md) | 参考价、波动、收盘形态、绘图及量价资料准入 | ✅ 图表核心能力已落地；未核验原生报价或量时不显示对应指标 |
 | 如何使用 α-Rsi 策略自进化工作台与协处理器 | [18 总体架构](18-AlphaRsiX-AlphaRsi自进化总体架构与Phase1规格说明书.md) · [19 Python 架构](19-AlphaRsiX-Python-AI-Harness工程架构设计说明书.md) · [20 页面设计](20-AlphaRsiX-AlphaRsi前端页面设计说明书.md) · [21 数据与接入](21-AlphaRsiX-AlphaRsi数据库表与字段补充设计说明书.md) | 从 `/alpha-rsi` 与 [协处理器运行指南](../../alpharsix-rsi-agent/README.md) 进入 | ✅ Phase 1–4、V7～V11 迁移、23 个无量纲因果因子、TRAIN-Only Purge 隔断、正交/区间/规则级 BH-FDR 挖掘、L2/L3 Stage-0 预筛去重、Stage D 动态因果检验与 DSR 遥测代码已落地；独立盲测、真实 MT5 Tester 与生产验收待验证 |
 | α-Rsi 全链路审查问题如何分批整改闭环 | [22 全链路整改与闭环实施方案](22-AlphaRsiX-AlphaRsi全链路整改与闭环实施方案.md) | 按 Batch 1（止血主干）→ Batch 2（真实闭环）→ Batch 3（量化与体验精修）落地并核对验证矩阵 | ✅ Batch 1–3、Sidecar/仓储/变异器解耦与共享因子 SSOT（`config/alpha-rsi-factors.yaml`）、V10–V11 基因遗传与在途派发持久化、TRAIN-Only BH-FDR 挖掘 + Stage-0/Stage D 闭环代码与离线测试已落地；PG 集成及隔离 MT5/HOLDOUT/DEMO 真实验收待完成 |
+| EA 策略如何按不可变版本组织参数、试验与跨战役历史 | [23 EA 策略版本管理与自进化隔离优化方案](23-AlphaRsiX-EA策略版本管理与自进化隔离优化方案.md) | 核对 Profile 原地覆盖风险，按 P0 → P3 分阶段冻结版本与战役、隔离旧证据、迁移及验收 | 📝 设计提案，尚未实施；不替代现有门禁与真实 Tester 验收 |
 | 黄金高影响新闻事件三秒顺势试点如何验证 | [黄金事件三秒顺势研究试点](../news-event-momentum-pilot.md) · [独立 DEMO EA](../../scripts/mql5/AlphaRsiNewsDemo/README.md) | 离线 Tick/事件试点评估与隔离 DEMO 账户快照同步 | ✅ 离线试点脚本、隔离 DEMO EA 与快照同步已落地；待模拟盘样本统计验证 |
 
 ## 历史归档文档（旧盈利因子研究链路，已退场）
