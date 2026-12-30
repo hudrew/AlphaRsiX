@@ -1,12 +1,12 @@
 package com.quant.alpharsix.server.controller;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.quant.alpharsix.backtest.admin.ConfigHistoryService;
 import com.quant.alpharsix.backtest.admin.Mt5StrategyControlService;
 import com.quant.alpharsix.server.dto.ControlPlaneDtos;
 import com.quant.alpharsix.server.framework.aop.AuditLog;
 import com.quant.alpharsix.server.framework.util.JsonYamlUtils;
 import com.quant.alpharsix.server.framework.web.RawResponse;
-import com.quant.alpharsix.server.service.AlpharsixPortalContext;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
@@ -34,7 +34,7 @@ import java.util.Map;
 @RequiredArgsConstructor
 public class Mt5TradingController {
 
-    private final AlpharsixPortalContext ctx;
+    private final ConfigHistoryService configHistoryService;
     private final Mt5StrategyControlService mt5ControlService;
     private final ObjectMapper jsonMapper = JsonYamlUtils.jsonMapper();
 
@@ -71,7 +71,7 @@ public class Mt5TradingController {
     @PutMapping("/api/mt5/global")
     @AuditLog(module = "MT5TRADING", action = "putGlobal")
     public Map<String, Object> putGlobal(@RequestBody Map<String, Object> body) throws IOException {
-        ctx.snapshotConfigBeforeWrite("mt5_strategies", "global_update");
+        snapshotConfig("global_update");
         return mt5ControlService.updateGlobalSettings(body);
     }
 
@@ -80,7 +80,7 @@ public class Mt5TradingController {
     @ResponseStatus(HttpStatus.CREATED)
     @AuditLog(module = "MT5TRADING", action = "postStrategies")
     public Map<String, Object> postStrategies(@RequestBody Map<String, Object> body) throws IOException {
-        ctx.snapshotConfigBeforeWrite("mt5_strategies", "create_strategy");
+        snapshotConfig("create_strategy");
         Mt5StrategyControlService.StrategyConfig st =
                 jsonMapper.convertValue(body, Mt5StrategyControlService.StrategyConfig.class);
         return mt5ControlService.upsertStrategy(null, st);
@@ -93,7 +93,7 @@ public class Mt5TradingController {
             @PathVariable String strategyId,
             @Valid @RequestBody ControlPlaneDtos.Mt5StrategyModeRequest req
     ) throws IOException {
-        ctx.snapshotConfigBeforeWrite("mt5_strategies", "switch_mode");
+        snapshotConfig("switch_mode");
         String mode = req.desiredMode() != null && !req.desiredMode().isBlank()
                 ? req.desiredMode()
                 : (req.mode() != null ? req.mode() : "");
@@ -108,7 +108,7 @@ public class Mt5TradingController {
             @PathVariable String strategyId,
             @RequestBody Map<String, Object> body
     ) throws IOException {
-        ctx.snapshotConfigBeforeWrite("mt5_strategies", "update_strategy");
+        snapshotConfig("update_strategy");
         Mt5StrategyControlService.StrategyConfig st =
                 jsonMapper.convertValue(body, Mt5StrategyControlService.StrategyConfig.class);
         return mt5ControlService.upsertStrategy(strategyId, st);
@@ -118,8 +118,14 @@ public class Mt5TradingController {
     @DeleteMapping("/api/mt5/strategies/{strategyId}")
     @AuditLog(module = "MT5TRADING", action = "deleteStrategies")
     public Map<String, Object> deleteStrategies(@PathVariable String strategyId) throws IOException {
-        ctx.snapshotConfigBeforeWrite("mt5_strategies", "delete_strategy");
+        snapshotConfig("delete_strategy");
         return mt5ControlService.deleteStrategy(strategyId);
+    }
+
+    private void snapshotConfig(String reason) {
+        if (configHistoryService != null) {
+            configHistoryService.snapshotBeforeWrite("mt5_strategies", reason);
+        }
     }
 
     @Operation(summary = "启停内置本机 MT5 联调模拟器")

@@ -1,7 +1,7 @@
 package com.quant.alpharsix.server.controller;
 
+import com.quant.alpharsix.backtest.admin.AdminEventBus;
 import com.quant.alpharsix.server.framework.aop.AuditLog;
-import com.quant.alpharsix.server.service.AlpharsixPortalContext;
 import com.quant.alpharsix.server.service.UiPreferencesService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -21,7 +21,7 @@ import java.util.Map;
 @RequiredArgsConstructor
 public class UiPreferencesController {
     private final UiPreferencesService preferences;
-    private final AlpharsixPortalContext ctx;
+    private final AdminEventBus eventBus;
 
     @Operation(summary = "Read UI preferences")
     @GetMapping
@@ -34,7 +34,9 @@ public class UiPreferencesController {
     @PutMapping
     public Map<String, Object> putPreferences(@RequestBody(required = false) Object body) throws IOException {
         var response = preferences.update(body);
-        ctx.publishEvent("CONFIG_CHANGED", Map.of("configKey", "ui_preferences"));
+        if (eventBus != null) {
+            eventBus.publish("CONFIG_CHANGED", Map.of("configKey", "ui_preferences"));
+        }
         return response;
     }
 }

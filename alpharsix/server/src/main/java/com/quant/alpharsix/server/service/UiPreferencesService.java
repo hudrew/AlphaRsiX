@@ -1,7 +1,9 @@
 package com.quant.alpharsix.server.service;
 
+import com.quant.alpharsix.backtest.admin.ConfigHistoryService;
 import com.quant.alpharsix.common.api.ErrorCode;
 import com.quant.alpharsix.common.exception.BizAssert;
+import com.quant.alpharsix.server.framework.config.AlpharsixServerProperties;
 import com.quant.alpharsix.server.framework.util.JsonYamlUtils;
 import com.quant.alpharsix.server.framework.util.SafePathUtils;
 import lombok.RequiredArgsConstructor;
@@ -34,11 +36,12 @@ public class UiPreferencesService {
     private static final Set<Integer> WINDOWS = Set.of(0, 60, 120, 240);
     private static final Set<String> CHART_KEYS = Set.of("overlays", "subMode", "candleWindow");
 
-    private final AlpharsixPortalContext ctx;
+    private final AlpharsixServerProperties properties;
+    private final ConfigHistoryService configHistoryService;
     private final Object ioLock = new Object();
 
     public Map<String, Object> read() throws IOException {
-        Path path = ctx.getUiPreferencesPath();
+        Path path = properties.resolveSiblingConfig("ui-preferences.yaml");
         synchronized (ioLock) {
             return response(readDocument(path), path, false);
         }
@@ -46,7 +49,7 @@ public class UiPreferencesService {
 
     public Map<String, Object> update(Object body) throws IOException {
         var update = parseUpdate(body);
-        Path path = ctx.getUiPreferencesPath();
+        Path path = properties.resolveSiblingConfig("ui-preferences.yaml");
         require(path != null, "UI preferences path is unavailable");
         synchronized (ioLock) {
             var document = readDocument(path);
@@ -60,7 +63,9 @@ public class UiPreferencesService {
             document.put(UPDATED_AT, nowUtc);
             String yaml = "# Managed by Alpharsix Admin Portal (" + nowUtc + ")\n"
                     + JsonYamlUtils.writeYaml(document);
-            ctx.snapshotConfigBeforeWrite("ui_preferences", "ui_save");
+            if (configHistoryService != null) {
+                configHistoryService.snapshotBeforeWrite("ui_preferences", "ui_save");
+            }
             SafePathUtils.writeStringAtomic(path, yaml);
             return response(document, path, true);
         }
