@@ -1,0 +1,254 @@
+package com.quant.alpharsix.server.service;
+
+import com.quant.alpharsix.server.dto.AlphaRsiDtos;
+import lombok.extern.slf4j.Slf4j;
+
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+
+import static com.quant.alpharsix.server.service.AlphaRsiPolicyGuard.nullableDouble;
+import static com.quant.alpharsix.server.service.AlphaRsiPolicyGuard.sha256Hex;
+
+/**
+ * Candidate parent selector (3D Pareto + crowding-distance rotation), version-compatible history collector,
+ * L1 bounded mutation planner, and consecutive-failure counter extracted from
+ * {@link AlphaRsiCampaignOrchestrator} (Architecture Refactoring Plan P1-A2).
+ */
+@Slf4j
+final class CampaignCandidatePlanner {
+
+    private final AlphaRsiStore store;
+    private final AlphaRsiSidecarClient sidecarClient;
+
+    CampaignCandidatePlanner(AlphaRsiStore store, AlphaRsiSidecarClient sidecarClient) {
+        this.store = store;
+        this.sidecarClient = sidecarClient;
+    }
+
+    Map<String, Object> proposeL1Mutation(
+            AlphaRsiDtos.CampaignRecord campaign,
+            AlphaRsiDtos.EaProfileRecord profile,
+            int generation,
+            int maxMutatedParams,
+            Map<String, Object> hypothesis) {
+        Map<String, Object> pyPayload = new LinkedHashMap<>();
+        pyPayload.put("symbol", campaign.symbol());
+        pyPayload.put("dataset_role", campaign.datasetRole());
+        pyPayload.put("generation", generation);
+        pyPayload.put("base_set_content", profile.baseSetContent());
+        pyPayload.put("param_bounds", profile.paramBounds());
+        pyPayload.put("max_mutated_params", maxMutatedParams);
+        if (hypothesis != null) pyPayload.put("hypothesis", hypothesis);
+
+        var remote = sidecarClient != null ? sidecarClient.proposeL1(pyPayload) : java.util.Optional.<Map<String, Object>>empty();
+        if (remote.isPresent()) {
+            return remote.get();
+        }
+        log.warn("Python AI Harness unavailable for propose-l1, using deterministic Java fallback");
+        String fallbackDiff = "--- base.set (" + campaign.symbol() + ")\n+++ gen_" + generation + ".set\n; java deterministic fallback";
+        return Map.of(
+                "mutation_diff_text", fallbackDiff,
+                "artifact_sha256", sha256Hex(profile.baseSetContent() + "\n;gen=" + generation),
+                "rationale", "Java deterministic L1 fallback for gen " + generation
+        );
+    }
+
+    /**
+     * Collects history trials for optimizer guidance strictly within the SAME immutable strategyVersionId
+     * and compatible search space / baseSet / symbol / level / policy / datasetVersion (Doc 23 §4.1–§4.2).
+     */
+    List<AlphaRsiDtos.TrialRecord> collectCompatibleVersionHistory(
+            AlphaRsiDtos.CampaignRecord current,
+            List<AlphaRsiDtos.TrialRecord> currentCampaignTrials,
+            int limit) {
+        List<AlphaRsiDtos.TrialRecord> out = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        if (currentCampaignTrials != null) {
+            for (AlphaRsiDtos.TrialRecord t : currentCampaignTrials) {
+                if (out.size() >= limit) return out;
+                if (seen.add(t.trialId())) {
+                    out.add(t);
+                }
+            }
+        }
+        if (current == null
+                || current.legacyUnverified()
+                || current.strategyVersionId() == null
+                || current.strategyVersionId().isBlank()
+                || out.size() >= limit) {
+            return out;
+        }
+        for (AlphaRsiDtos.CampaignRecord sibling : store.listCampaignsByVersion(current.strategyVersionId())) {
+            if (sibling.campaignId().equals(current.campaignId()) || sibling.legacyUnverified()) {
+                continue;
+            }
+            if (!isCompatibleSiblingCampaign(current, sibling)) {
+                continue;
+            }
+            for (AlphaRsiDtos.TrialRecord tr : store.listTrials(sibling.campaignId())) {
+                if (out.size() >= limit) return out;
+                if (tr.strategyVersionId() != null && !current.strategyVersionId().equals(tr.strategyVersionId())) {
+                    continue;
+                }
+                if (seen.add(tr.trialId())) {
+                    out.add(tr);
+                }
+            }
+        }
+        return out;
+    }
+
+    static boolean isCompatibleSiblingCampaign(
+            AlphaRsiDtos.CampaignRecord a,
+            AlphaRsiDtos.CampaignRecord b) {
+        if (a == null || b == null) return false;
+        if (!Objects.equals(a.strategyVersionId(), b.strategyVersionId())) return false;
+        if (!Objects.equals(a.symbol(), b.symbol())) return false;
+        if (!Objects.equals(a.evolutionLevel(), b.evolutionLevel())) return false;
+        if (!Objects.equals(a.baseSetSha256(), b.baseSetSha256())) return false;
+        if (!Objects.equals(a.searchSpaceSha256(), b.searchSpaceSha256())) return false;
+        if (!Objects.equals(a.policySha256(), b.policySha256())) return false;
+        return Objects.equals(a.datasetVersionSha256(), b.datasetVersionSha256());
+    }
+
+    AlphaRsiDtos.TrialRecord selectEliteParentTrial(
+            AlphaRsiDtos.CampaignRecord campaign,
+            List<AlphaRsiDtos.TrialRecord> historyTrials,
+            int consecutiveNoImprove) {
+        List<AlphaRsiDtos.TrialRecord> passed = historyTrials.stream()
+                .filter(t -> "PASSED".equals(t.finalVerdict())
+                        && t.artifactContent() != null && !t.artifactContent().isBlank()
+                        && t.fitnessScore() != null && Double.isFinite(t.fitnessScore()) && t.fitnessScore() > 0.0)
+                .toList();
+        if (!passed.isEmpty()) {
+            List<AlphaRsiDtos.TrialRecord> paretoFront = computeParetoFront(passed);
+            List<AlphaRsiDtos.TrialRecord> pool = !paretoFront.isEmpty() ? paretoFront : passed;
+            if (consecutiveNoImprove >= 2 && pool.size() > 1) {
+                // Escape local optima by rotating across Pareto front ordered by crowding distance (+1 step per stalled gen)
+                List<AlphaRsiDtos.TrialRecord> diverse = orderByCrowdingDistanceDesc(pool);
+                int idx = Math.floorMod(consecutiveNoImprove - 2, diverse.size());
+                return diverse.get(idx);
+            }
+            return pool.stream()
+                    .max(Comparator.comparingDouble(t -> t.fitnessScore() != null ? t.fitnessScore() : 0.0))
+                    .orElse(pool.get(0));
+        }
+        return (campaign.bestTrialId() != null && !campaign.bestTrialId().isBlank())
+                ? store.getTrial(campaign.bestTrialId())
+                : null;
+    }
+
+    static List<AlphaRsiDtos.TrialRecord> computeParetoFront(List<AlphaRsiDtos.TrialRecord> trials) {
+        if (trials == null || trials.isEmpty()) return List.of();
+        List<double[]> objs = new ArrayList<>(trials.size());
+        for (AlphaRsiDtos.TrialRecord t : trials) {
+            objs.add(extractObjectives3d(t));
+        }
+        List<AlphaRsiDtos.TrialRecord> front = new ArrayList<>();
+        for (int i = 0; i < trials.size(); i++) {
+            double[] a = objs.get(i);
+            boolean dominated = false;
+            for (int j = 0; j < trials.size(); j++) {
+                if (i == j) continue;
+                double[] b = objs.get(j);
+                if (b[0] >= a[0] && b[1] >= a[1] && b[2] >= a[2]
+                        && (b[0] > a[0] || b[1] > a[1] || b[2] > a[2])) {
+                    dominated = true;
+                    break;
+                }
+            }
+            if (!dominated) {
+                front.add(trials.get(i));
+            }
+        }
+        return front;
+    }
+
+    static List<AlphaRsiDtos.TrialRecord> orderByCrowdingDistanceDesc(List<AlphaRsiDtos.TrialRecord> front) {
+        int m = front.size();
+        if (m <= 2) return front;
+        double[][] objs = new double[m][3];
+        for (int i = 0; i < m; i++) {
+            objs[i] = extractObjectives3d(front.get(i));
+        }
+        double[] dist = new double[m];
+        for (int dim = 0; dim < 3; dim++) {
+            final int d = dim;
+            List<Integer> idxOrder = new ArrayList<>(m);
+            for (int i = 0; i < m; i++) idxOrder.add(i);
+            idxOrder.sort(Comparator.comparingDouble(i -> objs[i][d]));
+            dist[idxOrder.get(0)] = Double.POSITIVE_INFINITY;
+            dist[idxOrder.get(m - 1)] = Double.POSITIVE_INFINITY;
+            double span = objs[idxOrder.get(m - 1)][d] - objs[idxOrder.get(0)][d];
+            if (span <= 1e-12) continue;
+            for (int k = 1; k < m - 1; k++) {
+                int cur = idxOrder.get(k);
+                if (Double.isFinite(dist[cur])) {
+                    dist[cur] += (objs[idxOrder.get(k + 1)][d] - objs[idxOrder.get(k - 1)][d]) / span;
+                }
+            }
+        }
+        List<Integer> ranked = new ArrayList<>(m);
+        for (int i = 0; i < m; i++) ranked.add(i);
+        ranked.sort((a, b) -> {
+            int cmp = Double.compare(dist[b], dist[a]);
+            return cmp != 0 ? cmp : Double.compare(objs[b][0], objs[a][0]);
+        });
+        List<AlphaRsiDtos.TrialRecord> out = new ArrayList<>(m);
+        for (int i : ranked) out.add(front.get(i));
+        return out;
+    }
+
+    private static double[] extractObjectives3d(AlphaRsiDtos.TrialRecord t) {
+        double fit = (t.fitnessScore() != null && Double.isFinite(t.fitnessScore())) ? t.fitnessScore() : 0.0;
+        Double wfaVal = t.oosMetrics() != null ? nullableDouble(t.oosMetrics(), "wfa_profitable_fold_ratio") : null;
+        double wfa = (wfaVal != null && Double.isFinite(wfaVal)) ? wfaVal : 0.0;
+        Double spfVal = t.stressMetrics() != null ? nullableDouble(t.stressMetrics(), "pf") : null;
+        double spf = (spfVal != null && Double.isFinite(spfVal)) ? spfVal : 0.0;
+        return new double[]{fit, wfa, spf};
+    }
+
+    static int computeConsecutiveNoImprove(List<AlphaRsiDtos.TrialRecord> trialsDesc, String bestTrialId) {
+        if (trialsDesc == null || trialsDesc.isEmpty()) return 0;
+        int count = 0;
+        for (AlphaRsiDtos.TrialRecord t : trialsDesc) {
+            if (bestTrialId != null && bestTrialId.equals(t.trialId())) {
+                break;
+            }
+            count++;
+        }
+        return count;
+    }
+
+    static int computeConsecutiveCompileFailures(List<AlphaRsiDtos.TrialRecord> trialsDesc) {
+        if (trialsDesc == null || trialsDesc.isEmpty()) return 0;
+        int count = 0;
+        for (AlphaRsiDtos.TrialRecord t : trialsDesc) {
+            if ("FAILED_COMPILE".equals(t.finalVerdict())) {
+                count++;
+            } else {
+                break;
+            }
+        }
+        return count;
+    }
+
+    static int computeConsecutivePrescreenFailures(List<AlphaRsiDtos.TrialRecord> trialsDesc) {
+        if (trialsDesc == null || trialsDesc.isEmpty()) return 0;
+        int count = 0;
+        for (AlphaRsiDtos.TrialRecord t : trialsDesc) {
+            if (t.rejectCode() != null && t.rejectCode().startsWith("PRESCREEN_")) {
+                count++;
+            } else {
+                break;
+            }
+        }
+        return count;
+    }
+}

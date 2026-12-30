@@ -39,6 +39,8 @@ public class AlphaRsiCampaignOrchestrator {
     private final SseEventGateway sseGateway;
     private final AlphaRsiPolicyGuard policyGuard;
     private final AlphaRsiSnapshotImporter snapshotImporter;
+    private final CampaignMetricsEvaluator metricsEvaluator;
+    private final CampaignCandidatePlanner candidatePlanner;
 
     private final Map<String, java.util.concurrent.atomic.AtomicBoolean> campaignStopFlags =
             new java.util.concurrent.ConcurrentHashMap<>();
@@ -74,6 +76,8 @@ public class AlphaRsiCampaignOrchestrator {
         this.sseGateway = sseGateway;
         this.policyGuard = policyGuard;
         this.snapshotImporter = new AlphaRsiSnapshotImporter(store, portalContext, policyGuard);
+        this.metricsEvaluator = new CampaignMetricsEvaluator(store, sidecarClient);
+        this.candidatePlanner = new CampaignCandidatePlanner(store, sidecarClient);
     }
 
     @PostConstruct
@@ -214,8 +218,8 @@ public class AlphaRsiCampaignOrchestrator {
             int patience = intVal(budgetCfg, "earlyStopPatience", cfg.earlyStopPatience());
 
             List<AlphaRsiDtos.TrialRecord> historyTrials = store.listTrials(campaignId);
-            int consecutiveNoImprove = computeConsecutiveNoImprove(historyTrials, c.bestTrialId());
-            int consecutiveCompileFails = computeConsecutiveCompileFailures(historyTrials);
+            int consecutiveNoImprove = CampaignCandidatePlanner.computeConsecutiveNoImprove(historyTrials, c.bestTrialId());
+            int consecutiveCompileFails = CampaignCandidatePlanner.computeConsecutiveCompileFailures(historyTrials);
             if (consecutiveCompileFails >= MAX_CONSECUTIVE_COMPILE_RETRIES) {
                 long ts = System.currentTimeMillis();
                 String reason = "连续 " + consecutiveCompileFails + " 次 MT5 编译自愈失败（上限 "
@@ -519,7 +523,7 @@ public class AlphaRsiCampaignOrchestrator {
                         "规避 " + psCode + "，调整阈值保留样本并提升净救回 Value-Add R",
                         0.80, ts
                 ));
-                int consecutivePrescreen = computeConsecutivePrescreenFailures(store.listTrials(campaignId));
+                int consecutivePrescreen = CampaignCandidatePlanner.computeConsecutivePrescreenFailures(store.listTrials(campaignId));
                 int nextNoImprove = consecutiveNoImprove + 1;
                 boolean shouldContinue = !stopFlag.get()
                         && nextGen < c.maxGenerations()
@@ -826,10 +830,10 @@ public class AlphaRsiCampaignOrchestrator {
 
             Double resolvedMaxCorr = req.maxCorrExisting();
             if (resolvedMaxCorr == null && req.oosTradeReturns() != null && req.oosTradeReturns().size() >= 10) {
-                resolvedMaxCorr = computeMaxCorrelationWithActiveStrategies(
+                resolvedMaxCorr = metricsEvaluator.computeMaxCorrelationWithActiveStrategies(
                         campaign.symbol(), trialId, req.oosTradeReturns());
             }
-            double extraCostR = estimateExtraSlippageCostR(campaign.symbol(), profile.magicNumber());
+            double extraCostR = metricsEvaluator.estimateExtraSlippageCostR(campaign.symbol(), profile.magicNumber());
             int ruleComplexity = Math.max(1, resolvedMutatedParams.size());
 
             if (!req.compilePassed()) {
@@ -854,7 +858,7 @@ public class AlphaRsiCampaignOrchestrator {
                         req.oosTradeReturns(), resolvedMaxCorr, req.skipPlateau(),
                         resolvedHypothesis
                 );
-                gatesVerdictMap = evaluateGates(evalReq, nextSeq, profileCumulativeN, cfg, extraCostR, ruleComplexity);
+                gatesVerdictMap = metricsEvaluator.evaluateGates(evalReq, nextSeq, profileCumulativeN, cfg, extraCostR, ruleComplexity);
                 boolean passed = Boolean.TRUE.equals(gatesVerdictMap.get("passed"));
                 fitnessScore = gatesVerdictMap.get("fitness_score") instanceof Number n ? n.doubleValue() : 0.0;
                 deflatedPenalty = gatesVerdictMap.get("deflated_penalty") instanceof Number n ? n.doubleValue() : deflatedPenalty;
@@ -1020,7 +1024,7 @@ public class AlphaRsiCampaignOrchestrator {
                 int patience = intVal(budget, "earlyStopPatience", cfg.earlyStopPatience());
                 int maxTokens = intVal(budget, "maxTotalTokens", cfg.maxTotalTokens());
                 int maxWallMin = intVal(budget, "maxWallTimeMin", cfg.maxWallTimeMin() != null ? cfg.maxWallTimeMin() : 120);
-                int consecutiveNoImprove = computeConsecutiveNoImprove(store.listTrials(campaignId), resolvedBestTrialId);
+                int consecutiveNoImprove = CampaignCandidatePlanner.computeConsecutiveNoImprove(store.listTrials(campaignId), resolvedBestTrialId);
                 double elapsedMin = Math.max(0.0, (now - campaign.createdAtUtcMs()) / 60_000.0);
 
                 boolean stopped = stopFlag.get();
@@ -1398,7 +1402,7 @@ public class AlphaRsiCampaignOrchestrator {
             AlphaRsiDtos.HarnessConfig cfg = policyGuard.effectiveCampaignPolicy(campaign);
 
             // Step 1: L1 bounded mutation proposal (Python sidecar with deterministic Java fallback)
-            Map<String, Object> mutation = proposeL1Mutation(campaign, profile, nextGen, cfg.maxMutatedParams(), req.hypothesis());
+            Map<String, Object> mutation = candidatePlanner.proposeL1Mutation(campaign, profile, nextGen, cfg.maxMutatedParams(), req.hypothesis());
             String diffText = String.valueOf(mutation.getOrDefault("mutation_diff_text", "; no diff"));
             String artifactSha = String.valueOf(mutation.getOrDefault("artifact_sha256", sha256Hex(diffText)));
             if (artifactSha.length() != 64) {
@@ -1449,7 +1453,7 @@ public class AlphaRsiCampaignOrchestrator {
                 rejectDetail = "MQL5 静态安检未通过，已拦截进入回测。";
                 gatesVerdictMap = Map.of("passed", false, "reject_code", rejectCode, "reject_detail", rejectDetail);
             } else {
-                gatesVerdictMap = evaluateGates(req, nextSeq, profileCumulativeN, cfg);
+                gatesVerdictMap = metricsEvaluator.evaluateGates(req, nextSeq, profileCumulativeN, cfg);
                 boolean passed = Boolean.TRUE.equals(gatesVerdictMap.get("passed"));
                 fitnessScore = gatesVerdictMap.get("fitness_score") instanceof Number n ? n.doubleValue() : 0.0;
                 deflatedPenalty = gatesVerdictMap.get("deflated_penalty") instanceof Number n ? n.doubleValue() : deflatedPenalty;
@@ -1551,35 +1555,6 @@ public class AlphaRsiCampaignOrchestrator {
     }
 
 
-    private Map<String, Object> proposeL1Mutation(
-            AlphaRsiDtos.CampaignRecord campaign,
-            AlphaRsiDtos.EaProfileRecord profile,
-            int generation,
-            int maxMutatedParams,
-            Map<String, Object> hypothesis) {
-        Map<String, Object> pyPayload = new LinkedHashMap<>();
-        pyPayload.put("symbol", campaign.symbol());
-        pyPayload.put("dataset_role", campaign.datasetRole());
-        pyPayload.put("generation", generation);
-        pyPayload.put("base_set_content", profile.baseSetContent());
-        pyPayload.put("param_bounds", profile.paramBounds());
-        pyPayload.put("max_mutated_params", maxMutatedParams);
-        if (hypothesis != null) pyPayload.put("hypothesis", hypothesis);
-
-        var remote = sidecarClient.proposeL1(pyPayload);
-        if (remote.isPresent()) {
-            return remote.get();
-        }
-        log.warn("Python AI Harness unavailable for propose-l1, using deterministic Java fallback");
-        String fallbackDiff = "--- base.set (" + campaign.symbol() + ")\n+++ gen_" + generation + ".set\n; java deterministic fallback";
-        return Map.of(
-                "mutation_diff_text", fallbackDiff,
-                "artifact_sha256", sha256Hex(profile.baseSetContent() + "\n;gen=" + generation),
-                "rationale", "Java deterministic L1 fallback for gen " + generation
-        );
-    }
-
-
     private AlphaRsiDtos.EaProfileRecord resolveFrozenProfile(AlphaRsiDtos.CampaignRecord c) {
         if (c == null) return null;
         if (c.frozenProfileSnapshot() != null && !c.frozenProfileSnapshot().isEmpty()) {
@@ -1603,474 +1578,21 @@ public class AlphaRsiCampaignOrchestrator {
         return store.getProfile(c.profileId());
     }
 
-    /**
-     * Collects history trials for optimizer guidance strictly within the SAME immutable strategyVersionId
-     * and compatible search space / baseSet / symbol / level / datasetVersion (Doc 23 §4.1–§4.2).
-     */
     List<AlphaRsiDtos.TrialRecord> collectCompatibleVersionHistory(
             AlphaRsiDtos.CampaignRecord current,
             List<AlphaRsiDtos.TrialRecord> currentCampaignTrials,
             int limit) {
-        List<AlphaRsiDtos.TrialRecord> out = new ArrayList<>();
-        Set<String> seen = new java.util.HashSet<>();
-        if (currentCampaignTrials != null) {
-            for (AlphaRsiDtos.TrialRecord t : currentCampaignTrials) {
-                if (out.size() >= limit) return out;
-                if (seen.add(t.trialId())) {
-                    out.add(t);
-                }
-            }
-        }
-        if (current == null
-                || current.legacyUnverified()
-                || current.strategyVersionId() == null
-                || current.strategyVersionId().isBlank()
-                || out.size() >= limit) {
-            return out;
-        }
-        for (AlphaRsiDtos.CampaignRecord sibling : store.listCampaignsByVersion(current.strategyVersionId())) {
-            if (sibling.campaignId().equals(current.campaignId()) || sibling.legacyUnverified()) {
-                continue;
-            }
-            if (!isCompatibleSiblingCampaign(current, sibling)) {
-                continue;
-            }
-            for (AlphaRsiDtos.TrialRecord tr : store.listTrials(sibling.campaignId())) {
-                if (out.size() >= limit) return out;
-                if (tr.strategyVersionId() != null && !current.strategyVersionId().equals(tr.strategyVersionId())) {
-                    continue;
-                }
-                if (seen.add(tr.trialId())) {
-                    out.add(tr);
-                }
-            }
-        }
-        return out;
-    }
-
-    private static boolean isCompatibleSiblingCampaign(
-            AlphaRsiDtos.CampaignRecord a,
-            AlphaRsiDtos.CampaignRecord b) {
-        if (a == null || b == null) return false;
-        if (!java.util.Objects.equals(a.strategyVersionId(), b.strategyVersionId())) return false;
-        if (!java.util.Objects.equals(a.symbol(), b.symbol())) return false;
-        if (!java.util.Objects.equals(a.evolutionLevel(), b.evolutionLevel())) return false;
-        if (!java.util.Objects.equals(a.baseSetSha256(), b.baseSetSha256())) return false;
-        if (!java.util.Objects.equals(a.searchSpaceSha256(), b.searchSpaceSha256())) return false;
-        if (!java.util.Objects.equals(a.policySha256(), b.policySha256())) return false;
-        return java.util.Objects.equals(a.datasetVersionSha256(), b.datasetVersionSha256());
-    }
-
-    private static int computeConsecutiveNoImprove(List<AlphaRsiDtos.TrialRecord> trialsDesc, String bestTrialId) {
-        if (trialsDesc == null || trialsDesc.isEmpty()) return 0;
-        int count = 0;
-        for (AlphaRsiDtos.TrialRecord t : trialsDesc) {
-            if (bestTrialId != null && bestTrialId.equals(t.trialId())) {
-                break;
-            }
-            count++;
-        }
-        return count;
-    }
-
-    private static int computeConsecutiveCompileFailures(List<AlphaRsiDtos.TrialRecord> trialsDesc) {
-        if (trialsDesc == null || trialsDesc.isEmpty()) return 0;
-        int count = 0;
-        for (AlphaRsiDtos.TrialRecord t : trialsDesc) {
-            if ("FAILED_COMPILE".equals(t.finalVerdict())) {
-                count++;
-            } else {
-                break;
-            }
-        }
-        return count;
-    }
-
-    private static int computeConsecutivePrescreenFailures(List<AlphaRsiDtos.TrialRecord> trialsDesc) {
-        if (trialsDesc == null || trialsDesc.isEmpty()) return 0;
-        int count = 0;
-        for (AlphaRsiDtos.TrialRecord t : trialsDesc) {
-            if (t.rejectCode() != null && t.rejectCode().startsWith("PRESCREEN_")) {
-                count++;
-            } else {
-                break;
-            }
-        }
-        return count;
-    }
-
-    private Map<String, Object> evaluateGates(
-            AlphaRsiDtos.StepCampaignRequest req,
-            int totalTrialsN,
-            int profileCumulativeN,
-            AlphaRsiDtos.HarnessConfig cfg) {
-        return evaluateGates(req, totalTrialsN, profileCumulativeN, cfg, 0.0, 1);
-    }
-
-    private Map<String, Object> evaluateGates(
-            AlphaRsiDtos.StepCampaignRequest req,
-            int totalTrialsN,
-            int profileCumulativeN,
-            AlphaRsiDtos.HarnessConfig cfg,
-            double extraCostRPerTrade,
-            int ruleComplexityCount) {
-        double pathSmoothness = computePathSmoothness(req.oosTradeReturns());
-        Map<String, Object> pyPayload = new LinkedHashMap<>();
-        pyPayload.put("oos_trades", req.oosTrades());
-        pyPayload.put("is_expectancy", req.isExpectancy());
-        pyPayload.put("oos_expectancy", req.oosExpectancy());
-        pyPayload.put("wfa_profitable_fold_ratio", req.wfaProfitableFoldRatio());
-        pyPayload.put("stress_expectancy", req.stressExpectancy());
-        pyPayload.put("stress_pf", req.stressPf());
-        pyPayload.put("center_fitness", req.centerFitness());
-        pyPayload.put("plateau_neighbor_avg_fitness", req.plateauNeighborAvgFitness());
-        pyPayload.put("plateau_has_cliff_loss", req.plateauHasCliffLoss());
-        pyPayload.put("oos_calmar", req.oosCalmar());
-        pyPayload.put("oos_pf", req.oosPf());
-        pyPayload.put("dd_penalty", req.ddPenalty() != null ? req.ddPenalty() : 1.0);
-        pyPayload.put("total_trials_n", totalTrialsN);
-        pyPayload.put("profile_cumulative_trials_n", profileCumulativeN);
-        pyPayload.put("path_smoothness", pathSmoothness);
-        pyPayload.put("extra_cost_r_per_trade", Math.max(0.0, extraCostRPerTrade));
-        pyPayload.put("rule_complexity_count", Math.max(1, ruleComplexityCount));
-        if (req.oosTradeReturns() != null) pyPayload.put("oos_trade_returns", req.oosTradeReturns());
-        if (req.maxCorrExisting() != null) pyPayload.put("max_corr_existing", req.maxCorrExisting());
-        if (req.skipPlateau() != null) pyPayload.put("skip_plateau", req.skipPlateau());
-        Map<String, Object> policyPayload = new LinkedHashMap<>();
-        policyPayload.put("min_oos_trades", cfg.minOosTrades());
-        policyPayload.put("min_wfa_profitable_fold_ratio", cfg.minWfaProfitableFoldRatio());
-        policyPayload.put("min_oos_is_expectancy_ratio", cfg.minOosIsExpectancyRatio());
-        policyPayload.put("min_stress_pf", cfg.minStressPf());
-        policyPayload.put("min_plateau_retention", cfg.minPlateauRetention());
-        policyPayload.put("max_mutated_params", cfg.maxMutatedParams());
-        policyPayload.put("trim_top_fraction", cfg.trimTopFraction() != null ? cfg.trimTopFraction() : 0.02);
-        policyPayload.put("trim_min_count", cfg.trimMinCount() != null ? cfg.trimMinCount() : 3);
-        policyPayload.put("max_correlation_existing", cfg.maxCorrelationExisting() != null ? cfg.maxCorrelationExisting() : 0.70);
-        policyPayload.put("min_embargo_sec", cfg.minEmbargoSec() != null ? cfg.minEmbargoSec() : 3600);
-        pyPayload.put("policy", policyPayload);
-
-        var remoteGates = sidecarClient.evaluateGates(pyPayload);
-        if (remoteGates.isPresent()) {
-            return remoteGates.get();
-        }
-        log.warn("Python AI Harness unavailable for evaluate-gates, using Java deterministic gate fallback");
-
-        // Deterministic Java fallback equivalent to gates.py
-        String rejectCode = null;
-        String rejectDetail = null;
-        if (req.oosTrades() < cfg.minOosTrades()) {
-            rejectCode = "GATE_MIN_TRADES";
-            rejectDetail = "Insufficient OOS trades: " + req.oosTrades() + " < " + cfg.minOosTrades();
-        }
-        if (rejectCode == null && req.oosTradeReturns() != null) {
-            double trimFrac = cfg.trimTopFraction() != null ? cfg.trimTopFraction() : 0.02;
-            int trimMin = cfg.trimMinCount() != null ? cfg.trimMinCount() : 3;
-            double trimmed = computeTrimmedExpectancy(req.oosTradeReturns(), trimFrac, trimMin);
-            if (trimmed <= 0.0) {
-                rejectCode = "GATE_TRIMMED_EXPECTANCY";
-                rejectDetail = "Outlier-dependent OOS returns: trimmed expectancy=" + round4(trimmed) + " <= 0";
-            }
-        }
-        double decay = req.isExpectancy() > 1e-9 ? (req.oosExpectancy() / req.isExpectancy()) : 0.0;
-        if (rejectCode == null && (req.wfaProfitableFoldRatio() < cfg.minWfaProfitableFoldRatio()
-                || decay < cfg.minOosIsExpectancyRatio())) {
-            rejectCode = "GATE_WFA_DECAY";
-            rejectDetail = "WFA decay failed";
-        }
-        double effStressExp = req.stressExpectancy();
-        double effStressPf = req.stressPf();
-        if (extraCostRPerTrade > 1e-6 && req.oosTradeReturns() != null && !req.oosTradeReturns().isEmpty()) {
-            double gw = 0.0, gl = 0.0, sum = 0.0;
-            int cnt = 0;
-            for (Double rObj : req.oosTradeReturns()) {
-                if (rObj == null || !Double.isFinite(rObj)) continue;
-                double adj = rObj - extraCostRPerTrade;
-                sum += adj;
-                if (adj > 0.0) gw += adj;
-                else if (adj < 0.0) gl += Math.abs(adj);
-                cnt++;
-            }
-            if (cnt > 0) {
-                double cExp = sum / cnt;
-                double cPf = gl > 1e-9 ? (gw / gl) : (gw > 0.0 ? 9.99 : 0.0);
-                effStressExp = Math.min(effStressExp, cExp);
-                effStressPf = Math.min(effStressPf, cPf);
-            }
-        }
-        if (rejectCode == null && (effStressExp <= 0.0 || effStressPf < cfg.minStressPf())) {
-            rejectCode = "GATE_STRESS_COST";
-            rejectDetail = "Stress test failed";
-        }
-        boolean skipPlateau = Boolean.TRUE.equals(req.skipPlateau());
-        double retention = req.centerFitness() > 1e-9 ? (req.plateauNeighborAvgFitness() / req.centerFitness()) : 0.0;
-        if (rejectCode == null && !skipPlateau && (req.plateauHasCliffLoss() || retention < cfg.minPlateauRetention())) {
-            rejectCode = "GATE_PLATEAU";
-            rejectDetail = "Parameter plateau check failed";
-        }
-        double maxAllowedCorr = cfg.maxCorrelationExisting() != null ? cfg.maxCorrelationExisting() : 0.70;
-        if (rejectCode == null && req.maxCorrExisting() != null && req.maxCorrExisting() > maxAllowedCorr) {
-            rejectCode = "GATE_CORRELATION";
-            rejectDetail = "Excessive correlation with active strategies: " + round4(req.maxCorrExisting()) + " > " + maxAllowedCorr;
-        }
-        int effN = Math.max(1, Math.max(totalTrialsN, profileCumulativeN));
-        double deflated = Math.round((1.0 / (1.0 + 0.15 * Math.log(effN))) * 1_000_000.0) / 1_000_000.0;
-        double ddPen = req.ddPenalty() != null ? Math.max(0.0, req.ddPenalty()) : 1.0;
-        double corrPenalty = computeCorrelationPenalty(req.maxCorrExisting(), maxAllowedCorr);
-        double compPenalty = 1.0 / (1.0 + 0.05 * Math.max(0, ruleComplexityCount - 3));
-        double raw = Math.max(0.0, req.oosCalmar()) * Math.min(Math.max(0.0, req.oosPf()), 3.0)
-                * Math.max(0.0, req.wfaProfitableFoldRatio()) * ddPen * pathSmoothness * corrPenalty * compPenalty;
-        double fitness = rejectCode == null ? Math.round(raw * deflated * 1_000_000.0) / 1_000_000.0 : 0.0;
-
-        Map<String, Object> out = new LinkedHashMap<>();
-        out.put("passed", rejectCode == null);
-        out.put("reject_code", rejectCode);
-        out.put("reject_detail", rejectDetail);
-        out.put("fitness_score", fitness);
-        out.put("deflated_penalty", deflated);
-        out.put("corr_penalty", corrPenalty);
-        out.put("path_smoothness", pathSmoothness);
-        Double oosTStat = computeOosTStat(req.oosTradeReturns());
-        if (oosTStat != null) {
-            out.put("oos_t_stat", oosTStat);
-        }
-        out.put("computed_by", "java-deterministic-fallback");
-        return out;
-    }
-
-    private static Double computeOosTStat(List<Double> returns) {
-        if (returns == null) return null;
-        List<Double> xs = returns.stream().filter(v -> v != null && Double.isFinite(v)).toList();
-        int n = xs.size();
-        if (n < 6) return null;
-        double mean = xs.stream().mapToDouble(Double::doubleValue).average().orElse(0.0);
-        double sumSq = 0.0;
-        for (double x : xs) {
-            double d = x - mean;
-            sumSq += d * d;
-        }
-        double var = sumSq / Math.max(1, n - 1);
-        if (var <= 1e-12) {
-            return Math.abs(mean) <= 1e-12 ? 0.0 : (mean > 0 ? 9.99 : -9.99);
-        }
-        return round4((mean / Math.sqrt(var)) * Math.sqrt(n));
-    }
-
-    private static double computeCorrelationPenalty(Double maxCorrExisting, double maxAllowedCorr) {
-        if (maxCorrExisting == null || maxCorrExisting <= maxAllowedCorr) return 1.0;
-        if (maxCorrExisting >= 1.0 || maxAllowedCorr >= 1.0) return 0.0;
-        return Math.round(Math.max(0.0, 1.0 - (maxCorrExisting - maxAllowedCorr) / (1.0 - maxAllowedCorr)) * 1_000_000.0) / 1_000_000.0;
-    }
-
-    private static double computePathSmoothness(List<Double> returns) {
-        if (returns == null || returns.size() < 4) return 1.0;
-        double eq = 0.0;
-        List<Double> curve = new ArrayList<>(returns.size());
-        for (Double r : returns) {
-            if (r != null && Double.isFinite(r)) {
-                eq += r;
-                curve.add(eq);
-            }
-        }
-        int n = curve.size();
-        if (n < 4) return 1.0;
-        double meanX = (n - 1) / 2.0;
-        double meanY = curve.stream().mapToDouble(Double::doubleValue).average().orElse(0.0);
-        double cov = 0.0, varX = 0.0, varY = 0.0;
-        for (int i = 0; i < n; i++) {
-            double dx = i - meanX;
-            double dy = curve.get(i) - meanY;
-            cov += dx * dy;
-            varX += dx * dx;
-            varY += dy * dy;
-        }
-        if (varX <= 1e-12 || varY <= 1e-12) return 1.0;
-        double r = cov / Math.sqrt(varX * varY);
-        return Math.round(Math.max(0.25, Math.min(1.0, r > 0 ? r * r : 0.25)) * 1_000_000.0) / 1_000_000.0;
-    }
-
-
-    private static double computeTrimmedExpectancy(List<Double> returns, double trimFraction, int minTrimCount) {
-        if (returns == null || returns.isEmpty()) return 0.0;
-        int trimK = Math.max(minTrimCount, (int) Math.ceil(returns.size() * trimFraction));
-        if (trimK >= returns.size()) return 0.0;
-        List<Double> sorted = new ArrayList<>(returns);
-        sorted.sort(Double::compareTo);
-        double sum = 0.0;
-        int kept = sorted.size() - trimK;
-        for (int i = 0; i < kept; i++) sum += sorted.get(i);
-        return sum / kept;
+        return candidatePlanner.collectCompatibleVersionHistory(current, currentCampaignTrials, limit);
     }
 
     AlphaRsiDtos.TrialRecord selectEliteParentTrial(
             AlphaRsiDtos.CampaignRecord campaign,
             List<AlphaRsiDtos.TrialRecord> historyTrials,
             int consecutiveNoImprove) {
-        List<AlphaRsiDtos.TrialRecord> passed = historyTrials.stream()
-                .filter(t -> "PASSED".equals(t.finalVerdict())
-                        && t.artifactContent() != null && !t.artifactContent().isBlank()
-                        && t.fitnessScore() != null && Double.isFinite(t.fitnessScore()) && t.fitnessScore() > 0.0)
-                .toList();
-        if (!passed.isEmpty()) {
-            List<AlphaRsiDtos.TrialRecord> paretoFront = computeParetoFront(passed);
-            List<AlphaRsiDtos.TrialRecord> pool = !paretoFront.isEmpty() ? paretoFront : passed;
-            if (consecutiveNoImprove >= 2 && pool.size() > 1) {
-                // Escape local optima by rotating across Pareto front ordered by crowding distance (+1 step per stalled gen)
-                List<AlphaRsiDtos.TrialRecord> diverse = orderByCrowdingDistanceDesc(pool);
-                int idx = Math.floorMod(consecutiveNoImprove - 2, diverse.size());
-                return diverse.get(idx);
-            }
-            return pool.stream()
-                    .max(java.util.Comparator.comparingDouble(t -> t.fitnessScore() != null ? t.fitnessScore() : 0.0))
-                    .orElse(pool.get(0));
-        }
-        return (campaign.bestTrialId() != null && !campaign.bestTrialId().isBlank())
-                ? store.getTrial(campaign.bestTrialId())
-                : null;
-    }
-
-    private static double[] extractObjectives3d(AlphaRsiDtos.TrialRecord t) {
-        double fit = (t.fitnessScore() != null && Double.isFinite(t.fitnessScore())) ? t.fitnessScore() : 0.0;
-        Double wfaVal = t.oosMetrics() != null ? nullableDouble(t.oosMetrics(), "wfa_profitable_fold_ratio") : null;
-        double wfa = (wfaVal != null && Double.isFinite(wfaVal)) ? wfaVal : 0.0;
-        Double spfVal = t.stressMetrics() != null ? nullableDouble(t.stressMetrics(), "pf") : null;
-        double spf = (spfVal != null && Double.isFinite(spfVal)) ? spfVal : 0.0;
-        return new double[]{fit, wfa, spf};
+        return candidatePlanner.selectEliteParentTrial(campaign, historyTrials, consecutiveNoImprove);
     }
 
     static List<AlphaRsiDtos.TrialRecord> computeParetoFront(List<AlphaRsiDtos.TrialRecord> trials) {
-        if (trials == null || trials.isEmpty()) return List.of();
-        List<double[]> objs = new ArrayList<>(trials.size());
-        for (AlphaRsiDtos.TrialRecord t : trials) {
-            objs.add(extractObjectives3d(t));
-        }
-        List<AlphaRsiDtos.TrialRecord> front = new ArrayList<>();
-        for (int i = 0; i < trials.size(); i++) {
-            double[] a = objs.get(i);
-            boolean dominated = false;
-            for (int j = 0; j < trials.size(); j++) {
-                if (i == j) continue;
-                double[] b = objs.get(j);
-                if (b[0] >= a[0] && b[1] >= a[1] && b[2] >= a[2]
-                        && (b[0] > a[0] || b[1] > a[1] || b[2] > a[2])) {
-                    dominated = true;
-                    break;
-                }
-            }
-            if (!dominated) {
-                front.add(trials.get(i));
-            }
-        }
-        return front;
-    }
-
-    private static List<AlphaRsiDtos.TrialRecord> orderByCrowdingDistanceDesc(List<AlphaRsiDtos.TrialRecord> front) {
-        int m = front.size();
-        if (m <= 2) return front;
-        double[][] objs = new double[m][3];
-        for (int i = 0; i < m; i++) {
-            objs[i] = extractObjectives3d(front.get(i));
-        }
-        double[] dist = new double[m];
-        for (int dim = 0; dim < 3; dim++) {
-            final int d = dim;
-            List<Integer> idxOrder = new ArrayList<>(m);
-            for (int i = 0; i < m; i++) idxOrder.add(i);
-            idxOrder.sort(java.util.Comparator.comparingDouble(i -> objs[i][d]));
-            dist[idxOrder.get(0)] = Double.POSITIVE_INFINITY;
-            dist[idxOrder.get(m - 1)] = Double.POSITIVE_INFINITY;
-            double span = objs[idxOrder.get(m - 1)][d] - objs[idxOrder.get(0)][d];
-            if (span <= 1e-12) continue;
-            for (int k = 1; k < m - 1; k++) {
-                int cur = idxOrder.get(k);
-                if (Double.isFinite(dist[cur])) {
-                    dist[cur] += (objs[idxOrder.get(k + 1)][d] - objs[idxOrder.get(k - 1)][d]) / span;
-                }
-            }
-        }
-        List<Integer> ranked = new ArrayList<>(m);
-        for (int i = 0; i < m; i++) ranked.add(i);
-        ranked.sort((a, b) -> {
-            int cmp = Double.compare(dist[b], dist[a]);
-            return cmp != 0 ? cmp : Double.compare(objs[b][0], objs[a][0]);
-        });
-        List<AlphaRsiDtos.TrialRecord> out = new ArrayList<>(m);
-        for (int i : ranked) out.add(front.get(i));
-        return out;
-    }
-
-    private Double computeMaxCorrelationWithActiveStrategies(
-            String symbol, String currentTrialId, List<Double> candidateReturns) {
-        if (candidateReturns == null || candidateReturns.size() < 10) {
-            return null;
-        }
-        double maxCorr = -1.0;
-        boolean compared = false;
-        for (AlphaRsiDtos.CandidatePromotionRecord promo : store.listPromotions()) {
-            if (!symbol.equalsIgnoreCase(promo.symbol()) || currentTrialId.equals(promo.trialId())) {
-                continue;
-            }
-            if (!Set.of("OOS_PASS", "DEMO_OBSERVE", "APPROVED_EXPORT").contains(promo.stage())) {
-                continue;
-            }
-            AlphaRsiDtos.TrialRecord other = store.getTrial(promo.trialId());
-            if (other == null || other.oosMetrics() == null) {
-                continue;
-            }
-            Object rawList = other.oosMetrics().get("trade_returns_pct");
-            if (!(rawList instanceof List<?> list) || list.size() < 10) {
-                continue;
-            }
-            List<Double> otherReturns = new ArrayList<>();
-            for (Object item : list) {
-                if (item instanceof Number n && Double.isFinite(n.doubleValue())) {
-                    otherReturns.add(n.doubleValue());
-                }
-            }
-            int len = Math.min(candidateReturns.size(), otherReturns.size());
-            if (len < 10) continue;
-            double corr = pearsonCorrelation(candidateReturns.subList(0, len), otherReturns.subList(0, len));
-            maxCorr = Math.max(maxCorr, corr);
-            compared = true;
-        }
-        return compared ? round4(Math.max(0.0, maxCorr)) : null;
-    }
-
-    private static double pearsonCorrelation(List<Double> a, List<Double> b) {
-        int n = Math.min(a.size(), b.size());
-        if (n < 3) return 0.0;
-        double ma = 0.0, mb = 0.0;
-        for (int i = 0; i < n; i++) {
-            ma += a.get(i);
-            mb += b.get(i);
-        }
-        ma /= n;
-        mb /= n;
-        double cov = 0.0, va = 0.0, vb = 0.0;
-        for (int i = 0; i < n; i++) {
-            double da = a.get(i) - ma;
-            double db = b.get(i) - mb;
-            cov += da * db;
-            va += da * da;
-            vb += db * db;
-        }
-        if (va <= 1e-12 || vb <= 1e-12) return 0.0;
-        return Math.max(-1.0, Math.min(1.0, cov / Math.sqrt(va * vb)));
-    }
-
-    private double estimateExtraSlippageCostR(String symbol, Long magicNumber) {
-        List<AlphaRsiDtos.SnapshotRecord> snaps = store.querySnapshots(symbol, "ALL", magicNumber, "EXECUTED", null, null);
-        if (snaps.size() < 10) return 0.0;
-        AlphaRsiDtos.AttributionSummary summary = AlphaRsiLocalAnalytics.computeSummary(snaps);
-        Double deltaPips = summary.liveVsBacktestSlippageDeltaPips();
-        if (deltaPips == null || deltaPips <= 0.0) return 0.0;
-        double avgAtrM1 = snaps.stream()
-                .map(AlphaRsiDtos.SnapshotRecord::atrM1Pips)
-                .filter(v -> v != null && Double.isFinite(v) && v > 0.1)
-                .mapToDouble(Double::doubleValue)
-                .average()
-                .orElse(0.0);
-        if (avgAtrM1 <= 0.1) return 0.0;
-        // Convert extra round-trip slippage pips into conservative R-multiple cost capped at 0.35R
-        return round4(Math.min(0.35, deltaPips / Math.max(1.0, avgAtrM1 * 2.0)));
+        return CampaignCandidatePlanner.computeParetoFront(trials);
     }
 }
