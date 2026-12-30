@@ -116,4 +116,19 @@ class CampaignMetricsEvaluatorTest {
         assertEquals("python-sidecar", out.get("computed_by"));
         assertEquals(2.345, ((Number) out.get("fitness_score")).doubleValue(), 1e-9);
     }
+
+    @Test
+    void localMonteCarloSimulationIsSeedDeterministic() {
+        var store = newInMemoryStore();
+        var evaluator = new CampaignMetricsEvaluator(store, null);
+        var req = new AlphaRsiDtos.MonteCarloRequest(
+                List.of(1.2, -0.5, 0.8, -0.7, 1.5, -0.4, 0.9, -0.6, 1.1, -0.3),
+                200, 3, 0.05, 3.0, 1.0, 12.0, 4, 42);
+        var r1 = evaluator.runMonteCarlo(req);
+        var r2 = evaluator.runMonteCarlo(req);
+        assertEquals("java-local", r1.computedBy());
+        assertEquals(r1.dd99Pct(), r2.dd99Pct(), 1e-9);
+        assertEquals(r1.recommendedRiskPerTradePct(), r2.recommendedRiskPerTradePct(), 1e-9);
+        assertTrue(r1.dd50Pct() <= r1.dd95Pct() && r1.dd95Pct() <= r1.dd99Pct());
+    }
 }

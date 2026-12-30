@@ -1,5 +1,7 @@
 package com.quant.alpharsix.server.service;
 
+import com.quant.alpharsix.common.api.ErrorCode;
+import com.quant.alpharsix.common.exception.BizException;
 import com.quant.alpharsix.server.dto.AlphaRsiDtos;
 import lombok.extern.slf4j.Slf4j;
 
@@ -9,6 +11,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import static com.quant.alpharsix.server.service.AlphaRsiPolicyGuard.intVal;
+import static com.quant.alpharsix.server.service.AlphaRsiPolicyGuard.nullableDouble;
+import static com.quant.alpharsix.server.service.AlphaRsiPolicyGuard.quantile;
 import static com.quant.alpharsix.server.service.AlphaRsiPolicyGuard.round4;
 
 /**
@@ -315,5 +320,97 @@ final class CampaignMetricsEvaluator {
         if (avgAtrM1 <= 0.1) return 0.0;
         // Convert extra round-trip slippage pips into conservative R-multiple cost capped at 0.35R
         return round4(Math.min(0.35, deltaPips / Math.max(1.0, avgAtrM1 * 2.0)));
+    }
+
+    AlphaRsiDtos.MonteCarloResponse runMonteCarlo(AlphaRsiDtos.MonteCarloRequest req) {
+        if (req == null || req.oosTradeReturnsPct() == null) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "oosTradeReturnsPct is required");
+        }
+        int iterations = req.iterations() != null ? Math.min(5000, Math.max(100, req.iterations())) : 1000;
+        int blockSize = req.blockSize() != null ? Math.min(50, Math.max(1, req.blockSize())) : 5;
+        double dropProb = req.missedFillProb() != null ? Math.min(0.50, Math.max(0.0, req.missedFillProb())) : 0.05;
+        double dailyLimit = (req.dailyLossLimitPct() != null && req.dailyLossLimitPct() > 0) ? req.dailyLossLimitPct() : 3.0;
+        double baseRisk = (req.baseRiskPerTradePct() != null && req.baseRiskPerTradePct() > 0) ? req.baseRiskPerTradePct() : 1.0;
+        double targetDd99 = (req.targetDd99Pct() != null && req.targetDd99Pct() > 0) ? req.targetDd99Pct() : 12.0;
+        int tradesPerDay = req.approxTradesPerDay() != null ? Math.min(200, Math.max(1, req.approxTradesPerDay())) : 4;
+        int seed = req.seed() != null ? req.seed() : 42;
+
+        Map<String, Object> pyPayload = new LinkedHashMap<>();
+        pyPayload.put("oos_trade_returns_pct", req.oosTradeReturnsPct());
+        pyPayload.put("iterations", iterations);
+        pyPayload.put("block_size", blockSize);
+        pyPayload.put("missed_fill_prob", dropProb);
+        pyPayload.put("daily_loss_limit_pct", dailyLimit);
+        pyPayload.put("base_risk_per_trade_pct", baseRisk);
+        pyPayload.put("target_dd99_pct", targetDd99);
+        pyPayload.put("approx_trades_per_day", tradesPerDay);
+        pyPayload.put("seed", seed);
+        var remoteMc = sidecarClient != null ? sidecarClient.runMonteCarlo(pyPayload) : java.util.Optional.<Map<String, Object>>empty();
+        if (remoteMc.isPresent()) {
+            Map<String, Object> m = remoteMc.get();
+            return new AlphaRsiDtos.MonteCarloResponse(
+                    intVal(m, "iterations", iterations),
+                    intVal(m, "sample_trades", req.oosTradeReturnsPct().size()),
+                    intVal(m, "block_size", blockSize),
+                    nullableDouble(m, "missed_fill_prob") != null ? nullableDouble(m, "missed_fill_prob") : dropProb,
+                    nullableDouble(m, "dd50_pct") != null ? nullableDouble(m, "dd50_pct") : 0.0,
+                    nullableDouble(m, "dd95_pct") != null ? nullableDouble(m, "dd95_pct") : 0.0,
+                    nullableDouble(m, "dd99_pct") != null ? nullableDouble(m, "dd99_pct") : 0.0,
+                    nullableDouble(m, "max_dd_pct") != null ? nullableDouble(m, "max_dd_pct") : 0.0,
+                    nullableDouble(m, "daily_loss_breach_prob") != null ? nullableDouble(m, "daily_loss_breach_prob") : 0.0,
+                    nullableDouble(m, "prob_profitable") != null ? nullableDouble(m, "prob_profitable") : 0.0,
+                    nullableDouble(m, "recommended_risk_per_trade_pct") != null ? nullableDouble(m, "recommended_risk_per_trade_pct") : 0.0,
+                    "python-sidecar"
+            );
+        }
+
+        List<Double> returns = req.oosTradeReturnsPct().stream().filter(v -> v != null && Double.isFinite(v)).toList();
+        int n = returns.size();
+        if (n == 0) {
+            return new AlphaRsiDtos.MonteCarloResponse(iterations, 0, blockSize, dropProb, 0, 0, 0, 0, 0, 0, 0, "java-local");
+        }
+        java.util.Random rng = new java.util.Random(seed);
+        int block = Math.min(blockSize, n);
+        int numBlocks = Math.max(1, (int) Math.ceil((double) n / block));
+        List<Double> maxDds = new ArrayList<>(iterations);
+        int breachRuns = 0;
+        int profitRuns = 0;
+
+        for (int it = 0; it < iterations; it++) {
+            double eq = 0, peak = 0, maxDd = 0, daily = 0;
+            boolean breached = false;
+            int emitted = 0;
+            for (int b = 0; b < numBlocks && emitted < n; b++) {
+                int start = rng.nextInt(n);
+                for (int off = 0; off < block && emitted < n; off++) {
+                    if (dropProb > 0 && rng.nextDouble() < dropProb) continue;
+                    double r = returns.get((start + off) % n);
+                    eq += r;
+                    if (eq > peak) peak = eq;
+                    if (peak - eq > maxDd) maxDd = peak - eq;
+                    daily += r;
+                    if (daily <= -dailyLimit) breached = true;
+                    emitted++;
+                    if (emitted % tradesPerDay == 0) daily = 0;
+                }
+            }
+            maxDds.add(maxDd);
+            if (breached) breachRuns++;
+            if (eq > 0) profitRuns++;
+        }
+        maxDds.sort(Double::compareTo);
+        double dd50 = quantile(maxDds, 0.50);
+        double dd95 = quantile(maxDds, 0.95);
+        double dd99 = quantile(maxDds, 0.99);
+        double worst = round4(maxDds.get(maxDds.size() - 1));
+        double recRisk = dd99 > 1e-6
+                ? round4(Math.min(2.0, Math.max(0.10, baseRisk * (targetDd99 / dd99))))
+                : round4(baseRisk);
+        return new AlphaRsiDtos.MonteCarloResponse(
+                iterations, n, block, dropProb, dd50, dd95, dd99, worst,
+                round4((double) breachRuns / iterations),
+                round4((double) profitRuns / iterations),
+                recRisk, "java-local"
+        );
     }
 }
