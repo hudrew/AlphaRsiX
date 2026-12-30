@@ -19,6 +19,24 @@
           />
         </el-select>
       </el-form-item>
+      <el-form-item label="不可变策略版本">
+        <el-select
+          v-model="form.strategyVersionId"
+          style="width: 100%"
+          :loading="loadingVersions"
+          placeholder="默认绑定当前激活版本（创建即冻结快照）"
+        >
+          <el-option
+            v-for="v in strategyVersions"
+            :key="v.versionId"
+            :label="`v${v.versionNo} · ${v.versionId} · Manifest ${(v.manifestSha256 || '').slice(0, 8)} (${v.changeReason || '基线'})`"
+            :value="v.versionId"
+          />
+        </el-select>
+        <span class="hint-txt" style="display: block; margin-top: 4px">
+          战役创建后将永久冻结该版本源码/参数/门禁快照，后续新建 V+1 版本不改写历史战役，也不重置族级累计试错 N。
+        </span>
+      </el-form-item>
       <el-form-item label="种子归因报告 (可选)">
         <el-select v-model="form.seedDiagnosisId" clearable style="width: 100%" placeholder="不绑定或选择近期 AI 归因诊断">
           <el-option
@@ -105,10 +123,10 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue';
 import { ElMessage } from 'element-plus';
-import { createCampaign, fetchDiagnoses } from '@/api/alphaRsi';
+import { createCampaign, fetchDiagnoses, fetchStrategyVersions } from '@/api/alphaRsi';
 import { useAlphaRsiStore } from '@/stores/alphaRsiStore';
 import { formatUtcDateYmd, parseUtcDateStartMs } from '@/utils/fileEncoding';
-import type { CampaignRecord, DiagnosisRecord, SeedCampaignDraft } from '@/types/alphaRsi';
+import type { CampaignRecord, DiagnosisRecord, SeedCampaignDraft, StrategyVersionRecord } from '@/types/alphaRsi';
 
 const DAY_MS = 86_400_000;
 
@@ -124,7 +142,9 @@ const emit = defineEmits<{
 
 const store = useAlphaRsiStore();
 const submitting = ref(false);
+const loadingVersions = ref(false);
 const diagnoses = ref<DiagnosisRecord[]>([]);
+const strategyVersions = ref<StrategyVersionRecord[]>([]);
 const activeProfiles = computed(() => store.profiles.filter((p) => p.status === 'ACTIVE'));
 const minEmbargoFloor = computed(() => store.harnessConfig?.minEmbargoSec ?? 3600);
 
@@ -140,6 +160,7 @@ const initRanges = defaultUtcRanges();
 const form = reactive({
   campaignName: '',
   profileId: '',
+  strategyVersionId: '' as string,
   seedDiagnosisId: '' as string,
   evolutionLevel: 'L1_SET' as 'L1_SET' | 'L2_DSL' | 'L3_SLOT_CODE',
   regimeFilter: '' as string,
@@ -165,6 +186,36 @@ function matchProfileForSymbol(symbol?: string): void {
   }
 }
 
+async function loadVersionsForProfile(profileId: string): Promise<void> {
+  if (!profileId) {
+    strategyVersions.value = [];
+    form.strategyVersionId = '';
+    return;
+  }
+  loadingVersions.value = true;
+  try {
+    const list = await fetchStrategyVersions(profileId);
+    strategyVersions.value = list;
+    const prof = activeProfiles.value.find((p) => p.profileId === profileId);
+    const activeMatch = prof?.activeVersionId && list.find((v) => v.versionId === prof.activeVersionId);
+    form.strategyVersionId = activeMatch ? activeMatch.versionId : (list[0]?.versionId ?? '');
+  } catch {
+    strategyVersions.value = [];
+    form.strategyVersionId = '';
+  } finally {
+    loadingVersions.value = false;
+  }
+}
+
+watch(
+  () => form.profileId,
+  (pid) => {
+    if (props.visible) {
+      void loadVersionsForProfile(pid);
+    }
+  }
+);
+
 watch(
   () => props.visible,
   async (open) => {
@@ -186,6 +237,9 @@ watch(
       matchProfileForSymbol(props.seedDraft.symbol);
     } else {
       matchProfileForSymbol();
+    }
+    if (form.profileId) {
+      void loadVersionsForProfile(form.profileId);
     }
     try {
       diagnoses.value = await fetchDiagnoses(undefined, 20);
@@ -232,6 +286,7 @@ async function submitCreate(): Promise<void> {
     const created = await createCampaign({
       campaignName: form.campaignName.trim(),
       profileId: form.profileId,
+      strategyVersionId: form.strategyVersionId || null,
       seedDiagnosisId: form.seedDiagnosisId || null,
       symbol: chosenProfile?.symbol,
       evolutionLevel: form.evolutionLevel,

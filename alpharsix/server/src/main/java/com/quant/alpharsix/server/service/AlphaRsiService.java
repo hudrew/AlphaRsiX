@@ -194,6 +194,15 @@ public class AlphaRsiService {
         return policyGuard.saveProfile(req);
     }
 
+    public List<AlphaRsiDtos.StrategyVersionRecord> listStrategyVersions(String profileId) {
+        return policyGuard.listStrategyVersions(profileId);
+    }
+
+    public AlphaRsiDtos.StrategyVersionRecord createStrategyVersion(
+            String profileId, AlphaRsiDtos.CreateStrategyVersionRequest req) {
+        return policyGuard.createStrategyVersion(profileId, req);
+    }
+
     public AlphaRsiDtos.HarnessConfig getHarnessConfig() {
         return policyGuard.getHarnessConfig();
     }

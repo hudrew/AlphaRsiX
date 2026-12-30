@@ -6,6 +6,7 @@ import type {
   CampaignRecord,
   CandidatePromotionRecord,
   CreateCampaignRequest,
+  CreateStrategyVersionRequest,
   DiagnosisRecord,
   DriftSnapshotRecord,
   EaProfileRecord,
@@ -21,6 +22,7 @@ import type {
   MonteCarloResponse,
   ParamBoundSpec,
   ReconcileResponse,
+  StrategyVersionRecord,
   TransitionCandidateRequest,
   TrialRecord
 } from '@/types/alphaRsi';
@@ -182,6 +184,21 @@ export function saveEaProfile(payload: {
   coreManifestSha256?: string;
 }): Promise<EaProfileRecord> {
   return apiRequest<EaProfileRecord>('/mt5/alpha-rsi/profiles', 'POST', payload);
+}
+
+export function fetchStrategyVersions(profileId: string): Promise<StrategyVersionRecord[]> {
+  return apiRequest<StrategyVersionRecord[]>(`/mt5/alpha-rsi/profiles/${encodeURIComponent(profileId)}/versions`);
+}
+
+export function createStrategyVersion(
+  profileId: string,
+  payload: CreateStrategyVersionRequest
+): Promise<StrategyVersionRecord> {
+  return apiRequest<StrategyVersionRecord>(
+    `/mt5/alpha-rsi/profiles/${encodeURIComponent(profileId)}/versions`,
+    'POST',
+    payload
+  );
 }
 
 export function fetchHarnessConfig(): Promise<HarnessConfig> {

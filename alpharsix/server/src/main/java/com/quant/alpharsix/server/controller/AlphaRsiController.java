@@ -149,6 +149,19 @@ public class AlphaRsiController {
         return service.saveProfile(req);
     }
 
+    @GetMapping("/profiles/{profileId}/versions")
+    public List<AlphaRsiDtos.StrategyVersionRecord> listStrategyVersions(@PathVariable String profileId) {
+        return service.listStrategyVersions(profileId);
+    }
+
+    @PostMapping("/profiles/{profileId}/versions")
+    @AuditLog(module = "ALPHA_RSI", action = "createStrategyVersion")
+    public AlphaRsiDtos.StrategyVersionRecord createStrategyVersion(
+            @PathVariable String profileId,
+            @RequestBody AlphaRsiDtos.CreateStrategyVersionRequest req) {
+        return service.createStrategyVersion(profileId, req);
+    }
+
     @GetMapping("/harness-config")
     public AlphaRsiDtos.HarnessConfig getHarnessConfig() {
         return service.getHarnessConfig();

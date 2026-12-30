@@ -84,17 +84,38 @@ class AlphaRsiStorePgIT {
         }));
         assertNull(store.getProfile(profileId), "Profile write must roll back with transaction");
 
-        // 2. V10 gene inheritance + V11 durable pending dispatch round-trip on real PostgreSQL
+        // 2. V10 gene inheritance + V11 durable pending dispatch + V12 immutable strategy version round-trip on real PostgreSQL
         store.upsertProfile(new AlphaRsiDtos.EaProfileRecord(
                 profileId, "PgTestEA", "XAUUSD", 99L, "Core/EA.mq5",
                 "1".repeat(64), List.of("Core/FeatureExtractor.mqh"), List.of("Slots/AlphaEntryFilter.mqh"),
                 Map.of(), "InpMaxSpreadAtrRatio=0.30\n", "2".repeat(64), "ACTIVE", now, now));
+        String verId = "pg_ver_" + suffix;
+        var ver = store.insertStrategyVersionIdempotent(new AlphaRsiDtos.StrategyVersionRecord(
+                verId, profileId, 1, null, null, "PgTestEA", "XAUUSD", 99L, "Core/EA.mq5",
+                "1".repeat(64), List.of("Core/FeatureExtractor.mqh"), List.of("Slots/AlphaEntryFilter.mqh"),
+                Map.of(), "InpMaxSpreadAtrRatio=0.30\n", "2".repeat(64), "3".repeat(64),
+                Map.of("schema", "alpha-rsi-strategy-manifest-v1"), "4".repeat(64), "5".repeat(64),
+                "PG V12 IT baseline", false, now));
+        assertEquals(verId, ver.versionId());
+        var verDup = store.insertStrategyVersionIdempotent(new AlphaRsiDtos.StrategyVersionRecord(
+                "pg_ver_dup_" + suffix, profileId, 2, null, null, "PgTestEA", "XAUUSD", 99L, "Core/EA.mq5",
+                "1".repeat(64), List.of("Core/FeatureExtractor.mqh"), List.of("Slots/AlphaEntryFilter.mqh"),
+                Map.of(), "InpMaxSpreadAtrRatio=0.30\n", "2".repeat(64), "3".repeat(64),
+                Map.of("schema", "alpha-rsi-strategy-manifest-v1"), "4".repeat(64), "5".repeat(64),
+                "PG V12 IT duplicate fingerprint", false, now));
+        assertEquals(verId, verDup.versionId(), "V12 UNIQUE(profile_id, content_fingerprint) must reuse existing version");
+        store.updateProfileActiveVersion(profileId, verId, now);
+        assertEquals(verId, store.getProfile(profileId).activeVersionId());
+
         String campId = "pg_camp_" + suffix;
         store.upsertCampaign(new AlphaRsiDtos.CampaignRecord(
-                campId, "PG V10-V11 IT", profileId, null, "XAUUSD", "L2_DSL", "TRAIN_VALID",
+                campId, "PG V10-V12 IT", profileId, null, "XAUUSD", "L2_DSL", "TRAIN_VALID",
                 now - 20 * 86_400_000L, now - 10 * 86_400_000L, now - 9 * 86_400_000L, now - 86_400_000L,
                 3600, 4, Map.of(), Map.of(), 5, 0, 0, 0L, null, null, "RUNNING", null,
-                "pg-it", now, now, "3".repeat(64), null, "job_v11_" + suffix));
+                "pg-it", now, now, "3".repeat(64), null, "job_v11_" + suffix,
+                verId, Map.of("versionId", verId, "baseMq5Path", "Core/EA.mq5"),
+                "4".repeat(64), "2".repeat(64), "3".repeat(64), "6".repeat(64), false));
+        assertEquals(verId, store.getCampaign(campId).strategyVersionId());
 
         String jobId = "job_v11_" + suffix;
         store.savePendingDispatch(new AlphaRsiDtos.PendingDispatchRecord(

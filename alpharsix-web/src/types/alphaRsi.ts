@@ -380,6 +380,48 @@ export interface EaProfileRecord {
   status: string;
   createdAtUtcMs: number;
   updatedAtUtcMs: number;
+  activeVersionId?: string | null;
+}
+
+export interface CreateStrategyVersionRequest {
+  eaName?: string;
+  symbol?: string;
+  magicNumber?: number | null;
+  baseMq5Path?: string;
+  coreFiles?: string[];
+  evolvableSlots?: string[];
+  paramBounds?: Record<string, ParamBoundSpec | Record<string, unknown>>;
+  baseSetContent?: string;
+  coreManifestSha256?: string;
+  parentVersionId?: string | null;
+  originTrialId?: string | null;
+  changeReason?: string;
+  setAsActive?: boolean;
+}
+
+export interface StrategyVersionRecord {
+  versionId: string;
+  profileId: string;
+  versionNo: number;
+  parentVersionId: string | null;
+  originTrialId: string | null;
+  eaName: string;
+  symbol: string;
+  magicNumber: number | null;
+  baseMq5Path: string;
+  coreManifestSha256: string;
+  coreFiles: string[];
+  evolvableSlots: string[];
+  paramBounds: Record<string, ParamBoundSpec | Record<string, unknown>>;
+  baseSetContent: string;
+  baseSetSha256: string;
+  searchSpaceSha256: string;
+  manifest: Record<string, unknown>;
+  manifestSha256: string;
+  contentFingerprint: string;
+  changeReason: string | null;
+  legacyUnverified: boolean;
+  createdAtUtcMs: number;
 }
 
 export interface HarnessConfig {
@@ -434,6 +476,13 @@ export interface CampaignRecord {
   datasetVersionSha256?: string | null;
   regimeFilter?: string | null;
   activeMt5JobId?: string | null;
+  strategyVersionId?: string | null;
+  frozenProfileSnapshot?: Record<string, unknown> | null;
+  manifestSha256?: string | null;
+  baseSetSha256?: string | null;
+  searchSpaceSha256?: string | null;
+  policySha256?: string | null;
+  legacyUnverified?: boolean;
 }
 
 export interface CreateCampaignRequest {
@@ -453,6 +502,7 @@ export interface CreateCampaignRequest {
   budgetConfig?: Record<string, unknown>;
   datasetVersionSha256?: string | null;
   regimeFilter?: string | null;
+  strategyVersionId?: string | null;
 }
 
 export interface TrialRecord {
@@ -490,6 +540,8 @@ export interface TrialRecord {
   mutatedParams?: Record<string, unknown>;
   artifactContent?: string | null;
   slotRelPath?: string | null;
+  strategyVersionId?: string | null;
+  manifestSha256?: string | null;
 }
 
 export interface EvolutionMemoryRecord {
@@ -525,6 +577,7 @@ export interface CandidatePromotionRecord {
   updatedAtUtcMs: number;
   holdoutSlotId?: string | null;
   exportManifestJson?: string | null;
+  strategyVersionId?: string | null;
 }
 
 export interface ExportBundleManifest {

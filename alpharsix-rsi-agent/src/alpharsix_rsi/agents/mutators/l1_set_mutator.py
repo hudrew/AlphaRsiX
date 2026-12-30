@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import hashlib
+import math
+import re
 from typing import Any
 
 from alpharsix_rsi.agents.mutators.base import EvolutionLevel, MutationContext, MutationResult
@@ -27,11 +29,25 @@ def _parse_set_content(base_set_content: str) -> tuple[list[str], dict[str, tupl
     return lines, index
 
 
+_VALID_SET_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
+
+
 def _coerce_numeric(raw: Any, fallback: float) -> float:
     try:
-        return float(str(raw).split("||", 1)[0].strip())
+        val = float(str(raw).split("||", 1)[0].strip())
+        return val if math.isfinite(val) else fallback
     except (TypeError, ValueError):
         return fallback
+
+
+def _parse_finite_required(raw: Any) -> float | None:
+    if raw is None or isinstance(raw, bool):
+        return None
+    try:
+        val = float(str(raw).split("||", 1)[0].strip())
+        return val if math.isfinite(val) else None
+    except (TypeError, ValueError):
+        return None
 
 
 def _format_value(value: float, is_int: bool) -> str:
@@ -96,16 +112,51 @@ def propose_l1_set_mutation(req: L1MutationProposalRequest) -> L1MutationProposa
     for key in candidate_keys:
         if len(changes) >= max_changes:
             break
+        if not _VALID_SET_KEY_RE.match(key):
+            raise ValueError(f"Invalid .set parameter identifier: {key!r}")
         bound = req.param_bounds.get(key)
         if not isinstance(bound, dict):
             continue
-        lo = _coerce_numeric(bound.get("min"), 0.0)
-        hi = _coerce_numeric(bound.get("max"), lo)
-        if hi <= lo:
+        # Support explicit boolean or discrete enum bounds cleanly
+        if isinstance(bound.get("values"), list) and bound["values"]:
+            allowed_vals = [str(v).strip() for v in bound["values"] if str(v).strip()]
+            if len(allowed_vals) < 2:
+                continue
+            old_raw = index[key][1] if key in index else allowed_vals[0]
+            cur_tok = old_raw.split("||", 1)[0].strip()
+            pick_idx = (generation + len(changes)) % len(allowed_vals)
+            new_str = allowed_vals[pick_idx]
+            if new_str == cur_tok:
+                new_str = allowed_vals[(pick_idx + 1) % len(allowed_vals)]
+            if key in index:
+                line_idx, _ = index[key]
+                mutated_lines[line_idx] = f"{key}={new_str}"
+            else:
+                mutated_lines.append(f"{key}={new_str}")
+            changes.append(
+                ParamChange(param=key, old_value=old_raw, new_value=new_str, min_bound=0.0, max_bound=float(len(allowed_vals) - 1))
+            )
             continue
-        step = _coerce_numeric(bound.get("step"), (hi - lo) * 0.1)
-        if step <= 0:
-            step = (hi - lo) * 0.1
+        if bound.get("boolean") is True:
+            old_raw = index[key][1] if key in index else "false"
+            cur_bool = old_raw.split("||", 1)[0].strip().lower() in ("true", "1")
+            new_str = "false" if cur_bool else "true"
+            if key in index:
+                line_idx, _ = index[key]
+                mutated_lines[line_idx] = f"{key}={new_str}"
+            else:
+                mutated_lines.append(f"{key}={new_str}")
+            changes.append(
+                ParamChange(param=key, old_value=old_raw, new_value=new_str, min_bound=0.0, max_bound=1.0)
+            )
+            continue
+
+        lo = _parse_finite_required(bound.get("min"))
+        hi = _parse_finite_required(bound.get("max"))
+        if lo is None or hi is None or hi <= lo:
+            continue
+        raw_step = _parse_finite_required(bound.get("step"))
+        step = raw_step if (raw_step is not None and raw_step > 0.0) else (hi - lo) * 0.1
         is_int = bool(bound.get("integer", False))
 
         old_raw = index[key][1] if key in index else _format_value((lo + hi) * 0.5, is_int)

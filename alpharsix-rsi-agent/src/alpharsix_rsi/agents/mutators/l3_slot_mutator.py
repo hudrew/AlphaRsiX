@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import math
 
 from alpharsix_rsi.agents.mutators.base import EvolutionLevel, MutationContext, MutationResult
 from alpharsix_rsi.domain.schemas import L3SlotRenderRequest, L3SlotRenderResponse
@@ -40,20 +41,39 @@ def _render_expr(field: str, op: str, threshold: float) -> str:
         raise ValueError(f"Unsupported or non-dimensionless L3 exit feature: {field}")
     if op not in _VALID_OPS:
         raise ValueError(f"Unsupported L3 operator: {op}")
+    if not math.isfinite(threshold):
+        raise ValueError(f"Non-finite L3 exit threshold for {field}: {threshold}")
     return f"({_ALLOWED_EXIT_FIELDS[field]} {op} {threshold:.6g})"
 
 
 def render_l3_exit_rule_mqh(req: L3SlotRenderRequest) -> L3SlotRenderResponse:
     """Render bounded exit rules into zero-DLL Slots/AlphaExitRule.mqh and run static guardrail audit."""
     clauses: list[str] = []
+    seen_rule_conds: dict[tuple[str, tuple[tuple[str, str, float], ...]], str] = {}
     for idx, rule in enumerate(req.rules, start=1):
         if rule.action not in _VALID_ACTIONS:
             raise ValueError(f"Invalid L3 exit action: {rule.action}")
         if not rule.conditions:
             raise ValueError(f"L3 exit rule #{idx} must contain at least one condition")
+        cond_sig = tuple(
+            sorted(
+                (c.feature, c.op, round(float(c.threshold), 6) if math.isfinite(c.threshold) else float("nan"))
+                for c in rule.conditions
+            )
+        )
+        if len(set(cond_sig)) != len(cond_sig):
+            raise ValueError(f"L3 exit rule #{idx} contains duplicate conditions")
+        rule_key = (rule.combinator, cond_sig)
+        if rule_key in seen_rule_conds:
+            prev_action = seen_rule_conds[rule_key]
+            if prev_action != rule.action:
+                raise ValueError(f"Conflicting L3 exit actions for identical rule conditions: {prev_action} vs {rule.action}")
+            raise ValueError(f"Duplicate L3 exit rule #{idx} detected")
+        seen_rule_conds[rule_key] = rule.action
         joiner = " && " if rule.combinator == "ALL" else " || "
         expr = joiner.join(_render_expr(c.feature, c.op, c.threshold) for c in rule.conditions)
-        comment = f"   // Rule #{idx}: {rule.comment.strip()}" if rule.comment.strip() else f"   // Rule #{idx}"
+        safe_comment = rule.comment.replace("\r", " ").replace("\n", " ").replace("*/", "").strip()
+        comment = f"   // Rule #{idx}: {safe_comment}" if safe_comment else f"   // Rule #{idx}"
         clauses.append(f"{comment}\n   if({expr})\n      return {rule.action};")
 
     body = "\n".join(clauses) if clauses else "   // Baseline hold-only exit rule"

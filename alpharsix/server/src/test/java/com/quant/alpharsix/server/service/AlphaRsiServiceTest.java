@@ -628,7 +628,7 @@ class AlphaRsiServiceTest {
             resp.put("proposed_mutation_type", "L1_SET");
             resp.put("proposed_artifact_content", callNo == 1 ? gen1Set : gen2Set);
             resp.put("proposed_diff_text", callNo == 1 ? "-InpMaxSpreadAtrRatio=0.35\n+InpMaxSpreadAtrRatio=0.25" : "-InpMaxSpreadAtrRatio=0.25\n+InpMaxSpreadAtrRatio=0.22");
-            resp.put("artifact_sha256", (callNo == 1 ? "1" : "2").repeat(64));
+            resp.put("artifact_sha256", AlphaRsiPolicyGuard.sha256Hex(callNo == 1 ? gen1Set : gen2Set));
             resp.put("mutated_param_keys", List.of("InpMaxSpreadAtrRatio"));
             resp.put("mutated_params", Map.of("InpMaxSpreadAtrRatio", callNo == 1 ? 0.25 : 0.22));
             resp.put("hypothesis", Map.of("title", "Tighten spread gen " + callNo, "proposed_change", "Tighten InpMaxSpreadAtrRatio"));
@@ -684,7 +684,7 @@ class AlphaRsiServiceTest {
         var r1 = orch.ingestTesterReceiptAndAdvance(
                 camp.campaignId(),
                 new AlphaRsiDtos.TesterReceiptRequest(
-                        "mt5rsi_gene_1", null, null, "a".repeat(64), "e".repeat(64), "b".repeat(64),
+                        "mt5rsi_gene_1", null, null, AlphaRsiPolicyGuard.sha256Hex(gen1Set), "e".repeat(64), "b".repeat(64),
                         true, "", 4, 150, 0.40, 0.32, 0.75, 0.25, 1.40, 1.30, 1.05, false,
                         2.0, 1.60, 0.9, List.of(0.8, -0.3, 0.9, -0.2, 0.7, -0.2, 0.6, 0.5, 0.4, 0.3),
                         0.2, false, null),
@@ -897,5 +897,230 @@ class AlphaRsiServiceTest {
                 List.of(0.9, 0.95, 0.92, 0.88, 0.96, 0.91),
                 0.5, 1.4));
         assertEquals(beforeCampaigns + 1, store.listCampaigns().size());
+    }
+
+    @Test
+    void shouldEnforceImmutableStrategyVersionsCampaignFreezeAndCrossVersionIsolation() {
+        long t0 = 1750000000000L;
+        long day = 86_400_000L;
+        String coreV1 = "1".repeat(64);
+        String coreV2 = "2".repeat(64);
+
+        // 1. Save initial profile -> auto-creates immutable V1
+        var profile = service.saveProfile(new AlphaRsiDtos.EaProfileRequest(
+                "ea_ver_family", "GoldScalper", "XAUUSD", 1001L, "Core/GoldScalper.mq5",
+                List.of("Core/FeatureExtractor.mqh"), List.of("Slots/AlphaParams.mqh"),
+                Map.of("InpRsiLen", Map.of("min", 8.0, "max", 24.0, "step", 2.0, "integer", true)),
+                "InpRsiLen=14\n", "ACTIVE", coreV1));
+        assertNotNull(profile.activeVersionId());
+        var versions1 = service.listStrategyVersions(profile.profileId());
+        assertEquals(1, versions1.size());
+        var v1 = versions1.get(0);
+        assertEquals(1, v1.versionNo());
+        assertEquals(profile.activeVersionId(), v1.versionId());
+
+        // 2. Idempotent version creation with identical execution content reuses V1
+        var v1Dup = service.createStrategyVersion(profile.profileId(), new AlphaRsiDtos.CreateStrategyVersionRequest(
+                "GoldScalper", "XAUUSD", 1001L, "Core/GoldScalper.mq5",
+                List.of("Core/FeatureExtractor.mqh"), List.of("Slots/AlphaParams.mqh"),
+                Map.of("InpRsiLen", Map.of("min", 8.0, "max", 24.0, "step", 2.0, "integer", true)),
+                "InpRsiLen=14\n", coreV1, null, null, "re-import same content", true));
+        assertEquals(v1.versionId(), v1Dup.versionId(), "Identical execution content must idempotently reuse V1");
+        assertEquals(1, service.listStrategyVersions(profile.profileId()).size());
+
+        // 3. Create Campaign A bound to V1 -> freezes V1 snapshot
+        var campA = service.createCampaign(new AlphaRsiDtos.CreateCampaignRequest(
+                "Camp V1-A", profile.profileId(), null, "XAUUSD", "L1_SET", "TRAIN_VALID",
+                t0, t0 + 10 * day, t0 + 11 * day, t0 + 20 * day, 4, 5, Map.of(), 3600,
+                "a".repeat(64), null, false, v1.versionId()), "admin");
+        assertEquals(v1.versionId(), campA.strategyVersionId());
+        assertNotNull(campA.frozenProfileSnapshot());
+        assertEquals(v1.manifestSha256(), campA.manifestSha256());
+        assertEquals(v1.baseSetSha256(), campA.baseSetSha256());
+
+        // 4. Attempting to overwrite execution fields on an in-use profile via saveProfile MUST fail-closed (CONFLICT)
+        assertThrows(BizException.class, () -> service.saveProfile(new AlphaRsiDtos.EaProfileRequest(
+                profile.profileId(), "GoldScalper", "XAUUSD", 1001L, "Core/GoldScalperV2.mq5",
+                List.of("Core/FeatureExtractor.mqh"), List.of("Slots/AlphaParams.mqh"),
+                Map.of("InpRsiLen", Map.of("min", 8.0, "max", 24.0, "step", 2.0, "integer", true)),
+                "InpRsiLen=16\n", "ACTIVE", coreV2)));
+
+        // Pure display metadata update (eaName only) on in-use profile MUST still succeed while preserving activeVersionId
+        var metaUpdated = service.saveProfile(new AlphaRsiDtos.EaProfileRequest(
+                profile.profileId(), "GoldScalper Renamed", "XAUUSD", 1001L, "Core/GoldScalper.mq5",
+                List.of("Core/FeatureExtractor.mqh"), List.of("Slots/AlphaParams.mqh"),
+                Map.of("InpRsiLen", Map.of("min", 8.0, "max", 24.0, "step", 2.0, "integer", true)),
+                "InpRsiLen=14\n", "ACTIVE", coreV1));
+        assertEquals("GoldScalper Renamed", metaUpdated.eaName());
+        assertEquals(v1.versionId(), metaUpdated.activeVersionId());
+
+        // 5. Record a real MT5 Tester receipt on Camp A (V1) with pending dispatch verification
+        String validArt = "InpRsiLen=12\n";
+        String validArtSha = AlphaRsiPolicyGuard.sha256Hex(validArt);
+        store.savePendingDispatch(new AlphaRsiDtos.PendingDispatchRecord(
+                "job_v1_1", campA.campaignId(), null,
+                Map.of("title", "V1 candidate"), "+InpRsiLen=12",
+                Map.of("InpRsiLen", 12), validArt, "", "b".repeat(64), 50, t0,
+                v1.versionId(), v1.manifestSha256(), validArtSha));
+
+        // Mismatched artifactSha256 must fail-closed AND NOT consume pending dispatch
+        assertThrows(BizException.class, () -> service.ingestTesterReceiptAndAdvance(
+                campA.campaignId(),
+                new AlphaRsiDtos.TesterReceiptRequest(
+                        "job_v1_1", null, null, "f".repeat(64), coreV1, "d".repeat(64),
+                        true, "", 4, 140, 0.40, 0.30, 0.75, 0.20, 1.35, 1.20, 0.95, false,
+                        2.0, 1.55, 0.9, List.of(0.8, -0.4, 0.9, -0.3, 0.7, -0.2, 0.6, -0.3, 0.5, 0.4),
+                        0.2, false, null),
+                "mt5-tester-agent"));
+        assertNotNull(store.getPendingDispatch("job_v1_1"), "Rejected receipt must NOT discard pending dispatch");
+
+        // Valid receipt succeeds and increments family cumulative N to 1
+        var v1Receipt = service.ingestTesterReceiptAndAdvance(
+                campA.campaignId(),
+                new AlphaRsiDtos.TesterReceiptRequest(
+                        "job_v1_1", null, null, validArtSha, coreV1, "d".repeat(64),
+                        true, "", 4, 140, 0.40, 0.30, 0.75, 0.20, 1.35, 1.20, 0.95, false,
+                        2.0, 1.55, 0.9, List.of(0.8, -0.4, 0.9, -0.3, 0.7, -0.2, 0.6, -0.3, 0.5, 0.4),
+                        0.2, false, null),
+                "mt5-tester-agent");
+        assertEquals("PASSED", v1Receipt.trial().finalVerdict());
+        assertEquals(v1.versionId(), v1Receipt.trial().strategyVersionId());
+        assertEquals(1, store.countProfileCumulativeTrials(profile.profileId()));
+
+        // 6. Create explicit immutable V2 (core logic & baseMq5Path changed) -> family cumulative N MUST NOT reset
+        // Cross-family originTrialId must be rejected
+        var otherProfile = service.saveProfile(new AlphaRsiDtos.EaProfileRequest(
+                "ea_ver_other_family", "OtherEA", "XAUUSD", 2002L, "Core/Other.mq5",
+                List.of("Core/FeatureExtractor.mqh"), List.of("Slots/AlphaParams.mqh"),
+                Map.of(), "InpRsiLen=14\n", "ACTIVE", coreV1));
+        assertThrows(BizException.class, () -> service.createStrategyVersion(
+                otherProfile.profileId(),
+                new AlphaRsiDtos.CreateStrategyVersionRequest(
+                        "OtherEA", "XAUUSD", 2002L, "Core/OtherV2.mq5",
+                        List.of("Core/FeatureExtractor.mqh"), List.of("Slots/AlphaParams.mqh"),
+                        Map.of(), "InpRsiLen=20\n", coreV2, null, v1Receipt.trial().trialId(), "cross-family leak", true)));
+
+        var v2 = service.createStrategyVersion(profile.profileId(), new AlphaRsiDtos.CreateStrategyVersionRequest(
+                "GoldScalper", "XAUUSD", 1001L, "Core/GoldScalperV2.mq5",
+                List.of("Core/FeatureExtractor.mqh"), List.of("Slots/AlphaParams.mqh"),
+                Map.of("InpRsiLen", Map.of("min", 8.0, "max", 24.0, "step", 2.0, "integer", true)),
+                "InpRsiLen=18\n", coreV2, v1.versionId(), v1Receipt.trial().trialId(), "Updated entry logic", true));
+        assertEquals(2, v2.versionNo());
+        assertEquals(v1.versionId(), v2.parentVersionId());
+        assertEquals(v1Receipt.trial().trialId(), v2.originTrialId());
+        assertEquals(1, store.countProfileCumulativeTrials(profile.profileId()),
+                "Creating V2 MUST NOT reset strategy-family cumulative_trials_n");
+
+        // Camp A (V1) still enforces V1 coreManifestSha256 (rejects V2 coreSha!)
+        assertThrows(BizException.class, () -> service.ingestTesterReceiptAndAdvance(
+                campA.campaignId(),
+                new AlphaRsiDtos.TesterReceiptRequest(
+                        "job_v1_wrong_core", null, null, "e".repeat(64), coreV2, "d".repeat(64),
+                        true, "", 4, 140, 0.40, 0.30, 0.75, 0.20, 1.35, 1.20, 0.95, false,
+                        2.0, 1.55, 0.9, null, null, false, null),
+                "mt5-tester-agent"));
+
+        // 7. Campaign B on V2 MUST reject V1 trial as parentTrialId (cross-version parent isolation)
+        var campB = service.createCampaign(new AlphaRsiDtos.CreateCampaignRequest(
+                "Camp V2-B", profile.profileId(), null, "XAUUSD", "L1_SET", "TRAIN_VALID",
+                t0, t0 + 10 * day, t0 + 11 * day, t0 + 20 * day, 4, 5, Map.of(), 3600,
+                "a".repeat(64), null, false, v2.versionId()), "admin");
+        assertThrows(BizException.class, () -> service.ingestTesterReceiptAndAdvance(
+                campB.campaignId(),
+                new AlphaRsiDtos.TesterReceiptRequest(
+                        "job_v2_cross_parent", null, v1Receipt.trial().trialId(), "c".repeat(64), coreV2, "d".repeat(64),
+                        true, "", 4, 140, 0.40, 0.30, 0.75, 0.20, 1.35, 1.20, 0.95, false,
+                        2.0, 1.55, 0.9, null, null, false, null),
+                "mt5-tester-agent"));
+
+        // stepCampaign on V2 MUST also reject V1 parentTrialId
+        assertThrows(BizException.class, () -> service.stepCampaign(
+                campB.campaignId(),
+                new AlphaRsiDtos.StepCampaignRequest(
+                        v1Receipt.trial().trialId(), null, "job_step_cross_parent",
+                        140, 0.40, 0.30, 0.75, 0.20, 1.35, 1.20, 0.95, false,
+                        2.0, 1.55, 0.9, null, null, false, null),
+                "admin"));
+
+        // 8. Compatible history helper: sibling V1 campaign sees V1 trial, V2 campaign does NOT see V1 trial;
+        //    sibling V1 campaign with different frozen policySha256 is also excluded
+        var campA2 = service.createCampaign(new AlphaRsiDtos.CreateCampaignRequest(
+                "Camp V1-A2", profile.profileId(), null, "XAUUSD", "L1_SET", "TRAIN_VALID",
+                t0, t0 + 10 * day, t0 + 11 * day, t0 + 20 * day, 4, 5, Map.of(), 3600,
+                "a".repeat(64), null, false, v1.versionId()), "admin");
+        var campA3DiffPolicy = new AlphaRsiDtos.CampaignRecord(
+                "camp_v1_diff_policy", "Camp V1 Diff Policy", profile.profileId(), null, "XAUUSD", "L1_SET", "TRAIN_VALID",
+                t0, t0 + 10 * day, t0 + 11 * day, t0 + 20 * day, 3600, 4, Map.of(), Map.of(),
+                5, 0, 0, 0L, null, null, "CREATED", null, "admin", t0, t0,
+                "a".repeat(64), null, null, v1.versionId(), campA2.frozenProfileSnapshot(),
+                v1.manifestSha256(), v1.baseSetSha256(), v1.searchSpaceSha256(), "0".repeat(64), false);
+        var mockSidecar = mock(AlphaRsiSidecarClient.class);
+        var guard = new AlphaRsiPolicyGuard(store, props, portalCtx, mockSidecar);
+        var orch = new AlphaRsiCampaignOrchestrator(store, portalCtx, mockSidecar,
+                (com.quant.alpharsix.server.framework.web.SseEventGateway) null, guard);
+        try {
+            var v1History = orch.collectCompatibleVersionHistory(campA2, List.of(), 10);
+            assertEquals(1, v1History.size());
+            assertEquals(v1Receipt.trial().trialId(), v1History.get(0).trialId());
+
+            var v1DiffPolicyHistory = orch.collectCompatibleVersionHistory(campA3DiffPolicy, List.of(), 10);
+            assertTrue(v1DiffPolicyHistory.isEmpty(), "Sibling campaign with different policySha256 must not mix history");
+
+            var v2History = orch.collectCompatibleVersionHistory(campB, List.of(), 10);
+            assertTrue(v2History.isEmpty(), "V2 campaign MUST NOT inherit V1 trials into search history");
+        } finally {
+            orch.shutdownOrchestrator();
+        }
+
+        // 9. HOLDOUT dispatch for V1 promotion uses V1 frozen baseMq5Path even though V2 is now active,
+        //    and tampered artifact content vs artifactSha256 fails closed without consuming slot
+        var mockMt5 = mock(com.quant.alpharsix.backtest.admin.Mt5BacktestService.class);
+        var wiredPortal = mock(AlpharsixPortalContext.class);
+        when(wiredPortal.getMt5BacktestService()).thenReturn(mockMt5);
+        var promoSvc = new AlphaRsiPromotionService(store, wiredPortal, mockSidecar);
+
+        // Tampered trial artifact hash -> fails closed, slot stays AVAILABLE
+        String tamperedTrialId = "trl_tampered_v1";
+        store.appendTrial(new AlphaRsiDtos.TrialRecord(
+                tamperedTrialId, campA.campaignId(), 2, 2, null, Map.of(), "L1_SET", "+x",
+                "9".repeat(64), null, true, Map.of(), "APPROVED", "ok", true, 0, "job_tamp",
+                Map.of(), Map.of(), Map.of(), Map.of(), Map.of("passed", true), 1.5, 0.9,
+                "PASSED", null, null, null, 0, 1L, t0, Map.of(), "InpRsiLen=99\n", "",
+                v1.versionId(), v1.manifestSha256()));
+        store.upsertPromotion(new AlphaRsiDtos.CandidatePromotionRecord(
+                "promo_tampered_art", tamperedTrialId, profile.profileId(), "XAUUSD", "BACKTEST_PASS",
+                null, null, Map.of(), null, null, 0, null, "ok", null, null, t0, t0, null, null, v1.versionId()));
+        var slot1 = promoSvc.registerHoldoutSlot(new AlphaRsiDtos.CreateHoldoutSlotRequest(
+                "XAUUSD", t0 + 30 * day, t0 + 40 * day, "7".repeat(64)));
+        assertThrows(BizException.class, () -> promoSvc.consumeHoldoutSlot(slot1.holdoutSlotId(), "promo_tampered_art"));
+        assertEquals("AVAILABLE", store.getHoldoutSlot(slot1.holdoutSlotId()).status());
+
+        // Valid V1 promotion dispatches V1's frozen Core/GoldScalper.mq5 (NOT V2's Core/GoldScalperV2.mq5!)
+        var v1Promo = store.findPromotionByTrialId(v1Receipt.trial().trialId());
+        assertNotNull(v1Promo);
+        promoSvc.consumeHoldoutSlot(slot1.holdoutSlotId(), v1Promo.promotionId());
+        org.mockito.Mockito.verify(mockMt5).enqueueAlphaRsiHoldoutJob(
+                org.mockito.ArgumentMatchers.eq(v1Promo.promotionId()),
+                org.mockito.ArgumentMatchers.eq(slot1.holdoutSlotId()),
+                org.mockito.ArgumentMatchers.anyString(),
+                org.mockito.ArgumentMatchers.eq("Core/GoldScalper.mq5"),
+                org.mockito.ArgumentMatchers.eq("XAUUSD"),
+                org.mockito.ArgumentMatchers.anyLong(),
+                org.mockito.ArgumentMatchers.anyLong(),
+                org.mockito.ArgumentMatchers.anyList(),
+                org.mockito.ArgumentMatchers.eq(validArt),
+                org.mockito.ArgumentMatchers.eq(""),
+                org.mockito.ArgumentMatchers.eq("")
+        );
+
+        // 10. LEGACY_UNVERIFIED campaign must fail-closed on execution (read-only audit only)
+        store.upsertCampaign(new AlphaRsiDtos.CampaignRecord(
+                "camp_legacy_1", "Legacy Pre-V12", profile.profileId(), null, "XAUUSD", "L1_SET", "TRAIN_VALID",
+                t0, t0 + 10 * day, t0 + 11 * day, t0 + 20 * day, 3600, 4, Map.of(), Map.of(),
+                5, 0, 0, 0L, null, null, "CREATED", null, "admin", t0, t0,
+                null, null, null, null, null, null, null, null, null, true));
+        assertThrows(BizException.class, () -> service.stepCampaign("camp_legacy_1", new AlphaRsiDtos.StepCampaignRequest(
+                null, null, "j_leg", 140, 0.4, 0.3, 0.75, 0.2, 1.35, 1.2, 0.95, false,
+                2.0, 1.55, 0.9, null, null, false, null), "admin"));
     }
 }

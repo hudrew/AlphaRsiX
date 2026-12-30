@@ -29,6 +29,14 @@
             <span class="mono">{{ row.coreManifestSha256.slice(0, 12) }}...</span>
           </template>
         </el-table-column>
+        <el-table-column label="当前版本" width="135">
+          <template #default="{ row }">
+            <el-tag v-if="row.activeVersionId" size="small" type="info" effect="plain" class="mono">
+              {{ row.activeVersionId.slice(0, 12) }}
+            </el-tag>
+            <span v-else class="floor-hint">待固化</span>
+          </template>
+        </el-table-column>
         <el-table-column prop="status" label="状态" width="90">
           <template #default="{ row }">
             <el-tag size="small" :type="row.status === 'ACTIVE' ? 'success' : 'info'" effect="plain">
@@ -36,8 +44,9 @@
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="85" fixed="right">
+        <el-table-column label="操作" width="145" fixed="right">
           <template #default="{ row }">
+            <el-button link type="info" size="small" @click="openVersionHistory(row)">版本</el-button>
             <el-button link type="primary" size="small" :disabled="!isAdmin" @click="openEditProfile(row)">编辑</el-button>
           </template>
         </el-table-column>
@@ -361,21 +370,88 @@
             </el-table-column>
           </el-table>
         </el-form-item>
+        <el-form-item v-if="profileForm.profileId" label="不可变版本策略">
+          <div class="set-box">
+            <el-checkbox v-model="profileForm.createNewVersion">
+              保存为不可变新版本（源码 / Core / 参数边界 / 基础 .set 变更且已有历史战役时必须勾选）
+            </el-checkbox>
+            <el-input
+              v-if="profileForm.createNewVersion"
+              v-model="profileForm.changeReason"
+              placeholder="版本变更说明（例如：更新入场逻辑或扩展参数范围；不重置族级累计试错 N）"
+            />
+          </div>
+        </el-form-item>
       </el-form>
       <template #footer>
         <el-button size="small" @click="profileDialogVisible = false">取消</el-button>
-        <el-button size="small" type="primary" :loading="savingProfile" @click="onSaveProfile">保存档案</el-button>
+        <el-button size="small" type="primary" :loading="savingProfile" @click="onSaveProfile">
+          {{ profileForm.profileId && profileForm.createNewVersion ? '创建不可变新版本' : '保存档案' }}
+        </el-button>
       </template>
     </el-dialog>
+
+    <!-- Immutable Strategy Versions Drawer -->
+    <el-drawer
+      v-model="versionDrawerVisible"
+      :title="`不可变策略版本历史 · ${versionDrawerProfile?.eaName || ''}`"
+      size="min(760px, 95vw)"
+    >
+      <el-alert
+        title="每个版本永久只读冻结源码清单与基础 .set；新版本不继承旧版验证成绩，也不重置策略族累计试错 N 或一次性 HOLDOUT 消耗。"
+        type="info"
+        show-icon
+        :closable="false"
+        class="cfg-alert"
+      />
+      <el-table
+        v-loading="loadingVersionList"
+        :data="versionList"
+        size="small"
+        stripe
+        empty-text="暂无版本记录"
+      >
+        <el-table-column label="版本" width="70">
+          <template #default="{ row }">
+            <el-tag
+              size="small"
+              :type="row.versionId === versionDrawerProfile?.activeVersionId ? 'success' : 'info'"
+              effect="plain"
+            >
+              v{{ row.versionNo }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column prop="versionId" label="Version ID" width="150" />
+        <el-table-column label="Manifest SHA" width="125">
+          <template #default="{ row }">
+            <span class="mono">{{ (row.manifestSha256 || '').slice(0, 12) }}...</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="Base .set SHA" width="125">
+          <template #default="{ row }">
+            <span class="mono">{{ (row.baseSetSha256 || '').slice(0, 12) }}...</span>
+          </template>
+        </el-table-column>
+        <el-table-column prop="changeReason" label="变更说明" min-width="160" />
+      </el-table>
+    </el-drawer>
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue';
 import { ElMessage } from 'element-plus';
-import { fetchEaProfiles, fetchHarnessConfig, saveEaProfile, saveHarnessConfig } from '@/api/alphaRsi';
+import {
+  createStrategyVersion,
+  fetchEaProfiles,
+  fetchHarnessConfig,
+  fetchStrategyVersions,
+  saveEaProfile,
+  saveHarnessConfig
+} from '@/api/alphaRsi';
 import { useAlphaRsiStore } from '@/stores/alphaRsiStore';
-import type { EaProfileRecord, HarnessConfig } from '@/types/alphaRsi';
+import type { EaProfileRecord, HarnessConfig, StrategyVersionRecord } from '@/types/alphaRsi';
 import {
   parseSetToParamBoundRows,
   serializeParamBoundRows,
@@ -399,6 +475,10 @@ const roleModelsForm = reactive({
 const savingCfg = ref(false);
 const savingProfile = ref(false);
 const profileDialogVisible = ref(false);
+const versionDrawerVisible = ref(false);
+const loadingVersionList = ref(false);
+const versionDrawerProfile = ref<EaProfileRecord | null>(null);
+const versionList = ref<StrategyVersionRecord[]>([]);
 const boundRows = ref<ParamBoundRow[]>([]);
 
 const profileForm = reactive({
@@ -411,7 +491,9 @@ const profileForm = reactive({
   coreFiles: [...DEFAULT_CORE_FILES],
   evolvableSlots: [...DEFAULT_SLOTS],
   baseSetContent: '',
-  status: 'ACTIVE' as 'ACTIVE' | 'ARCHIVED'
+  status: 'ACTIVE' as 'ACTIVE' | 'ARCHIVED',
+  createNewVersion: false,
+  changeReason: ''
 });
 
 const configuredProviders = computed(() => store.health?.configuredProviders ?? []);
@@ -452,6 +534,8 @@ function openCreateProfile(): void {
   profileForm.evolvableSlots = [...DEFAULT_SLOTS];
   profileForm.baseSetContent = '';
   profileForm.status = 'ACTIVE';
+  profileForm.createNewVersion = false;
+  profileForm.changeReason = '';
   boundRows.value = [];
   profileDialogVisible.value = true;
 }
@@ -467,8 +551,24 @@ function openEditProfile(row: EaProfileRecord): void {
   profileForm.evolvableSlots = row.evolvableSlots?.length ? [...row.evolvableSlots] : [...DEFAULT_SLOTS];
   profileForm.baseSetContent = row.baseSetContent || '';
   profileForm.status = row.status === 'ARCHIVED' ? 'ARCHIVED' : 'ACTIVE';
+  profileForm.createNewVersion = false;
+  profileForm.changeReason = '';
   boundRows.value = parseSetToParamBoundRows(profileForm.baseSetContent, row.paramBounds);
   profileDialogVisible.value = true;
+}
+
+async function openVersionHistory(row: EaProfileRecord): Promise<void> {
+  versionDrawerProfile.value = row;
+  versionDrawerVisible.value = true;
+  loadingVersionList.value = true;
+  try {
+    versionList.value = await fetchStrategyVersions(row.profileId);
+  } catch (err: unknown) {
+    versionList.value = [];
+    ElMessage.error(err instanceof Error ? err.message : '加载策略版本历史失败');
+  } finally {
+    loadingVersionList.value = false;
+  }
 }
 
 async function onSetFileSelected(ev: Event): Promise<void> {
@@ -553,24 +653,45 @@ async function onSaveProfile(): Promise<void> {
   }
   savingProfile.value = true;
   try {
-    await saveEaProfile({
-      profileId: profileForm.profileId || undefined,
-      eaName: profileForm.eaName,
-      symbol: profileForm.symbol || 'XAUUSD',
-      magicNumber: profileForm.magicNumber,
-      baseMq5Path: profileForm.baseMq5Path,
-      coreFiles: profileForm.coreFiles,
-      evolvableSlots: profileForm.evolvableSlots,
-      paramBounds: bounds,
-      baseSetContent: profileForm.baseSetContent,
-      status: profileForm.status,
-      coreManifestSha256: profileForm.coreManifestSha256.trim() || undefined
-    });
-    ElMessage.success(profileForm.profileId ? 'EA 档案与参数边界已更新' : 'EA 基线登记成功');
+    if (profileForm.profileId && profileForm.createNewVersion) {
+      const createdVer = await createStrategyVersion(profileForm.profileId, {
+        eaName: profileForm.eaName,
+        symbol: profileForm.symbol || 'XAUUSD',
+        magicNumber: profileForm.magicNumber,
+        baseMq5Path: profileForm.baseMq5Path,
+        coreFiles: profileForm.coreFiles,
+        evolvableSlots: profileForm.evolvableSlots,
+        paramBounds: bounds,
+        baseSetContent: profileForm.baseSetContent,
+        coreManifestSha256: profileForm.coreManifestSha256.trim() || undefined,
+        changeReason: profileForm.changeReason.trim() || '页面显式创建不可变策略版本',
+        setAsActive: true
+      });
+      ElMessage.success(`已创建不可变策略版本 v${createdVer.versionNo} (${createdVer.versionId})`);
+    } else {
+      await saveEaProfile({
+        profileId: profileForm.profileId || undefined,
+        eaName: profileForm.eaName,
+        symbol: profileForm.symbol || 'XAUUSD',
+        magicNumber: profileForm.magicNumber,
+        baseMq5Path: profileForm.baseMq5Path,
+        coreFiles: profileForm.coreFiles,
+        evolvableSlots: profileForm.evolvableSlots,
+        paramBounds: bounds,
+        baseSetContent: profileForm.baseSetContent,
+        status: profileForm.status,
+        coreManifestSha256: profileForm.coreManifestSha256.trim() || undefined
+      });
+      ElMessage.success(profileForm.profileId ? 'EA 档案与参数边界已更新' : 'EA 基线登记成功');
+    }
     profileDialogVisible.value = false;
     await Promise.all([loadAll(), store.refreshHealth()]);
   } catch (err: unknown) {
-    ElMessage.error(err instanceof Error ? err.message : '保存 EA 档案失败');
+    const msg = err instanceof Error ? err.message : '保存 EA 档案失败';
+    if (profileForm.profileId && !profileForm.createNewVersion && msg.includes('不可变新版本')) {
+      profileForm.createNewVersion = true;
+    }
+    ElMessage.error(msg);
   } finally {
     savingProfile.value = false;
   }

@@ -1,9 +1,9 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
-import { flushPromises, mount } from '@vue/test-utils';
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils';
+import ElementPlus from 'element-plus';
 import AlphaRsiArenaPane from '@/components/alpha-rsi/AlphaRsiArenaPane.vue';
 import { useAlphaRsiStore } from '@/stores/alphaRsiStore';
-import * as api from '@/api/alphaRsi';
 import type { CampaignRecord } from '@/types/alphaRsi';
 
 vi.mock('@/api/alphaRsi', async () => {
@@ -73,14 +73,21 @@ function makeCampaign(status: string): CampaignRecord {
 }
 
 describe('AlphaRsiArenaPane SSE reactivity & error fallback', () => {
+  enableAutoUnmount(afterEach);
+
   beforeEach(() => {
     setActivePinia(createPinia());
     MockEventSource.instances = [];
     vi.stubGlobal('EventSource', MockEventSource as unknown as typeof EventSource);
-    vi.clearAllMocks();
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
   });
 
-  it('tracks selectedCampaign reactively and shows red SSE fallback state on stream error', async () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it('tracks the selected campaign and reports SSE and polling failures', async () => {
     const store = useAlphaRsiStore();
     store.healthState = 'ready';
     store.health = {
@@ -100,12 +107,13 @@ describe('AlphaRsiArenaPane SSE reactivity & error fallback', () => {
       currentRole: 'ADMIN'
     };
     store.campaigns = [makeCampaign('CREATED')];
-    vi.spyOn(store, 'refreshArenaData').mockResolvedValue(undefined);
+    const refreshArena = vi.spyOn(store, 'refreshArenaData').mockResolvedValue(undefined);
+    vi.spyOn(store, 'refreshConfigData').mockResolvedValue(undefined);
 
     const wrapper = mount(AlphaRsiArenaPane, {
       global: {
+        plugins: [ElementPlus],
         stubs: {
-          HarnessPipelineStepper: true,
           TrialDiffDrawer: true,
           CreateCampaignDialog: true
         }
@@ -113,15 +121,25 @@ describe('AlphaRsiArenaPane SSE reactivity & error fallback', () => {
     });
     await flushPromises();
 
-    expect(MockEventSource.instances.length).toBeGreaterThan(0);
-    // Simulate SSE disconnect -> switches to error/polling fallback instead of keeping green state
-    MockEventSource.instances[0].onerror?.();
+    const stepper = wrapper.get('.stepper-card');
+    expect(stepper.text()).toContain('CREATED');
+    const [stream] = MockEventSource.instances;
+    expect(stream).toBeDefined();
+    stream.onopen?.();
     await flushPromises();
-    expect(wrapper.text()).toContain('SSE 断连');
+    expect(stepper.text()).toContain('SSE 实时流在线');
 
-    // Store mutation from CREATED -> RUNNING updates UI reactively
     store.campaigns = [makeCampaign('RUNNING')];
     await flushPromises();
-    expect(wrapper.text()).toContain('RUNNING');
+    expect(stepper.text()).toContain('RUNNING');
+
+    stream.onerror?.();
+    await flushPromises();
+    expect(stepper.text()).toContain('轮询降级 5s');
+    expect(stepper.text()).not.toContain('SSE 实时流在线');
+
+    refreshArena.mockRejectedValueOnce(new Error('poll unavailable'));
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(stepper.text()).toContain('连接断开 / 拉取失败');
   });
 });

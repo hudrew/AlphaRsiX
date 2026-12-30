@@ -501,6 +501,32 @@ class DualLoopTraceItem(BaseModel):
     final_status: str
     fitness_score: float | None = None
     note: str = ""
+    proposal_id: str = ""
+    artifact_sha256: str = ""
+    prescreen_passed: bool | None = None
+
+
+class CandidateProposalRecord(BaseModel):
+    proposal_id: str
+    generation: int
+    mutation_type: Literal["L1_SET", "L2_DSL", "L3_SLOT_CODE"]
+    artifact_content: str
+    diff_text: str
+    artifact_sha256: str
+    candidate_fingerprint: str = ""
+    duplicate_of_past_trial: bool = False
+    mutated_param_keys: list[str] = Field(default_factory=list)
+    mutated_params: dict[str, Any] = Field(default_factory=dict)
+    hypothesis: dict[str, Any] = Field(default_factory=dict)
+    prescreen_report: dict[str, Any] | None = None
+    final_status: str = "PROPOSED"
+    search_engine: str = "deterministic-sweep"
+    llm_used: bool = False
+    provider: str = "mock"
+    model: str = "deterministic-strategist-v1"
+    llm_error_kind: str = "NONE"
+    fallback_reason: str | None = None
+    llm_trace_sha256: str = ""
 
 
 class DualLoopRunRequest(BaseModel):
@@ -527,6 +553,13 @@ class DualLoopRunRequest(BaseModel):
     prescreen_snapshots: list[FeatureSnapshot] = Field(default_factory=list)
     provider: str | None = None
     role_models: dict[str, str] = Field(default_factory=dict)
+    strategy_version_id: str | None = None
+    manifest_sha256: str | None = None
+    base_set_sha256: str | None = None
+    search_space_sha256: str | None = None
+    policy_sha256: str | None = None
+    dataset_version_sha256: str | None = None
+    cost_model_sha256: str | None = None
 
 
 class DualLoopRunResponse(BaseModel):
@@ -549,6 +582,14 @@ class DualLoopRunResponse(BaseModel):
     search_engine: str = "deterministic-local-fallback"
     awaiting_mt5_harness: bool = True
     steps: list[DualLoopTraceItem] = Field(default_factory=list)
+    proposal_id: str = ""
+    candidate_fingerprint: str = ""
+    duplicate_of_past_trial: bool = False
+    fallback_reason: str | None = None
+    llm_error_kind: str = "NONE"
+    prompt_version: str = "strategist_v1"
+    stage_timings_ms: dict[str, float] = Field(default_factory=dict)
+    candidates: list[CandidateProposalRecord] = Field(default_factory=list)
 
 
 class CausalMismatch(BaseModel):

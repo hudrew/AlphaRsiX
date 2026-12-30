@@ -21,7 +21,15 @@ _TOKEN_SPEC = re.compile(
 )
 
 _RESTRICTED_EXEC_APIS: frozenset[str] = frozenset(
-    {"OrderSend", "OrderSendAsync", "PositionClose", "CTrade"}
+    {
+        "OrderSend",
+        "OrderSendAsync",
+        "OrderModify",
+        "OrderDelete",
+        "PositionClose",
+        "PositionModify",
+        "CTrade",
+    }
 )
 _RESTRICTED_ESCAPE_APIS: frozenset[str] = frozenset(
     {
@@ -34,8 +42,21 @@ _RESTRICTED_ESCAPE_APIS: frozenset[str] = frozenset(
         "filedelete",
         "sendftp",
         "sendmail",
+        "terminalclose",
+        "expertremove",
+        "globalvariableset",
     }
 )
+_ALLOWED_SLOT_INCLUDES: frozenset[str] = frozenset(
+    {
+        "../core/featureextractor.mqh",
+        "../core/alphatypes.mqh",
+        "alphaparams.mqh",
+        "alphaentryfilter.mqh",
+        "alphaexitrule.mqh",
+    }
+)
+_INCLUDE_PATH_RE = re.compile(r'#include\s+[<"]([^>"]+)[>"]', re.IGNORECASE)
 _BAR_SHIFT_ARG_INDEX: dict[str, int] = {
     "iClose": 2,
     "iOpen": 2,
@@ -231,11 +252,29 @@ def audit_mql5_slot_source(source: str) -> Mql5AuditReport:
         low = stripped.lower()
         if low.startswith("#import") and ".dll" in low:
             _add("NO_DLL_IMPORT", line_no, "DLL imports are strictly forbidden under the zero-DLL redline.")
+        if low.startswith("#include"):
+            inc_m = _INCLUDE_PATH_RE.search(stripped)
+            if inc_m:
+                inc_raw = inc_m.group(1).strip().replace("\\", "/")
+                inc_low = inc_raw.lower()
+                is_abs = inc_raw.startswith("/") or bool(re.match(r"^[a-zA-Z]:", inc_raw))
+                if is_abs or inc_low.count("..") > 1 or (".." in inc_low and inc_low not in _ALLOWED_SLOT_INCLUDES):
+                    _add(
+                        "NO_PATH_TRAVERSAL_INCLUDE",
+                        line_no,
+                        f"Disallowed or path-traversing #include '{inc_raw}' in evolvable slot.",
+                    )
         if low.startswith("#define"):
             parts = stripped.split(None, 2)
             if len(parts) >= 3:
                 macro_name = parts[1].split("(", 1)[0].strip()
                 macro_body = parts[2].strip()
+                if macro_name.lower() == "alphasafeshift":
+                    _add(
+                        "NO_MACRO_OBFUSCATION",
+                        line_no,
+                        "Preprocessor macro must not redefine AlphaSafeShift guardrail wrapper.",
+                    )
                 body_tokens = _tokenize(macro_body)
                 for bt in body_tokens:
                     if bt.kind == "IDENT" and bt.value.lower() in _MACRO_RESTRICTED_LOWER:

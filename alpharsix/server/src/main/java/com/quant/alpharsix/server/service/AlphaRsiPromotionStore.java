@@ -230,13 +230,13 @@ final class AlphaRsiPromotionStore {
                         holdout_slot_id, holdout_prereg_id, holdout_pass, holdout_summary_json,
                         demo_account_id, demo_start_utc_ms, demo_trades_count,
                         export_bundle_sha256, export_manifest_json, reviewer_note, approved_by, approved_at_utc_ms,
-                        created_at_utc_ms, updated_at_utc_ms
+                        created_at_utc_ms, updated_at_utc_ms, strategy_version_id
                     ) VALUES (
                         :id, :trialId, :profileId, :symbol, :stage,
                         :holdoutSlotId, :preregId, :holdoutPass, CAST(:holdoutSummary AS jsonb),
                         :demoAccount, :demoStart, :demoTrades,
                         :exportSha, CAST(:exportManifest AS jsonb), :note, :approvedBy, :approvedAt,
-                        :createdAt, :updatedAt
+                        :createdAt, :updatedAt, :strategyVersionId
                     ) ON CONFLICT (promotion_id) DO UPDATE SET
                         stage = EXCLUDED.stage,
                         holdout_slot_id = EXCLUDED.holdout_slot_id,
@@ -251,7 +251,8 @@ final class AlphaRsiPromotionStore {
                         reviewer_note = EXCLUDED.reviewer_note,
                         approved_by = EXCLUDED.approved_by,
                         approved_at_utc_ms = EXCLUDED.approved_at_utc_ms,
-                        updated_at_utc_ms = EXCLUDED.updated_at_utc_ms
+                        updated_at_utc_ms = EXCLUDED.updated_at_utc_ms,
+                        strategy_version_id = COALESCE(t_rsi_candidate_promotion.strategy_version_id, EXCLUDED.strategy_version_id)
                     """)
                     .param("id", rec.promotionId())
                     .param("trialId", rec.trialId())
@@ -272,6 +273,7 @@ final class AlphaRsiPromotionStore {
                     .param("approvedAt", rec.approvedAtUtcMs())
                     .param("createdAt", rec.createdAtUtcMs())
                     .param("updatedAt", rec.updatedAtUtcMs())
+                    .param("strategyVersionId", rec.strategyVersionId())
                     .update();
             return rec;
         }
@@ -287,7 +289,7 @@ final class AlphaRsiPromotionStore {
                            holdout_slot_id, holdout_prereg_id, holdout_pass, holdout_summary_json::text,
                            demo_account_id, demo_start_utc_ms, demo_trades_count,
                            export_bundle_sha256, export_manifest_json::text, reviewer_note, approved_by, approved_at_utc_ms,
-                           created_at_utc_ms, updated_at_utc_ms
+                           created_at_utc_ms, updated_at_utc_ms, strategy_version_id
                     FROM t_rsi_candidate_promotion WHERE trial_id = :trialId LIMIT 1
                     """).param("trialId", trialId).query(this::mapPromotionRow).list();
             return rows.isEmpty() ? null : rows.get(0);
@@ -306,7 +308,7 @@ final class AlphaRsiPromotionStore {
                            holdout_slot_id, holdout_prereg_id, holdout_pass, holdout_summary_json::text,
                            demo_account_id, demo_start_utc_ms, demo_trades_count,
                            export_bundle_sha256, export_manifest_json::text, reviewer_note, approved_by, approved_at_utc_ms,
-                           created_at_utc_ms, updated_at_utc_ms
+                           created_at_utc_ms, updated_at_utc_ms, strategy_version_id
                     FROM t_rsi_candidate_promotion WHERE promotion_id = :id
                     """).param("id", promotionId).query(this::mapPromotionRow).list();
             return rows.isEmpty() ? null : rows.get(0);
@@ -321,7 +323,7 @@ final class AlphaRsiPromotionStore {
                            holdout_slot_id, holdout_prereg_id, holdout_pass, holdout_summary_json::text,
                            demo_account_id, demo_start_utc_ms, demo_trades_count,
                            export_bundle_sha256, export_manifest_json::text, reviewer_note, approved_by, approved_at_utc_ms,
-                           created_at_utc_ms, updated_at_utc_ms
+                           created_at_utc_ms, updated_at_utc_ms, strategy_version_id
                     FROM t_rsi_candidate_promotion ORDER BY updated_at_utc_ms DESC
                     """).query(this::mapPromotionRow).list();
         }
@@ -364,7 +366,8 @@ final class AlphaRsiPromotionStore {
                 rs.getLong("created_at_utc_ms"),
                 rs.getLong("updated_at_utc_ms"),
                 rs.getString("holdout_slot_id"),
-                rs.getString("export_manifest_json")
+                rs.getString("export_manifest_json"),
+                rs.getString("strategy_version_id")
         );
     }
 

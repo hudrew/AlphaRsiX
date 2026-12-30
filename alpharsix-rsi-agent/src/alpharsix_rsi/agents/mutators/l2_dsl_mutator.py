@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import math
 import re
 from typing import Literal
 
@@ -48,6 +49,8 @@ def _render_condition(
         raise ValueError(f"Unsupported or non-dimensionless DSL feature: {feature}")
     if op not in _VALID_OPS:
         raise ValueError(f"Unsupported DSL operator: {op}")
+    if not math.isfinite(value):
+        raise ValueError(f"Non-finite DSL threshold for feature {feature}: {value}")
     lhs = _FIELD_MAP[feature]
     if ratio_to_feature is not None:
         if ratio_to_feature not in _FIELD_MAP:
@@ -122,11 +125,28 @@ def render_l2_entry_filter_mqh(req: L2DslRenderRequest) -> L2DslRenderResponse:
             f"   if(f.mins_since_high_impact_event >= 0 && f.mins_since_high_impact_event <= {int(req.event_cooldown_after_min)}) return false;"
         )
 
+    seen_rule_sigs: dict[tuple[str, str, float, str, bool, str | None], str] = {}
     for rule in req.rules:
+        sig = (
+            rule.feature,
+            rule.op,
+            round(float(rule.threshold), 6) if math.isfinite(rule.threshold) else float("nan"),
+            rule.direction,
+            rule.abs_value,
+            rule.ratio_to_feature,
+        )
         expr = _render_rule_expr(rule)
+        if sig in seen_rule_sigs:
+            prev_action = seen_rule_sigs[sig]
+            if prev_action != rule.action:
+                raise ValueError(f"Conflicting L2 DSL rules on {rule.feature} {rule.op} {rule.threshold}: {prev_action} vs {rule.action}")
+            raise ValueError(f"Duplicate L2 DSL rule detected on {rule.feature} {rule.op} {rule.threshold}")
+        seen_rule_sigs[sig] = rule.action
         clauses.append(_wrap_direction_clause(expr, rule.action, rule.direction))
 
     for comp in req.composite_rules:
+        if not comp.conditions:
+            raise ValueError("Composite L2 DSL rule must contain at least one condition")
         joiner = " && " if comp.combinator == "ALL" else " || "
         combined = "(" + joiner.join(_render_rule_expr(c) for c in comp.conditions) + ")"
         clauses.append(_wrap_direction_clause(combined, comp.action, comp.direction))

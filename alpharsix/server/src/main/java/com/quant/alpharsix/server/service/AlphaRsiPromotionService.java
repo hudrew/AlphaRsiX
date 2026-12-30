@@ -98,21 +98,30 @@ public class AlphaRsiPromotionService {
                             "HOLDOUT 槽位品种 (" + existingSlot.symbol() + ") 与候选策略品种 (" + promo.symbol() + ") 不匹配");
                 }
                 if (shouldDispatchMt5) {
-                    dispatchProfile = store.getProfile(promo.profileId());
-                    if (dispatchProfile == null) {
-                        throw new BizException(ErrorCode.BAD_REQUEST,
-                                "红线拦截：未找到候选关联的 EA Profile (" + promo.profileId() + ")，拒绝消耗一次性 HOLDOUT 槽位");
-                    }
-                    if (!promo.symbol().equalsIgnoreCase(dispatchProfile.symbol())) {
-                        throw new BizException(ErrorCode.BAD_REQUEST,
-                                "红线拦截：EA Profile 品种 (" + dispatchProfile.symbol() + ") 与候选策略品种 (" + promo.symbol() + ") 不一致，拒绝消耗 HOLDOUT 槽位");
-                    }
                     dispatchTrial = store.getTrial(promo.trialId());
                     if (dispatchTrial == null
                             || dispatchTrial.artifactContent() == null
                             || dispatchTrial.artifactContent().isBlank()) {
                         throw new BizException(ErrorCode.BAD_REQUEST,
                                 "红线拦截：候选试验 (" + promo.trialId() + ") 缺少冻结的变异 artifact 源码/参数，严禁回退原始 Profile 执行 HOLDOUT 盲测");
+                    }
+                    if (dispatchTrial.strategyVersionId() != null
+                            && dispatchTrial.artifactSha256() != null
+                            && dispatchTrial.artifactSha256().matches("^[0-9a-f]{64}$")) {
+                        String computedSha = sha256Hex(dispatchTrial.artifactContent());
+                        if (!computedSha.equalsIgnoreCase(dispatchTrial.artifactSha256())) {
+                            throw new BizException(ErrorCode.CONFLICT,
+                                    "红线拦截：候选试验 (" + promo.trialId() + ") artifact 内容与登记 SHA-256 不一致，拒绝消耗一次性 HOLDOUT 槽位");
+                        }
+                    }
+                    dispatchProfile = resolveFrozenProfileForHoldout(promo, dispatchTrial);
+                    if (dispatchProfile == null) {
+                        throw new BizException(ErrorCode.BAD_REQUEST,
+                                "红线拦截：未找到候选关联的冻结策略版本或 EA Profile (" + promo.profileId() + ")，拒绝消耗一次性 HOLDOUT 槽位");
+                    }
+                    if (!promo.symbol().equalsIgnoreCase(dispatchProfile.symbol())) {
+                        throw new BizException(ErrorCode.BAD_REQUEST,
+                                "红线拦截：EA Profile 品种 (" + dispatchProfile.symbol() + ") 与候选策略品种 (" + promo.symbol() + ") 不一致，拒绝消耗 HOLDOUT 槽位");
                     }
                 }
             }
@@ -129,7 +138,8 @@ public class AlphaRsiPromotionService {
                         promo.exportBundleSha256(),
                         "已绑定一次性 HOLDOUT 槽位 " + trimmedSlotId + "，等待隔离盲测结果",
                         promo.approvedBy(), promo.approvedAtUtcMs(),
-                        promo.createdAtUtcMs(), now, trimmedSlotId, promo.exportManifestJson()
+                        promo.createdAtUtcMs(), now, trimmedSlotId, promo.exportManifestJson(),
+                        promo.strategyVersionId()
                 ));
                 if (shouldDispatchMt5 && dispatchProfile != null && dispatchTrial != null) {
                     String holdoutSetContent = dispatchProfile.baseSetContent();
@@ -384,6 +394,10 @@ public class AlphaRsiPromotionService {
             String campId = "camp_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
             String reason = "在线漂移衰退 (" + drift.driftId() + ", PSI=" + drift.psiScore()
                     + ", CUSUM=" + drift.cusumStat() + ") 自动排队离线再进化（CREATED 待审，严禁自动热改实盘）";
+            AlphaRsiDtos.StrategyVersionRecord ver = (profile.activeVersionId() != null)
+                    ? store.getStrategyVersion(profile.activeVersionId())
+                    : null;
+            Map<String, Object> frozenSnap = ver != null ? AlphaRsiPolicyGuard.buildFrozenProfileSnapshot(ver) : null;
             AlphaRsiDtos.CampaignRecord queued = new AlphaRsiDtos.CampaignRecord(
                     campId,
                     "[Auto-Retrain] " + promo.symbol() + " (" + drift.driftId() + ")",
@@ -413,13 +427,50 @@ public class AlphaRsiPromotionService {
                     now,
                     null,
                     null,
-                    null
+                    null,
+                    ver != null ? ver.versionId() : null,
+                    frozenSnap,
+                    ver != null ? ver.manifestSha256() : null,
+                    ver != null ? ver.baseSetSha256() : null,
+                    ver != null ? ver.searchSpaceSha256() : null,
+                    null,
+                    false
             );
             store.upsertCampaign(queued);
             log.info("Queued offline α-Rsi retrain campaign {} for profile {} after RETIRE_SUGGESTED drift {}",
                     campId, promo.profileId(), drift.driftId());
             return campId;
         }
+    }
+
+    private AlphaRsiDtos.EaProfileRecord resolveFrozenProfileForHoldout(
+            AlphaRsiDtos.CandidatePromotionRecord promo,
+            AlphaRsiDtos.TrialRecord trial) {
+        if (trial != null && trial.campaignId() != null && !trial.campaignId().isBlank()) {
+            AlphaRsiDtos.CampaignRecord camp = store.getCampaign(trial.campaignId());
+            if (camp != null && camp.frozenProfileSnapshot() != null && !camp.frozenProfileSnapshot().isEmpty()) {
+                return AlphaRsiPolicyGuard.reconstructProfileFromFrozenSnapshot(promo.profileId(), camp.frozenProfileSnapshot());
+            }
+            if (camp != null && camp.legacyUnverified()) {
+                throw new BizException(ErrorCode.CONFLICT,
+                        "红线拦截：历史未核验战役 (" + camp.campaignId() + ", LEGACY_UNVERIFIED) 禁止执行 HOLDOUT 盲测与自动晋升。");
+            }
+        }
+        String verId = (trial != null && trial.strategyVersionId() != null)
+                ? trial.strategyVersionId()
+                : promo.strategyVersionId();
+        if (verId != null && !verId.isBlank()) {
+            AlphaRsiDtos.StrategyVersionRecord ver = store.getStrategyVersion(verId);
+            if (ver != null) {
+                return new AlphaRsiDtos.EaProfileRecord(
+                        ver.profileId(), ver.eaName(), ver.symbol(), ver.magicNumber(),
+                        ver.baseMq5Path(), ver.coreManifestSha256(), ver.coreFiles(), ver.evolvableSlots(),
+                        ver.paramBounds(), ver.baseSetContent(), ver.baseSetSha256(),
+                        "ACTIVE", ver.createdAtUtcMs(), ver.createdAtUtcMs(), ver.versionId()
+                );
+            }
+        }
+        return store.getProfile(promo.profileId());
     }
 
     private static double computePsiLocally(List<Double> expectedRaw, List<Double> actualRaw) {
@@ -479,7 +530,7 @@ public class AlphaRsiPromotionService {
                         cur.exportBundleSha256(),
                         req.reviewerNote() != null ? req.reviewerNote().trim() : cur.reviewerNote(),
                         cur.approvedBy(), cur.approvedAtUtcMs(),
-                        cur.createdAtUtcMs(), now, cur.holdoutSlotId(), cur.exportManifestJson()
+                        cur.createdAtUtcMs(), now, cur.holdoutSlotId(), cur.exportManifestJson(), cur.strategyVersionId()
                 ));
             }
 
@@ -499,7 +550,8 @@ public class AlphaRsiPromotionService {
                             updated.exportBundleSha256(),
                             req.reviewerNote() != null ? req.reviewerNote().trim() : updated.reviewerNote(),
                             updated.approvedBy(), updated.approvedAtUtcMs(),
-                            updated.createdAtUtcMs(), now, updated.holdoutSlotId(), updated.exportManifestJson()
+                            updated.createdAtUtcMs(), now, updated.holdoutSlotId(), updated.exportManifestJson(),
+                            updated.strategyVersionId()
                     ));
                 }
                 return updated != null ? updated : cur;
@@ -530,7 +582,8 @@ public class AlphaRsiPromotionService {
                         cur.exportBundleSha256(),
                         req.reviewerNote() != null ? req.reviewerNote().trim() : cur.reviewerNote(),
                         cur.approvedBy(), cur.approvedAtUtcMs(),
-                        cur.createdAtUtcMs(), now, cur.holdoutSlotId(), cur.exportManifestJson()
+                        cur.createdAtUtcMs(), now, cur.holdoutSlotId(), cur.exportManifestJson(),
+                        cur.strategyVersionId()
                 ));
             }
 
@@ -552,7 +605,8 @@ public class AlphaRsiPromotionService {
                         cur.exportBundleSha256(),
                         req.reviewerNote() != null ? req.reviewerNote().trim() : cur.reviewerNote(),
                         cur.approvedBy(), cur.approvedAtUtcMs(),
-                        cur.createdAtUtcMs(), now, cur.holdoutSlotId(), cur.exportManifestJson()
+                        cur.createdAtUtcMs(), now, cur.holdoutSlotId(), cur.exportManifestJson(),
+                        cur.strategyVersionId()
                 ));
             }
 
@@ -582,7 +636,7 @@ public class AlphaRsiPromotionService {
                 }
 
                 AlphaRsiDtos.TrialRecord trial = store.getTrial(cur.trialId());
-                AlphaRsiDtos.EaProfileRecord profile = store.getProfile(cur.profileId());
+                AlphaRsiDtos.EaProfileRecord profile = resolveFrozenProfileForHoldout(cur, trial);
                 AlphaRsiDtos.CampaignRecord camp = trial != null ? store.getCampaign(trial.campaignId()) : null;
                 AlphaRsiDtos.HoldoutSlotRecord slot = (cur.holdoutSlotId() != null && !cur.holdoutSlotId().isBlank())
                         ? store.getHoldoutSlot(cur.holdoutSlotId()) : null;
@@ -591,6 +645,8 @@ public class AlphaRsiPromotionService {
                 manifest.put("promotionId", cur.promotionId());
                 manifest.put("trialId", cur.trialId());
                 manifest.put("profileId", cur.profileId());
+                manifest.put("strategyVersionId", cur.strategyVersionId() != null ? cur.strategyVersionId() : (camp != null ? camp.strategyVersionId() : null));
+                manifest.put("manifestSha256", camp != null ? camp.manifestSha256() : null);
                 manifest.put("symbol", cur.symbol());
                 manifest.put("stage", "APPROVED_EXPORT");
                 manifest.put("holdoutPreregId", cur.holdoutPreregId());
@@ -620,7 +676,8 @@ public class AlphaRsiPromotionService {
                         "APPROVED_EXPORT", cur.holdoutPreregId(), cur.holdoutPass(), cur.holdoutSummary(),
                         cur.demoAccountId(), cur.demoStartUtcMs(), effectiveDemoTrades,
                         frozenBundleSha, note, actor, now,
-                        cur.createdAtUtcMs(), now, cur.holdoutSlotId(), manifestJson
+                        cur.createdAtUtcMs(), now, cur.holdoutSlotId(), manifestJson,
+                        cur.strategyVersionId()
                 ));
             }
 
@@ -650,7 +707,8 @@ public class AlphaRsiPromotionService {
             throw new BizException(ErrorCode.CONFLICT,
                     "防篡改告警：落库签发清单 export_manifest_json 计算摘要与锁定 export_bundle_sha256 不一致，已拒绝导出。");
         }
-        AlphaRsiDtos.EaProfileRecord profile = store.getProfile(cur.profileId());
+        AlphaRsiDtos.TrialRecord trial = store.getTrial(cur.trialId());
+        AlphaRsiDtos.EaProfileRecord profile = resolveFrozenProfileForHoldout(cur, trial);
         String coreSha = profile != null && profile.coreManifestSha256() != null ? profile.coreManifestSha256() : "";
         String setSha = profile != null && profile.baseSetSha256() != null ? profile.baseSetSha256() : "";
         long approvedAt = cur.approvedAtUtcMs() != null ? cur.approvedAtUtcMs() : cur.updatedAtUtcMs();

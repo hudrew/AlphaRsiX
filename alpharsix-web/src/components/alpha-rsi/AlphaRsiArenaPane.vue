@@ -27,6 +27,17 @@
         @current-change="onSelectCampaign"
       >
         <el-table-column prop="campaignName" label="战役名称" min-width="160" />
+        <el-table-column label="冻结版本" width="135">
+          <template #default="{ row }">
+            <el-tag v-if="row.legacyUnverified" size="small" type="danger" effect="plain">
+              LEGACY只读
+            </el-tag>
+            <el-tag v-else-if="row.strategyVersionId" size="small" type="info" effect="plain" class="mono">
+              {{ row.strategyVersionId.slice(0, 12) }}
+            </el-tag>
+            <span v-else>-</span>
+          </template>
+        </el-table-column>
         <el-table-column prop="symbol" label="品种" width="85" />
         <el-table-column prop="evolutionLevel" label="层级" width="105" />
         <el-table-column label="隔断期" width="85">
@@ -58,7 +69,7 @@
               link
               type="success"
               size="small"
-              :disabled="!isAdmin"
+              :disabled="!isAdmin || Boolean(row.legacyUnverified)"
               @click.stop="handleStart(row)"
             >
               启动
@@ -88,6 +99,15 @@
         </div>
       </template>
       <div class="frozen-strip">
+        <el-tag v-if="selectedCampaign.legacyUnverified" size="small" type="danger" effect="plain">
+          LEGACY_UNVERIFIED（仅只读审计）
+        </el-tag>
+        <el-tag v-else-if="selectedCampaign.strategyVersionId" size="small" type="primary" effect="plain">
+          版本: {{ selectedCampaign.strategyVersionId }}
+        </el-tag>
+        <el-tag v-if="selectedCampaign.manifestSha256" size="small" type="info" effect="plain">
+          Manifest: {{ selectedCampaign.manifestSha256.slice(0, 10) }}
+        </el-tag>
         <el-tag size="small" effect="plain">
           TRAIN: {{ fmtDate(selectedCampaign.trainStartUtcMs) }} ~ {{ fmtDate(selectedCampaign.trainEndUtcMs) }}
         </el-tag>

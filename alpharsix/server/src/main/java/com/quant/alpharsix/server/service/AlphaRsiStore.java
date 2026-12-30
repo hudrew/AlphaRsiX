@@ -34,6 +34,7 @@ public class AlphaRsiStore {
 
     // In-memory fallback stores (used when PostgreSQL is disabled)
     private final Map<String, AlphaRsiDtos.EaProfileRecord> memProfiles = new ConcurrentHashMap<>();
+    private final Map<String, AlphaRsiDtos.StrategyVersionRecord> memStrategyVersions = new ConcurrentHashMap<>();
     private final List<AlphaRsiDtos.DiagnosisRecord> memDiagnoses = new CopyOnWriteArrayList<>();
     private final Map<String, AlphaRsiDtos.CampaignRecord> memCampaigns = new ConcurrentHashMap<>();
     private final List<AlphaRsiDtos.TrialRecord> memTrials = new CopyOnWriteArrayList<>();
@@ -103,7 +104,7 @@ public class AlphaRsiStore {
                     SELECT profile_id, ea_name, symbol, magic_number, base_mq5_path,
                            core_manifest_sha256, core_files_json::text, evolvable_slots_json::text,
                            param_bounds_json::text, base_set_content, base_set_sha256, status,
-                           created_at_utc_ms, updated_at_utc_ms
+                           created_at_utc_ms, updated_at_utc_ms, active_version_id
                     FROM t_rsi_ea_profile WHERE profile_id = :id
                     """).param("id", profileId).query((rs, rowNum) -> new AlphaRsiDtos.EaProfileRecord(
                     rs.getString("profile_id"),
@@ -119,11 +120,207 @@ public class AlphaRsiStore {
                     rs.getString("base_set_sha256"),
                     rs.getString("status"),
                     rs.getLong("created_at_utc_ms"),
-                    rs.getLong("updated_at_utc_ms")
+                    rs.getLong("updated_at_utc_ms"),
+                    rs.getString("active_version_id")
             )).list();
             return rows.isEmpty() ? null : rows.get(0);
         }
         return memProfiles.get(profileId);
+    }
+
+    public int countCampaignsByProfile(String profileId) {
+        if (profileId == null || profileId.isBlank()) return 0;
+        if (jdbc != null) {
+            Integer cnt = jdbc.sql("SELECT COUNT(*) FROM t_rsi_campaign WHERE profile_id = :profileId")
+                    .param("profileId", profileId).query(Integer.class).single();
+            return cnt != null ? cnt : 0;
+        }
+        return (int) memCampaigns.values().stream()
+                .filter(c -> profileId.equals(c.profileId()))
+                .count();
+    }
+
+    public AlphaRsiDtos.StrategyVersionRecord findStrategyVersionByFingerprint(String profileId, String contentFingerprint) {
+        if (profileId == null || profileId.isBlank() || contentFingerprint == null || contentFingerprint.isBlank()) {
+            return null;
+        }
+        if (jdbc != null) {
+            var rows = jdbc.sql("""
+                    SELECT version_id, profile_id, version_no, parent_version_id, origin_trial_id,
+                           ea_name, symbol, magic_number, base_mq5_path, core_manifest_sha256,
+                           core_files_json::text, evolvable_slots_json::text, param_bounds_json::text,
+                           base_set_content, base_set_sha256, search_space_sha256, manifest_json::text,
+                           manifest_sha256, content_fingerprint, change_reason, legacy_unverified, created_at_utc_ms
+                    FROM t_rsi_strategy_version
+                    WHERE profile_id = :profileId AND content_fingerprint = :fp
+                    LIMIT 1
+                    """).param("profileId", profileId).param("fp", contentFingerprint)
+                    .query(this::mapStrategyVersionRow).list();
+            return rows.isEmpty() ? null : rows.get(0);
+        }
+        return memStrategyVersions.values().stream()
+                .filter(v -> profileId.equals(v.profileId()) && contentFingerprint.equalsIgnoreCase(v.contentFingerprint()))
+                .findFirst()
+                .orElse(null);
+    }
+
+    public AlphaRsiDtos.StrategyVersionRecord getStrategyVersion(String versionId) {
+        if (versionId == null || versionId.isBlank()) return null;
+        if (jdbc != null) {
+            var rows = jdbc.sql("""
+                    SELECT version_id, profile_id, version_no, parent_version_id, origin_trial_id,
+                           ea_name, symbol, magic_number, base_mq5_path, core_manifest_sha256,
+                           core_files_json::text, evolvable_slots_json::text, param_bounds_json::text,
+                           base_set_content, base_set_sha256, search_space_sha256, manifest_json::text,
+                           manifest_sha256, content_fingerprint, change_reason, legacy_unverified, created_at_utc_ms
+                    FROM t_rsi_strategy_version
+                    WHERE version_id = :id
+                    """).param("id", versionId).query(this::mapStrategyVersionRow).list();
+            return rows.isEmpty() ? null : rows.get(0);
+        }
+        return memStrategyVersions.get(versionId);
+    }
+
+    public List<AlphaRsiDtos.StrategyVersionRecord> listStrategyVersions(String profileId) {
+        if (profileId == null || profileId.isBlank()) return List.of();
+        if (jdbc != null) {
+            return jdbc.sql("""
+                    SELECT version_id, profile_id, version_no, parent_version_id, origin_trial_id,
+                           ea_name, symbol, magic_number, base_mq5_path, core_manifest_sha256,
+                           core_files_json::text, evolvable_slots_json::text, param_bounds_json::text,
+                           base_set_content, base_set_sha256, search_space_sha256, manifest_json::text,
+                           manifest_sha256, content_fingerprint, change_reason, legacy_unverified, created_at_utc_ms
+                    FROM t_rsi_strategy_version
+                    WHERE profile_id = :profileId
+                    ORDER BY version_no DESC
+                    """).param("profileId", profileId).query(this::mapStrategyVersionRow).list();
+        }
+        return memStrategyVersions.values().stream()
+                .filter(v -> profileId.equals(v.profileId()))
+                .sorted(Comparator.comparingInt(AlphaRsiDtos.StrategyVersionRecord::versionNo).reversed())
+                .toList();
+    }
+
+    public int nextStrategyVersionNo(String profileId) {
+        if (profileId == null || profileId.isBlank()) return 1;
+        if (jdbc != null) {
+            Integer maxNo = jdbc.sql("""
+                    SELECT COALESCE(MAX(version_no), 0)
+                    FROM t_rsi_strategy_version
+                    WHERE profile_id = :profileId
+                    """).param("profileId", profileId).query(Integer.class).single();
+            return (maxNo != null ? maxNo : 0) + 1;
+        }
+        return memStrategyVersions.values().stream()
+                .filter(v -> profileId.equals(v.profileId()))
+                .mapToInt(AlphaRsiDtos.StrategyVersionRecord::versionNo)
+                .max()
+                .orElse(0) + 1;
+    }
+
+    /**
+     * Inserts an immutable strategy version idempotently keyed by (profile_id, content_fingerprint).
+     * Never overwrites existing version rows.
+     */
+    public AlphaRsiDtos.StrategyVersionRecord insertStrategyVersionIdempotent(AlphaRsiDtos.StrategyVersionRecord rec) {
+        if (jdbc != null) {
+            jdbc.sql("""
+                    INSERT INTO t_rsi_strategy_version (
+                        version_id, profile_id, version_no, parent_version_id, origin_trial_id,
+                        ea_name, symbol, magic_number, base_mq5_path, core_manifest_sha256,
+                        core_files_json, evolvable_slots_json, param_bounds_json,
+                        base_set_content, base_set_sha256, search_space_sha256, manifest_json,
+                        manifest_sha256, content_fingerprint, change_reason, legacy_unverified, created_at_utc_ms
+                    ) VALUES (
+                        :versionId, :profileId, :versionNo, :parentVersionId, :originTrialId,
+                        :eaName, :symbol, :magicNumber, :baseMq5Path, :coreSha,
+                        CAST(:coreFiles AS jsonb), CAST(:slots AS jsonb), CAST(:bounds AS jsonb),
+                        :setContent, :setSha, :searchSpaceSha, CAST(:manifestJson AS jsonb),
+                        :manifestSha, :fp, :changeReason, :legacy, :createdAt
+                    ) ON CONFLICT (profile_id, content_fingerprint) DO NOTHING
+                    """)
+                    .param("versionId", rec.versionId())
+                    .param("profileId", rec.profileId())
+                    .param("versionNo", rec.versionNo())
+                    .param("parentVersionId", rec.parentVersionId())
+                    .param("originTrialId", rec.originTrialId())
+                    .param("eaName", rec.eaName())
+                    .param("symbol", rec.symbol())
+                    .param("magicNumber", rec.magicNumber())
+                    .param("baseMq5Path", rec.baseMq5Path())
+                    .param("coreSha", rec.coreManifestSha256())
+                    .param("coreFiles", toJson(rec.coreFiles()))
+                    .param("slots", toJson(rec.evolvableSlots()))
+                    .param("bounds", toJson(rec.paramBounds()))
+                    .param("setContent", rec.baseSetContent())
+                    .param("setSha", rec.baseSetSha256())
+                    .param("searchSpaceSha", rec.searchSpaceSha256())
+                    .param("manifestJson", toJson(rec.manifest() != null ? rec.manifest() : Map.of()))
+                    .param("manifestSha", rec.manifestSha256())
+                    .param("fp", rec.contentFingerprint())
+                    .param("changeReason", rec.changeReason())
+                    .param("legacy", rec.legacyUnverified())
+                    .param("createdAt", rec.createdAtUtcMs())
+                    .update();
+            AlphaRsiDtos.StrategyVersionRecord persisted = findStrategyVersionByFingerprint(rec.profileId(), rec.contentFingerprint());
+            return persisted != null ? persisted : rec;
+        }
+        synchronized (memStrategyVersions) {
+            AlphaRsiDtos.StrategyVersionRecord existing = findStrategyVersionByFingerprint(rec.profileId(), rec.contentFingerprint());
+            if (existing != null) {
+                return existing;
+            }
+            memStrategyVersions.put(rec.versionId(), rec);
+            return rec;
+        }
+    }
+
+    public void updateProfileActiveVersion(String profileId, String versionId, long nowMs) {
+        if (profileId == null || profileId.isBlank()) return;
+        if (jdbc != null) {
+            jdbc.sql("""
+                    UPDATE t_rsi_ea_profile
+                    SET active_version_id = :versionId,
+                        updated_at_utc_ms = :nowMs
+                    WHERE profile_id = :profileId
+                    """)
+                    .param("versionId", versionId)
+                    .param("nowMs", nowMs)
+                    .param("profileId", profileId)
+                    .update();
+            return;
+        }
+        memProfiles.computeIfPresent(profileId, (k, p) -> new AlphaRsiDtos.EaProfileRecord(
+                p.profileId(), p.eaName(), p.symbol(), p.magicNumber(), p.baseMq5Path(),
+                p.coreManifestSha256(), p.coreFiles(), p.evolvableSlots(), p.paramBounds(),
+                p.baseSetContent(), p.baseSetSha256(), p.status(), p.createdAtUtcMs(), nowMs, versionId));
+    }
+
+    private AlphaRsiDtos.StrategyVersionRecord mapStrategyVersionRow(java.sql.ResultSet rs, int rowNum) throws java.sql.SQLException {
+        return new AlphaRsiDtos.StrategyVersionRecord(
+                rs.getString("version_id"),
+                rs.getString("profile_id"),
+                rs.getInt("version_no"),
+                rs.getString("parent_version_id"),
+                rs.getString("origin_trial_id"),
+                rs.getString("ea_name"),
+                rs.getString("symbol"),
+                rs.getObject("magic_number") != null ? rs.getLong("magic_number") : null,
+                rs.getString("base_mq5_path"),
+                rs.getString("core_manifest_sha256"),
+                fromJsonStringList(rs.getString("core_files_json")),
+                fromJsonStringList(rs.getString("evolvable_slots_json")),
+                fromJsonMap(rs.getString("param_bounds_json")),
+                rs.getString("base_set_content"),
+                rs.getString("base_set_sha256"),
+                rs.getString("search_space_sha256"),
+                fromJsonMap(rs.getString("manifest_json")),
+                rs.getString("manifest_sha256"),
+                rs.getString("content_fingerprint"),
+                rs.getString("change_reason"),
+                rs.getBoolean("legacy_unverified"),
+                rs.getLong("created_at_utc_ms")
+        );
     }
 
     public int[] insertSnapshots(List<AlphaRsiDtos.SnapshotRecord> records, long nowMs) {
@@ -249,11 +446,12 @@ public class AlphaRsiStore {
                     INSERT INTO t_rsi_ea_profile (
                         profile_id, ea_name, symbol, magic_number, base_mq5_path,
                         core_manifest_sha256, core_files_json, evolvable_slots_json, param_bounds_json,
-                        base_set_content, base_set_sha256, status, created_at_utc_ms, updated_at_utc_ms
+                        base_set_content, base_set_sha256, status, created_at_utc_ms, updated_at_utc_ms,
+                        active_version_id
                     ) VALUES (
                         :id, :eaName, :symbol, :magicNumber, :baseMq5Path,
                         :coreSha, CAST(:coreFiles AS jsonb), CAST(:slots AS jsonb), CAST(:bounds AS jsonb),
-                        :setContent, :setSha, :status, :createdAt, :updatedAt
+                        :setContent, :setSha, :status, :createdAt, :updatedAt, :activeVersionId
                     ) ON CONFLICT (profile_id) DO UPDATE SET
                         ea_name = EXCLUDED.ea_name,
                         symbol = EXCLUDED.symbol,
@@ -266,7 +464,8 @@ public class AlphaRsiStore {
                         base_set_content = EXCLUDED.base_set_content,
                         base_set_sha256 = EXCLUDED.base_set_sha256,
                         status = EXCLUDED.status,
-                        updated_at_utc_ms = EXCLUDED.updated_at_utc_ms
+                        updated_at_utc_ms = EXCLUDED.updated_at_utc_ms,
+                        active_version_id = COALESCE(EXCLUDED.active_version_id, t_rsi_ea_profile.active_version_id)
                     """)
                     .param("id", rec.profileId())
                     .param("eaName", rec.eaName())
@@ -282,6 +481,7 @@ public class AlphaRsiStore {
                     .param("status", rec.status())
                     .param("createdAt", rec.createdAtUtcMs())
                     .param("updatedAt", rec.updatedAtUtcMs())
+                    .param("activeVersionId", rec.activeVersionId())
                     .update();
             return rec;
         }
@@ -295,7 +495,7 @@ public class AlphaRsiStore {
                     SELECT profile_id, ea_name, symbol, magic_number, base_mq5_path,
                            core_manifest_sha256, core_files_json::text, evolvable_slots_json::text,
                            param_bounds_json::text, base_set_content, base_set_sha256, status,
-                           created_at_utc_ms, updated_at_utc_ms
+                           created_at_utc_ms, updated_at_utc_ms, active_version_id
                     FROM t_rsi_ea_profile ORDER BY updated_at_utc_ms DESC
                     """).query((rs, rowNum) -> new AlphaRsiDtos.EaProfileRecord(
                     rs.getString("profile_id"),
@@ -311,7 +511,8 @@ public class AlphaRsiStore {
                     rs.getString("base_set_sha256"),
                     rs.getString("status"),
                     rs.getLong("created_at_utc_ms"),
-                    rs.getLong("updated_at_utc_ms")
+                    rs.getLong("updated_at_utc_ms"),
+                    rs.getString("active_version_id")
             )).list();
         }
         return memProfiles.values().stream()
@@ -329,7 +530,9 @@ public class AlphaRsiStore {
                         active_mt5_job_id, wfa_folds, harness_policy_json,
                         budget_config_json, max_generations, current_generation, total_trials_n,
                         token_usage_total, best_trial_id, best_fitness_score, status, stop_reason,
-                        created_by, created_at_utc_ms, updated_at_utc_ms
+                        created_by, created_at_utc_ms, updated_at_utc_ms,
+                        strategy_version_id, frozen_profile_snapshot_json, manifest_sha256,
+                        base_set_sha256, search_space_sha256, policy_sha256, legacy_unverified
                     ) VALUES (
                         :id, :name, :profileId, :seedDiagId, :symbol,
                         :level, :role, :trainStart, :trainEnd,
@@ -337,7 +540,9 @@ public class AlphaRsiStore {
                         :activeJobId, :wfaFolds, CAST(:policyJson AS jsonb),
                         CAST(:budgetJson AS jsonb), :maxGen, :curGen, :totalTrials,
                         :tokenTotal, :bestTrialId, :bestFitness, :status, :stopReason,
-                        :createdBy, :createdAt, :updatedAt
+                        :createdBy, :createdAt, :updatedAt,
+                        :strategyVersionId, CAST(:frozenProfileJson AS jsonb), :manifestSha,
+                        :baseSetSha, :searchSpaceSha, :policySha, :legacyUnverified
                     ) ON CONFLICT (campaign_id) DO UPDATE SET
                         current_generation = EXCLUDED.current_generation,
                         total_trials_n = EXCLUDED.total_trials_n,
@@ -378,11 +583,39 @@ public class AlphaRsiStore {
                     .param("createdBy", rec.createdBy())
                     .param("createdAt", rec.createdAtUtcMs())
                     .param("updatedAt", rec.updatedAtUtcMs())
+                    .param("strategyVersionId", rec.strategyVersionId())
+                    .param("frozenProfileJson", rec.frozenProfileSnapshot() != null ? toJson(rec.frozenProfileSnapshot()) : null)
+                    .param("manifestSha", rec.manifestSha256())
+                    .param("baseSetSha", rec.baseSetSha256())
+                    .param("searchSpaceSha", rec.searchSpaceSha256())
+                    .param("policySha", rec.policySha256())
+                    .param("legacyUnverified", rec.legacyUnverified())
                     .update();
             return rec;
         }
-        memCampaigns.put(rec.campaignId(), rec);
-        return rec;
+        // Preserve immutable campaign snapshot fields if already present in memory
+        memCampaigns.compute(rec.campaignId(), (k, existing) -> {
+            if (existing == null) return rec;
+            return new AlphaRsiDtos.CampaignRecord(
+                    existing.campaignId(), existing.campaignName(), existing.profileId(), existing.seedDiagnosisId(),
+                    existing.symbol(), existing.evolutionLevel(), existing.datasetRole(),
+                    existing.trainStartUtcMs(), existing.trainEndUtcMs(),
+                    existing.validStartUtcMs(), existing.validEndUtcMs(),
+                    existing.embargoSec(), existing.wfaFolds(), existing.harnessPolicy(), existing.budgetConfig(),
+                    existing.maxGenerations(), rec.currentGeneration(), rec.totalTrialsN(), rec.tokenUsageTotal(),
+                    rec.bestTrialId(), rec.bestFitnessScore(), rec.status(), rec.stopReason(),
+                    existing.createdBy(), existing.createdAtUtcMs(), rec.updatedAtUtcMs(),
+                    existing.datasetVersionSha256(), existing.regimeFilter(), rec.activeMt5JobId(),
+                    existing.strategyVersionId() != null ? existing.strategyVersionId() : rec.strategyVersionId(),
+                    existing.frozenProfileSnapshot() != null ? existing.frozenProfileSnapshot() : rec.frozenProfileSnapshot(),
+                    existing.manifestSha256() != null ? existing.manifestSha256() : rec.manifestSha256(),
+                    existing.baseSetSha256() != null ? existing.baseSetSha256() : rec.baseSetSha256(),
+                    existing.searchSpaceSha256() != null ? existing.searchSpaceSha256() : rec.searchSpaceSha256(),
+                    existing.policySha256() != null ? existing.policySha256() : rec.policySha256(),
+                    existing.legacyUnverified()
+            );
+        });
+        return memCampaigns.get(rec.campaignId());
     }
 
     public AlphaRsiDtos.CampaignRecord getCampaign(String campaignId) {
@@ -395,7 +628,9 @@ public class AlphaRsiStore {
                            active_mt5_job_id, wfa_folds, harness_policy_json::text,
                            budget_config_json::text, max_generations, current_generation, total_trials_n,
                            token_usage_total, best_trial_id, best_fitness_score, status, stop_reason,
-                           created_by, created_at_utc_ms, updated_at_utc_ms
+                           created_by, created_at_utc_ms, updated_at_utc_ms,
+                           strategy_version_id, frozen_profile_snapshot_json::text, manifest_sha256,
+                           base_set_sha256, search_space_sha256, policy_sha256, legacy_unverified
                     FROM t_rsi_campaign WHERE campaign_id = :id
                     """).param("id", campaignId).query(this::mapCampaignRow).list();
             return rows.isEmpty() ? null : rows.get(0);
@@ -412,7 +647,9 @@ public class AlphaRsiStore {
                            active_mt5_job_id, wfa_folds, harness_policy_json::text,
                            budget_config_json::text, max_generations, current_generation, total_trials_n,
                            token_usage_total, best_trial_id, best_fitness_score, status, stop_reason,
-                           created_by, created_at_utc_ms, updated_at_utc_ms
+                           created_by, created_at_utc_ms, updated_at_utc_ms,
+                           strategy_version_id, frozen_profile_snapshot_json::text, manifest_sha256,
+                           base_set_sha256, search_space_sha256, policy_sha256, legacy_unverified
                     FROM t_rsi_campaign ORDER BY updated_at_utc_ms DESC
                     """).query(this::mapCampaignRow).list();
         }
@@ -421,7 +658,33 @@ public class AlphaRsiStore {
                 .toList();
     }
 
+    public List<AlphaRsiDtos.CampaignRecord> listCampaignsByVersion(String strategyVersionId) {
+        if (strategyVersionId == null || strategyVersionId.isBlank()) return List.of();
+        if (jdbc != null) {
+            return jdbc.sql("""
+                    SELECT campaign_id, campaign_name, profile_id, seed_diagnosis_id, symbol,
+                           evolution_level, dataset_role, train_start_utc_ms, train_end_utc_ms,
+                           valid_start_utc_ms, valid_end_utc_ms, embargo_sec, dataset_version_sha256, regime_filter,
+                           active_mt5_job_id, wfa_folds, harness_policy_json::text,
+                           budget_config_json::text, max_generations, current_generation, total_trials_n,
+                           token_usage_total, best_trial_id, best_fitness_score, status, stop_reason,
+                           created_by, created_at_utc_ms, updated_at_utc_ms,
+                           strategy_version_id, frozen_profile_snapshot_json::text, manifest_sha256,
+                           base_set_sha256, search_space_sha256, policy_sha256, legacy_unverified
+                    FROM t_rsi_campaign
+                    WHERE strategy_version_id = :versionId
+                    ORDER BY updated_at_utc_ms DESC
+                    """).param("versionId", strategyVersionId).query(this::mapCampaignRow).list();
+        }
+        return memCampaigns.values().stream()
+                .filter(c -> strategyVersionId.equals(c.strategyVersionId()))
+                .sorted(Comparator.comparingLong(AlphaRsiDtos.CampaignRecord::updatedAtUtcMs).reversed())
+                .toList();
+    }
+
     private AlphaRsiDtos.CampaignRecord mapCampaignRow(java.sql.ResultSet rs, int rowNum) throws java.sql.SQLException {
+        String frozenJson = rs.getString("frozen_profile_snapshot_json");
+        Map<String, Object> frozenMap = (frozenJson == null || frozenJson.isBlank()) ? null : fromJsonMap(frozenJson);
         return new AlphaRsiDtos.CampaignRecord(
                 rs.getString("campaign_id"),
                 rs.getString("campaign_name"),
@@ -451,7 +714,14 @@ public class AlphaRsiStore {
                 rs.getLong("updated_at_utc_ms"),
                 rs.getString("dataset_version_sha256"),
                 rs.getString("regime_filter"),
-                rs.getString("active_mt5_job_id")
+                rs.getString("active_mt5_job_id"),
+                rs.getString("strategy_version_id"),
+                frozenMap,
+                rs.getString("manifest_sha256"),
+                rs.getString("base_set_sha256"),
+                rs.getString("search_space_sha256"),
+                rs.getString("policy_sha256"),
+                rs.getBoolean("legacy_unverified")
         );
     }
 
@@ -467,7 +737,8 @@ public class AlphaRsiStore {
                         is_metrics_json, oos_metrics_json, stress_metrics_json, plateau_metrics_json,
                         gates_verdict_json, fitness_score, deflated_penalty, final_verdict,
                         reject_code, reject_detail, llm_trace_sha256, token_usage, duration_ms, created_at_utc_ms,
-                        mutated_params_json, artifact_content, slot_rel_path
+                        mutated_params_json, artifact_content, slot_rel_path,
+                        strategy_version_id, manifest_sha256
                     ) VALUES (
                         :id, :campaignId, :gen, :seqNo, :parentId,
                         CAST(:hypJson AS jsonb), :mutType, :diffText, :artSha, :artPath,
@@ -476,7 +747,8 @@ public class AlphaRsiStore {
                         CAST(:isJson AS jsonb), CAST(:oosJson AS jsonb), CAST(:stressJson AS jsonb), CAST(:plateauJson AS jsonb),
                         CAST(:gatesJson AS jsonb), :fitness, :deflated, :finalVerdict,
                         :rejectCode, :rejectDetail, :llmSha, :tokenUsage, :durationMs, :createdAt,
-                        CAST(:mutParamsJson AS jsonb), :artContent, :slotRelPath
+                        CAST(:mutParamsJson AS jsonb), :artContent, :slotRelPath,
+                        :strategyVersionId, :manifestSha
                     )
                     """)
                     .param("id", rec.trialId())
@@ -513,6 +785,8 @@ public class AlphaRsiStore {
                     .param("mutParamsJson", rec.mutatedParams() != null && !rec.mutatedParams().isEmpty() ? toJson(rec.mutatedParams()) : null)
                     .param("artContent", rec.artifactContent())
                     .param("slotRelPath", rec.slotRelPath())
+                    .param("strategyVersionId", rec.strategyVersionId())
+                    .param("manifestSha", rec.manifestSha256())
                     .update();
             return rec;
         }
@@ -552,7 +826,8 @@ public class AlphaRsiStore {
                            is_metrics_json::text, oos_metrics_json::text, stress_metrics_json::text, plateau_metrics_json::text,
                            gates_verdict_json::text, fitness_score, deflated_penalty, final_verdict,
                            reject_code, reject_detail, llm_trace_sha256, token_usage, duration_ms, created_at_utc_ms,
-                           mutated_params_json::text, artifact_content, slot_rel_path
+                           mutated_params_json::text, artifact_content, slot_rel_path,
+                           strategy_version_id, manifest_sha256
                     FROM t_rsi_trial
                     WHERE campaign_id = :campaignId AND mt5_job_id = :mt5JobId
                     ORDER BY trial_seq_no DESC LIMIT 1
@@ -580,7 +855,8 @@ public class AlphaRsiStore {
                            is_metrics_json::text, oos_metrics_json::text, stress_metrics_json::text, plateau_metrics_json::text,
                            gates_verdict_json::text, fitness_score, deflated_penalty, final_verdict,
                            reject_code, reject_detail, llm_trace_sha256, token_usage, duration_ms, created_at_utc_ms,
-                           mutated_params_json::text, artifact_content, slot_rel_path
+                           mutated_params_json::text, artifact_content, slot_rel_path,
+                           strategy_version_id, manifest_sha256
                     FROM t_rsi_trial WHERE trial_id = :trialId
                     """).param("trialId", trialId).query(this::mapTrialRow).list();
             return rows.isEmpty() ? null : rows.get(0);
@@ -598,7 +874,8 @@ public class AlphaRsiStore {
                            is_metrics_json::text, oos_metrics_json::text, stress_metrics_json::text, plateau_metrics_json::text,
                            gates_verdict_json::text, fitness_score, deflated_penalty, final_verdict,
                            reject_code, reject_detail, llm_trace_sha256, token_usage, duration_ms, created_at_utc_ms,
-                           mutated_params_json::text, artifact_content, slot_rel_path
+                           mutated_params_json::text, artifact_content, slot_rel_path,
+                           strategy_version_id, manifest_sha256
                     FROM t_rsi_trial WHERE campaign_id = :campaignId ORDER BY trial_seq_no DESC
                     """).param("campaignId", campaignId).query(this::mapTrialRow).list();
         }
@@ -643,7 +920,9 @@ public class AlphaRsiStore {
                 rs.getLong("created_at_utc_ms"),
                 fromJsonMap(rs.getString("mutated_params_json")),
                 rs.getString("artifact_content"),
-                rs.getString("slot_rel_path")
+                rs.getString("slot_rel_path"),
+                rs.getString("strategy_version_id"),
+                rs.getString("manifest_sha256")
         );
     }
 
@@ -764,11 +1043,13 @@ public class AlphaRsiStore {
                     INSERT INTO t_rsi_pending_dispatch (
                         mt5_job_id, campaign_id, parent_trial_id, hypothesis_json, mutation_diff_text,
                         mutated_params_json, artifact_content, slot_rel_path, llm_trace_sha256,
-                        token_usage, created_at_utc_ms
+                        token_usage, created_at_utc_ms,
+                        strategy_version_id, manifest_sha256, expected_artifact_sha256
                     ) VALUES (
                         :jobId, :campaignId, :parentId, CAST(:hypJson AS jsonb), :diffText,
                         CAST(:paramsJson AS jsonb), :artContent, :slotRelPath, :traceSha,
-                        :tokenUsage, :createdAt
+                        :tokenUsage, :createdAt,
+                        :strategyVersionId, :manifestSha, :expectedArtSha
                     ) ON CONFLICT (mt5_job_id) DO UPDATE SET
                         hypothesis_json = EXCLUDED.hypothesis_json,
                         mutation_diff_text = EXCLUDED.mutation_diff_text,
@@ -776,7 +1057,10 @@ public class AlphaRsiStore {
                         artifact_content = EXCLUDED.artifact_content,
                         slot_rel_path = EXCLUDED.slot_rel_path,
                         llm_trace_sha256 = EXCLUDED.llm_trace_sha256,
-                        token_usage = EXCLUDED.token_usage
+                        token_usage = EXCLUDED.token_usage,
+                        strategy_version_id = EXCLUDED.strategy_version_id,
+                        manifest_sha256 = EXCLUDED.manifest_sha256,
+                        expected_artifact_sha256 = EXCLUDED.expected_artifact_sha256
                     """)
                     .param("jobId", rec.mt5JobId())
                     .param("campaignId", rec.campaignId())
@@ -789,10 +1073,29 @@ public class AlphaRsiStore {
                     .param("traceSha", rec.llmTraceSha256())
                     .param("tokenUsage", rec.tokenUsage())
                     .param("createdAt", rec.createdAtUtcMs())
+                    .param("strategyVersionId", rec.strategyVersionId())
+                    .param("manifestSha", rec.manifestSha256())
+                    .param("expectedArtSha", rec.expectedArtifactSha256())
                     .update();
             return;
         }
         memPendingDispatches.put(rec.mt5JobId(), rec);
+    }
+
+    public AlphaRsiDtos.PendingDispatchRecord getPendingDispatch(String mt5JobId) {
+        if (mt5JobId == null || mt5JobId.isBlank()) return null;
+        if (jdbc != null) {
+            var rows = jdbc.sql("""
+                    SELECT mt5_job_id, campaign_id, parent_trial_id, hypothesis_json::text,
+                           mutation_diff_text, mutated_params_json::text, artifact_content,
+                           slot_rel_path, llm_trace_sha256, token_usage, created_at_utc_ms,
+                           strategy_version_id, manifest_sha256, expected_artifact_sha256
+                    FROM t_rsi_pending_dispatch
+                    WHERE mt5_job_id = :jobId
+                    """).param("jobId", mt5JobId).query(this::mapPendingDispatchRow).list();
+            return rows.isEmpty() ? null : rows.get(0);
+        }
+        return memPendingDispatches.get(mt5JobId);
     }
 
     public AlphaRsiDtos.PendingDispatchRecord consumePendingDispatch(String mt5JobId) {
@@ -803,23 +1106,31 @@ public class AlphaRsiStore {
                     WHERE mt5_job_id = :jobId
                     RETURNING mt5_job_id, campaign_id, parent_trial_id, hypothesis_json::text,
                               mutation_diff_text, mutated_params_json::text, artifact_content,
-                              slot_rel_path, llm_trace_sha256, token_usage, created_at_utc_ms
-                    """).param("jobId", mt5JobId).query((rs, rowNum) -> new AlphaRsiDtos.PendingDispatchRecord(
-                    rs.getString("mt5_job_id"),
-                    rs.getString("campaign_id"),
-                    rs.getString("parent_trial_id"),
-                    fromJsonMap(rs.getString("hypothesis_json")),
-                    rs.getString("mutation_diff_text"),
-                    fromJsonMap(rs.getString("mutated_params_json")),
-                    rs.getString("artifact_content"),
-                    rs.getString("slot_rel_path"),
-                    rs.getString("llm_trace_sha256"),
-                    rs.getInt("token_usage"),
-                    rs.getLong("created_at_utc_ms")
-            )).list();
+                              slot_rel_path, llm_trace_sha256, token_usage, created_at_utc_ms,
+                              strategy_version_id, manifest_sha256, expected_artifact_sha256
+                    """).param("jobId", mt5JobId).query(this::mapPendingDispatchRow).list();
             return rows.isEmpty() ? null : rows.get(0);
         }
         return memPendingDispatches.remove(mt5JobId);
+    }
+
+    private AlphaRsiDtos.PendingDispatchRecord mapPendingDispatchRow(java.sql.ResultSet rs, int rowNum) throws java.sql.SQLException {
+        return new AlphaRsiDtos.PendingDispatchRecord(
+                rs.getString("mt5_job_id"),
+                rs.getString("campaign_id"),
+                rs.getString("parent_trial_id"),
+                fromJsonMap(rs.getString("hypothesis_json")),
+                rs.getString("mutation_diff_text"),
+                fromJsonMap(rs.getString("mutated_params_json")),
+                rs.getString("artifact_content"),
+                rs.getString("slot_rel_path"),
+                rs.getString("llm_trace_sha256"),
+                rs.getInt("token_usage"),
+                rs.getLong("created_at_utc_ms"),
+                rs.getString("strategy_version_id"),
+                rs.getString("manifest_sha256"),
+                rs.getString("expected_artifact_sha256")
+        );
     }
 
     private static Double getNullableDouble(java.sql.ResultSet rs, String col) throws java.sql.SQLException {

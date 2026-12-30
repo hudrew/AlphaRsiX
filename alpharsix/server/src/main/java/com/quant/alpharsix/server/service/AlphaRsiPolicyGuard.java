@@ -23,6 +23,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -70,6 +71,7 @@ public class AlphaRsiPolicyGuard {
     private final AlpharsixPortalContext portalContext;
     private final AlphaRsiSidecarClient sidecarClient;
     private final ObjectMapper yamlMapper = JsonYamlUtils.yamlMapper();
+    private final ObjectMapper jsonMapper = JsonYamlUtils.jsonMapper();
     private final AtomicReference<AlphaRsiDtos.HarnessConfig> harnessConfig = new AtomicReference<>(
             AlphaRsiDtos.HarnessConfig.defaults()
     );
@@ -89,6 +91,231 @@ public class AlphaRsiPolicyGuard {
 
     public List<AlphaRsiDtos.EaProfileRecord> listProfiles() {
         return store.listProfiles();
+    }
+
+    public List<AlphaRsiDtos.StrategyVersionRecord> listStrategyVersions(String profileId) {
+        if (profileId == null || profileId.isBlank()) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "profileId is required");
+        }
+        AlphaRsiDtos.EaProfileRecord profile = store.getProfile(profileId.trim());
+        if (profile == null) {
+            throw new BizException(ErrorCode.NOT_FOUND, "未找到 EA Profile: " + profileId);
+        }
+        List<AlphaRsiDtos.StrategyVersionRecord> versions = store.listStrategyVersions(profile.profileId());
+        if (versions.isEmpty()) {
+            AlphaRsiDtos.StrategyVersionRecord initial = ensureVersionForProfile(profile);
+            return List.of(initial);
+        }
+        return versions;
+    }
+
+    public AlphaRsiDtos.StrategyVersionRecord getStrategyVersion(String versionId) {
+        return store.getStrategyVersion(versionId);
+    }
+
+    public AlphaRsiDtos.StrategyVersionRecord createStrategyVersion(
+            String profileId,
+            AlphaRsiDtos.CreateStrategyVersionRequest req) {
+        if (profileId == null || profileId.isBlank()) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "profileId is required");
+        }
+        if (req == null) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "版本创建请求不能为空");
+        }
+        AlphaRsiDtos.EaProfileRecord profile = store.getProfile(profileId.trim());
+        if (profile == null) {
+            throw new BizException(ErrorCode.NOT_FOUND, "未找到 EA Profile: " + profileId);
+        }
+        String eaName = (req.eaName() == null || req.eaName().isBlank()) ? profile.eaName() : req.eaName().trim();
+        String symbol = (req.symbol() == null || req.symbol().isBlank())
+                ? profile.symbol() : req.symbol().trim().toUpperCase(Locale.ROOT);
+        Long magicNumber = req.magicNumber() != null ? req.magicNumber() : profile.magicNumber();
+        String basePath = req.baseMq5Path() != null ? req.baseMq5Path().trim() : profile.baseMq5Path();
+        validateRelativeProjectPath(basePath, "baseMq5Path");
+
+        List<String> coreFiles = (req.coreFiles() == null || req.coreFiles().isEmpty())
+                ? profile.coreFiles()
+                : req.coreFiles().stream().map(String::trim).filter(s -> !s.isEmpty()).toList();
+        for (String cf : coreFiles) {
+            validateRelativeProjectPath(cf, "coreFiles");
+        }
+        List<String> slots = (req.evolvableSlots() == null || req.evolvableSlots().isEmpty())
+                ? profile.evolvableSlots()
+                : req.evolvableSlots().stream().map(String::trim).filter(s -> !s.isEmpty()).toList();
+        for (String sl : slots) {
+            validateRelativeProjectPath(sl, "evolvableSlots");
+            String norm = sl.replace('\\', '/').toLowerCase(Locale.ROOT);
+            if (norm.startsWith("core/") || norm.contains("/core/")) {
+                throw new BizException(ErrorCode.FORBIDDEN, "红线拦截：Core/ 只读底座文件严禁加入可进化插槽白名单: " + sl);
+            }
+        }
+        Map<String, Object> bounds = req.paramBounds() != null
+                ? sanitizeParamBounds(req.paramBounds())
+                : (profile.paramBounds() != null ? profile.paramBounds() : Map.of());
+        String setContent = req.baseSetContent() != null ? req.baseSetContent() : profile.baseSetContent();
+        String coreShaInput = (req.coreManifestSha256() != null && !req.coreManifestSha256().isBlank())
+                ? req.coreManifestSha256()
+                : profile.coreManifestSha256();
+        String resolvedCoreSha = resolveCoreManifestSha256(coreShaInput, basePath, coreFiles);
+
+        String parentVersionId = (req.parentVersionId() != null && !req.parentVersionId().isBlank())
+                ? req.parentVersionId().trim()
+                : profile.activeVersionId();
+        if (parentVersionId != null) {
+            AlphaRsiDtos.StrategyVersionRecord parentVer = store.getStrategyVersion(parentVersionId);
+            if (parentVer == null || !profile.profileId().equals(parentVer.profileId())) {
+                throw new BizException(ErrorCode.BAD_REQUEST,
+                        "父版本 parentVersionId 不存在或不属于同一策略族 (" + profile.profileId() + "): " + parentVersionId);
+            }
+        }
+        String originTrialId = (req.originTrialId() != null && !req.originTrialId().isBlank())
+                ? req.originTrialId().trim()
+                : null;
+        if (originTrialId != null) {
+            AlphaRsiDtos.TrialRecord originTrial = store.getTrial(originTrialId);
+            if (originTrial == null) {
+                throw new BizException(ErrorCode.BAD_REQUEST, "衍生来源 Trial 不存在: " + originTrialId);
+            }
+            AlphaRsiDtos.CampaignRecord originCamp = store.getCampaign(originTrial.campaignId());
+            if (originCamp == null || !profile.profileId().equals(originCamp.profileId())) {
+                throw new BizException(ErrorCode.FORBIDDEN,
+                        "红线拦截：衍生来源 Trial (" + originTrialId + ") 不属于当前策略族 (" + profile.profileId() + ")");
+            }
+        }
+
+        String baseSetSha = sha256Hex(setContent != null ? setContent : "");
+        String searchSpaceSha = computeCanonicalJsonSha256(bounds);
+        Map<String, Object> manifest = buildCanonicalManifest(
+                basePath, resolvedCoreSha, coreFiles, slots, baseSetSha, searchSpaceSha);
+        String manifestSha = computeCanonicalJsonSha256(manifest);
+        String contentFingerprint = computeVersionContentFingerprint(
+                symbol, magicNumber, basePath, resolvedCoreSha, coreFiles, slots, baseSetSha, searchSpaceSha);
+        String changeReason = (req.changeReason() != null && !req.changeReason().isBlank())
+                ? req.changeReason().trim()
+                : "显式创建不可变策略版本";
+        boolean setAsActive = req.setAsActive() == null || Boolean.TRUE.equals(req.setAsActive());
+        long now = System.currentTimeMillis();
+
+        return store.inTransaction(() -> {
+            AlphaRsiDtos.StrategyVersionRecord existingVer =
+                    store.findStrategyVersionByFingerprint(profile.profileId(), contentFingerprint);
+            AlphaRsiDtos.StrategyVersionRecord resolved;
+            if (existingVer != null) {
+                resolved = existingVer;
+            } else {
+                int nextVersionNo = store.nextStrategyVersionNo(profile.profileId());
+                String versionId = "ver_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+                AlphaRsiDtos.StrategyVersionRecord candidate = new AlphaRsiDtos.StrategyVersionRecord(
+                        versionId,
+                        profile.profileId(),
+                        nextVersionNo,
+                        parentVersionId,
+                        originTrialId,
+                        eaName,
+                        symbol,
+                        magicNumber,
+                        basePath,
+                        resolvedCoreSha,
+                        coreFiles,
+                        slots,
+                        bounds,
+                        setContent != null ? setContent : "",
+                        baseSetSha,
+                        searchSpaceSha,
+                        manifest,
+                        manifestSha,
+                        contentFingerprint,
+                        changeReason,
+                        false,
+                        now
+                );
+                resolved = store.insertStrategyVersionIdempotent(candidate);
+            }
+            if (setAsActive) {
+                // Update family active pointer & latest display baseline; NEVER mutates prior versions,
+                // prior frozen campaign snapshots, or family-level cumulative_trials_n.
+                store.upsertProfile(new AlphaRsiDtos.EaProfileRecord(
+                        profile.profileId(),
+                        eaName,
+                        symbol,
+                        magicNumber,
+                        basePath,
+                        resolvedCoreSha,
+                        coreFiles,
+                        slots,
+                        bounds,
+                        setContent != null ? setContent : "",
+                        baseSetSha,
+                        profile.status(),
+                        profile.createdAtUtcMs(),
+                        now,
+                        resolved.versionId()
+                ));
+            }
+            return resolved;
+        });
+    }
+
+    AlphaRsiDtos.StrategyVersionRecord ensureVersionForProfile(AlphaRsiDtos.EaProfileRecord profile) {
+        if (profile == null) return null;
+        if (profile.activeVersionId() != null && !profile.activeVersionId().isBlank()) {
+            AlphaRsiDtos.StrategyVersionRecord active = store.getStrategyVersion(profile.activeVersionId());
+            if (active != null && profile.profileId().equals(active.profileId())) {
+                return active;
+            }
+        }
+        String setContent = profile.baseSetContent() != null ? profile.baseSetContent() : "";
+        String baseSetSha = (profile.baseSetSha256() != null && profile.baseSetSha256().matches("^[0-9a-f]{64}$"))
+                ? profile.baseSetSha256()
+                : sha256Hex(setContent);
+        Map<String, Object> bounds = profile.paramBounds() != null ? profile.paramBounds() : Map.of();
+        String searchSpaceSha = computeCanonicalJsonSha256(bounds);
+        Map<String, Object> manifest = buildCanonicalManifest(
+                profile.baseMq5Path(), profile.coreManifestSha256(), profile.coreFiles(),
+                profile.evolvableSlots(), baseSetSha, searchSpaceSha);
+        String manifestSha = computeCanonicalJsonSha256(manifest);
+        String contentFingerprint = computeVersionContentFingerprint(
+                profile.symbol(), profile.magicNumber(), profile.baseMq5Path(),
+                profile.coreManifestSha256(), profile.coreFiles(), profile.evolvableSlots(),
+                baseSetSha, searchSpaceSha);
+        long now = System.currentTimeMillis();
+        return store.inTransaction(() -> {
+            AlphaRsiDtos.StrategyVersionRecord existing =
+                    store.findStrategyVersionByFingerprint(profile.profileId(), contentFingerprint);
+            AlphaRsiDtos.StrategyVersionRecord resolved;
+            if (existing != null) {
+                resolved = existing;
+            } else {
+                int nextNo = store.nextStrategyVersionNo(profile.profileId());
+                AlphaRsiDtos.StrategyVersionRecord candidate = new AlphaRsiDtos.StrategyVersionRecord(
+                        "ver_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12),
+                        profile.profileId(),
+                        nextNo,
+                        null,
+                        null,
+                        profile.eaName(),
+                        profile.symbol(),
+                        profile.magicNumber(),
+                        profile.baseMq5Path(),
+                        profile.coreManifestSha256(),
+                        profile.coreFiles() != null ? profile.coreFiles() : List.of(),
+                        profile.evolvableSlots() != null ? profile.evolvableSlots() : List.of(),
+                        bounds,
+                        setContent,
+                        baseSetSha,
+                        searchSpaceSha,
+                        manifest,
+                        manifestSha,
+                        contentFingerprint,
+                        "初始基线版本自动固化",
+                        false,
+                        profile.createdAtUtcMs() > 0 ? profile.createdAtUtcMs() : now
+                );
+                resolved = store.insertStrategyVersionIdempotent(candidate);
+            }
+            store.updateProfileActiveVersion(profile.profileId(), resolved.versionId(), now);
+            return resolved;
+        });
     }
 
     public AlphaRsiDtos.EaProfileRecord saveProfile(AlphaRsiDtos.EaProfileRequest req) {
@@ -134,6 +361,50 @@ public class AlphaRsiPolicyGuard {
         }
 
         String resolvedCoreSha = resolveCoreManifestSha256(req.coreManifestSha256(), basePath, coreFiles);
+        String baseSetSha = sha256Hex(setContent);
+        String searchSpaceSha = computeCanonicalJsonSha256(bounds);
+        String newFp = computeVersionContentFingerprint(
+                symbol, req.magicNumber(), basePath, resolvedCoreSha, coreFiles, slots, baseSetSha, searchSpaceSha);
+
+        if (existing != null) {
+            String existingSetSha = existing.baseSetSha256() != null
+                    ? existing.baseSetSha256()
+                    : sha256Hex(existing.baseSetContent() != null ? existing.baseSetContent() : "");
+            String existingSearchSha = computeCanonicalJsonSha256(
+                    existing.paramBounds() != null ? existing.paramBounds() : Map.of());
+            String existingFp = computeVersionContentFingerprint(
+                    existing.symbol(), existing.magicNumber(), existing.baseMq5Path(),
+                    existing.coreManifestSha256(), existing.coreFiles(), existing.evolvableSlots(),
+                    existingSetSha, existingSearchSha);
+            boolean executionChanged = !newFp.equalsIgnoreCase(existingFp);
+            if (executionChanged && store.countCampaignsByProfile(id) > 0) {
+                throw new BizException(ErrorCode.CONFLICT,
+                        "红线拦截：该 EA Profile (" + id + ") 已被历史或运行中战役引用，禁止原地覆盖执行字段"
+                                + "（品种/Magic/源码路径/Core/Slots/参数边界/基础 .set）；"
+                                + "请调用「创建不可变新版本」接口保留旧版本历史隔离。");
+            }
+            if (!executionChanged) {
+                // Pure display/status metadata update in place: preserve activeVersionId
+                AlphaRsiDtos.EaProfileRecord metaUpdated = new AlphaRsiDtos.EaProfileRecord(
+                        id, req.eaName().trim(), existing.symbol(), existing.magicNumber(),
+                        existing.baseMq5Path(), existing.coreManifestSha256(),
+                        existing.coreFiles(), existing.evolvableSlots(), existing.paramBounds(),
+                        existing.baseSetContent(), existingSetSha, status,
+                        createdAt, now, existing.activeVersionId()
+                );
+                AlphaRsiDtos.EaProfileRecord saved = store.upsertProfile(metaUpdated);
+                if (saved.activeVersionId() == null) {
+                    AlphaRsiDtos.StrategyVersionRecord ver = ensureVersionForProfile(saved);
+                    return store.getProfile(id) != null ? store.getProfile(id) : new AlphaRsiDtos.EaProfileRecord(
+                            saved.profileId(), saved.eaName(), saved.symbol(), saved.magicNumber(),
+                            saved.baseMq5Path(), saved.coreManifestSha256(), saved.coreFiles(),
+                            saved.evolvableSlots(), saved.paramBounds(), saved.baseSetContent(),
+                            saved.baseSetSha256(), saved.status(), saved.createdAtUtcMs(), now,
+                            ver != null ? ver.versionId() : null);
+                }
+                return saved;
+            }
+        }
 
         AlphaRsiDtos.EaProfileRecord rec = new AlphaRsiDtos.EaProfileRecord(
                 id,
@@ -146,12 +417,165 @@ public class AlphaRsiPolicyGuard {
                 slots,
                 bounds,
                 setContent,
-                sha256Hex(setContent),
+                baseSetSha,
                 status,
                 createdAt,
-                now
+                now,
+                null
         );
-        return store.upsertProfile(rec);
+        return store.inTransaction(() -> {
+            store.upsertProfile(rec);
+            Map<String, Object> manifest = buildCanonicalManifest(
+                    basePath, resolvedCoreSha, coreFiles, slots, baseSetSha, searchSpaceSha);
+            String manifestSha = computeCanonicalJsonSha256(manifest);
+            AlphaRsiDtos.StrategyVersionRecord existingVer = store.findStrategyVersionByFingerprint(id, newFp);
+            AlphaRsiDtos.StrategyVersionRecord ver;
+            if (existingVer != null) {
+                ver = existingVer;
+            } else {
+                int nextNo = store.nextStrategyVersionNo(id);
+                ver = store.insertStrategyVersionIdempotent(new AlphaRsiDtos.StrategyVersionRecord(
+                        "ver_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12),
+                        id,
+                        nextNo,
+                        existing != null ? existing.activeVersionId() : null,
+                        null,
+                        rec.eaName(),
+                        rec.symbol(),
+                        rec.magicNumber(),
+                        rec.baseMq5Path(),
+                        rec.coreManifestSha256(),
+                        rec.coreFiles(),
+                        rec.evolvableSlots(),
+                        rec.paramBounds(),
+                        rec.baseSetContent(),
+                        rec.baseSetSha256(),
+                        searchSpaceSha,
+                        manifest,
+                        manifestSha,
+                        newFp,
+                        existing == null ? "首次登记 EA 策略基线" : "未引用档案基线更新",
+                        false,
+                        now
+                ));
+            }
+            store.updateProfileActiveVersion(id, ver.versionId(), now);
+            return new AlphaRsiDtos.EaProfileRecord(
+                    rec.profileId(), rec.eaName(), rec.symbol(), rec.magicNumber(), rec.baseMq5Path(),
+                    rec.coreManifestSha256(), rec.coreFiles(), rec.evolvableSlots(), rec.paramBounds(),
+                    rec.baseSetContent(), rec.baseSetSha256(), rec.status(), rec.createdAtUtcMs(),
+                    now, ver.versionId()
+            );
+        });
+    }
+
+    static Map<String, Object> buildCanonicalManifest(
+            String baseMq5Path,
+            String coreManifestSha256,
+            List<String> coreFiles,
+            List<String> evolvableSlots,
+            String baseSetSha256,
+            String searchSpaceSha256) {
+        Map<String, Object> manifest = new LinkedHashMap<>();
+        manifest.put("schema", "alpha-rsi-strategy-manifest-v1");
+        manifest.put("base_mq5_path", baseMq5Path == null ? "" : baseMq5Path.replace('\\', '/').trim());
+        manifest.put("core_manifest_sha256", coreManifestSha256 == null ? "" : coreManifestSha256.trim().toLowerCase(Locale.ROOT));
+        manifest.put("core_files", coreFiles == null ? List.of() : coreFiles.stream().map(s -> s.replace('\\', '/').trim()).sorted().toList());
+        manifest.put("evolvable_slots", evolvableSlots == null ? List.of() : evolvableSlots.stream().map(s -> s.replace('\\', '/').trim()).sorted().toList());
+        manifest.put("base_set_sha256", baseSetSha256 == null ? "" : baseSetSha256.trim().toLowerCase(Locale.ROOT));
+        manifest.put("search_space_sha256", searchSpaceSha256 == null ? "" : searchSpaceSha256.trim().toLowerCase(Locale.ROOT));
+        return manifest;
+    }
+
+    String computeCanonicalJsonSha256(Object obj) {
+        try {
+            Object canonical = canonicalizeForHash(obj);
+            return sha256Hex(jsonMapper.writeValueAsString(canonical));
+        } catch (Exception ex) {
+            return sha256Hex(String.valueOf(obj));
+        }
+    }
+
+    String computeVersionContentFingerprint(
+            String symbol,
+            Long magicNumber,
+            String baseMq5Path,
+            String coreManifestSha256,
+            List<String> coreFiles,
+            List<String> evolvableSlots,
+            String baseSetSha256,
+            String searchSpaceSha256) {
+        Map<String, Object> fp = new LinkedHashMap<>();
+        fp.put("symbol", symbol == null ? "" : symbol.trim().toUpperCase(Locale.ROOT));
+        fp.put("magic_number", magicNumber);
+        fp.put("manifest", buildCanonicalManifest(
+                baseMq5Path, coreManifestSha256, coreFiles, evolvableSlots, baseSetSha256, searchSpaceSha256));
+        return computeCanonicalJsonSha256(fp);
+    }
+
+    static Map<String, Object> buildFrozenProfileSnapshot(AlphaRsiDtos.StrategyVersionRecord ver) {
+        Map<String, Object> snap = new LinkedHashMap<>();
+        snap.put("versionId", ver.versionId());
+        snap.put("versionNo", ver.versionNo());
+        snap.put("profileId", ver.profileId());
+        snap.put("eaName", ver.eaName());
+        snap.put("symbol", ver.symbol());
+        snap.put("magicNumber", ver.magicNumber());
+        snap.put("baseMq5Path", ver.baseMq5Path());
+        snap.put("coreManifestSha256", ver.coreManifestSha256());
+        snap.put("coreFiles", ver.coreFiles() != null ? ver.coreFiles() : List.of());
+        snap.put("evolvableSlots", ver.evolvableSlots() != null ? ver.evolvableSlots() : List.of());
+        snap.put("paramBounds", ver.paramBounds() != null ? ver.paramBounds() : Map.of());
+        snap.put("baseSetContent", ver.baseSetContent() != null ? ver.baseSetContent() : "");
+        snap.put("baseSetSha256", ver.baseSetSha256());
+        snap.put("searchSpaceSha256", ver.searchSpaceSha256());
+        snap.put("manifestSha256", ver.manifestSha256());
+        snap.put("contentFingerprint", ver.contentFingerprint());
+        return snap;
+    }
+
+    static AlphaRsiDtos.EaProfileRecord reconstructProfileFromFrozenSnapshot(
+            String fallbackProfileId,
+            Map<String, Object> snap) {
+        if (snap == null || snap.isEmpty()) return null;
+        String profileId = strVal(snap, "profileId", fallbackProfileId);
+        String eaName = strVal(snap, "eaName", "");
+        String symbol = strVal(snap, "symbol", "XAUUSD");
+        Long magic = nullableLong(snap, "magicNumber");
+        String basePath = strVal(snap, "baseMq5Path", "");
+        String coreSha = strVal(snap, "coreManifestSha256", "");
+        List<String> coreFiles = toStringList(snap.get("coreFiles"));
+        List<String> slots = toStringList(snap.get("evolvableSlots"));
+        Map<String, Object> bounds = asMap(snap.get("paramBounds"));
+        String baseSet = snap.get("baseSetContent") instanceof String s ? s : "";
+        String baseSetSha = strVal(snap, "baseSetSha256", sha256Hex(baseSet));
+        String versionId = strVal(snap, "versionId", null);
+        return new AlphaRsiDtos.EaProfileRecord(
+                profileId, eaName, symbol, magic, basePath, coreSha, coreFiles, slots, bounds,
+                baseSet, baseSetSha, "ACTIVE", 0L, 0L, versionId
+        );
+    }
+
+    private static Object canonicalizeForHash(Object value) {
+        if (value == null) return null;
+        if (value instanceof Map<?, ?> map) {
+            TreeMap<String, Object> sorted = new TreeMap<>();
+            for (var e : map.entrySet()) {
+                sorted.put(String.valueOf(e.getKey()), canonicalizeForHash(e.getValue()));
+            }
+            return sorted;
+        }
+        if (value instanceof List<?> list) {
+            List<Object> out = new ArrayList<>(list.size());
+            for (Object item : list) {
+                out.add(canonicalizeForHash(item));
+            }
+            return out;
+        }
+        if (value instanceof Double d && Double.isFinite(d)) {
+            return Math.rint(d) == d ? Long.valueOf((long) d.doubleValue()) : d;
+        }
+        return value;
     }
 
     public AlphaRsiDtos.HarnessConfig getHarnessConfig() {

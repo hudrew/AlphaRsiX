@@ -31,6 +31,14 @@
       <el-table v-if="filteredCandidates.length" :data="filteredCandidates" size="small">
         <el-table-column prop="promotionId" label="候选 ID" width="145" />
         <el-table-column prop="symbol" label="品种" width="85" />
+        <el-table-column label="冻结版本" width="130">
+          <template #default="{ row }">
+            <el-tag v-if="row.strategyVersionId" size="small" type="info" effect="plain">
+              {{ row.strategyVersionId.slice(0, 12) }}
+            </el-tag>
+            <span v-else>-</span>
+          </template>
+        </el-table-column>
         <el-table-column prop="trialId" label="来源 Trial" width="145" />
         <el-table-column label="当前阶段" width="140">
           <template #default="{ row }">

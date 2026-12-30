@@ -100,13 +100,9 @@ public class AlphaRsiCampaignOrchestrator {
             }
             if (!jobStillTracked) {
                 String reason = "服务重启后检测到未完成的悬空运行态，已自动安全暂停（可手动重启继续迭代）";
-                store.upsertCampaign(new AlphaRsiDtos.CampaignRecord(
-                        c.campaignId(), c.campaignName(), c.profileId(), c.seedDiagnosisId(), c.symbol(),
-                        c.evolutionLevel(), c.datasetRole(), c.trainStartUtcMs(), c.trainEndUtcMs(),
-                        c.validStartUtcMs(), c.validEndUtcMs(), c.embargoSec(), c.wfaFolds(), c.harnessPolicy(), c.budgetConfig(),
-                        c.maxGenerations(), c.currentGeneration(), c.totalTrialsN(), c.tokenUsageTotal(),
-                        c.bestTrialId(), c.bestFitnessScore(), "STOPPED", reason,
-                        c.createdBy(), c.createdAtUtcMs(), now, c.datasetVersionSha256(), c.regimeFilter(), null
+                store.upsertCampaign(c.withRuntimeState(
+                        c.currentGeneration(), c.totalTrialsN(), c.tokenUsageTotal(),
+                        c.bestTrialId(), c.bestFitnessScore(), "STOPPED", reason, now, null
                 ));
                 recovered++;
             }
@@ -174,13 +170,9 @@ public class AlphaRsiCampaignOrchestrator {
             java.util.concurrent.atomic.AtomicBoolean stopFlag =
                     campaignStopFlags.computeIfAbsent(campaignId, k -> new java.util.concurrent.atomic.AtomicBoolean(false));
             stopFlag.set(false);
-            AlphaRsiDtos.CampaignRecord updated = new AlphaRsiDtos.CampaignRecord(
-                    c.campaignId(), c.campaignName(), c.profileId(), c.seedDiagnosisId(), c.symbol(),
-                    c.evolutionLevel(), c.datasetRole(), c.trainStartUtcMs(), c.trainEndUtcMs(),
-                    c.validStartUtcMs(), c.validEndUtcMs(), c.embargoSec(), c.wfaFolds(), c.harnessPolicy(), c.budgetConfig(),
-                    c.maxGenerations(), c.currentGeneration(), c.totalTrialsN(), c.tokenUsageTotal(),
-                    c.bestTrialId(), c.bestFitnessScore(), "RUNNING", null,
-                    c.createdBy(), c.createdAtUtcMs(), now, c.datasetVersionSha256(), c.regimeFilter()
+            AlphaRsiDtos.CampaignRecord updated = c.withRuntimeState(
+                    c.currentGeneration(), c.totalTrialsN(), c.tokenUsageTotal(),
+                    c.bestTrialId(), c.bestFitnessScore(), "RUNNING", null, now, null
             );
             store.upsertCampaign(updated);
             activeOrchestrations.add(campaignId);
@@ -210,9 +202,9 @@ public class AlphaRsiCampaignOrchestrator {
             if (c == null || "STOPPED".equals(c.status())) {
                 return;
             }
-            AlphaRsiDtos.EaProfileRecord profile = store.getProfile(c.profileId());
+            AlphaRsiDtos.EaProfileRecord profile = resolveFrozenProfile(c);
             if (profile == null) {
-                throw new BizException(ErrorCode.NOT_FOUND, "关联 EA Profile 不存在: " + c.profileId());
+                throw new BizException(ErrorCode.NOT_FOUND, "关联 EA Profile / 冻结策略版本不存在: " + c.profileId());
             }
             String canonicalLevel = c.evolutionLevel() != null ? c.evolutionLevel().trim().toUpperCase(Locale.ROOT) : "L1_SET";
             AlphaRsiDtos.HarnessConfig cfg = policyGuard.effectiveCampaignPolicy(c);
@@ -263,6 +255,24 @@ public class AlphaRsiCampaignOrchestrator {
             pyPayload.put("param_bounds", profile.paramBounds() != null ? profile.paramBounds() : Map.of());
             pyPayload.put("max_mutated_params", cfg.maxMutatedParams());
             pyPayload.put("provider", cfg.defaultProvider());
+            if (c.strategyVersionId() != null && !c.strategyVersionId().isBlank()) {
+                pyPayload.put("strategy_version_id", c.strategyVersionId());
+            }
+            if (c.manifestSha256() != null && !c.manifestSha256().isBlank()) {
+                pyPayload.put("manifest_sha256", c.manifestSha256());
+            }
+            if (c.baseSetSha256() != null && !c.baseSetSha256().isBlank()) {
+                pyPayload.put("base_set_sha256", c.baseSetSha256());
+            }
+            if (c.searchSpaceSha256() != null && !c.searchSpaceSha256().isBlank()) {
+                pyPayload.put("search_space_sha256", c.searchSpaceSha256());
+            }
+            if (c.policySha256() != null && !c.policySha256().isBlank()) {
+                pyPayload.put("policy_sha256", c.policySha256());
+            }
+            if (c.datasetVersionSha256() != null && !c.datasetVersionSha256().isBlank()) {
+                pyPayload.put("dataset_version_sha256", c.datasetVersionSha256());
+            }
             if (cfg.roleModels() != null && !cfg.roleModels().isEmpty()) {
                 pyPayload.put("role_models", cfg.roleModels());
             }
@@ -274,9 +284,11 @@ public class AlphaRsiCampaignOrchestrator {
                 }
             }
 
-            // Pass historical trial summaries + structured mutated params for Optuna TPE / history-guided search
+            // Pass compatible same-version historical trial summaries + structured mutated params
+            // (Strictly isolated by strategyVersionId + compatible search space / dataset / level)
+            List<AlphaRsiDtos.TrialRecord> compatibleHistory = collectCompatibleVersionHistory(c, historyTrials, 30);
             List<Map<String, Object>> pastTrialsPayload = new ArrayList<>();
-            for (AlphaRsiDtos.TrialRecord tr : historyTrials.stream().limit(30).toList()) {
+            for (AlphaRsiDtos.TrialRecord tr : compatibleHistory) {
                 Map<String, Object> item = new LinkedHashMap<>();
                 item.put("trial_id", tr.trialId());
                 item.put("generation", tr.generation());
@@ -463,8 +475,20 @@ public class AlphaRsiCampaignOrchestrator {
             if (!m.isEmpty() && Boolean.FALSE.equals(m.get("awaiting_mt5_harness"))) {
                 long ts = System.currentTimeMillis();
                 Map<String, Object> psRep = asMap(m.get("prescreen_report"));
-                String psReason = strVal(psRep, "reason", strVal(m, "final_status", "Stage 0 预筛或静态安检拦截，跳过 MT5 回测"));
-                String psCode = strVal(psRep, "reject_code", "STAGE0_PRESCREEN_REJECTED");
+                String pyFinalStatus = strVal(m, "final_status", "REJECTED_PRESCREEN").toUpperCase(Locale.ROOT);
+                String psReason = strVal(psRep, "reason", strVal(m, "fallback_reason", pyFinalStatus));
+                String psCode = strVal(psRep, "reject_code",
+                        "REJECTED_GUARDRAIL".equals(pyFinalStatus) ? "MQL5_GUARDRAIL_VIOLATION"
+                                : ("REJECTED_CRITIC".equals(pyFinalStatus) ? "CRITIC_REJECTED" : "PRESCREEN_REJECTED"));
+                String trialVerdict = switch (pyFinalStatus) {
+                    case "REJECTED_GUARDRAIL" -> "REJECTED_GUARDRAIL";
+                    case "REJECTED_CRITIC" -> "REJECTED_CRITIC";
+                    default -> "REJECTED_GATES";
+                };
+                boolean guardPassed = !"REJECTED_GUARDRAIL".equals(trialVerdict);
+                String criticVerdict = "REJECTED_CRITIC".equals(trialVerdict)
+                        ? "REJECTED"
+                        : ("REJECTED_GUARDRAIL".equals(trialVerdict) ? "SKIPPED" : "APPROVED");
                 int nextGen = c.currentGeneration() + 1;
                 int nextSeq = c.totalTrialsN() + 1;
                 String trialId = "trl_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
@@ -476,13 +500,15 @@ public class AlphaRsiCampaignOrchestrator {
                         parentBestTrial != null ? parentBestTrial.trialId() : null,
                         proposedHypothesis, proposedMutationType, proposedDiffText,
                         strVal(m, "artifact_sha256", sha256Hex(proposedArtifact)), null,
-                        true, Map.of("prescreen_report", psRep), "APPROVED", psReason,
+                        guardPassed, Map.of("prescreen_report", psRep, "py_final_status", pyFinalStatus),
+                        criticVerdict, psReason,
                         null, 0, null,
                         Map.of(), Map.of(), Map.of(), Map.of(),
                         Map.of("passed", false, "reject_code", psCode, "reject_detail", psReason),
-                        0.0, 1.0, "REJECTED_GATES", psCode, psReason,
+                        0.0, 1.0, trialVerdict, psCode, psReason,
                         proposedTraceSha, (int) Math.min(Integer.MAX_VALUE, addedTokens), 1L, ts,
-                        proposedMutatedParams, proposedArtifact, slotRelRejected
+                        proposedMutatedParams, proposedArtifact, slotRelRejected,
+                        c.strategyVersionId(), c.manifestSha256()
                 );
                 store.appendTrial(rejectedTrial);
                 store.appendMemory(new AlphaRsiDtos.EvolutionMemoryRecord(
@@ -521,13 +547,9 @@ public class AlphaRsiCampaignOrchestrator {
                 synchronized (lock) {
                     AlphaRsiDtos.CampaignRecord latest = store.getCampaign(campaignId);
                     if (latest != null) {
-                        store.upsertCampaign(new AlphaRsiDtos.CampaignRecord(
-                                latest.campaignId(), latest.campaignName(), latest.profileId(), latest.seedDiagnosisId(), latest.symbol(),
-                                latest.evolutionLevel(), latest.datasetRole(), latest.trainStartUtcMs(), latest.trainEndUtcMs(),
-                                latest.validStartUtcMs(), latest.validEndUtcMs(), latest.embargoSec(), latest.wfaFolds(), latest.harnessPolicy(), latest.budgetConfig(),
-                                latest.maxGenerations(), nextGen, nextSeq, Math.max(latest.tokenUsageTotal(), updatedTokenTotal),
-                                latest.bestTrialId(), latest.bestFitnessScore(), nextStatus, note,
-                                latest.createdBy(), latest.createdAtUtcMs(), ts, latest.datasetVersionSha256(), latest.regimeFilter(), null
+                        store.upsertCampaign(latest.withRuntimeState(
+                                nextGen, nextSeq, Math.max(latest.tokenUsageTotal(), updatedTokenTotal),
+                                latest.bestTrialId(), latest.bestFitnessScore(), nextStatus, note, ts, null
                         ));
                     }
                     if (!shouldContinue) {
@@ -593,6 +615,7 @@ public class AlphaRsiCampaignOrchestrator {
                         )
                 );
                 activeJobId = queuedJob.jobId;
+                String expectedArtSha = sha256Hex(proposedArtifact != null ? proposedArtifact : "");
                 store.savePendingDispatch(new AlphaRsiDtos.PendingDispatchRecord(
                         activeJobId,
                         campaignId,
@@ -604,7 +627,10 @@ public class AlphaRsiCampaignOrchestrator {
                         slotRel,
                         proposedTraceSha,
                         (int) Math.min(Integer.MAX_VALUE, addedTokens),
-                        System.currentTimeMillis()
+                        System.currentTimeMillis(),
+                        c.strategyVersionId(),
+                        c.manifestSha256(),
+                        expectedArtSha
                 ));
                 statusMsg = statusMsg + " · Job=" + queuedJob.jobId;
             }
@@ -615,14 +641,9 @@ public class AlphaRsiCampaignOrchestrator {
                 if (latest == null || stopFlag.get() || "STOPPED".equals(latest.status())) {
                     return;
                 }
-                AlphaRsiDtos.CampaignRecord waiting = new AlphaRsiDtos.CampaignRecord(
-                        latest.campaignId(), latest.campaignName(), latest.profileId(), latest.seedDiagnosisId(), latest.symbol(),
-                        latest.evolutionLevel(), latest.datasetRole(), latest.trainStartUtcMs(), latest.trainEndUtcMs(),
-                        latest.validStartUtcMs(), latest.validEndUtcMs(), latest.embargoSec(), latest.wfaFolds(), latest.harnessPolicy(), latest.budgetConfig(),
-                        latest.maxGenerations(), latest.currentGeneration(), latest.totalTrialsN(), latest.tokenUsageTotal() + addedTokens,
-                        latest.bestTrialId(), latest.bestFitnessScore(), "RUNNING", statusMsg,
-                        latest.createdBy(), latest.createdAtUtcMs(), ts, latest.datasetVersionSha256(), latest.regimeFilter(),
-                        activeJobId
+                AlphaRsiDtos.CampaignRecord waiting = latest.withRuntimeState(
+                        latest.currentGeneration(), latest.totalTrialsN(), latest.tokenUsageTotal() + addedTokens,
+                        latest.bestTrialId(), latest.bestFitnessScore(), "RUNNING", statusMsg, ts, activeJobId
                 );
                 store.upsertCampaign(waiting);
             }
@@ -641,13 +662,9 @@ public class AlphaRsiCampaignOrchestrator {
                 synchronized (lock) {
                     AlphaRsiDtos.CampaignRecord latest = store.getCampaign(campaignId);
                     if (latest != null && !"STOPPED".equals(latest.status()) && !"COMPLETED".equals(latest.status())) {
-                        AlphaRsiDtos.CampaignRecord failed = new AlphaRsiDtos.CampaignRecord(
-                                latest.campaignId(), latest.campaignName(), latest.profileId(), latest.seedDiagnosisId(), latest.symbol(),
-                                latest.evolutionLevel(), latest.datasetRole(), latest.trainStartUtcMs(), latest.trainEndUtcMs(),
-                                latest.validStartUtcMs(), latest.validEndUtcMs(), latest.embargoSec(), latest.wfaFolds(), latest.harnessPolicy(), latest.budgetConfig(),
-                                latest.maxGenerations(), latest.currentGeneration(), latest.totalTrialsN(), latest.tokenUsageTotal(),
-                                latest.bestTrialId(), latest.bestFitnessScore(), "FAILED", failReason,
-                                latest.createdBy(), latest.createdAtUtcMs(), ts, latest.datasetVersionSha256(), latest.regimeFilter()
+                        AlphaRsiDtos.CampaignRecord failed = latest.withRuntimeState(
+                                latest.currentGeneration(), latest.totalTrialsN(), latest.tokenUsageTotal(),
+                                latest.bestTrialId(), latest.bestFitnessScore(), "FAILED", failReason, ts, null
                         );
                         store.upsertCampaign(failed);
                     }
@@ -692,15 +709,50 @@ public class AlphaRsiCampaignOrchestrator {
             if ("COMPLETED".equals(campaign.status()) || "STOPPED".equals(campaign.status()) || "BUDGET_EXCEEDED".equals(campaign.status())) {
                 throw new BizException(ErrorCode.BAD_REQUEST, "战役已结束，当前状态: " + campaign.status());
             }
-            AlphaRsiDtos.EaProfileRecord profile = store.getProfile(campaign.profileId());
+            AlphaRsiDtos.EaProfileRecord profile = resolveFrozenProfile(campaign);
             if (profile == null) {
-                throw new BizException(ErrorCode.BAD_REQUEST, "关联 EA Profile 不存在: " + campaign.profileId());
+                throw new BizException(ErrorCode.BAD_REQUEST, "关联 EA Profile / 冻结策略版本不存在: " + campaign.profileId());
+            }
+            if (req.parentTrialId() != null && !req.parentTrialId().isBlank() && campaign.strategyVersionId() != null) {
+                AlphaRsiDtos.TrialRecord parentTrial = store.getTrial(req.parentTrialId().trim());
+                if (parentTrial != null && parentTrial.strategyVersionId() != null
+                        && !campaign.strategyVersionId().equals(parentTrial.strategyVersionId())) {
+                    throw new BizException(ErrorCode.CONFLICT,
+                            "红线拦截：严禁跨策略版本继承父代 Trial (" + req.parentTrialId().trim()
+                                    + " 属于 " + parentTrial.strategyVersionId()
+                                    + "，当前战役冻结版本为 " + campaign.strategyVersionId() + ")");
+                }
             }
             if (profile.coreManifestSha256() != null
                     && !profile.coreManifestSha256().isBlank()
                     && !coreSha.equalsIgnoreCase(profile.coreManifestSha256())) {
                 throw new BizException(ErrorCode.FORBIDDEN,
-                        "红线拦截：Core/ 只读底座 SHA-256 与基线档案不一致，拒绝接收可能被篡改的回测回执。");
+                        "红线拦截：Core/ 只读底座 SHA-256 与冻结策略版本基线不一致，拒绝接收可能被篡改的回测回执。");
+            }
+
+            // Peek pending dispatch BEFORE mutating or consuming; verify campaign/version/artifact binding (fail-closed)
+            AlphaRsiDtos.PendingDispatchRecord dispatched = normalizedJobId != null
+                    ? store.getPendingDispatch(normalizedJobId)
+                    : null;
+            if (dispatched != null) {
+                if (dispatched.campaignId() != null && !dispatched.campaignId().equals(campaignId)) {
+                    throw new BizException(ErrorCode.CONFLICT,
+                            "红线拦截：回执 Job (" + normalizedJobId + ") 归属战役 (" + dispatched.campaignId()
+                                    + ") 与目标战役 (" + campaignId + ") 不一致。");
+                }
+                if (dispatched.strategyVersionId() != null
+                        && campaign.strategyVersionId() != null
+                        && !dispatched.strategyVersionId().equals(campaign.strategyVersionId())) {
+                    throw new BizException(ErrorCode.CONFLICT,
+                            "红线拦截：回执策略版本 (" + dispatched.strategyVersionId()
+                                    + ") 与战役冻结版本 (" + campaign.strategyVersionId() + ") 不一致。");
+                }
+                if (dispatched.expectedArtifactSha256() != null
+                        && !dispatched.expectedArtifactSha256().isBlank()
+                        && !dispatched.expectedArtifactSha256().equalsIgnoreCase(artifactSha)) {
+                    throw new BizException(ErrorCode.FORBIDDEN,
+                            "红线拦截：回执 artifactSha256 与派发冻结候选不一致，拒绝入账。");
+                }
             }
 
             int nextGen = campaign.currentGeneration() + 1;
@@ -740,12 +792,20 @@ public class AlphaRsiCampaignOrchestrator {
             double deflatedPenalty = round4(1.0 / (1.0 + 0.15 * Math.log(Math.max(1, Math.max(nextSeq, profileCumulativeN)))));
             Map<String, Object> gatesVerdictMap;
 
-            AlphaRsiDtos.PendingDispatchRecord dispatched = normalizedJobId != null
-                    ? store.consumePendingDispatch(normalizedJobId)
-                    : null;
             String resolvedParentTrialId = (req.parentTrialId() != null && !req.parentTrialId().isBlank())
                     ? req.parentTrialId().trim()
                     : (dispatched != null ? dispatched.parentTrialId() : campaign.bestTrialId());
+            if (resolvedParentTrialId != null && campaign.strategyVersionId() != null) {
+                AlphaRsiDtos.TrialRecord parentTrial = store.getTrial(resolvedParentTrialId);
+                if (parentTrial != null
+                        && parentTrial.strategyVersionId() != null
+                        && !campaign.strategyVersionId().equals(parentTrial.strategyVersionId())) {
+                    throw new BizException(ErrorCode.FORBIDDEN,
+                            "红线拦截：严禁跨策略版本继承父代 Trial (" + resolvedParentTrialId
+                                    + " 属于 " + parentTrial.strategyVersionId()
+                                    + "，当前战役冻结版本为 " + campaign.strategyVersionId() + ")。");
+                }
+            }
             Map<String, Object> resolvedHypothesis = (req.hypothesis() != null && !req.hypothesis().isEmpty())
                     ? req.hypothesis()
                     : (dispatched != null && dispatched.hypothesis() != null && !dispatched.hypothesis().isEmpty()
@@ -841,7 +901,9 @@ public class AlphaRsiCampaignOrchestrator {
                     now,
                     resolvedMutatedParams,
                     resolvedArtifactContent,
-                    resolvedSlotRelPath
+                    resolvedSlotRelPath,
+                    campaign.strategyVersionId(),
+                    campaign.manifestSha256()
             );
 
             // Invoke Python Reflector node when online so EvolutionMemory captures actionable factor/param lessons
@@ -919,6 +981,7 @@ public class AlphaRsiCampaignOrchestrator {
                     if (dup != null) {
                         return new AlphaRsiDtos.TesterReceiptResponse(dup, campaign.status(), false);
                     }
+                    store.consumePendingDispatch(normalizedJobId);
                 }
                 store.appendTrial(trial);
                 store.incrementProfileCumulativeTrials(profile.profileId(), now);
@@ -947,7 +1010,8 @@ public class AlphaRsiCampaignOrchestrator {
                                 now,
                                 now,
                                 null,
-                                null
+                                null,
+                                campaign.strategyVersionId()
                         ));
                     }
                 }
@@ -984,14 +1048,9 @@ public class AlphaRsiCampaignOrchestrator {
                     statusNote = "已接收回执并自动推进下一代";
                 }
 
-                AlphaRsiDtos.CampaignRecord updated = new AlphaRsiDtos.CampaignRecord(
-                        campaign.campaignId(), campaign.campaignName(), campaign.profileId(), campaign.seedDiagnosisId(), campaign.symbol(),
-                        campaign.evolutionLevel(), campaign.datasetRole(), campaign.trainStartUtcMs(), campaign.trainEndUtcMs(),
-                        campaign.validStartUtcMs(), campaign.validEndUtcMs(), campaign.embargoSec(), campaign.wfaFolds(), campaign.harnessPolicy(), campaign.budgetConfig(),
-                        campaign.maxGenerations(), nextGen, nextSeq, campaign.tokenUsageTotal(),
-                        resolvedBestTrialId, resolvedBestFitness, nextStatus, statusNote,
-                        campaign.createdBy(), campaign.createdAtUtcMs(), now,
-                        campaign.datasetVersionSha256(), campaign.regimeFilter()
+                AlphaRsiDtos.CampaignRecord updated = campaign.withRuntimeState(
+                        nextGen, nextSeq, campaign.tokenUsageTotal(),
+                        resolvedBestTrialId, resolvedBestFitness, nextStatus, statusNote, now, null
                 );
                 store.upsertCampaign(updated);
                 return new AlphaRsiDtos.TesterReceiptResponse(trial, nextStatus, "RUNNING".equals(nextStatus));
@@ -1030,13 +1089,9 @@ public class AlphaRsiCampaignOrchestrator {
         long now = System.currentTimeMillis();
         campaignStopFlags.computeIfAbsent(campaignId, k -> new java.util.concurrent.atomic.AtomicBoolean(true)).set(true);
         String reason = "人工中止 (" + actor + ")";
-        AlphaRsiDtos.CampaignRecord updated = new AlphaRsiDtos.CampaignRecord(
-                c.campaignId(), c.campaignName(), c.profileId(), c.seedDiagnosisId(), c.symbol(),
-                c.evolutionLevel(), c.datasetRole(), c.trainStartUtcMs(), c.trainEndUtcMs(),
-                c.validStartUtcMs(), c.validEndUtcMs(), c.embargoSec(), c.wfaFolds(), c.harnessPolicy(), c.budgetConfig(),
-                c.maxGenerations(), c.currentGeneration(), c.totalTrialsN(), c.tokenUsageTotal(),
-                c.bestTrialId(), c.bestFitnessScore(), "STOPPED", reason,
-                c.createdBy(), c.createdAtUtcMs(), now, c.datasetVersionSha256(), c.regimeFilter()
+        AlphaRsiDtos.CampaignRecord updated = c.withRuntimeState(
+                c.currentGeneration(), c.totalTrialsN(), c.tokenUsageTotal(),
+                c.bestTrialId(), c.bestFitnessScore(), "STOPPED", reason, now, null
         );
         store.upsertCampaign(updated);
         AlphaRsiDtos.CampaignControlResponse res =
@@ -1144,13 +1199,9 @@ public class AlphaRsiCampaignOrchestrator {
         synchronized (lock) {
             AlphaRsiDtos.CampaignRecord latest = store.getCampaign(campaignId);
             if (latest == null) return;
-            store.upsertCampaign(new AlphaRsiDtos.CampaignRecord(
-                    latest.campaignId(), latest.campaignName(), latest.profileId(), latest.seedDiagnosisId(), latest.symbol(),
-                    latest.evolutionLevel(), latest.datasetRole(), latest.trainStartUtcMs(), latest.trainEndUtcMs(),
-                    latest.validStartUtcMs(), latest.validEndUtcMs(), latest.embargoSec(), latest.wfaFolds(), latest.harnessPolicy(), latest.budgetConfig(),
-                    latest.maxGenerations(), latest.currentGeneration(), latest.totalTrialsN(), Math.max(latest.tokenUsageTotal(), tokenTotal),
-                    latest.bestTrialId(), latest.bestFitnessScore(), status, reason,
-                    latest.createdBy(), latest.createdAtUtcMs(), ts, latest.datasetVersionSha256(), latest.regimeFilter(), null
+            store.upsertCampaign(latest.withRuntimeState(
+                    latest.currentGeneration(), latest.totalTrialsN(), Math.max(latest.tokenUsageTotal(), tokenTotal),
+                    latest.bestTrialId(), latest.bestFitnessScore(), status, reason, ts, null
             ));
             cleanupCampaignMemoryState(campaignId);
         }
@@ -1226,8 +1277,23 @@ public class AlphaRsiCampaignOrchestrator {
         budgetMap.put("maxWallTimeMin", capWallMin);
 
         long now = System.currentTimeMillis();
+        AlphaRsiDtos.StrategyVersionRecord boundVersion;
+        if (req.strategyVersionId() != null && !req.strategyVersionId().isBlank()) {
+            boundVersion = store.getStrategyVersion(req.strategyVersionId().trim());
+            if (boundVersion == null || !profile.profileId().equals(boundVersion.profileId())) {
+                throw new BizException(ErrorCode.BAD_REQUEST,
+                        "指定的策略版本不存在或不属于该 EA Profile (" + profile.profileId() + "): " + req.strategyVersionId());
+            }
+        } else {
+            boundVersion = policyGuard.ensureVersionForProfile(profile);
+        }
         String symbol = (req.symbol() == null || req.symbol().isBlank())
-                ? profile.symbol() : req.symbol().trim().toUpperCase(Locale.ROOT);
+                ? boundVersion.symbol() : req.symbol().trim().toUpperCase(Locale.ROOT);
+        if (boundVersion.symbol() != null && !boundVersion.symbol().isBlank()
+                && !boundVersion.symbol().equalsIgnoreCase(symbol)) {
+            throw new BizException(ErrorCode.BAD_REQUEST,
+                    "战役品种 (" + symbol + ") 与绑定策略版本品种 (" + boundVersion.symbol() + ") 不一致，严禁跨品种混用基线。");
+        }
         int wfaFolds = req.wfaFolds() == null ? 4 : Math.max(1, Math.min(12, req.wfaFolds()));
         int maxGen = req.maxGenerations() == null ? cfg.maxGenerations() : Math.max(1, Math.min(100, req.maxGenerations()));
 
@@ -1240,6 +1306,9 @@ public class AlphaRsiCampaignOrchestrator {
         String regimeFilter = (req.regimeFilter() != null && !req.regimeFilter().isBlank())
                 ? req.regimeFilter().trim().toUpperCase(Locale.ROOT)
                 : null;
+
+        Map<String, Object> frozenSnapshot = AlphaRsiPolicyGuard.buildFrozenProfileSnapshot(boundVersion);
+        String policySha = policyGuard.computeCanonicalJsonSha256(policyMap);
 
         AlphaRsiDtos.CampaignRecord rec = new AlphaRsiDtos.CampaignRecord(
                 "camp_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12),
@@ -1269,7 +1338,15 @@ public class AlphaRsiCampaignOrchestrator {
                 now,
                 now,
                 datasetSha,
-                regimeFilter
+                regimeFilter,
+                null,
+                boundVersion.versionId(),
+                frozenSnapshot,
+                boundVersion.manifestSha256(),
+                boundVersion.baseSetSha256(),
+                boundVersion.searchSpaceSha256(),
+                policySha,
+                false
         );
         AlphaRsiDtos.CampaignRecord saved = store.upsertCampaign(rec);
         if (Boolean.TRUE.equals(req.autoStart())) {
@@ -1299,9 +1376,19 @@ public class AlphaRsiCampaignOrchestrator {
             if ("COMPLETED".equals(campaign.status()) || "STOPPED".equals(campaign.status()) || "BUDGET_EXCEEDED".equals(campaign.status())) {
                 throw new BizException(ErrorCode.BAD_REQUEST, "战役已结束，当前状态: " + campaign.status());
             }
-            AlphaRsiDtos.EaProfileRecord profile = store.getProfile(campaign.profileId());
+            AlphaRsiDtos.EaProfileRecord profile = resolveFrozenProfile(campaign);
             if (profile == null) {
-                throw new BizException(ErrorCode.BAD_REQUEST, "关联 EA Profile 不存在: " + campaign.profileId());
+                throw new BizException(ErrorCode.BAD_REQUEST, "关联 EA Profile / 冻结策略版本不存在: " + campaign.profileId());
+            }
+            if (req.parentTrialId() != null && !req.parentTrialId().isBlank() && campaign.strategyVersionId() != null) {
+                AlphaRsiDtos.TrialRecord parentTrial = store.getTrial(req.parentTrialId().trim());
+                if (parentTrial != null && parentTrial.strategyVersionId() != null
+                        && !campaign.strategyVersionId().equals(parentTrial.strategyVersionId())) {
+                    throw new BizException(ErrorCode.CONFLICT,
+                            "红线拦截：严禁跨策略版本继承父代 Trial (" + req.parentTrialId().trim()
+                                    + " 属于 " + parentTrial.strategyVersionId()
+                                    + "，当前战役冻结版本为 " + campaign.strategyVersionId() + ")");
+                }
             }
 
             int nextGen = campaign.currentGeneration() + 1;
@@ -1417,7 +1504,12 @@ public class AlphaRsiCampaignOrchestrator {
                     null,
                     0,
                     Math.max(1L, System.currentTimeMillis() - started),
-                    now
+                    now,
+                    Map.of(),
+                    null,
+                    null,
+                    campaign.strategyVersionId(),
+                    campaign.manifestSha256()
             );
 
             String lessonType = switch (finalVerdict) {
@@ -1442,35 +1534,10 @@ public class AlphaRsiCampaignOrchestrator {
 
             String nextStatus = nextGen >= campaign.maxGenerations() ? "COMPLETED" : campaign.status();
             String stopReason = "COMPLETED".equals(nextStatus) ? "达到最大进化代数 maxGenerations=" + campaign.maxGenerations() : campaign.stopReason();
-            AlphaRsiDtos.CampaignRecord nextCampaign = new AlphaRsiDtos.CampaignRecord(
-                    campaign.campaignId(),
-                    campaign.campaignName(),
-                    campaign.profileId(),
-                    campaign.seedDiagnosisId(),
-                    campaign.symbol(),
-                    campaign.evolutionLevel(),
-                    campaign.datasetRole(),
-                    campaign.trainStartUtcMs(),
-                    campaign.trainEndUtcMs(),
-                    campaign.validStartUtcMs(),
-                    campaign.validEndUtcMs(),
-                    campaign.embargoSec(),
-                    campaign.wfaFolds(),
-                    campaign.harnessPolicy(),
-                    campaign.budgetConfig(),
-                    campaign.maxGenerations(),
-                    nextGen,
-                    nextSeq,
-                    campaign.tokenUsageTotal(),
-                    campaign.bestTrialId(),
-                    campaign.bestFitnessScore(),
-                    nextStatus,
-                    stopReason,
-                    campaign.createdBy(),
-                    campaign.createdAtUtcMs(),
-                    now,
-                    campaign.datasetVersionSha256(),
-                    campaign.regimeFilter()
+            AlphaRsiDtos.CampaignRecord nextCampaign = campaign.withRuntimeState(
+                    nextGen, nextSeq, campaign.tokenUsageTotal(),
+                    campaign.bestTrialId(), campaign.bestFitnessScore(),
+                    nextStatus, stopReason, now, campaign.activeMt5JobId()
             );
 
             // Offline /step dry-run intentionally does NOT increment t_rsi_ea_profile.cumulative_trials_n
@@ -1512,6 +1579,87 @@ public class AlphaRsiCampaignOrchestrator {
         );
     }
 
+
+    private AlphaRsiDtos.EaProfileRecord resolveFrozenProfile(AlphaRsiDtos.CampaignRecord c) {
+        if (c == null) return null;
+        if (c.frozenProfileSnapshot() != null && !c.frozenProfileSnapshot().isEmpty()) {
+            return AlphaRsiPolicyGuard.reconstructProfileFromFrozenSnapshot(c.profileId(), c.frozenProfileSnapshot());
+        }
+        if (c.strategyVersionId() != null && !c.strategyVersionId().isBlank()) {
+            AlphaRsiDtos.StrategyVersionRecord ver = store.getStrategyVersion(c.strategyVersionId());
+            if (ver != null) {
+                return new AlphaRsiDtos.EaProfileRecord(
+                        ver.profileId(), ver.eaName(), ver.symbol(), ver.magicNumber(),
+                        ver.baseMq5Path(), ver.coreManifestSha256(), ver.coreFiles(), ver.evolvableSlots(),
+                        ver.paramBounds(), ver.baseSetContent(), ver.baseSetSha256(),
+                        "ACTIVE", ver.createdAtUtcMs(), ver.createdAtUtcMs(), ver.versionId()
+                );
+            }
+        }
+        if (c.legacyUnverified()) {
+            throw new BizException(ErrorCode.CONFLICT,
+                    "红线拦截：历史未核验战役 (" + c.campaignId() + ", LEGACY_UNVERIFIED) 缺少冻结策略版本快照，仅允许只读审计，禁止自动继承或继续执行。");
+        }
+        return store.getProfile(c.profileId());
+    }
+
+    /**
+     * Collects history trials for optimizer guidance strictly within the SAME immutable strategyVersionId
+     * and compatible search space / baseSet / symbol / level / datasetVersion (Doc 23 §4.1–§4.2).
+     */
+    List<AlphaRsiDtos.TrialRecord> collectCompatibleVersionHistory(
+            AlphaRsiDtos.CampaignRecord current,
+            List<AlphaRsiDtos.TrialRecord> currentCampaignTrials,
+            int limit) {
+        List<AlphaRsiDtos.TrialRecord> out = new ArrayList<>();
+        Set<String> seen = new java.util.HashSet<>();
+        if (currentCampaignTrials != null) {
+            for (AlphaRsiDtos.TrialRecord t : currentCampaignTrials) {
+                if (out.size() >= limit) return out;
+                if (seen.add(t.trialId())) {
+                    out.add(t);
+                }
+            }
+        }
+        if (current == null
+                || current.legacyUnverified()
+                || current.strategyVersionId() == null
+                || current.strategyVersionId().isBlank()
+                || out.size() >= limit) {
+            return out;
+        }
+        for (AlphaRsiDtos.CampaignRecord sibling : store.listCampaignsByVersion(current.strategyVersionId())) {
+            if (sibling.campaignId().equals(current.campaignId()) || sibling.legacyUnverified()) {
+                continue;
+            }
+            if (!isCompatibleSiblingCampaign(current, sibling)) {
+                continue;
+            }
+            for (AlphaRsiDtos.TrialRecord tr : store.listTrials(sibling.campaignId())) {
+                if (out.size() >= limit) return out;
+                if (tr.strategyVersionId() != null && !current.strategyVersionId().equals(tr.strategyVersionId())) {
+                    continue;
+                }
+                if (seen.add(tr.trialId())) {
+                    out.add(tr);
+                }
+            }
+        }
+        return out;
+    }
+
+    private static boolean isCompatibleSiblingCampaign(
+            AlphaRsiDtos.CampaignRecord a,
+            AlphaRsiDtos.CampaignRecord b) {
+        if (a == null || b == null) return false;
+        if (!java.util.Objects.equals(a.strategyVersionId(), b.strategyVersionId())) return false;
+        if (!java.util.Objects.equals(a.symbol(), b.symbol())) return false;
+        if (!java.util.Objects.equals(a.evolutionLevel(), b.evolutionLevel())) return false;
+        if (!java.util.Objects.equals(a.baseSetSha256(), b.baseSetSha256())) return false;
+        if (!java.util.Objects.equals(a.searchSpaceSha256(), b.searchSpaceSha256())) return false;
+        if (!java.util.Objects.equals(a.policySha256(), b.policySha256())) return false;
+        return java.util.Objects.equals(a.datasetVersionSha256(), b.datasetVersionSha256());
+    }
 
     private static int computeConsecutiveNoImprove(List<AlphaRsiDtos.TrialRecord> trialsDesc, String bestTrialId) {
         if (trialsDesc == null || trialsDesc.isEmpty()) return 0;
