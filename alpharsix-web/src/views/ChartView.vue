@@ -489,32 +489,30 @@
 </template>
 
 <script setup lang="ts">
-import { assessmentMarkerAnchor } from '@/utils/assessmentMarker';
 import { useCopilotPageContext } from '@/composables/useCopilotPageContext';
 import { ref, reactive, computed, watch, onMounted, onUnmounted, nextTick } from 'vue';
 import MarketFeedBadge from '@/components/MarketFeedBadge.vue';
-import type { MarketFeedQuote } from '@/utils/marketFeed';
 import { usePolling } from '@/composables/usePolling';
 import { createLatestRequestGuard } from '@/composables/latestRequest';
+import { useChartNotes } from '@/composables/useChartNotes';
+import { useChartData } from '@/composables/useChartData';
+import { buildUnifiedChartOption } from '@/components/chart/buildUnifiedChartOption';
 import * as echarts from '@/utils/echarts';
 import { ElMessage } from 'element-plus';
 import { Setting } from '@element-plus/icons-vue';
 import { useAlpharsixStore } from '@/stores/alpharsixStore';
 import { useThemeStore } from '@/stores/themeStore';
 import { getChartPalette } from '@/styles/chartTheme';
-import { apiRequest, fetchDataJson, TFS, tfLabel, ALPHARSIX_CN, DIR_ICON, DIR_CN, formatBjt } from '@/api/client';
+import { apiRequest, TFS, tfLabel, ALPHARSIX_CN, DIR_ICON, DIR_CN, formatBjt } from '@/api/client';
 import MacroWindBar from '@/components/MacroWindBar.vue';
 import GoldCrossAssetBar from '@/components/GoldCrossAssetBar.vue';
 import { isGoldChartSymbol } from '@/api/crossAssets';
 import CustomAlertDialog from '@/components/CustomAlertDialog.vue';
-import { dashboardAsset } from '@/utils/dashboardPublication';
 import MultiTfSplitModal from '@/components/MultiTfSplitModal.vue';
-import { appendKeyLevelsOverlay } from '@/components/chart/keyLevelsOverlay';
-import { buildCapitalBombSeries, buildOrderFlowSubSeries } from '@/components/chart/orderFlowLayer';
 
 import ChartDrawingToolbar from '@/components/chart/ChartDrawingToolbar.vue';
-import { drawingSegments, type ChartDrawing } from '@/utils/chartDrawings';
-import { analyzePriceAction, type PriceActionCategory, type PriceActionKind } from '@/components/chart/priceAction';
+import type { ChartDrawing } from '@/utils/chartDrawings';
+import { analyzePriceAction, type PriceActionCategory } from '@/components/chart/priceAction';
 import { readStudyLevels, type StudyLevelGroup } from '@/components/chart/referenceStudyLevels';
 import { trendStudyLayers } from '@/components/chart/trendStudyLayers';
 import { activityRatio, anchoredVwap, rangeVolumeProfile, type VolumeBasis, type VwapAnchor } from '@/utils/chartVolumeTools';
@@ -602,47 +600,9 @@ function setDrawings(next: ChartDrawing[]) {
   drawings.value = next;
   if (chart) renderUnifiedChart();
 }
-const studyLabels: Record<PriceActionKind, string> = {
-  PIN_BAR:'Pin Bar', HARAMI:'孕线', INSIDE_BAR:'内包线', ENGULFING:'吞没',
-  STRUCTURE_BREAK:'结构突破', SWEEP_RECLAIM:'扫回', BREAKOUT_RETEST:'突破回踩',
-  RSI_DIVERGENCE:'RSI 背离', MACD_DIVERGENCE:'MACD 背离', VOLUME_PROXY_DIVERGENCE:'相对量代理背离',
-};
 const customAlertDialog = ref<InstanceType<typeof CustomAlertDialog> | null>(null);
 const multiTfModalRef = ref<InstanceType<typeof MultiTfSplitModal> | null>(null);
-const notesDrawerOpen = ref(false);
-const chartNotes = ref<any[]>([]);
-const noteRequests = createLatestRequestGuard();
 const noteScope = computed(() => JSON.stringify([store.selectedChartSymbol, store.selectedChartTf]));
-function beginNoteRequest() {
-  const key = noteScope.value;
-  const current = noteRequests.begin();
-  return () => current() && key === noteScope.value;
-}
-// ECharts custom tooltip formatters return HTML. Keep review-note text out
-// of the HTML markup, including the marker name used by default tooltips.
-function escapeChartNoteText(value: unknown): string {
-  const text = typeof value === 'string' ? value : '';
-  return text.replaceAll('&', '&amp;').replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;');
-}
-const newNoteTag = ref('复盘笔记');
-const newNoteContent = ref('');
-const savingNote = ref(false);
-
-async function loadChartNotes() {
-  if (!store.apiOnline || !store.selectedChartSymbol || savingNote.value) return;
-  const current = beginNoteRequest();
-  try {
-    const res = await apiRequest(
-      `/chart/notes?symbol=${encodeURIComponent(store.selectedChartSymbol)}&timeframe=${encodeURIComponent(store.selectedChartTf)}`
-    );
-    if (!current()) return;
-    chartNotes.value = Array.isArray(res?.notes) ? res.notes : [];
-    renderUnifiedChart();
-  } catch {
-    if (current()) chartNotes.value = [];
-  }
-}
 
 function exportChartPng() {
   if (!chart) {
@@ -667,53 +627,6 @@ function exportChartPng() {
   }
 }
 
-function openNotesDrawer() {
-  notesDrawerOpen.value = true;
-  loadChartNotes();
-}
-
-async function submitChartNote() {
-  const anchor = pinnedBar.value || latestBar.value;
-  if (!newNoteContent.value.trim() || !anchor || !chartBatchCurrent.value || savingNote.value) return;
-  const current = beginNoteRequest();
-  savingNote.value = true;
-  try {
-    const res = await apiRequest('/chart/notes', 'POST', {
-      symbol: store.selectedChartSymbol,
-      timeframe: store.selectedChartTf,
-      barUtcMs: anchor.t,
-      price: anchor.c,
-      tag: newNoteTag.value,
-      content: newNoteContent.value.trim()
-    });
-    if (!current()) return;
-    chartNotes.value = Array.isArray(res?.notes) ? res.notes : chartNotes.value;
-    newNoteContent.value = '';
-    renderUnifiedChart();
-    ElMessage.success('复盘标注已保存并钉在主图 K 线上');
-  } catch (e: any) {
-    if (current()) ElMessage.error(e.message || '保存失败');
-  } finally {
-    if (current()) savingNote.value = false;
-  }
-}
-
-async function deleteChartNote(id: string) {
-  if (savingNote.value) return;
-  const current = beginNoteRequest();
-  savingNote.value = true;
-  try {
-    await apiRequest(`/chart/notes/${encodeURIComponent(id)}`, 'DELETE');
-    if (!current()) return;
-    chartNotes.value = chartNotes.value.filter((n) => n.id !== id);
-    renderUnifiedChart();
-  } catch (e: any) {
-    if (current()) ElMessage.error(e.message || '删除失败');
-  } finally {
-    if (current()) savingNote.value = false;
-  }
-}
-
 const chartPrefs = useChartIndicatorPrefStore();
 const overlays = reactive({ ...chartPrefs.defaults.overlays });
 const cleanChart = ref(false);
@@ -735,17 +648,6 @@ function selectWorkspace(next: Workspace) {
   if (next === 'candles') void nextTick(() => chart?.resize());
 }
 
-const payload = ref<any>(null);
-const displayMarketFeed = ref<MarketFeedQuote>();
-const displayMarketThreshold = ref<number>();
-const feedClock = ref(Date.now());
-usePolling(() => {
-  feedClock.value = Date.now();
-  if (chartRefreshWarning.value && !pendingChart) void loadChartData();
-}, 5_000, { immediate: false });
-usePolling(() => {
-  if (store.apiOnline && document.visibilityState !== 'hidden') return store.refreshCalendarEvents();
-}, 60_000, { immediate: false });
 const zoomStartIdx = ref(0);
 const zoomEndIdx = ref(0);
 const hoverIdx = ref(-1);
@@ -755,21 +657,71 @@ const diagResult = ref<any>(null);
 
 let chart: echarts.ECharts | null = null;
 let pinnedToRight = true;
-let activeChartKey = '';
-let lastLoadedKey = '';
-let pendingChart: { key: string; controller: AbortController } | undefined;
 
-function cancelChartRequest() {
-  pendingChart?.controller.abort();
-  pendingChart = undefined;
-}
+const microSlices = computed<string[]>(() => {
+  const m = (store.manifest?.symbols || []).find((s: any) => s.symbol === store.selectedChartSymbol);
+  return m?.microSlices || [];
+});
+
+const {
+  payload,
+  displayMarketFeed,
+  displayMarketThreshold,
+  feedClock,
+  chartSlice,
+  publication,
+  chartBatchCurrent,
+  chartRefreshWarning,
+  hasPendingRequest,
+  cancelChartRequest,
+  loadChartData,
+  fetchAndRender
+} = useChartData({
+  symbol: () => store.selectedChartSymbol,
+  timeframe: () => store.selectedChartTf,
+  selectedSlice,
+  microSlices,
+  manifest: () => store.manifest,
+  datasetVersion: () => store.datasetVersion,
+  onNewSelectionKey: () => {
+    hasManualZoomOverride = false;
+    windowPreset.value = chartPrefs.defaults.candleWindow;
+  },
+  onClearChart: () => chart?.clear(),
+  onDataLoaded: (sameView, nextLen, prevLen) => updateViewportForData(sameView, nextLen, prevLen),
+  onRender: () => renderUnifiedChart()
+});
+
+const {
+  notesDrawerOpen,
+  chartNotes,
+  newNoteTag,
+  newNoteContent,
+  savingNote,
+  loadChartNotes,
+  openNotesDrawer,
+  submitChartNote,
+  deleteChartNote,
+  invalidateNoteRequests
+} = useChartNotes({
+  apiOnline: () => store.apiOnline,
+  symbol: () => store.selectedChartSymbol,
+  timeframe: () => store.selectedChartTf,
+  noteScope,
+  chartBatchCurrent,
+  anchorBar: () => pinnedBar.value || latestBar.value,
+  onChanged: () => renderUnifiedChart()
+});
+
+usePolling(() => {
+  feedClock.value = Date.now();
+  if (chartRefreshWarning.value && !hasPendingRequest()) void loadChartData();
+}, 5_000, { immediate: false });
+usePolling(() => {
+  if (store.apiOnline && document.visibilityState !== 'hidden') return store.refreshCalendarEvents();
+}, 60_000, { immediate: false });
+
 const diagnosisRequests = createLatestRequestGuard();
-const chartSlice = computed(() => store.selectedChartTf === 'MICRO' ? selectedSlice.value : 'all');
-const publication = computed(() => store.manifest?.runId);
-const chartBatchCurrent = computed(() => !!publication.value && payload.value?.runId === publication.value
-  && payload.value.symbol === store.selectedChartSymbol && payload.value.timeframe === store.selectedChartTf
-  && payload.value.slice === chartSlice.value);
-const chartRefreshWarning = ref('');
 const chartCutoff = computed(() => {
   const n = store.manifest?.updatedAtUtcMs ?? store.manifest?.createdAtUtcMs;
   return typeof n === 'number' && Number.isSafeInteger(n) && n > 0 && chartBatchCurrent.value ? n : 0;
@@ -874,11 +826,6 @@ const sessionLow = computed(() => {
 
 const liveSnap = computed(() => chartBatchCurrent.value && store.matrixData?.runId === publication.value
   ? store.matrixData?.latestBySymbol?.[store.selectedChartSymbol] || null : null);
-
-const microSlices = computed<string[]>(() => {
-  const m = (store.manifest?.symbols || []).find((s: any) => s.symbol === store.selectedChartSymbol);
-  return m?.microSlices || [];
-});
 
 const displayIdx = computed(() => {
   if (!bars.value.length) return -1;
@@ -998,98 +945,6 @@ function updateViewportForData(sameView: boolean, n: number, previousSize: numbe
   }
   if (!sameView || selectedBarIdx.value < 0 || selectedBarIdx.value >= previousSize - 1
       || selectedBarIdx.value >= n) selectedBarIdx.value = n - 1;
-}
-
-async function loadChartData() {
-  if (!store.selectedChartSymbol || (store.selectedChartTf === 'MICRO' && !microSlices.value.length)) {
-    cancelChartRequest();
-    lastLoadedKey = '';
-    activeChartKey = '';
-    payload.value = null;
-    displayMarketFeed.value = undefined;
-    displayMarketThreshold.value = undefined;
-    chart?.clear();
-    chartRefreshWarning.value = '当前品种和周期暂无可用的 K 线数据。';
-    return;
-  }
-  if (store.selectedChartTf === 'MICRO') {
-    const slices = microSlices.value;
-    if (!slices.includes(selectedSlice.value)) {
-      selectedSlice.value = slices[slices.length - 1];
-    }
-  }
-  await fetchAndRender();
-}
-
-async function fetchAndRender() {
-  const sym = store.selectedChartSymbol;
-  const tf = store.selectedChartTf;
-  if (!sym) return;
-  const slice = chartSlice.value;
-  const runId = publication.value;
-  const key = JSON.stringify([sym, tf, slice]);
-  const version = store.datasetVersion;
-  const requestKey = JSON.stringify([runId, version, key]);
-  if (pendingChart?.key === requestKey) return;
-  cancelChartRequest();
-  if (key !== activeChartKey) {
-    activeChartKey = key;
-    hasManualZoomOverride = false;
-    windowPreset.value = chartPrefs.defaults.candleWindow;
-  }
-  if (lastLoadedKey && key !== lastLoadedKey) {
-    // Never show candles from the preceding selection under the new instrument label.
-    lastLoadedKey = '';
-    payload.value = null;
-    displayMarketFeed.value = undefined;
-    displayMarketThreshold.value = undefined;
-    chart?.clear();
-    chartRefreshWarning.value = '';
-  }
-
-  if (!runId) return;
-  if (payload.value && !chartBatchCurrent.value) chartRefreshWarning.value = '正在同步行情批次，当前仍显示上一批 K 线。';
-  const file = dashboardAsset(store.manifest, `${sym}/${tf}_bars_${slice}.json`);
-  const request = { key: requestKey, controller: new AbortController() };
-  pendingChart = request;
-  const isCurrent = () => pendingChart === request && runId === publication.value && version === store.datasetVersion
-    && sym === store.selectedChartSymbol && tf === store.selectedChartTf && slice === chartSlice.value;
-  const signal = request.controller.signal;
-  const matches = (next: any) => next?.runId === runId && next.symbol === sym
-    && next.timeframe === tf && next.slice === slice && Array.isArray(next.bars);
-  try {
-    let next = await fetchDataJson(file, signal);
-    if (!isCurrent()) return;
-    if (!matches(next)) {
-      chartRefreshWarning.value = 'K 线与行情批次不一致，正在重试。';
-      await new Promise(resolve => window.setTimeout(resolve, 500));
-      if (!isCurrent()) return;
-      next = await fetchDataJson(file, signal);
-      if (!isCurrent()) return;
-      if (!matches(next)) {
-        chartRefreshWarning.value = payload.value ? 'K 线批次未同步，仍显示上一批 K 线。' : '当前 K 线批次未同步，请稍后重试。';
-        return;
-      }
-    }
-    const sameView = key === lastLoadedKey;
-    const prevLen = bars.value.length;
-    lastLoadedKey = key;
-    payload.value = next;
-    displayMarketFeed.value = store.manifest?.marketDataBySymbol?.[sym];
-    displayMarketThreshold.value = store.manifest?.marketDataMaxStaleSec;
-    feedClock.value = Date.now();
-    chartRefreshWarning.value = '';
-    updateViewportForData(sameView, bars.value.length, prevLen);
-    await nextTick();
-    if (isCurrent()) renderUnifiedChart();
-  } catch {
-    if (!isCurrent()) return;
-    chartRefreshWarning.value = payload.value
-      ? 'K 线刷新失败，仍显示上次成功加载的数据。'
-      : '当前品种和周期的 K 线加载失败，请稍后重试。';
-  } finally {
-    if (pendingChart === request) pendingChart = undefined;
-  }
 }
 
 function computeRibbonBlocks(htf: string) {
@@ -1225,564 +1080,36 @@ function renderUnifiedChart() {
     return;
   }
 
-  const p = pal.value;
-  const isDarkCanvas = themeStore.chartCanvasDark;
-  const times = list.map((b) => formatBjt(b.t).slice(0, 11));
-  const ohlc = list.map((b) => [b.o, b.c, b.l, b.h]);
-  const last = list[list.length - 1];
-  const lastIsUp = last.c >= last.o;
-
-  // Alpharsix background bands
-  const markAreas: any[] = [];
-  if (visibleOverlays.value.bands) {
-    let spanStart = 0;
-    for (let i = 1; i <= list.length; i++) {
-      if (i === list.length || list[i].alpharsix !== list[spanStart].alpharsix) {
-        const reg = list[spanStart].alpharsix;
-        markAreas.push([
-          { xAxis: spanStart, itemStyle: { color: p.alpharsixBands[reg] || 'transparent' } },
-          { xAxis: i - 1 }
-        ]);
-        spanStart = i;
-      }
-    }
-  }
-
-  // Transition & AI markers
-  const markPoints: any[] = [];
-  if (visibleOverlays.value.signals) {
-    for (let i = 1; i < list.length; i++) {
-      if (list[i].alpharsix !== list[i - 1].alpharsix && (list[i].alpharsix === 'HIGH_VOL_TREND' || list[i].alpharsix === 'HIGH_VOL_CHOP')) {
-        const isBull = list[i].dir === 'BULLISH';
-        const isBear = list[i].dir === 'BEARISH';
-        if (isBull || isBear) {
-          markPoints.push({
-            coord: [i, isBull ? list[i].l : list[i].h],
-            value: isBull ? '▲' : '▼',
-            symbol: 'pin',
-            symbolSize: 20,
-            symbolRotate: isBull ? 180 : 0,
-            itemStyle: { color: isBull ? p.up : p.accentOrange },
-            label: { fontSize: 9, color: '#000', fontWeight: 'bold' }
-          });
-        }
-      }
-    }
-    const aiNotes: any[] = payload.value.aiAssessments || [];
-    const perBar = new Map<number, any>();
-    for (const assessment of aiNotes) {
-      const index = assessmentMarkerAnchor(list, assessment.utcTimestampMs);
-      if (index < 0) continue;
-      const previous = perBar.get(index);
-      // One pin per candle. A veto remains visible even if a later note is informational.
-      if (!previous || (assessment.vetoRecommended && !previous.vetoRecommended)
-        || (Boolean(assessment.vetoRecommended) === Boolean(previous.vetoRecommended)
-          && assessment.utcTimestampMs > previous.utcTimestampMs)) perBar.set(index, assessment);
-    }
-    for (const [index, assessment] of perBar) {
-      markPoints.push({
-        name: assessment.vetoRecommended ? 'AI 灰区否决建议' : 'AI 研判',
-        coord: [index, list[index].h],
-        value: assessment.vetoRecommended ? 'AI!' : 'AI',
-        symbol: 'diamond',
-        symbolSize: assessment.vetoRecommended ? 19 : 15,
-        itemStyle: { color: assessment.vetoRecommended ? p.accentOrange : p.accentPurple },
-        label: { fontSize: 8, color: '#fff' }
-      });
-    }
-  }
-
-  // F7: User review notes pinned directly onto K-line bars
-  if (!cleanChart.value && chartNotes.value.length > 0 && list.length > 0) {
-    for (const note of chartNotes.value) {
-      let bestI = -1;
-      let bestDist = Infinity;
-      for (let i = 0; i < list.length; i++) {
-        const d = Math.abs(list[i].t - (note.barUtcMs || 0));
-        if (d < bestDist) {
-          bestDist = d;
-          bestI = i;
-        }
-      }
-      if (bestI >= 0) {
-        const pinPrice = note.price > 0 ? note.price : list[bestI].h;
-        const safeTag = escapeChartNoteText(note.tag) || '复盘标注';
-        const safeContent = escapeChartNoteText(note.content);
-        const safeDetail = escapeChartNoteText(`${formatBjt(note.barUtcMs)} BJT · ${pinPrice}`);
-        markPoints.push({
-          name: '📝 复盘标注',
-          coord: [bestI, pinPrice],
-          value: '📝',
-          symbol: 'pin',
-          symbolSize: 24,
-          itemStyle: { color: p.accentBlue },
-          label: { fontSize: 10, color: '#fff' },
-          tooltip: {
-            formatter: () => `<b>📝 ${safeTag}</b><br/>${safeContent}<br/><span style="opacity:.75">${safeDetail}</span>`
-          }
-        });
-      }
-    }
-  }
-
-  // Live price line + optional VPVR POC horizontal reference line
-  const mainMarkLines: any[] = [
-    {
-      yAxis: last.c,
-      lineStyle: { color: lastIsUp ? p.up : p.down, type: 'dashed', width: 1 },
-      label: {
-        show: true,
-        position: 'end',
-        formatter: () => formatP(last.c),
-        backgroundColor: lastIsUp ? p.up : p.down,
-        color: isDarkCanvas ? '#000000' : '#ffffff',
-        fontWeight: 'bold',
-        fontFamily: MONO_FONT,
-        fontSize: 11,
-        padding: [3, 6],
-        borderRadius: 4
-      }
-    }
-  ];
-
-  if (visibleOverlays.value.vpvr && vpData.value && vpData.value.pocPrice) {
-    mainMarkLines.push({
-      yAxis: vpData.value.pocPrice,
-      lineStyle: { color: p.vpPoc, type: 'dotted', width: 1.2 },
-      label: {
-        show: true,
-        position: 'insideStartTop',
-        formatter: () => `POC ${formatP(vpData.value.pocPrice)}`,
-        color: p.accentGold,
-        backgroundColor: isDarkCanvas ? 'rgba(18, 18, 20, 0.80)' : 'rgba(255, 255, 255, 0.90)',
-        fontFamily: MONO_FONT,
-        fontSize: 10,
-        padding: [2, 5],
-        borderRadius: 4
-      }
-    });
-  }
-
-  if (!cleanChart.value && chartBatchCurrent.value) {
-    const index = new Map<number, number>(list.map((bar,i) => [bar.t,i]));
-    for (const point of patternMarks.value.slice(-24)) {
-      const barIndex = index.get(point.timeUtcMs);
-      if (barIndex == null) continue;
-      const color = point.direction === 'BULLISH' ? p.up : point.direction === 'BEARISH' ? p.down : p.accentGray;
-      markPoints.push({name: studyLabels[point.kind], coord:[barIndex, point.price], value:studyLabels[point.kind],
-        symbol:'circle', symbolSize: 8, itemStyle:{color}, label:{show:false},
-        tooltip:{formatter:() => `${studyLabels[point.kind]} · ${formatBjt(point.availableAtUtcMs)} BJT 确认`}});
-    }
-    for (const row of shownStudyLevels.value) {
-      mainMarkLines.push({yAxis: row.price, lineStyle:{color: row.group === 'session' ? p.accentTeal : p.accentGold,
-        type: row.state === 'IN_PROGRESS' ? 'dashed' : 'dotted', width:1},
-        label:{show:true,position:'insideStartTop',formatter:() => row.label, color:p.axisLabel, fontSize:10}});
-    }
-    for (const segment of drawingSegments(drawings.value).slice(0, 200)) {
-      const left = index.get(segment.from.timeMs), right = index.get(segment.to.timeMs);
-      if (left == null || right == null || segment.from.price <= 0 || segment.to.price <= 0) continue;
-      mainMarkLines.push([{coord:[left,segment.from.price]}, {coord:[right,segment.to.price],
-        lineStyle:{color: segment.kind === 'fib' ? p.accentPurple : p.accentBlue}, label:{formatter:segment.label}}]);
-    }
-  }
-
-  // Key Levels Confluence Zones, Bull/Bear Pivot & Liquidity Sweep Zones
-  if (visibleOverlays.value.keyLevels && keyLevelsData.value) {
-    appendKeyLevelsOverlay(keyLevelsData.value, formatP, markAreas, mainMarkLines, isDarkCanvas);
-  }
-
-  // Economic Calendar vertical markers (NFP / CPI / FOMC / Major Events) within chart range
-  if (visibleOverlays.value.calendar && list.length > 0) {
-    calendarMarkers.value.forEach((ev: any) => {
-      let bestIdx = 0;
-      let bestDist = Infinity;
-      for (let i = 0; i < list.length; i++) {
-        const d = Math.abs(list[i].t - ev.eventUtcMs);
-        if (d < bestDist) {
-          bestDist = d;
-          bestIdx = i;
-        }
-      }
-      const isHigh = String(ev.importance).toUpperCase() === 'HIGH';
-      const shortTag = ev.category && ev.category !== 'OTHER' ? ev.category : (ev.eventName || '').slice(0, 8);
-      mainMarkLines.push({
-        xAxis: bestIdx,
-        lineStyle: {
-          color: isHigh ? p.calendarLine : p.accentBlue,
-          type: 'dashed',
-          width: isHigh ? 1.4 : 1
-        },
-        label: {
-          show: true,
-          position: 'insideEndTop',
-          formatter: () => `★ ${shortTag}${ev.actual ? ` (${ev.actual})` : ''}`,
-          color: '#ffffff',
-          backgroundColor: isHigh ? p.accentOrange : p.accentBlue,
-          fontFamily: MONO_FONT,
-          fontWeight: 'bold',
-          fontSize: 9.5,
-          padding: [2, 6],
-          borderRadius: 4
-        }
-      });
-    });
-  }
-
-  const series: any[] = [
-    {
-      name: store.selectedChartSymbol,
-      type: 'candlestick',
-      xAxisIndex: 0,
-      yAxisIndex: 0,
-      z: 5,
-      data: ohlc,
-      // Keep bodies separated and preserve individual wicks at any zoom level.
-      barWidth: cleanChart.value ? '54%' : '64%',
-      large: false,
-      itemStyle: {
-        color: p.up,
-        color0: p.down,
-        borderColor: p.up,
-        borderColor0: p.down,
-        borderColorDoji: isDarkCanvas ? '#c7c7cc' : '#515158',
-        borderWidth: cleanChart.value ? 1 : 1.25
-      },
-      markArea: { silent: true, data: markAreas },
-      markPoint: { data: markPoints },
-      markLine: { symbol: ['none', 'none'], silent: true, animation: false, data: mainMarkLines }
-    }
-  ];
-
-  // Right-anchored VPVR Volume Profile horizontal bars
-  if (visibleOverlays.value.vpvr && vpData.value?.bins?.length) {
-    const bins: any[] = vpData.value.bins;
-    const maxTot = Math.max(...bins.map((b) => b.total || 0), 1);
-    const vpSeriesData = bins.map((b) => [0, b.low, b.high, b.buy, b.sell, b.total]);
-    series.push({
-      name: 'VPVR',
-      type: 'custom',
-      xAxisIndex: 0,
-      yAxisIndex: 0,
-      z: 2,
-      silent: true,
-      clip: true,
-      renderItem: (params: any, api: any) => {
-        const pLow = api.value(1);
-        const pHigh = api.value(2);
-        const buyV = api.value(3);
-        const sellV = api.value(4);
-        const totV = api.value(5);
-        const yTop = api.coord([0, pHigh])[1];
-        const yBot = api.coord([0, pLow])[1];
-        const rectH = Math.max(1.5, Math.abs(yBot - yTop) - 1);
-        const coordSys = params.coordSys;
-        const maxBarW = coordSys.width * 0.18;
-        const totalW = (totV / maxTot) * maxBarW;
-        const buyW = totV > 0 ? totalW * (buyV / totV) : 0;
-        const sellW = Math.max(0, totalW - buyW);
-        const rightEdge = coordSys.x + coordSys.width;
-        return {
-          type: 'group',
-          children: [
-            {
-              type: 'rect',
-              shape: { x: rightEdge - totalW, y: Math.min(yTop, yBot), width: buyW, height: rectH },
-              style: { fill: isDarkCanvas ? 'rgba(48, 209, 88, 0.22)' : 'rgba(36, 161, 72, 0.18)' }
-            },
-            {
-              type: 'rect',
-              shape: { x: rightEdge - sellW, y: Math.min(yTop, yBot), width: sellW, height: rectH },
-              style: { fill: isDarkCanvas ? 'rgba(255, 69, 58, 0.22)' : 'rgba(224, 49, 38, 0.18)' }
-            }
-          ]
-        };
-      },
-      data: vpSeriesData
-    });
-  }
-
-  // Main Overlays: EMA 9 / 21 / 55 / 200
-  if (visibleOverlays.value.ema) {
-    series.push(
-      { name: 'EMA9', type: 'line', xAxisIndex: 0, yAxisIndex: 0, z: 6, data: list.map((b) => b.ema9 ?? null), showSymbol: false, lineStyle: { width: 1.15, color: p.accentGold }, silent: true },
-      { name: 'EMA21', type: 'line', xAxisIndex: 0, yAxisIndex: 0, z: 6, data: list.map((b) => b.ema21 ?? null), showSymbol: false, lineStyle: { width: 1.15, color: p.accentPurple }, silent: true },
-      { name: 'EMA55', type: 'line', xAxisIndex: 0, yAxisIndex: 0, z: 6, data: list.map((b) => b.ema55 ?? null), showSymbol: false, lineStyle: { width: 1.1, color: p.accentBlue }, silent: true },
-      { name: 'EMA200', type: 'line', xAxisIndex: 0, yAxisIndex: 0, z: 6, data: list.map((b) => b.ema200 ?? null), showSymbol: false, lineStyle: { width: 1.1, color: p.accentGray, type: 'dashed' }, silent: true }
-    );
-  }
-
-  // Main Overlay: BOLL (20, 2)
-  if (visibleOverlays.value.boll) {
-    series.push(
-      { name: 'BOLL_UP', type: 'line', xAxisIndex: 0, yAxisIndex: 0, z: 4, data: list.map((b) => b.bollUp ?? null), showSymbol: false, lineStyle: { width: 1, color: p.accentOrange }, silent: true },
-      { name: 'BOLL_MID', type: 'line', xAxisIndex: 0, yAxisIndex: 0, z: 4, data: list.map((b) => b.bollMid ?? null), showSymbol: false, lineStyle: { width: 1, color: p.accentGold, type: 'dashed' }, silent: true },
-      { name: 'BOLL_LOW', type: 'line', xAxisIndex: 0, yAxisIndex: 0, z: 4, data: list.map((b) => b.bollLow ?? null), showSymbol: false, lineStyle: { width: 1, color: p.accentOrange }, silent: true }
-    );
-  }
-
-  // Main Overlay: Session VWAP
-  if (visibleOverlays.value.vwap) {
-    series.push({
-      name: 'VWAP',
-      type: 'line',
-      xAxisIndex: 0,
-      yAxisIndex: 0,
-      z: 6,
-      data: list.map((b) => b.vwap ?? null),
-      showSymbol: false,
-      lineStyle: { width: 1.35, color: p.accentTeal },
-      silent: true
-    });
-  }
-
-  if (!cleanChart.value && selectedVwap.value?.status === 'READY') {
-    const match = new Map(selectedVwap.value.points.map(point => [point.t,point.value]));
-    series.push({name:'锚定 VWAP',type:'line',xAxisIndex:0,yAxisIndex:0,
-      showSymbol:false,connectNulls:false,data:list.map(b=>match.get(b.t) ?? null),lineStyle:{color:p.accentPurple,width:1.3}});
-  }
-  if (!cleanChart.value && selectedProfile.value?.status === 'READY') {
-    const rows = selectedProfile.value.bins;
-    const max = Math.max(1,...rows.map(row => row.volume));
-    series.push({name:'区间近似筹码',type:'custom',xAxisIndex:0,yAxisIndex:0,z:2,silent:true,clip:true,
-      data:rows.map(row=>[0,row.low,row.high,row.volume]),
-      renderItem: (params: any, api: any) => {
-        const a = api.coord([0,api.value(1)])[1], b = api.coord([0,api.value(2)])[1];
-        const width = (api.value(3)/max)*params.coordSys.width*.18;
-        return {type:'rect',shape:{x:params.coordSys.x+params.coordSys.width-width,y:Math.min(a,b),width,height:Math.max(1,Math.abs(a-b)-1)},
-          style:{fill:isDarkCanvas?'rgba(175,105,250,0.26)':'rgba(138,71,220,0.22)'}};
-      }});
-  }
-  // Main Overlay: Capital Bomb Bubbles
-  if (visibleOverlays.value.bombs) {
-    const bombSeries = buildCapitalBombSeries(list, isDarkCanvas);
-    if (bombSeries) {
-      series.push(bombSeries);
-    }
-  }
-
-  if (trendStudies.value.length) {
-    const items = [
-      {name:'Supertrend (10,3)', key:'supertrend', show:trendLineStudy.value, color:p.up},
-      {name:'肯特纳中线', key:'keltnerMid', show:keltnerStudy.value, color:p.accentGray},
-      {name:'肯特纳上轨', key:'keltnerUpper', show:keltnerStudy.value, color:p.accentTeal},
-      {name:'肯特纳下轨', key:'keltnerLower', show:keltnerStudy.value, color:p.accentTeal},
-    ] as const;
-    for (const item of items) if (item.show) series.push({name:item.name,type:'line',xAxisIndex:0,yAxisIndex:0,
-      data:trendStudies.value.map(row => row[item.key]),lineStyle:{color:item.color,width:1.2},
-      showSymbol:false,connectNulls:false,silent:true});
-  }
-
-  // Sub-chart series
-  let subYMin: number | undefined = undefined;
-  let subYMax: number | undefined = undefined;
-
-  if (subMode.value === 'MACD') {
-    series.push(
-      {
-        name: 'HIST',
-        type: 'bar',
-        xAxisIndex: 1,
-        yAxisIndex: 1,
-        barMaxWidth: 8,
-        data: list.map((b) => ({
-          value: b.macdHist ?? 0,
-          itemStyle: { color: (b.macdHist ?? 0) >= 0 ? p.upFade : p.downFade }
-        }))
-      },
-      { name: 'DIF', type: 'line', xAxisIndex: 1, yAxisIndex: 1, showSymbol: false, lineStyle: { width: 1.25, color: p.accentGold }, data: list.map((b) => b.macd ?? null) },
-      { name: 'DEA', type: 'line', xAxisIndex: 1, yAxisIndex: 1, showSymbol: false, lineStyle: { width: 1.25, color: p.accentPurple }, data: list.map((b) => b.macdSig ?? null) }
-    );
-  } else if (subMode.value === 'RSI') {
-    subYMin = 0;
-    subYMax = 100;
-    series.push({
-      name: 'RSI14',
-      type: 'line',
-      xAxisIndex: 1,
-      yAxisIndex: 1,
-      showSymbol: false,
-      lineStyle: { width: 1.4, color: p.accentBlue },
-      data: list.map((b) => b.rsi ?? null),
-      markLine: {
-        symbol: ['none', 'none'],
-        silent: true,
-        animation: false,
-        data: [
-          { yAxis: 70, lineStyle: { color: p.downFade, type: 'dashed' }, label: { show: false } },
-          { yAxis: 30, lineStyle: { color: p.upFade, type: 'dashed' }, label: { show: false } }
-        ]
-      }
-    });
-  } else if (subMode.value === 'KDJ') {
-    series.push(
-      {
-        name: 'K',
-        type: 'line',
-        xAxisIndex: 1,
-        yAxisIndex: 1,
-        showSymbol: false,
-        lineStyle: { width: 1.25, color: p.accentGold },
-        data: list.map((b) => b.kdjK ?? null),
-        markLine: {
-          symbol: ['none', 'none'],
-          silent: true,
-          animation: false,
-          data: [
-            { yAxis: 80, lineStyle: { color: p.downFade, type: 'dashed' }, label: { show: false } },
-            { yAxis: 20, lineStyle: { color: p.upFade, type: 'dashed' }, label: { show: false } }
-          ]
-        }
-      },
-      { name: 'D', type: 'line', xAxisIndex: 1, yAxisIndex: 1, showSymbol: false, lineStyle: { width: 1.25, color: p.accentBlue }, data: list.map((b) => b.kdjD ?? null) },
-      { name: 'J', type: 'line', xAxisIndex: 1, yAxisIndex: 1, showSymbol: false, lineStyle: { width: 1.2, color: p.accentPurple }, data: list.map((b) => b.kdjJ ?? null) }
-    );
-  } else if (subMode.value === 'VOL') {
-    series.push({
-      name: 'VOL',
-      type: 'bar',
-      xAxisIndex: 1,
-      yAxisIndex: 1,
-      barMaxWidth: 10,
-      data: list.map((b) => ({
-        value: b.vol ?? 0,
-        itemStyle: { color: b.c >= b.o ? p.upFade : p.downFade }
-      }))
-    });
-  } else if (subMode.value === 'ATR') {
-    series.push({name:'ATR14',type:'line',xAxisIndex:1,yAxisIndex:1,showSymbol:false,connectNulls:false,
-      data:list.map(b => Number.isFinite(b.atr14) && b.atr14 >= 0 ? b.atr14 : null),
-      lineStyle:{color:p.accentGold,width:1.3}});
-  } else if (subMode.value === 'ORDERFLOW') {
-    series.push(...buildOrderFlowSubSeries(list, isDarkCanvas));
-  } else {
-    series.push(
-      { name: 'R_ATR', type: 'line', xAxisIndex: 1, yAxisIndex: 1, showSymbol: false, lineStyle: { width: 1.3, color: p.accentBlue }, data: list.map((b) => b.atrRatio) },
-      { name: 'ER', type: 'line', xAxisIndex: 1, yAxisIndex: 1, showSymbol: false, lineStyle: { width: 1.3, color: p.up }, data: list.map((b) => b.er) },
-      { name: 'ADX/100', type: 'line', xAxisIndex: 1, yAxisIndex: 1, showSymbol: false, lineStyle: { width: 1.2, color: p.accentGold }, data: list.map((b) => (b.adx == null ? null : +(b.adx / 100).toFixed(3))) },
-      { name: 'CHOP/100', type: 'line', xAxisIndex: 1, yAxisIndex: 1, showSymbol: false, lineStyle: { width: 1.2, color: p.accentOrange }, data: list.map((b) => (b.chop == null ? null : +(b.chop / 100).toFixed(3))) }
-    );
-  }
-
-
-  chart.setOption({
-    animation: false,
-    backgroundColor: p.canvasBg,
-    tooltip: {
-      trigger: 'axis',
-      axisPointer: {
-        type: 'cross',
-        lineStyle: { color: p.axisPointerLine, width: 1, type: 'dashed' },
-        crossStyle: { color: p.axisPointerLine, width: 1, type: 'dashed' },
-        label: {
-          backgroundColor: p.axisPointerLabelBg,
-          borderColor: p.axisLine,
-          borderWidth: 1,
-          color: p.axisPointerLabelText,
-          fontFamily: MONO_FONT,
-          fontSize: 11
-        }
-      },
-      formatter: () => '',
-      backgroundColor: 'transparent',
-      borderWidth: 0,
-      extraCssText: 'box-shadow: none; pointer-events: none;'
-    },
-    axisPointer: { link: [{ xAxisIndex: 'all' }] },
-    grid: [
-      { left: 12, right: 76, top: 56, height: '59%', show: true, backgroundColor: p.canvasBg, borderWidth: 0 },
-      { left: 12, right: 76, top: '75%', height: '18%', show: true, backgroundColor: p.canvasBg, borderWidth: 0 }
-    ],
-    xAxis: [
-      {
-        type: 'category',
-        gridIndex: 0,
-        data: times,
-        boundaryGap: true,
-        axisLine: { lineStyle: { color: p.axisLine } },
-        axisTick: { show: false },
-        axisLabel: { show: false },
-        splitLine: { show: false }
-      },
-      {
-        type: 'category',
-        gridIndex: 1,
-        data: times,
-        boundaryGap: true,
-        axisLine: { lineStyle: { color: p.axisLine } },
-        axisTick: { lineStyle: { color: p.axisLine } },
-        axisLabel: { color: p.axisLabel, fontSize: 10.5, fontFamily: MONO_FONT },
-        splitLine: { show: true, lineStyle: { color: p.splitLine, type: 'dashed' } }
-      }
-    ],
-    yAxis: [
-      {
-        scale: true,
-        gridIndex: 0,
-        position: 'right',
-        axisLine: { show: true, lineStyle: { color: p.axisLine } },
-        axisTick: { show: false },
-        splitLine: { show: true, lineStyle: { color: p.splitLine, type: 'dashed' } },
-        axisLabel: {
-          color: p.axisLabel,
-          fontSize: 11,
-          fontFamily: MONO_FONT,
-          formatter: (val: number) => val.toFixed(priceDecimals.value)
-        }
-      },
-      {
-        scale: subYMin == null,
-        min: subYMin,
-        max: subYMax,
-        gridIndex: 1,
-        position: 'right',
-        splitNumber: 3,
-        axisLine: { show: true, lineStyle: { color: p.axisLine } },
-        axisTick: { show: false },
-        splitLine: { show: true, lineStyle: { color: p.splitLine, type: 'dashed' } },
-        axisLabel: {
-          color: p.axisLabel,
-          fontSize: 10,
-          fontFamily: MONO_FONT
-        }
-      }
-    ],
-    dataZoom: [
-      {
-        type: 'inside',
-        xAxisIndex: [0, 1],
-        startValue: zoomStartIdx.value,
-        endValue: zoomEndIdx.value,
-        zoomOnMouseWheel: true,
-        moveOnMouseMove: true,
-        moveOnMouseWheel: false,
-        preventDefaultMouseMove: true
-      },
-      {
-        type: 'slider',
-        xAxisIndex: [0, 1],
-        startValue: zoomStartIdx.value,
-        endValue: zoomEndIdx.value,
-        bottom: 4,
-        left: 12,
-        right: 76,
-        height: 18,
-        backgroundColor: p.dataZoomBg,
-        borderColor: p.dataZoomBorder,
-        fillerColor: p.dataZoomFiller,
-        handleStyle: { color: p.dataZoomHandle, borderColor: p.dataZoomHandle },
-        dataBackground: {
-          lineStyle: { color: p.axisLine, width: 1 },
-          areaStyle: { color: p.splitLine }
-        },
-        selectedDataBackground: {
-          lineStyle: { color: p.accentBlue, width: 1 },
-          areaStyle: { color: p.dataZoomFiller }
-        },
-        textStyle: { color: p.axisLabel, fontSize: 10 }
-      }
-    ],
-    series
-  }, true);
+  chart.setOption(
+    buildUnifiedChartOption({
+      symbol: store.selectedChartSymbol,
+      bars: list,
+      payload: payload.value,
+      palette: pal.value,
+      isDarkCanvas: themeStore.chartCanvasDark,
+      priceDecimals: priceDecimals.value,
+      cleanChart: cleanChart.value,
+      chartBatchCurrent: chartBatchCurrent.value,
+      visibleOverlays: visibleOverlays.value,
+      subMode: subMode.value,
+      zoomStartIdx: zoomStartIdx.value,
+      zoomEndIdx: zoomEndIdx.value,
+      vpData: vpData.value,
+      keyLevelsData: keyLevelsData.value,
+      chartNotes: chartNotes.value,
+      patternMarks: patternMarks.value,
+      shownStudyLevels: shownStudyLevels.value,
+      drawings: drawings.value,
+      selectedVwap: selectedVwap.value,
+      selectedProfile: selectedProfile.value,
+      trendStudies: trendStudies.value,
+      trendLineStudy: trendLineStudy.value,
+      keltnerStudy: keltnerStudy.value,
+      calendarMarkers: calendarMarkers.value,
+      formatP
+    }),
+    true
+  );
 }
 
 const onResize = () => {
@@ -1797,14 +1124,6 @@ const onKeyDown = (e: KeyboardEvent) => {
 };
 
 watch(() => [store.datasetVersion, noteScope.value], () => { void loadChartData(); });
-
-watch(noteScope, () => {
-  noteRequests.invalidate();
-  chartNotes.value = [];
-  savingNote.value = false;
-  newNoteContent.value = '';
-  void loadChartNotes();
-});
 watch(() => [noteScope.value, chartSlice.value], () => {
   pickingAlertPrice.value = false;
   hoverIdx.value = -1;
@@ -1865,7 +1184,7 @@ onMounted(() => {
 onUnmounted(() => {
   mounted = false;
   cancelChartRequest();
-  noteRequests.invalidate();
+  invalidateNoteRequests();
   diagnosisRequests.invalidate();
   window.removeEventListener('resize', onResize);
   window.removeEventListener('keydown', onKeyDown);
