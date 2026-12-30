@@ -76,6 +76,8 @@ public final class Mt5BacktestService implements AutoCloseable {
     private final List<String> jobOrder = new CopyOnWriteArrayList<>();
     private final Map<String, ArchiveSummary> archiveIndex = new ConcurrentHashMap<>();
     private final Map<String, AgentState> agents = new ConcurrentHashMap<>();
+    private final Mt5BacktestArchiveStore archiveStore;
+    private final Mt5BacktestReviewCoordinator reviewCoordinator;
 
     private final ExecutorService asyncExec = Executors.newFixedThreadPool(2, r -> {
         Thread t = new Thread(r, "mt5-bt-worker");
@@ -104,8 +106,23 @@ public final class Mt5BacktestService implements AutoCloseable {
             log.warn("Failed to create MT5 backtest directories: {}", ex.getMessage());
         }
         this.config = loadOrInitConfig();
+        this.archiveStore = new Mt5BacktestArchiveStore(
+                this.outputDir, this.archivesDir, this.archivesIndexPath, this.jobFiles,
+                this.stateLock, this.archiveIndex, () -> this.config, this::broadcast,
+                this.jobs::containsKey,
+                archiveId -> asyncExec.submit(() -> {
+                    try {
+                        runAiReview(archiveId, "", "", false, this.aiConfigSupplier.get());
+                    } catch (Exception ex) {
+                        log.warn("Auto AI review failed for {}: {}", archiveId, ex.getMessage());
+                    }
+                })
+        );
+        this.reviewCoordinator = new Mt5BacktestReviewCoordinator(
+                this.archiveStore, this.stateLock, this.aiConfigSupplier, this::broadcast
+        );
         loadJobsHistory();
-        loadArchiveIndex();
+        this.archiveStore.loadArchiveIndex();
     }
 
     @Override
@@ -127,8 +144,8 @@ public final class Mt5BacktestService implements AutoCloseable {
         synchronized (stateLock) {
             this.config = incoming;
             saveYamlAtomic(configYamlPath, incoming);
-            pruneAutoArchivesLocked();
-            persistArchiveIndexLocked();
+            archiveStore.pruneAutoArchivesLocked();
+            archiveStore.persistArchiveIndexLocked();
         }
         broadcast("MT5_BT_STATUS", Map.of("reason", "CONFIG_UPDATED"));
         return incoming;
@@ -335,7 +352,7 @@ public final class Mt5BacktestService implements AutoCloseable {
             }
             String eaSnippet = str(body.get("eaSourceSnippet"), "");
 
-            ArchiveRequest req = new ArchiveRequest();
+            Mt5BacktestArchiveStore.ArchiveRequest req = new Mt5BacktestArchiveStore.ArchiveRequest();
             req.name = job.name != null && !job.name.isBlank()
                     ? job.name
                     : (job.eaName + " · " + job.symbol + " " + job.timeframe);
@@ -359,7 +376,7 @@ public final class Mt5BacktestService implements AutoCloseable {
             req.eaSourceSnippet = eaSnippet;
             req.forceArchive = !config.isAutoArchiveEnabled() || "MANUAL".equalsIgnoreCase(job.archiveMode);
 
-            Map<String, Object> archived = ingestAndStoreArchive(req);
+            Map<String, Object> archived = archiveStore.ingestAndStoreArchive(req);
             String archiveId = String.valueOf(archived.get("archiveId"));
 
             synchronized (stateLock) {
@@ -903,7 +920,7 @@ public final class Mt5BacktestService implements AutoCloseable {
         if (reportText.isBlank()) {
             throw new IllegalArgumentException("回测报告内容不能为空（支持 MT5 HTML / XML / JSON 报告）");
         }
-        ArchiveRequest req = new ArchiveRequest();
+        Mt5BacktestArchiveStore.ArchiveRequest req = new Mt5BacktestArchiveStore.ArchiveRequest();
         req.name = str(body.get("name"), "");
         req.eaName = str(body.get("eaName"), "");
         req.eaPath = str(body.get("eaPath"), "");
@@ -922,7 +939,7 @@ public final class Mt5BacktestService implements AutoCloseable {
         req.setText = setText;
         req.eaSourceSnippet = str(body.get("eaSourceSnippet"), "");
         req.forceArchive = true;
-        return ingestAndStoreArchive(req);
+        return archiveStore.ingestAndStoreArchive(req);
     }
 
     public Map<String, Object> autoIngestReport(Map<String, Object> body) throws IOException {
@@ -934,7 +951,7 @@ public final class Mt5BacktestService implements AutoCloseable {
         if (reportText.isBlank()) {
             throw new IllegalArgumentException("自动入库报告内容不能为空");
         }
-        ArchiveRequest req = new ArchiveRequest();
+        Mt5BacktestArchiveStore.ArchiveRequest req = new Mt5BacktestArchiveStore.ArchiveRequest();
         req.name = str(body.get("name"), "");
         req.eaName = str(body.get("eaName"), "");
         req.eaPath = str(body.get("eaPath"), "");
@@ -950,213 +967,15 @@ public final class Mt5BacktestService implements AutoCloseable {
         req.setText = setText;
         req.eaSourceSnippet = str(body.get("eaSourceSnippet"), "");
         req.forceArchive = false;
-        return ingestAndStoreArchive(req);
-    }
-
-    private Map<String, Object> ingestAndStoreArchive(ArchiveRequest req) throws IOException {
-        String contentHash = Mt5BacktestAiService.sha256(req.reportText + "|" + (req.setText == null ? "" : req.setText));
-
-        // Deduplicate on auto-ingest (manual upload with same content still allowed unless exact auto match)
-        if ("AUTO".equalsIgnoreCase(req.archiveMode)) {
-            for (ArchiveSummary existing : archiveIndex.values()) {
-                if (contentHash.equals(existing.contentSha256)) {
-                    Map<String, Object> dup = new LinkedHashMap<>();
-                    dup.put("ok", true);
-                    dup.put("deduplicated", true);
-                    dup.put("archiveId", existing.archiveId);
-                    dup.put("archive", existing);
-                    return dup;
-                }
-            }
-        }
-
-        Mt5BacktestReportParser.ParsedReport parsed = Mt5BacktestReportParser.parseReport(
-                req.reportText, req.setText, req.eaName, req.symbol, req.timeframe
-        );
-        Map<String, Object> diagnostics = Mt5BacktestDiagnosticExtractor.computeDiagnostics(parsed.metrics(), parsed.trades());
-        Map<String, Object> alpharsixAttr = Mt5BacktestDiagnosticExtractor.computeAlpharsixAttribution(
-                outputDir, parsed.symbol(), parsed.timeframe(), parsed.trades()
-        );
-
-        String archiveId = "arch_" + Long.toString(System.currentTimeMillis(), 36) + "_" + contentHash.substring(0, 6);
-        String finalEa = !req.eaName.isBlank() ? req.eaName : parsed.eaName();
-        String finalSym = !req.symbol.isBlank() ? req.symbol.toUpperCase(Locale.ROOT) : parsed.symbol();
-        String finalTf = !req.timeframe.isBlank() ? req.timeframe.toUpperCase(Locale.ROOT) : parsed.timeframe();
-        String finalName = !req.name.isBlank()
-                ? req.name
-                : (finalEa + " · " + finalSym + " " + finalTf + (req.versionTag != null && !req.versionTag.isBlank() ? " (" + req.versionTag + ")" : ""));
-
-        // Determine ARCHIVED vs STAGING for AUTO archives based on configured quality gate
-        String status = "ARCHIVED";
-        if ("AUTO".equalsIgnoreCase(req.archiveMode) && !req.forceArchive) {
-            boolean tradesOk = parsed.metrics().totalTrades() >= config.getAutoArchiveMinTrades()
-                    || !parsed.optimizationPasses().isEmpty();
-            boolean pfOk = config.getAutoArchiveMinProfitFactor() <= 0.0
-                    || parsed.metrics().profitFactor() >= config.getAutoArchiveMinProfitFactor();
-            if (!tradesOk || !pfOk) {
-                status = "STAGING";
-            }
-        }
-
-        // Auto tags
-        Set<String> tagSet = new LinkedHashSet<>();
-        if (req.tags != null) {
-            req.tags.stream().filter(s -> s != null && !s.isBlank()).map(String::trim).forEach(tagSet::add);
-        }
-        tagSet.add(finalSym);
-        tagSet.add(finalTf);
-        if (parsed.hasForward()) tagSet.add("含前向验证");
-        if (!parsed.optimizationPasses().isEmpty()) tagSet.add("参数优化");
-        if ("AUTO".equalsIgnoreCase(req.archiveMode)) tagSet.add("自动存档");
-        else tagSet.add("手动存档");
-
-        ArchiveSummary summary = new ArchiveSummary();
-        summary.archiveId = archiveId;
-        summary.name = finalName;
-        summary.versionTag = req.versionTag == null ? "" : req.versionTag;
-        summary.eaName = finalEa;
-        summary.eaPath = req.eaPath == null ? "" : req.eaPath;
-        summary.strategyId = req.strategyId == null ? "" : req.strategyId;
-        summary.symbol = finalSym;
-        summary.timeframe = finalTf;
-        summary.periodRange = !parsed.periodRange().isBlank()
-                ? parsed.periodRange()
-                : ((req.fromDate != null && !req.fromDate.isBlank()) ? (req.fromDate + " ~ " + req.toDate) : "");
-        summary.modelingMode = !parsed.modelingMode().isBlank() ? parsed.modelingMode() : (req.modelingMode == null ? "" : req.modelingMode);
-        summary.currency = parsed.currency();
-        summary.formatDetected = parsed.formatDetected();
-        summary.archiveMode = req.archiveMode.toUpperCase(Locale.ROOT);
-        summary.source = req.source;
-        summary.status = status;
-        summary.starred = req.starred;
-        summary.jobId = req.jobId == null ? "" : req.jobId;
-        summary.parentArchiveId = req.parentArchiveId == null ? "" : req.parentArchiveId;
-        summary.notes = req.notes == null ? "" : req.notes;
-        summary.tags = new ArrayList<>(tagSet);
-        summary.contentSha256 = contentHash;
-        summary.createdAtUtcMs = System.currentTimeMillis();
-        summary.hasForward = parsed.hasForward();
-        summary.forwardNetProfit = parsed.forwardNetProfit();
-        summary.forwardProfitFactor = parsed.forwardProfitFactor();
-        summary.hasOptimizationPasses = !parsed.optimizationPasses().isEmpty();
-        summary.optimizationPassCount = parsed.optimizationPasses().size();
-        summary.hasEaSnippet = req.eaSourceSnippet != null && !req.eaSourceSnippet.isBlank();
-        summary.metrics = parsed.metrics();
-        summary.monteCarloDd95Pct = doubleVal(diagnostics.get("monteCarloDd95Pct"), 0.0);
-        summary.alpharsixMatchedTrades = intVal(alpharsixAttr.get("matchedTrades"), 0);
-
-        // Write per-archive folder files atomically
-        Path dir = archivesDir.resolve(archiveId);
-        Files.createDirectories(dir);
-
-        Map<String, Object> metaPayload = new LinkedHashMap<>();
-        metaPayload.put("summary", summary);
-        metaPayload.put("diagnostics", diagnostics);
-        metaPayload.put("alpharsixAttribution", alpharsixAttr);
-        metaPayload.put("parameters", parsed.parameters());
-        metaPayload.put("optimizationPasses", parsed.optimizationPasses());
-        metaPayload.put("reportFilename", req.reportFilename);
-        writeJsonAtomic(dir.resolve("meta.json"), metaPayload);
-        writeJsonAtomic(dir.resolve("trades.json"), parsed.trades());
-        writeJsonAtomic(dir.resolve("equity_curve.json"), parsed.equityCurve());
-        writeJsonAtomic(dir.resolve("ai_reviews.json"), List.of());
-
-        String finalSetContent = (req.setText != null && !req.setText.isBlank())
-                ? req.setText
-                : Mt5BacktestReportParser.serializeSetContent(parsed.parameters());
-        Files.writeString(dir.resolve("params.set"), finalSetContent, StandardCharsets.UTF_8);
-
-        String rawExt = req.reportFilename != null && req.reportFilename.toLowerCase(Locale.ROOT).endsWith(".xml")
-                ? ".xml"
-                : (req.reportFilename != null && req.reportFilename.toLowerCase(Locale.ROOT).endsWith(".json") ? ".json" : ".html");
-        Files.writeString(dir.resolve("raw_report" + rawExt), req.reportText, StandardCharsets.UTF_8);
-        if (summary.hasEaSnippet) {
-            Files.writeString(dir.resolve("ea_snippet.mq5"), req.eaSourceSnippet, StandardCharsets.UTF_8);
-        }
-
-        synchronized (stateLock) {
-            archiveIndex.put(archiveId, summary);
-            pruneAutoArchivesLocked();
-            persistArchiveIndexLocked();
-        }
-
-        broadcast("MT5_BT_ARCHIVED", Map.of(
-                "archiveId", archiveId,
-                "name", summary.name,
-                "archiveMode", summary.archiveMode,
-                "status", summary.status,
-                "symbol", summary.symbol
-        ));
-
-        if ("AUTO".equalsIgnoreCase(summary.archiveMode) && "ARCHIVED".equals(summary.status) && config.isAutoTriggerAiReview()) {
-            asyncExec.submit(() -> {
-                try {
-                    runAiReview(archiveId, "", "", false, aiConfigSupplier.get());
-                } catch (Exception ex) {
-                    log.warn("Auto AI review failed for {}: {}", archiveId, ex.getMessage());
-                }
-            });
-        }
-
-        Map<String, Object> resp = new LinkedHashMap<>();
-        resp.put("ok", true);
-        resp.put("deduplicated", false);
-        resp.put("archiveId", archiveId);
-        resp.put("archive", summary);
-        return resp;
+        return archiveStore.ingestAndStoreArchive(req);
     }
 
     public List<ArchiveSummary> listArchives(Map<String, String> query) {
-        String sym = query.getOrDefault("symbol", "").trim().toUpperCase(Locale.ROOT);
-        String tf = query.getOrDefault("timeframe", "").trim().toUpperCase(Locale.ROOT);
-        String mode = query.getOrDefault("archiveMode", "").trim().toUpperCase(Locale.ROOT);
-        String status = query.getOrDefault("status", "").trim().toUpperCase(Locale.ROOT);
-        String tag = query.getOrDefault("tag", "").trim();
-        String kw = query.getOrDefault("q", "").trim().toLowerCase(Locale.ROOT);
-        boolean starredOnly = "true".equalsIgnoreCase(query.get("starredOnly"));
-
-        return archiveIndex.values().stream()
-                .filter(a -> sym.isEmpty() || sym.equals("ALL") || sym.equalsIgnoreCase(a.symbol))
-                .filter(a -> tf.isEmpty() || tf.equals("ALL") || tf.equalsIgnoreCase(a.timeframe))
-                .filter(a -> mode.isEmpty() || mode.equals("ALL") || mode.equalsIgnoreCase(a.archiveMode))
-                .filter(a -> status.isEmpty() || status.equals("ALL") || status.equalsIgnoreCase(a.status))
-                .filter(a -> !starredOnly || a.starred)
-                .filter(a -> tag.isEmpty() || (a.tags != null && a.tags.contains(tag)))
-                .filter(a -> kw.isEmpty()
-                        || a.name.toLowerCase(Locale.ROOT).contains(kw)
-                        || a.eaName.toLowerCase(Locale.ROOT).contains(kw)
-                        || a.notes.toLowerCase(Locale.ROOT).contains(kw)
-                        || a.archiveId.toLowerCase(Locale.ROOT).contains(kw))
-                .sorted(Comparator.comparingLong((ArchiveSummary a) -> a.createdAtUtcMs).reversed())
-                .toList();
+        return archiveStore.listArchives(query);
     }
 
     public Map<String, Object> getArchiveDetail(String archiveId) throws IOException {
-        ArchiveSummary summary = requireArchive(archiveId);
-        Path dir = archivesDir.resolve(archiveId);
-        Map<String, Object> meta = readJsonMap(dir.resolve("meta.json"));
-        List<Mt5BacktestReportParser.EquityPoint> curve = readJsonList(
-                dir.resolve("equity_curve.json"), new TypeReference<>() {}
-        );
-        List<Mt5BacktestAiService.ReviewExecutionResult> aiReviews = readJsonList(
-                dir.resolve("ai_reviews.json"), new TypeReference<>() {}
-        );
-        String setContent = Files.exists(dir.resolve("params.set"))
-                ? Files.readString(dir.resolve("params.set"), StandardCharsets.UTF_8) : "";
-        String eaSnippet = Files.exists(dir.resolve("ea_snippet.mq5"))
-                ? Files.readString(dir.resolve("ea_snippet.mq5"), StandardCharsets.UTF_8) : "";
-
-        Map<String, Object> detail = new LinkedHashMap<>();
-        detail.put("summary", summary);
-        detail.put("diagnostics", meta.getOrDefault("diagnostics", Map.of()));
-        detail.put("alpharsixAttribution", meta.getOrDefault("alpharsixAttribution", Map.of()));
-        detail.put("parameters", meta.getOrDefault("parameters", List.of()));
-        detail.put("optimizationPasses", meta.getOrDefault("optimizationPasses", List.of()));
-        detail.put("equityCurve", curve);
-        detail.put("setContent", setContent);
-        detail.put("eaSourceSnippet", eaSnippet);
-        detail.put("aiReviews", aiReviews);
-        return detail;
+        return archiveStore.getArchiveDetail(archiveId);
     }
 
     /** Scoped metadata for Copilot; deliberately no path, dates, account values or trades. */
@@ -1180,134 +999,35 @@ public final class Mt5BacktestService implements AutoCloseable {
     /** Fixed-path simulation on a completed job's saved archive; no terminal or config writes. */
     public Mt5ArchiveAnalytics.WhatIfResult simulateWhatIf(
             String jobId, Mt5ArchiveAnalytics.WhatIfFilter filter) throws IOException {
-        var job = requireJob(jobId);
-        if (!"COMPLETED".equals(job.status) || job.archiveId == null || job.archiveId.isBlank()) {
-            throw new IllegalArgumentException("仅支持已完成并归档的回测任务");
-        }
-        var summary = requireArchive(job.archiveId);
-        var archive = Mt5ScenarioArchive.read(archivesDir, summary);
-        var regimes = filter != null && filter.excludeRegimes() != null && !filter.excludeRegimes().isEmpty()
-                ? Mt5BacktestDiagnosticExtractor.whatIfRegimes(outputDir, summary.symbol, summary.timeframe, archive.trades())
-                : Map.<Long, String>of();
-        return Mt5BacktestDiagnosticExtractor.simulateWhatIf(summary.metrics, archive.trades(), regimes, filter);
+        return archiveStore.simulateWhatIf(requireJob(jobId), filter);
     }
 
     public Mt5ArchiveAnalytics.PortfolioResult analyzePortfolio(List<String> ids) throws IOException {
-        if (ids == null || ids.size() < 2 || ids.size() > 8 || ids.stream().anyMatch(id -> id == null || id.isBlank())
-                || new LinkedHashSet<>(ids).size() != ids.size()) {
-            throw new IllegalArgumentException("请选择 2 至 8 个不同的回测存档");
-        }
-        Set<String> hashes = new LinkedHashSet<>();
-        var archives = new ArrayList<Mt5ArchiveAnalytics.ArchiveTrades>();
-        for (String id : ids) {
-            var summary = requireArchive(id);
-            if (summary.contentSha256 == null || summary.contentSha256.isBlank() || !hashes.add(summary.contentSha256)) {
-                throw new IllegalArgumentException("不得重复计算同一份回测报告");
-            }
-            archives.add(Mt5ScenarioArchive.read(archivesDir, summary));
-        }
-        return Mt5BacktestDiagnosticExtractor.analyzePortfolio(archives);
+        return archiveStore.analyzePortfolio(ids);
     }
 
     public ArchiveSummary getArchiveSummary(String archiveId) {
-        return requireArchive(archiveId);
+        return archiveStore.requireArchive(archiveId);
     }
 
     public List<Mt5BacktestReportParser.TradeRecord> readAllArchiveTrades(String archiveId) {
-        requireArchive(archiveId);
-        Path tradesFile = archivesDir.resolve(archiveId).resolve("trades.json");
-        return readJsonList(tradesFile, new TypeReference<>() {});
+        return archiveStore.readAllArchiveTrades(archiveId);
     }
 
     public Map<String, Object> getArchiveTrades(String archiveId, int page, int pageSize, String sideFilter, String outcomeFilter) {
-        requireArchive(archiveId);
-        Path tradesFile = archivesDir.resolve(archiveId).resolve("trades.json");
-        List<Mt5BacktestReportParser.TradeRecord> all = readJsonList(tradesFile, new TypeReference<>() {});
-        String side = sideFilter == null ? "" : sideFilter.trim().toUpperCase(Locale.ROOT);
-        String outcome = outcomeFilter == null ? "" : outcomeFilter.trim().toUpperCase(Locale.ROOT);
-
-        List<Mt5BacktestReportParser.TradeRecord> filtered = all.stream()
-                .filter(t -> side.isEmpty() || "ALL".equals(side) || side.equalsIgnoreCase(t.side()))
-                .filter(t -> outcome.isEmpty() || "ALL".equals(outcome)
-                        || ("WIN".equals(outcome) && t.netProfit() >= 0)
-                        || ("LOSS".equals(outcome) && t.netProfit() < 0))
-                .toList();
-
-        int safeSize = Math.max(10, Math.min(200, pageSize));
-        int safePage = Math.max(1, page);
-        int from = Math.min(filtered.size(), (safePage - 1) * safeSize);
-        int to = Math.min(filtered.size(), from + safeSize);
-
-        Map<String, Object> out = new LinkedHashMap<>();
-        out.put("archiveId", archiveId);
-        out.put("total", filtered.size());
-        out.put("page", safePage);
-        out.put("pageSize", safeSize);
-        out.put("items", filtered.subList(from, to));
-        return out;
+        return archiveStore.getArchiveTrades(archiveId, page, pageSize, sideFilter, outcomeFilter);
     }
 
     public ArchiveSummary updateArchiveMetadata(String archiveId, Map<String, Object> body) throws IOException {
-        synchronized (stateLock) {
-            ArchiveSummary s = requireArchive(archiveId);
-            if (body.containsKey("name")) {
-                String n = str(body.get("name"), "").trim();
-                if (!n.isEmpty()) s.name = n;
-            }
-            if (body.containsKey("versionTag")) s.versionTag = str(body.get("versionTag"), "");
-            if (body.containsKey("notes")) s.notes = str(body.get("notes"), "");
-            if (body.containsKey("strategyId")) s.strategyId = str(body.get("strategyId"), "");
-            if (body.containsKey("starred")) s.starred = boolVal(body.get("starred"), s.starred);
-            if (body.containsKey("tags")) s.tags = readStringList(body.get("tags"));
-            if (body.containsKey("eaSourceSnippet")) {
-                String snippet = str(body.get("eaSourceSnippet"), "");
-                Path snippetPath = archivesDir.resolve(archiveId).resolve("ea_snippet.mq5");
-                if (snippet.isBlank()) {
-                    Files.deleteIfExists(snippetPath);
-                    s.hasEaSnippet = false;
-                } else {
-                    Files.writeString(snippetPath, snippet, StandardCharsets.UTF_8);
-                    s.hasEaSnippet = true;
-                }
-            }
-            syncSummaryIntoMetaFile(s);
-            persistArchiveIndexLocked();
-            return s;
-        }
+        return archiveStore.updateArchiveMetadata(archiveId, body);
     }
 
     public ArchiveSummary promoteToManualArchive(String archiveId, Map<String, Object> body) throws IOException {
-        synchronized (stateLock) {
-            ArchiveSummary s = requireArchive(archiveId);
-            s.archiveMode = "MANUAL";
-            s.status = "ARCHIVED";
-            s.starred = boolVal(body.get("starred"), true);
-            if (body.containsKey("name") && !str(body.get("name"), "").isBlank()) {
-                s.name = str(body.get("name"), s.name);
-            }
-            if (body.containsKey("versionTag")) s.versionTag = str(body.get("versionTag"), s.versionTag);
-            if (body.containsKey("notes")) s.notes = str(body.get("notes"), s.notes);
-            if (s.tags == null) s.tags = new ArrayList<>();
-            if (!s.tags.contains("手动存档")) s.tags.add("手动存档");
-            syncSummaryIntoMetaFile(s);
-            persistArchiveIndexLocked();
-            broadcast("MT5_BT_ARCHIVED", Map.of("archiveId", archiveId, "status", "ARCHIVED", "archiveMode", "MANUAL"));
-            return s;
-        }
+        return archiveStore.promoteToManualArchive(archiveId, body);
     }
 
     public Map<String, Object> deleteArchive(String archiveId, boolean forceStarred) throws IOException {
-        synchronized (stateLock) {
-            ArchiveSummary s = requireArchive(archiveId);
-            if (s.starred && !forceStarred) {
-                throw new IllegalArgumentException("该存档已星标保护，请先取消星标或二次确认强制删除");
-            }
-            archiveIndex.remove(archiveId);
-            deleteDirectoryQuietly(archivesDir.resolve(archiveId));
-            removeUnreferencedJobFiles(s.jobId);
-            persistArchiveIndexLocked();
-            return Map.of("ok", true, "deletedArchiveId", archiveId);
-        }
+        return archiveStore.deleteArchive(archiveId, forceStarred);
     }
 
     public byte[] exportArchiveZip(String archiveId) throws IOException {
@@ -1315,52 +1035,12 @@ public final class Mt5BacktestService implements AutoCloseable {
     }
 
     public byte[] exportArchiveZip(String archiveId, String jobId) throws IOException {
-        ArchiveSummary summary = requireArchive(archiveId);
+        ArchiveSummary summary = archiveStore.requireArchive(archiveId);
         String sourceJob = jobId.isBlank() ? summary.jobId : jobId;
         if (!jobId.isBlank() && !archiveId.equals(requireJob(jobId).archiveId)) {
             throw new IllegalArgumentException("任务与回测存档不匹配");
         }
-        Path dir = archivesDir.resolve(archiveId);
-        ByteArrayOutputStream baos = new ByteArrayOutputStream();
-        try (ZipOutputStream zos = new ZipOutputStream(baos, StandardCharsets.UTF_8)) {
-            addFileToZipIfExists(zos, dir.resolve("meta.json"), "meta.json");
-            addFileToZipIfExists(zos, dir.resolve("params.set"), summary.eaName + "_" + summary.symbol + ".set");
-            addFileToZipIfExists(zos, dir.resolve("raw_report.html"), "raw_report.html");
-            addFileToZipIfExists(zos, dir.resolve("raw_report.xml"), "raw_report.xml");
-            addFileToZipIfExists(zos, dir.resolve("raw_report.json"), "raw_report.json");
-            addFileToZipIfExists(zos, dir.resolve("ea_snippet.mq5"), "ea_snippet.mq5");
-            if (sourceJob != null && !sourceJob.isBlank()) {
-                jobFiles.addToZip(sourceJob, zos);
-            }
-
-            // Trades CSV
-            List<Mt5BacktestReportParser.TradeRecord> trades = readJsonList(dir.resolve("trades.json"), new TypeReference<>() {});
-            StringBuilder csv = new StringBuilder("ticket,symbol,side,volume,openTimeUtc,closeTimeUtc,openPrice,closePrice,commission,swap,profit,netProfit,balanceAfter,comment\n");
-            for (Mt5BacktestReportParser.TradeRecord t : trades) {
-                csv.append(t.ticket()).append(',')
-                        .append(t.symbol()).append(',')
-                        .append(t.side()).append(',')
-                        .append(t.volume()).append(',')
-                        .append(t.openTimeUtcMs() > 0 ? Instant.ofEpochMilli(t.openTimeUtcMs()) : "").append(',')
-                        .append(t.closeTimeUtcMs() > 0 ? Instant.ofEpochMilli(t.closeTimeUtcMs()) : "").append(',')
-                        .append(t.openPrice()).append(',')
-                        .append(t.closePrice()).append(',')
-                        .append(t.commission()).append(',')
-                        .append(t.swap()).append(',')
-                        .append(t.profit()).append(',')
-                        .append(t.netProfit()).append(',')
-                        .append(t.balanceAfter()).append(',')
-                        .append('"').append((t.comment() == null ? "" : t.comment()).replace("\"", "'")).append("\"\n");
-            }
-            addBytesToZip(zos, "trades.csv", csv.toString().getBytes(StandardCharsets.UTF_8));
-
-            // Latest AI Review Markdown
-            List<Mt5BacktestAiService.ReviewExecutionResult> reviews = readJsonList(dir.resolve("ai_reviews.json"), new TypeReference<>() {});
-            if (!reviews.isEmpty()) {
-                addBytesToZip(zos, "ai_review.md", formatAiReviewMarkdown(summary, reviews.get(0)).getBytes(StandardCharsets.UTF_8));
-            }
-        }
-        return baos.toByteArray();
+        return archiveStore.exportArchiveZip(archiveId, sourceJob, reviewCoordinator::formatAiReviewMarkdown);
     }
 
     // ==================== AI REVIEW & A/B COMPARE ====================
@@ -1372,212 +1052,15 @@ public final class Mt5BacktestService implements AutoCloseable {
             boolean forceRefresh,
             AiAdvisorConfig aiConfig
     ) throws IOException {
-        ArchiveSummary summary = requireArchive(archiveId);
-        Path dir = archivesDir.resolve(archiveId);
-        Map<String, Object> meta = readJsonMap(dir.resolve("meta.json"));
-        @SuppressWarnings("unchecked")
-        Map<String, Object> diagnostics = (Map<String, Object>) meta.getOrDefault("diagnostics", Map.of());
-        @SuppressWarnings("unchecked")
-        Map<String, Object> alpharsixAttr = (Map<String, Object>) meta.getOrDefault("alpharsixAttribution", Map.of());
-        List<Mt5BacktestReportParser.SetParamItem> params = JSON.convertValue(
-                meta.getOrDefault("parameters", List.of()), new TypeReference<>() {}
-        );
-        String eaSnippet = Files.exists(dir.resolve("ea_snippet.mq5"))
-                ? Files.readString(dir.resolve("ea_snippet.mq5"), StandardCharsets.UTF_8) : "";
-
-        Map<String, Object> parentDiff = null;
-        if (summary.parentArchiveId != null && !summary.parentArchiveId.isBlank() && archiveIndex.containsKey(summary.parentArchiveId)) {
-            ArchiveSummary parent = archiveIndex.get(summary.parentArchiveId);
-            parentDiff = new LinkedHashMap<>();
-            parentDiff.put("parentArchiveId", parent.archiveId);
-            parentDiff.put("parentName", parent.name);
-            parentDiff.put("netProfitDelta", round2(summary.metrics.netProfit() - parent.metrics.netProfit()));
-            parentDiff.put("pfDelta", round2(summary.metrics.profitFactor() - parent.metrics.profitFactor()));
-            parentDiff.put("maxDdPctDelta", round2(summary.metrics.maxEquityDrawdownPct() - parent.metrics.maxEquityDrawdownPct()));
-        }
-
-        String digestJson = Mt5BacktestDiagnosticExtractor.buildAiDigestJson(
-                summary.archiveId, summary.name, summary.eaName, summary.symbol, summary.timeframe,
-                summary.periodRange, summary.hasForward, summary.forwardNetProfit, summary.forwardProfitFactor,
-                summary.metrics, diagnostics, alpharsixAttr, params, eaSnippet, parentDiff
-        );
-
-        AiAdvisorConfig cfg = aiConfig != null ? aiConfig : aiConfigSupplier.get();
-        List<Mt5BacktestAiService.ReviewExecutionResult> history = new ArrayList<>(
-                readJsonList(dir.resolve("ai_reviews.json"), new TypeReference<>() {})
-        );
-
-        // Compute cache key match unless forceRefresh
-        String focusNorm = customFocus == null ? "" : customFocus.trim();
-        String expectedHash = Mt5BacktestAiService.sha256(
-                Mt5BacktestAiService.PROMPT_VERSION + "|"
-                        + resolveModelIdForCache(cfg, requestedModelId) + "|"
-                        + focusNorm + "|" + digestJson
-        );
-        if (!forceRefresh) {
-            for (Mt5BacktestAiService.ReviewExecutionResult prev : history) {
-                if (expectedHash.equals(prev.inputHash())) {
-                    return new Mt5BacktestAiService.ReviewExecutionResult(
-                            prev.reviewId(), prev.inputHash(), prev.provider(), prev.model(),
-                            prev.modeUsed(), prev.latencyMs(), prev.createdAtUtcMs(),
-                            true, prev.customFocus(), prev.review()
-                    );
-                }
-            }
-        }
-
-        Mt5BacktestAiService.ReviewExecutionResult fresh = Mt5BacktestAiService.analyzeArchive(
-                digestJson, focusNorm, requestedModelId, cfg
-        );
-
-        history.add(0, fresh);
-        if (history.size() > 15) {
-            history = new ArrayList<>(history.subList(0, 15));
-        }
-        writeJsonAtomic(dir.resolve("ai_reviews.json"), history);
-
-        synchronized (stateLock) {
-            summary.aiReviewCount = history.size();
-            summary.latestAiGrade = fresh.review().overallGrade();
-            summary.latestAiOverfittingRisk = fresh.review().overfittingRisk();
-            summary.latestAiLiveReadiness = fresh.review().liveReadiness();
-            summary.latestAiSummary = fresh.review().executiveSummaryCn();
-            syncSummaryIntoMetaFile(summary);
-            persistArchiveIndexLocked();
-        }
-
-        broadcast("MT5_BT_AI_DONE", Map.of(
-                "archiveId", archiveId,
-                "grade", summary.latestAiGrade,
-                "liveReadiness", summary.latestAiLiveReadiness
-        ));
-        return fresh;
+        return reviewCoordinator.runAiReview(archiveId, customFocus, requestedModelId, forceRefresh, aiConfig);
     }
 
     public Map<String, Object> applyAiParamSuggestions(String archiveId, List<String> selectedParamNames) throws IOException {
-        ArchiveSummary summary = requireArchive(archiveId);
-        Path dir = archivesDir.resolve(archiveId);
-        Map<String, Object> meta = readJsonMap(dir.resolve("meta.json"));
-        List<Mt5BacktestReportParser.SetParamItem> origParams = JSON.convertValue(
-                meta.getOrDefault("parameters", List.of()), new TypeReference<>() {}
-        );
-        List<Mt5BacktestAiService.ReviewExecutionResult> reviews = readJsonList(
-                dir.resolve("ai_reviews.json"), new TypeReference<>() {}
-        );
-        if (reviews.isEmpty() || reviews.get(0).review() == null) {
-            throw new IllegalArgumentException("该存档尚未生成 AI 诊断建议");
-        }
-        Set<String> filter = selectedParamNames == null || selectedParamNames.isEmpty()
-                ? null : new LinkedHashSet<>(selectedParamNames);
-
-        Map<String, Mt5BacktestReportParser.SetParamItem> merged = new LinkedHashMap<>();
-        for (Mt5BacktestReportParser.SetParamItem p : origParams) {
-            merged.put(p.name(), p);
-        }
-        List<Map<String, Object>> appliedChanges = new ArrayList<>();
-        for (Mt5BacktestAiService.ParameterSuggestion s : reviews.get(0).review().parameterSuggestions()) {
-            if (s == null || s.paramName() == null || s.paramName().isBlank()) continue;
-            if (filter != null && !filter.contains(s.paramName())) continue;
-            String cleanName = s.paramName().replaceAll("\\s*\\(.*?\\)\\s*$", "").trim();
-            if (cleanName.isEmpty()) continue;
-            Mt5BacktestReportParser.SetParamItem prev = merged.get(cleanName);
-            Mt5BacktestReportParser.SetParamItem updated = new Mt5BacktestReportParser.SetParamItem(
-                    cleanName,
-                    s.suggestedValue(),
-                    prev != null ? prev.start() : "",
-                    prev != null ? prev.step() : "",
-                    prev != null ? prev.stop() : "",
-                    prev != null && prev.optimize()
-            );
-            merged.put(cleanName, updated);
-            appliedChanges.add(Map.of(
-                    "paramName", cleanName,
-                    "oldValue", prev != null ? prev.value() : "(新增)",
-                    "newValue", s.suggestedValue()
-            ));
-        }
-
-        List<Mt5BacktestReportParser.SetParamItem> finalList = new ArrayList<>(merged.values());
-        Map<String, Object> res = new LinkedHashMap<>();
-        res.put("archiveId", archiveId);
-        res.put("eaName", summary.eaName);
-        res.put("symbol", summary.symbol);
-        res.put("timeframe", summary.timeframe);
-        res.put("appliedChanges", appliedChanges);
-        res.put("parameters", finalList);
-        res.put("setContent", Mt5BacktestReportParser.serializeSetContent(finalList));
-        return res;
+        return reviewCoordinator.applyAiParamSuggestions(archiveId, selectedParamNames);
     }
 
     public Map<String, Object> compareArchives(List<String> archiveIds) throws IOException {
-        if (archiveIds == null || archiveIds.size() < 2) {
-            throw new IllegalArgumentException("请至少选择 2 份存档进行对比");
-        }
-        List<String> ids = archiveIds.stream().filter(Objects::nonNull).distinct().limit(4).toList();
-        List<Map<String, Object>> archiveCards = new ArrayList<>();
-        List<Map<String, Object>> normalizedCurves = new ArrayList<>();
-        Map<String, Map<String, String>> paramMatrix = new LinkedHashMap<>();
-
-        for (String id : ids) {
-            ArchiveSummary s = requireArchive(id);
-            Path dir = archivesDir.resolve(id);
-            Map<String, Object> meta = readJsonMap(dir.resolve("meta.json"));
-            List<Mt5BacktestReportParser.SetParamItem> params = JSON.convertValue(
-                    meta.getOrDefault("parameters", List.of()), new TypeReference<>() {}
-            );
-            List<Mt5BacktestReportParser.EquityPoint> curve = readJsonList(
-                    dir.resolve("equity_curve.json"), new TypeReference<>() {}
-            );
-
-            Map<String, Object> card = new LinkedHashMap<>();
-            card.put("archiveId", s.archiveId);
-            card.put("name", s.name);
-            card.put("eaName", s.eaName);
-            card.put("symbol", s.symbol);
-            card.put("timeframe", s.timeframe);
-            card.put("versionTag", s.versionTag);
-            card.put("metrics", s.metrics);
-            card.put("monteCarloDd95Pct", s.monteCarloDd95Pct);
-            card.put("latestAiGrade", s.latestAiGrade);
-            archiveCards.add(card);
-
-            double baseDep = s.metrics.initialDeposit() > 0 ? s.metrics.initialDeposit() : 10000.0;
-            List<Map<String, Object>> pts = new ArrayList<>();
-            for (int i = 0; i < curve.size(); i++) {
-                Mt5BacktestReportParser.EquityPoint p = curve.get(i);
-                double pctIdx = curve.size() > 1 ? round2(i * 100.0 / (curve.size() - 1)) : 100.0;
-                pts.add(Map.of(
-                        "progressPct", pctIdx,
-                        "normEquity", round2((p.equity() / baseDep) * 100.0),
-                        "drawdownPct", p.drawdownPct()
-                ));
-            }
-            normalizedCurves.add(Map.of("archiveId", s.archiveId, "name", s.name, "points", pts));
-
-            for (Mt5BacktestReportParser.SetParamItem p : params) {
-                paramMatrix.computeIfAbsent(p.name(), k -> new LinkedHashMap<>()).put(s.archiveId, p.value());
-            }
-        }
-
-        List<Map<String, Object>> paramDiffs = new ArrayList<>();
-        for (Map.Entry<String, Map<String, String>> e : paramMatrix.entrySet()) {
-            Set<String> distinctVals = new LinkedHashSet<>();
-            for (String id : ids) {
-                distinctVals.add(e.getValue().getOrDefault(id, "--"));
-            }
-            Map<String, Object> row = new LinkedHashMap<>();
-            row.put("paramName", e.getKey());
-            row.put("changed", distinctVals.size() > 1);
-            row.put("values", e.getValue());
-            paramDiffs.add(row);
-        }
-        paramDiffs.sort((a, b) -> Boolean.compare((Boolean) b.get("changed"), (Boolean) a.get("changed")));
-
-        Map<String, Object> out = new LinkedHashMap<>();
-        out.put("archives", archiveCards);
-        out.put("curves", normalizedCurves);
-        out.put("paramDiffs", paramDiffs);
-        return out;
+        return reviewCoordinator.compareArchives(archiveIds);
     }
 
     public Mt5BacktestAiService.CompareExecutionResult runAiCompare(
@@ -1585,69 +1068,13 @@ public final class Mt5BacktestService implements AutoCloseable {
             String requestedModelId,
             AiAdvisorConfig aiConfig
     ) throws IOException {
-        Map<String, Object> comp = compareArchives(archiveIds);
-        String digest = JSON.writeValueAsString(Map.of(
-                "archives", comp.get("archives"),
-                "paramDiffs", ((List<?>) comp.get("paramDiffs")).stream().limit(40).toList()
-        ));
-        return Mt5BacktestAiService.compareArchives(digest, requestedModelId, aiConfig != null ? aiConfig : aiConfigSupplier.get());
+        return reviewCoordinator.runAiCompare(archiveIds, requestedModelId, aiConfig);
     }
 
     // ==================== INTERNAL HELPERS ====================
 
-    private void pruneAutoArchivesLocked() {
-        List<ArchiveSummary> prunable = archiveIndex.values().stream()
-                .filter(a -> "AUTO".equalsIgnoreCase(a.archiveMode) && !a.starred)
-                .sorted(Comparator.comparingLong((ArchiveSummary a) -> a.createdAtUtcMs).reversed())
-                .toList();
-        long now = System.currentTimeMillis();
-        long maxAgeMs = config.getAutoArchiveRetentionDays() > 0
-                ? config.getAutoArchiveRetentionDays() * 86_400_000L : Long.MAX_VALUE;
-        int maxCount = Math.max(10, config.getMaxAutoArchivesRetained());
-
-        for (int i = 0; i < prunable.size(); i++) {
-            ArchiveSummary a = prunable.get(i);
-            boolean tooMany = i >= maxCount;
-            boolean expired = config.getAutoArchiveRetentionDays() > 0 && (now - a.createdAtUtcMs) > maxAgeMs;
-            if (tooMany || expired) {
-                archiveIndex.remove(a.archiveId);
-                deleteDirectoryQuietly(archivesDir.resolve(a.archiveId));
-                removeUnreferencedJobFiles(a.jobId);
-            }
-        }
-    }
-
     private void removeUnreferencedJobFiles(String jobId) {
-        if (jobId != null && jobId.matches("mt5bt_[a-z0-9]+_[a-f0-9]{4}") && !jobs.containsKey(jobId)
-                && archiveIndex.values().stream().noneMatch(archive -> jobId.equals(archive.jobId))) {
-            deleteDirectoryQuietly(jobFiles.directory(jobId));
-        }
-    }
-
-    private ArchiveSummary requireArchive(String archiveId) {
-        ArchiveSummary s = archiveIndex.get(archiveId);
-        if (s == null) {
-            throw new IllegalArgumentException("MT5 回测存档不存在: " + archiveId);
-        }
-        return s;
-    }
-
-    private void syncSummaryIntoMetaFile(ArchiveSummary summary) throws IOException {
-        Path metaFile = archivesDir.resolve(summary.archiveId).resolve("meta.json");
-        if (Files.exists(metaFile)) {
-            Map<String, Object> meta = new LinkedHashMap<>(readJsonMap(metaFile));
-            meta.put("summary", summary);
-            writeJsonAtomic(metaFile, meta);
-        }
-    }
-
-    private String resolveModelIdForCache(AiAdvisorConfig cfg, String requestedModelId) {
-        if (requestedModelId != null && !requestedModelId.isBlank()) {
-            return requestedModelId.trim().toLowerCase(Locale.ROOT);
-        }
-        return cfg.resolveModelForTask(com.quant.alpharsix.ai.config.AiTaskType.MT5_BACKTEST_REVIEW)
-                .map(AiAdvisorConfig.ModelProfile::getId)
-                .orElse("deterministic-rule");
+        archiveStore.removeUnreferencedJobFiles(jobId);
     }
 
     private String buildSyntheticMt5ReportJson(BacktestJob job) {
@@ -1749,44 +1176,6 @@ public final class Mt5BacktestService implements AutoCloseable {
         }
     }
 
-    private String formatAiReviewMarkdown(ArchiveSummary s, Mt5BacktestAiService.ReviewExecutionResult res) {
-        Mt5BacktestAiService.StructuredBacktestReviewOutput r = res.review();
-        StringBuilder md = new StringBuilder();
-        md.append("# MT5 回测 AI 诊断报告 — ").append(s.name).append("\n\n");
-        md.append("- **存档 ID**: `").append(s.archiveId).append("`\n");
-        md.append("- **EA / 品种 / 周期**: ").append(s.eaName).append(" / ").append(s.symbol).append(" / ").append(s.timeframe).append("\n");
-        md.append("- **评级 / 过拟合风险 / 实盘就绪**: **").append(r.overallGrade()).append("** / ")
-                .append(r.overfittingRisk()).append(" / ").append(r.liveReadiness()).append("\n");
-        md.append("- **诊断模型**: ").append(res.provider()).append(" · ").append(res.model()).append(" (").append(res.modeUsed()).append(")\n\n");
-        md.append("## 一、核心结论\n").append(r.executiveSummaryCn()).append("\n\n");
-        md.append("## 二、优势与短板\n### 优势\n");
-        for (String x : r.strengths()) md.append("- ").append(x).append("\n");
-        md.append("\n### 核心短板\n");
-        for (String x : r.weaknesses()) md.append("- ").append(x).append("\n");
-        md.append("\n## 三、参数修改建议\n");
-        md.append("| 优先级 | 参数名 | 当前值 | 建议值 | 优化区间 | 预期效果 | 理由 |\n|---|---|---|---|---|---|---|\n");
-        for (Mt5BacktestAiService.ParameterSuggestion p : r.parameterSuggestions()) {
-            md.append("| ").append(p.priority()).append(" | `").append(p.paramName()).append("` | ")
-                    .append(p.currentValue()).append(" | **").append(p.suggestedValue()).append("** | ")
-                    .append(p.suggestedOptRange()).append(" | ").append(p.expectedImpact()).append(" | ")
-                    .append(p.rationaleCn()).append(" |\n");
-        }
-        if (r.alpharsixFilterSuggestion() != null) {
-            var rf = r.alpharsixFilterSuggestion();
-            md.append("\n## 四、行情护盾联动建议 (/mt5-trading)\n");
-            md.append("- 观察周期: `").append(rf.recommendedTimeframe()).append("`\n");
-            md.append("- 允许行情状态: `").append(String.join(", ", rf.recommendedAllowedAlpharsixs())).append("`\n");
-            md.append("- MICRO HALT 自动暂停开新仓: `").append(rf.enableHaltAutoPause()).append("`\n");
-            md.append("- 建议单策略日亏红线: `$").append(rf.recommendedDailyLossUsd()).append("`\n");
-            md.append("- 说明: ").append(rf.rationaleCn()).append("\n");
-        }
-        md.append("\n## 五、风控与代码改造建议\n");
-        for (String x : r.riskControlSuggestions()) md.append("- [风控] ").append(x).append("\n");
-        for (String x : r.codeLogicSuggestions()) md.append("- [代码] ").append(x).append("\n");
-        md.append("\n## 六、下一步验证计划\n").append(r.nextExperimentPlanCn()).append("\n");
-        return md.toString();
-    }
-
     private Mt5BacktestConfig loadOrInitConfig() {
         try {
             if (configYamlPath != null && Files.exists(configYamlPath)) {
@@ -1832,36 +1221,9 @@ public final class Mt5BacktestService implements AutoCloseable {
 
     private void persistJobsHistoryLocked() {
         try {
-            writeJsonAtomic(jobsHistoryPath, listJobs());
+            Mt5BacktestArchiveStore.writeJsonAtomic(jobsHistoryPath, listJobs());
         } catch (IOException ex) {
             log.warn("Failed to persist MT5 backtest jobs history: {}", ex.getMessage());
-        }
-    }
-
-    private void loadArchiveIndex() {
-        if (!Files.exists(archivesIndexPath)) return;
-        try {
-            List<ArchiveSummary> list = JSON.readValue(archivesIndexPath.toFile(), new TypeReference<>() {});
-            if (list != null) {
-                for (ArchiveSummary a : list) {
-                    if (a != null && a.archiveId != null) {
-                        archiveIndex.put(a.archiveId, a);
-                    }
-                }
-            }
-        } catch (Exception ex) {
-            log.warn("Failed to load MT5 backtest archive index: {}", ex.getMessage());
-        }
-    }
-
-    private void persistArchiveIndexLocked() {
-        try {
-            List<ArchiveSummary> sorted = archiveIndex.values().stream()
-                    .sorted(Comparator.comparingLong((ArchiveSummary a) -> a.createdAtUtcMs).reversed())
-                    .toList();
-            writeJsonAtomic(archivesIndexPath, sorted);
-        } catch (IOException ex) {
-            log.warn("Failed to persist MT5 backtest archive index: {}", ex.getMessage());
         }
     }
 
@@ -1882,57 +1244,6 @@ public final class Mt5BacktestService implements AutoCloseable {
         } catch (IOException ex) {
             Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING);
         }
-    }
-
-    private static void writeJsonAtomic(Path path, Object obj) throws IOException {
-        if (path.getParent() != null) Files.createDirectories(path.getParent());
-        Path tmp = path.resolveSibling("." + path.getFileName() + ".tmp_" + System.nanoTime());
-        JSON.writeValue(tmp.toFile(), obj);
-        try {
-            Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-        } catch (IOException ex) {
-            Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING);
-        }
-    }
-
-    private static Map<String, Object> readJsonMap(Path path) {
-        if (!Files.exists(path)) return Map.of();
-        try {
-            return JSON.readValue(path.toFile(), new TypeReference<>() {});
-        } catch (Exception ex) {
-            return Map.of();
-        }
-    }
-
-    private static <T> List<T> readJsonList(Path path, TypeReference<List<T>> typeRef) {
-        if (!Files.exists(path)) return List.of();
-        try {
-            List<T> list = JSON.readValue(path.toFile(), typeRef);
-            return list != null ? list : List.of();
-        } catch (Exception ex) {
-            return List.of();
-        }
-    }
-
-    private static void deleteDirectoryQuietly(Path dir) {
-        if (dir == null || !Files.exists(dir)) return;
-        try (var stream = Files.walk(dir)) {
-            stream.sorted(Comparator.reverseOrder()).forEach(p -> {
-                try { Files.deleteIfExists(p); } catch (IOException ignored) {}
-            });
-        } catch (IOException ignored) {}
-    }
-
-    private static void addFileToZipIfExists(ZipOutputStream zos, Path file, String entryName) throws IOException {
-        if (Files.isRegularFile(file)) {
-            addBytesToZip(zos, entryName, Files.readAllBytes(file));
-        }
-    }
-
-    private static void addBytesToZip(ZipOutputStream zos, String entryName, byte[] data) throws IOException {
-        zos.putNextEntry(new ZipEntry(entryName));
-        zos.write(data);
-        zos.closeEntry();
     }
 
     private static String extractPayloadText(Object plainObj, Object base64Obj) {
@@ -1982,13 +1293,13 @@ public final class Mt5BacktestService implements AutoCloseable {
         return Instant.now().toString().substring(11, 19);
     }
 
-    private static String str(Object o, String fallback) {
+    static String str(Object o, String fallback) {
         if (o == null) return fallback;
         String s = String.valueOf(o).trim();
         return s.isEmpty() ? fallback : s;
     }
 
-    private static int intVal(Object o, int fallback) {
+    static int intVal(Object o, int fallback) {
         if (o instanceof Number n) return n.intValue();
         if (o instanceof String s && !s.isBlank()) {
             try { return Integer.parseInt(s.trim()); } catch (NumberFormatException ignored) {}
@@ -1996,7 +1307,7 @@ public final class Mt5BacktestService implements AutoCloseable {
         return fallback;
     }
 
-    private static double doubleVal(Object o, double fallback) {
+    static double doubleVal(Object o, double fallback) {
         if (o instanceof Number n) return n.doubleValue();
         if (o instanceof String s && !s.isBlank()) {
             try { return Double.parseDouble(s.trim()); } catch (NumberFormatException ignored) {}
@@ -2004,13 +1315,13 @@ public final class Mt5BacktestService implements AutoCloseable {
         return fallback;
     }
 
-    private static boolean boolVal(Object o, boolean fallback) {
+    static boolean boolVal(Object o, boolean fallback) {
         if (o instanceof Boolean b) return b;
         if (o instanceof String s && !s.isBlank()) return Boolean.parseBoolean(s.trim());
         return fallback;
     }
 
-    private static List<String> readStringList(Object o) {
+    static List<String> readStringList(Object o) {
         if (o instanceof List<?> list) {
             return list.stream().filter(Objects::nonNull).map(String::valueOf).map(String::trim).filter(s -> !s.isEmpty()).toList();
         }
@@ -2020,36 +1331,11 @@ public final class Mt5BacktestService implements AutoCloseable {
         return List.of();
     }
 
-    private static double round2(double v) {
+    static double round2(double v) {
         return Math.round(v * 100.0) / 100.0;
     }
 
     // ==================== DATA MODELS ====================
-
-    private static final class ArchiveRequest {
-        String name = "";
-        String versionTag = "";
-        String eaName = "";
-        String eaPath = "";
-        String strategyId = "";
-        String symbol = "";
-        String timeframe = "";
-        String fromDate = "";
-        String toDate = "";
-        String modelingMode = "";
-        String archiveMode = "MANUAL";
-        String source = "MANUAL_UPLOAD";
-        String jobId = "";
-        String parentArchiveId = "";
-        String notes = "";
-        boolean starred = false;
-        boolean forceArchive = false;
-        List<String> tags = new ArrayList<>();
-        String reportText = "";
-        String reportFilename = "report.html";
-        String setText = "";
-        String eaSourceSnippet = "";
-    }
 
     private static final class AgentState {
         String agentId = "";
