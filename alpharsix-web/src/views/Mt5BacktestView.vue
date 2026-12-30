@@ -905,11 +905,13 @@ void OnTesterDeinit()
 
 <script setup lang="ts">
 import { useCopilotPageContext } from '@/composables/useCopilotPageContext';
-import { ref, reactive, computed, watch, onMounted } from 'vue';
-import { ElMessage, ElMessageBox } from 'element-plus';
-import { apiRequest, downloadApiFile, downloadTextFile, formatBjt } from '@/api/client';
+import { ref, computed, watch, onMounted } from 'vue';
+import { ElMessage } from 'element-plus';
+import { apiRequest, formatBjt } from '@/api/client';
 import { useAlpharsixStore } from '@/stores/alpharsixStore';
 import { useUrlTab } from '@/composables/useUrlTab';
+import { useMt5BacktestRunner } from '@/composables/useMt5BacktestRunner';
+import { useMt5BacktestArchives } from '@/composables/useMt5BacktestArchives';
 import Mt5DockWorkspace from '@/components/mt5-terminal/Mt5DockWorkspace.vue';
 import Mt5ArchiveTreePane from '@/components/mt5-backtest/Mt5ArchiveTreePane.vue';
 import Mt5BacktestCompareChart from '@/components/mt5-backtest/Mt5BacktestCompareChart.vue';
@@ -975,7 +977,14 @@ const detailDrawerVisible = ref(false);
 const detailDrawerMode = ref<'report' | 'ai'>('report');
 const loadingAll = ref(false);
 const overview = ref<any>(null);
-const jobs = ref<any[]>([]);
+const aiModels = ref<any[]>([]);
+const cfgForm = ref<any>(null);
+const savingCfg = ref(false);
+const agentGuideVisible = ref(false);
+const shieldSyncStrategyId = ref('');
+const shieldSwitchToAuto = ref(true);
+const syncingShield = ref(false);
+
 const jobStatusLabels: Record<string, string> = {
   QUEUED: '排队中', DISPATCHED: '已分配', RUNNING: '运行中', PARSING: '归档中',
   COMPLETED: '已完成', FAILED: '失败', CANCELLED: '已取消',
@@ -983,123 +992,106 @@ const jobStatusLabels: Record<string, string> = {
 const originalKindLabels: Record<string, string> = {
   REPORT: '回测报告', FORWARD: '前向报告', SET: '运行参数', CHART: '报告图表',
 };
-interface JobOriginal {
-  id: string;
-  filename: string;
-  kind: string;
-  size: number;
-}
-const jobDrawerVisible = ref(false);
-const jobDrawerMode = ref<'curve' | 'files'>('curve');
-const copilotJobId = ref('');
+
+const {
+  jobs,
+  jobDrawerVisible,
+  jobDrawerMode,
+  copilotJobId,
+  selectedJobId,
+  selectedJob,
+  jobDrawerTitle,
+  jobFiles,
+  jobFilesLoading,
+  jobFileError,
+  jobForm,
+  canStreamCurve,
+  submittingJob,
+  applyDatePreset,
+  addRunnerParamRow,
+  onUploadSetFileForRunner,
+  downloadRunnerSet,
+  loadJobs,
+  submitBacktestJob,
+  cancelJob,
+  openJobDrawer,
+  downloadJobOriginal,
+} = useMt5BacktestRunner({
+  onAfterSubmit: async () => {
+    await Promise.all([loadOverview(), loadJobs(), loadArchives()]);
+    if (archives.value.length > 0) {
+      await onSelectArchiveFromTree(archives.value[0].archiveId);
+    }
+  },
+});
+
 useCopilotPageContext('mt5-backtest', () => {
   const job = jobs.value.find(item => item.jobId === copilotJobId.value && item.status === 'COMPLETED' && item.archiveId);
   return { symbol: job?.symbol || '', timeframe: job?.timeframe || '', jobId: job?.jobId };
 });
-const selectedJobId = ref('');
-const selectedJob = computed(() => jobs.value.find(job => job.jobId === selectedJobId.value));
-const jobDrawerTitle = computed(() => `${jobDrawerMode.value === 'curve' ? '回测净值曲线' : '回测原始文件'} · ${selectedJob.value?.name || ''}`);
-const jobFiles = ref<JobOriginal[]>([]);
-const jobFilesLoading = ref(false);
-const jobFileError = ref('');
-const archives = ref<any[]>([]);
-const aiModels = ref<any[]>([]);
 
-const currentDetail = ref<any>(null);
-const selectedReviewIdx = ref(0);
-const tradesPage = ref<any>({ total: 0, page: 1, pageSize: 30, items: [] });
-const tradesFilter = reactive({ side: 'ALL', outcome: 'ALL' });
-
-const archiveFilter = reactive({
-  q: '',
-  symbol: 'ALL',
-  archiveMode: 'ALL',
-  status: 'ALL',
-  starredOnly: false,
+const {
+  archives,
+  archiveFilter,
+  currentDetail,
+  selectedReviewIdx,
+  activeAiReview,
+  tradesPage,
+  tradesFilter,
+  runningAi,
+  aiReq,
+  selectedAiParamNames,
+  selectedCompareIds,
+  comparing,
+  comparingAi,
+  compareData,
+  compareAiResult,
+  importDialogVisible,
+  importing,
+  importForm,
+  editDialogVisible,
+  savingEdit,
+  editForm,
+  loadArchives,
+  loadTradesPage,
+  fetchArchiveDetail,
+  toggleCompareId,
+  onArchiveSelectionChange,
+  toggleStar,
+  promoteArchive,
+  deleteArchive,
+  exportArchiveZip,
+  openImportDialog,
+  onImportReportFile,
+  onImportSetFile,
+  submitManualImport,
+  openEditDialog,
+  saveEditArchive,
+  triggerAiReview,
+  applySelectedAiParams,
+  runCompare,
+  runCompareAi,
+} = useMt5BacktestArchives({
+  loadOverview,
+  onArchiveSelectedForChart: onSelectArchiveFromTree,
+  onDetailLoaded: (detail) => {
+    shieldSyncStrategyId.value = detail?.summary?.strategyId || mt5LiveStrategies.value?.[0]?.strategyId || '';
+  },
+  onFillRunnerFromAiParams: (s, res) => {
+    jobForm.eaPath = s.eaPath || s.eaName;
+    jobForm.strategyId = s.strategyId || '';
+    jobForm.symbols = [s.symbol];
+    jobForm.timeframes = [s.timeframe];
+    jobForm.parentArchiveId = s.archiveId;
+    jobForm.name = `${s.eaName} · AI调优复跑`;
+    jobForm.parameters = res.parameters || [];
+    jobForm.notes = `采纳 AI 参数建议: ${(res.appliedChanges || []).map((c: any) => `${c.paramName}:${c.oldValue}->${c.newValue}`).join('; ')}`;
+    detailDrawerVisible.value = false;
+    testerTab.value = 'inputs';
+    activeTab.value = 'runner';
+    ElMessage.success(`已采纳 ${res.appliedChanges?.length || 0} 项参数建议并回填`);
+  },
 });
-
-const todayIso = new Date().toISOString().slice(0, 10);
-const sixMonthsAgoIso = new Date(Date.now() - 180 * 86400_000).toISOString().slice(0, 10);
-
-const jobForm = reactive<any>({
-  name: '',
-  eaPath: 'MyTrendBreakoutEA.ex5',
-  strategyId: '',
-  symbols: ['XAUUSD'],
-  timeframes: ['H1'],
-  fromDate: sixMonthsAgoIso,
-  toDate: todayIso,
-  model: 4,
-  executionMode: 0,
-  spread: 0,
-  deposit: 10000,
-  currency: 'USD',
-  leverage: '1:100',
-  forwardMode: 0,
-  forwardDate: '',
-  optimization: 0,
-  optimizationCriterion: 6,
-  visual: false,
-  mockRun: true,
-  liveCurve: false,
-  archiveMode: 'AUTO',
-  parentArchiveId: '',
-  notes: '',
-  parameters: [
-    { name: 'InpLots', value: '0.10', start: '0.05', step: '0.05', stop: '0.30', optimize: false },
-    { name: 'InpStopLossPts', value: '320', start: '200', step: '40', stop: '480', optimize: true },
-    { name: 'InpTakeProfitPts', value: '520', start: '320', step: '50', stop: '800', optimize: true },
-    { name: 'InpMaxSpreadPts', value: '40', start: '20', step: '5', stop: '60', optimize: false },
-  ],
-});
-const canStreamCurve = computed(() => !jobForm.mockRun && jobForm.optimization === 0
-  && jobForm.forwardMode === 0 && jobForm.model !== 3);
-
-const submittingJob = ref(false);
-const runningAi = ref(false);
-const aiReq = reactive({ modelId: '', customFocus: '' });
-const selectedAiParamNames = ref<string[]>([]);
-const shieldSyncStrategyId = ref('');
-const shieldSwitchToAuto = ref(true);
-const syncingShield = ref(false);
-
-const selectedCompareIds = ref<string[]>([]);
-const comparing = ref(false);
-const comparingAi = ref(false);
-const compareData = ref<any>(null);
-const compareAiResult = ref<any>(null);
-
-const importDialogVisible = ref(false);
-const importing = ref(false);
-const importForm = reactive<any>({
-  name: '',
-  versionTag: '',
-  eaName: '',
-  symbol: '',
-  timeframe: '',
-  reportFilename: '',
-  reportBase64: '',
-  setFilename: '',
-  setBase64: '',
-  eaSourceSnippet: '',
-  notes: '',
-  starred: true,
-});
-
-const editDialogVisible = ref(false);
-const savingEdit = ref(false);
-const editForm = reactive<any>({
-  archiveId: '',
-  name: '',
-  versionTag: '',
-  tagsStr: '',
-  notes: '',
-  eaSourceSnippet: '',
-});
-
-const cfgForm = ref<any>(null);
-const savingCfg = ref(false);
-const agentGuideVisible = ref(false);
 
 const discoveredExperts = computed<string[]>(() => overview.value?.discoveredExperts || []);
 const mt5LiveStrategies = computed<any[]>(() => store.mt5Overview?.strategies || []);
@@ -1108,11 +1100,6 @@ const symbolChoices = computed<string[]>(() =>
     ? store.instruments.map((i: any) => i.symbol)
     : ['XAUUSD', 'XAGUSD', 'EURUSD', 'GBPUSD', 'USDJPY', 'GBPJPY', 'AUDUSD']
 );
-
-const activeAiReview = computed(() => {
-  const list = currentDetail.value?.aiReviews || [];
-  return list[selectedReviewIdx.value] || list[0] || null;
-});
 
 function fmtUsd(v: any): string {
   const n = Number(v || 0);
@@ -1125,99 +1112,12 @@ function gradeTagType(g: string): any {
   return 'danger';
 }
 
-function applyDatePreset(months: number) {
-  const now = new Date();
-  const from = new Date(now.getTime() - months * 30 * 86400_000);
-  jobForm.fromDate = from.toISOString().slice(0, 10);
-  jobForm.toDate = now.toISOString().slice(0, 10);
-}
-
-function addRunnerParamRow() {
-  jobForm.parameters.push({ name: 'InpNewParam', value: '0', start: '', step: '', stop: '', optimize: false });
-}
-
-function readFileAsBase64(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result || ''));
-    reader.onerror = () => reject(new Error('读取文件失败'));
-    reader.readAsDataURL(file);
-  });
-}
-
-async function onUploadSetFileForRunner(ev: Event) {
-  const input = ev.target as HTMLInputElement;
-  const file = input.files?.[0];
-  if (!file) return;
-  try {
-    const b64 = await readFileAsBase64(file);
-    const res = await apiRequest('/mt5/backtest/set/parse', 'POST', { base64: b64 });
-    jobForm.parameters = res.parameters || [];
-    ElMessage.success(`已解析 ${res.count} 个 .set 参数`);
-  } catch (e: any) {
-    ElMessage.error(`解析 .set 失败: ${e.message}`);
-  } finally {
-    input.value = '';
-  }
-}
-
-function downloadRunnerSet() {
-  const lines = ['; Exported from Market Alpharsix MT5 Backtest Workbench'];
-  for (const p of jobForm.parameters || []) {
-    if (!p.name) continue;
-    if (p.start || p.stop || p.optimize) {
-      lines.push(`${p.name}=${p.value}||${p.start || ''}||${p.step || ''}||${p.stop || ''}||${p.optimize ? 'Y' : 'N'}`);
-    } else {
-      lines.push(`${p.name}=${p.value}`);
-    }
-  }
-  downloadTextFile(`${jobForm.eaPath.replace(/[^a-zA-Z0-9_-]/g, '_') || 'strategy'}.set`, lines.join('\n') + '\n');
-}
-
-async function submitBacktestJob() {
-  if (!jobForm.symbols.length || !jobForm.timeframes.length) {
-    ElMessage.warning('请至少选择一个品种和一个周期');
-    return;
-  }
-  submittingJob.value = true;
-  try {
-    const res = await apiRequest('/mt5/backtest/jobs', 'POST', {
-      ...jobForm, liveCurve: canStreamCurve.value && jobForm.liveCurve,
-    });
-    ElMessage.success(`已提交 ${res.count} 个 MT5 回测任务`);
-    await Promise.all([loadOverview(), loadJobs(), loadArchives()]);
-    if (archives.value.length > 0) {
-      await onSelectArchiveFromTree(archives.value[0].archiveId);
-    }
-  } catch (e: any) {
-    ElMessage.error(`提交失败: ${e.message}`);
-  } finally {
-    submittingJob.value = false;
-  }
-}
-
-async function cancelJob(jobId: string) {
-  try {
-    const result = await apiRequest(`/mt5/backtest/jobs/${encodeURIComponent(jobId)}/cancel`, 'POST', {});
-    if ((result.job ?? result).status === 'CANCELLED') ElMessage.success('已取消回测任务');
-    else ElMessage.info('任务已进入归档或结束');
-    await loadJobs();
-  } catch (e: any) {
-    ElMessage.error(e.message);
-  }
-}
-
 async function loadOverview() {
   overview.value = await apiRequest('/mt5/backtest/overview');
   if (overview.value?.agentOnline && jobForm.mockRun) {
     jobForm.mockRun = false;
   }
   syncCfgFormFromOverview();
-}
-
-async function loadJobs() {
-  const res = await apiRequest('/mt5/backtest/jobs');
-  jobs.value = res.jobs || [];
 }
 
 function onSelectJobFromTree(job: any) {
@@ -1236,52 +1136,6 @@ function onOpenJobCurveInline(job: any) {
   selectedJobId.value = job.jobId;
   copilotJobId.value = job.jobId;
   centerMode.value = 'live-curve';
-}
-
-function openJobDrawer(job: any, mode: 'curve' | 'files') {
-  selectedJobId.value = job.jobId;
-  jobDrawerMode.value = mode;
-  jobDrawerVisible.value = true;
-}
-
-watch(
-  () => [jobDrawerVisible.value, jobDrawerMode.value, selectedJobId.value, selectedJob.value?.status],
-  async ([visible, mode, id], _, onCleanup) => {
-    if (!visible || mode !== 'files' || !id) return;
-    let active = true;
-    onCleanup(() => { active = false; });
-    jobFilesLoading.value = true;
-    jobFileError.value = '';
-    jobFiles.value = [];
-    try {
-      const result = await apiRequest(`/mt5/backtest/jobs/${encodeURIComponent(String(id))}/files`);
-      if (active) jobFiles.value = result.files;
-    } catch {
-      if (active) jobFileError.value = '读取原始文件失败，请重新打开文件列表。';
-    } finally {
-      if (active) jobFilesLoading.value = false;
-    }
-  },
-);
-
-async function downloadJobOriginal(file: JobOriginal) {
-  try {
-    await downloadApiFile(`/mt5/backtest/jobs/${encodeURIComponent(selectedJobId.value)}/files/${encodeURIComponent(file.id)}`, file.filename);
-  } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '下载原件失败');
-  }
-}
-
-async function loadArchives() {
-  const qs = new URLSearchParams({
-    q: archiveFilter.q || '',
-    symbol: archiveFilter.symbol,
-    archiveMode: archiveFilter.archiveMode,
-    status: archiveFilter.status,
-    starredOnly: String(archiveFilter.starredOnly),
-  });
-  const res = await apiRequest(`/mt5/backtest/archives?${qs.toString()}`);
-  archives.value = res.archives || [];
 }
 
 async function loadAiModels() {
@@ -1305,14 +1159,6 @@ async function refreshAll() {
   }
 }
 
-async function fetchArchiveDetail(archiveId: string) {
-  const detail = await apiRequest(`/mt5/backtest/archives/${encodeURIComponent(archiveId)}`);
-  currentDetail.value = detail;
-  selectedReviewIdx.value = 0;
-  shieldSyncStrategyId.value = detail?.summary?.strategyId || mt5LiveStrategies.value?.[0]?.strategyId || '';
-  await loadTradesPage(1);
-}
-
 async function onSelectArchiveFromTree(archiveId: string) {
   await fetchArchiveDetail(archiveId);
   centerMode.value = 'chart';
@@ -1330,158 +1176,11 @@ async function openArchiveAi(archiveId: string) {
   detailDrawerVisible.value = true;
 }
 
-function toggleCompareId(archiveId: string) {
-  const idx = selectedCompareIds.value.indexOf(archiveId);
-  if (idx >= 0) {
-    selectedCompareIds.value.splice(idx, 1);
-  } else if (selectedCompareIds.value.length < 4) {
-    selectedCompareIds.value.push(archiveId);
-  }
-}
-
 function onArchiveMoreCmd(cmd: string, row: any) {
   if (cmd === 'promote') void promoteArchive(row);
   else if (cmd === 'edit') void openEditDialog(row);
   else if (cmd === 'zip') void exportArchiveZip(row.archiveId);
   else if (cmd === 'delete') void deleteArchive(row);
-}
-
-async function loadTradesPage(page: number) {
-  const id = currentDetail.value?.summary?.archiveId;
-  if (!id) return;
-  const qs = new URLSearchParams({
-    page: String(page),
-    pageSize: '30',
-    side: tradesFilter.side,
-    outcome: tradesFilter.outcome,
-  });
-  tradesPage.value = await apiRequest(`/mt5/backtest/archives/${encodeURIComponent(id)}/trades?${qs.toString()}`);
-}
-
-async function toggleStar(row: any) {
-  try {
-    await apiRequest(`/mt5/backtest/archives/${encodeURIComponent(row.archiveId)}`, 'PUT', { starred: !row.starred });
-    await Promise.all([loadArchives(), loadOverview()]);
-  } catch (e: any) {
-    ElMessage.error(e.message);
-  }
-}
-
-async function promoteArchive(row: any) {
-  try {
-    await apiRequest(`/mt5/backtest/archives/${encodeURIComponent(row.archiveId)}/promote`, 'POST', { starred: true });
-    ElMessage.success('已转为永久手动存档并星标锁定');
-    await Promise.all([loadArchives(), loadOverview()]);
-  } catch (e: any) {
-    ElMessage.error(e.message);
-  }
-}
-
-async function deleteArchive(row: any) {
-  try {
-    await ElMessageBox.confirm(
-      row.starred
-        ? `存档「${row.name}」已开启星标保护，确定强制永久删除吗？`
-        : `确定删除回测存档「${row.name}」吗？`,
-      '删除确认',
-      { type: 'warning' }
-    );
-    await apiRequest(`/mt5/backtest/archives/${encodeURIComponent(row.archiveId)}?force=${row.starred ? 'true' : 'false'}`, 'DELETE');
-    ElMessage.success('已删除存档');
-    if (currentDetail.value?.summary?.archiveId === row.archiveId) {
-      currentDetail.value = null;
-    }
-    await Promise.all([loadArchives(), loadOverview()]);
-  } catch (e: any) {
-    if (e !== 'cancel') ElMessage.error(e?.message || '删除失败');
-  }
-}
-
-async function exportArchiveZip(archiveId: string, jobId?: string) {
-  try {
-    const query = jobId ? `?jobId=${encodeURIComponent(jobId)}` : '';
-    await downloadApiFile(`/mt5/backtest/archives/${encodeURIComponent(archiveId)}/export${query}`, `mt5_archive_${archiveId}.zip`);
-  } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '导出归档失败');
-  }
-}
-
-function openImportDialog() {
-  Object.assign(importForm, {
-    name: '', versionTag: '', eaName: '', symbol: '', timeframe: '',
-    reportFilename: '', reportBase64: '', setFilename: '', setBase64: '',
-    eaSourceSnippet: '', notes: '', starred: true,
-  });
-  importDialogVisible.value = true;
-}
-
-async function onImportReportFile(ev: Event) {
-  const file = (ev.target as HTMLInputElement).files?.[0];
-  if (!file) return;
-  importForm.reportFilename = file.name;
-  importForm.reportBase64 = await readFileAsBase64(file);
-}
-
-async function onImportSetFile(ev: Event) {
-  const file = (ev.target as HTMLInputElement).files?.[0];
-  if (!file) return;
-  importForm.setFilename = file.name;
-  importForm.setBase64 = await readFileAsBase64(file);
-}
-
-async function submitManualImport() {
-  if (!importForm.reportBase64) {
-    ElMessage.warning('请先选择 MT5 回测报告文件');
-    return;
-  }
-  importing.value = true;
-  try {
-    const res = await apiRequest('/mt5/backtest/archives/import', 'POST', { ...importForm });
-    ElMessage.success(`手动存档成功: ${res.archiveId}`);
-    importDialogVisible.value = false;
-    await Promise.all([loadOverview(), loadArchives()]);
-    await onSelectArchiveFromTree(res.archiveId);
-  } catch (e: any) {
-    ElMessage.error(`导入失败: ${e.message}`);
-  } finally {
-    importing.value = false;
-  }
-}
-
-async function openEditDialog(row: any) {
-  const detail = await apiRequest(`/mt5/backtest/archives/${encodeURIComponent(row.archiveId)}`);
-  Object.assign(editForm, {
-    archiveId: row.archiveId,
-    name: row.name,
-    versionTag: row.versionTag || '',
-    tagsStr: (row.tags || []).join(', '),
-    notes: row.notes || '',
-    eaSourceSnippet: detail.eaSourceSnippet || '',
-  });
-  editDialogVisible.value = true;
-}
-
-async function saveEditArchive() {
-  savingEdit.value = true;
-  try {
-    await apiRequest(`/mt5/backtest/archives/${encodeURIComponent(editForm.archiveId)}`, 'PUT', {
-      name: editForm.name,
-      versionTag: editForm.versionTag,
-      tags: editForm.tagsStr.split(',').map((s: string) => s.trim()).filter(Boolean),
-      notes: editForm.notes,
-      eaSourceSnippet: editForm.eaSourceSnippet,
-    });
-    ElMessage.success('存档信息已更新');
-    editDialogVisible.value = false;
-    await loadArchives();
-    if (currentDetail.value?.summary?.archiveId === editForm.archiveId) {
-      await fetchArchiveDetail(editForm.archiveId);
-    }
-  } catch (e: any) {
-    ElMessage.error(e.message);
-  } finally {
-    savingEdit.value = false;
-  }
 }
 
 function syncCfgFormFromOverview() {
@@ -1517,25 +1216,6 @@ async function saveAutoCfg() {
   }
 }
 
-async function triggerAiReview(forceRefresh: boolean) {
-  const id = currentDetail.value?.summary?.archiveId;
-  if (!id) return;
-  runningAi.value = true;
-  try {
-    const res = await apiRequest(`/mt5/backtest/archives/${encodeURIComponent(id)}/ai-review`, 'POST', {
-      modelId: aiReq.modelId,
-      customFocus: aiReq.customFocus,
-      forceRefresh,
-    });
-    ElMessage.success(res.fromCache ? '命中确定性缓存，已加载 AI 诊断报告' : `AI 诊断完成（评级 ${res.review.overallGrade}）`);
-    await Promise.all([fetchArchiveDetail(id), loadArchives(), loadOverview()]);
-  } catch (e: any) {
-    ElMessage.error(`AI 诊断失败: ${e.message}`);
-  } finally {
-    runningAi.value = false;
-  }
-}
-
 function cloneArchiveToRunner() {
   if (!currentDetail.value) return;
   const s = currentDetail.value.summary;
@@ -1550,36 +1230,6 @@ function cloneArchiveToRunner() {
   testerTab.value = 'settings';
   activeTab.value = 'runner';
   ElMessage.info('已将该存档参数回填至底部设置与输入参数面板');
-}
-
-async function applySelectedAiParams(fillRunner: boolean) {
-  const id = currentDetail.value?.summary?.archiveId;
-  if (!id) return;
-  try {
-    const res = await apiRequest(`/mt5/backtest/archives/${encodeURIComponent(id)}/apply-ai-params`, 'POST', {
-      paramNames: selectedAiParamNames.value,
-    });
-    if (fillRunner) {
-      const s = currentDetail.value.summary;
-      jobForm.eaPath = s.eaPath || s.eaName;
-      jobForm.strategyId = s.strategyId || '';
-      jobForm.symbols = [s.symbol];
-      jobForm.timeframes = [s.timeframe];
-      jobForm.parentArchiveId = s.archiveId;
-      jobForm.name = `${s.eaName} · AI调优复跑`;
-      jobForm.parameters = res.parameters || [];
-      jobForm.notes = `采纳 AI 参数建议: ${(res.appliedChanges || []).map((c: any) => `${c.paramName}:${c.oldValue}->${c.newValue}`).join('; ')}`;
-      detailDrawerVisible.value = false;
-      testerTab.value = 'inputs';
-      activeTab.value = 'runner';
-      ElMessage.success(`已采纳 ${res.appliedChanges?.length || 0} 项参数建议并回填`);
-    } else {
-      downloadTextFile(`${res.eaName}_${res.symbol}_ai_tuned.set`, res.setContent || '');
-      ElMessage.success('已导出修改后的 .set 参数文件');
-    }
-  } catch (e: any) {
-    ElMessage.error(e.message);
-  }
 }
 
 async function syncAlpharsixShieldToLive() {
@@ -1609,46 +1259,10 @@ async function syncAlpharsixShieldToLive() {
   }
 }
 
-function onArchiveSelectionChange(rows: any[]) {
-  selectedCompareIds.value = rows.slice(0, 4).map((r) => r.archiveId);
-}
-
 async function goCompareSelected() {
   centerMode.value = 'compare';
   activeTab.value = 'compare';
   await runCompare();
-}
-
-async function runCompare() {
-  if (selectedCompareIds.value.length < 2) return;
-  comparing.value = true;
-  compareAiResult.value = null;
-  try {
-    compareData.value = await apiRequest('/mt5/backtest/compare', 'POST', {
-      archiveIds: selectedCompareIds.value,
-    });
-  } catch (e: any) {
-    ElMessage.error(`对比失败: ${e.message}`);
-  } finally {
-    comparing.value = false;
-  }
-}
-
-async function runCompareAi() {
-  if (selectedCompareIds.value.length < 2) return;
-  comparingAi.value = true;
-  try {
-    if (!compareData.value) await runCompare();
-    compareAiResult.value = await apiRequest('/mt5/backtest/compare/ai-review', 'POST', {
-      archiveIds: selectedCompareIds.value,
-      modelId: aiReq.modelId,
-    });
-    ElMessage.success('AI 多版本对比评审完成');
-  } catch (e: any) {
-    ElMessage.error(`AI 对比失败: ${e.message}`);
-  } finally {
-    comparingAi.value = false;
-  }
 }
 
 watch(() => store.mt5BtVersion, () => {
