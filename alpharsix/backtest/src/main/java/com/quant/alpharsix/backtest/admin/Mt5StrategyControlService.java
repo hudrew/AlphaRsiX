@@ -1,29 +1,16 @@
 package com.quant.alpharsix.backtest.admin;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
-import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
-import com.fasterxml.jackson.dataformat.yaml.YAMLGenerator;
-import com.quant.alpharsix.common.enums.MarketAlpharsix;
 import com.quant.alpharsix.common.enums.Timeframe;
 import com.quant.alpharsix.common.model.MultiTimeframeSnapshot;
 import com.quant.alpharsix.common.model.AlpharsixEvent;
-import com.quant.alpharsix.common.model.TimeframeAlpharsixState;
 import com.quant.alpharsix.common.spi.HotStateStore;
 import com.quant.alpharsix.common.spi.StrategyRouter;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
-import java.nio.file.StandardOpenOption;
-import java.time.Duration;
-import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.ArrayDeque;
@@ -42,7 +29,6 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
@@ -69,7 +55,7 @@ public final class Mt5StrategyControlService implements StrategyRouter, AutoClos
 
     private static final Set<String> VALID_GLOBAL_MODES = Set.of(MODE_ON, MODE_PAUSE_NEW, MODE_OFF);
     private static final Set<String> VALID_STRATEGY_MODES = Set.of(MODE_ON, MODE_PAUSE_NEW, MODE_OFF, MODE_AUTO_ALPHARSIX);
-    private static final String MOCK_ACCOUNT_ID = "DEMO_MOCK_88001";
+    static final String MOCK_ACCOUNT_ID = "DEMO_MOCK_88001";
     private static final int MAX_EQUITY_POINTS = 720;
     private static final int MAX_AUDIT_ENTRIES = 250;
     private static final long SSE_PNL_MIN_INTERVAL_MS = 1000L;
@@ -77,18 +63,10 @@ public final class Mt5StrategyControlService implements StrategyRouter, AutoClos
     public static final String REDIS_ACCOUNT_PREFIX = "mt5:account:";
     public static final String REDIS_POSITIONS_PREFIX = "mt5:positions:";
     public static final String REDIS_EQUITY_CURVES_KEY = "mt5:equity_curves";
-    private static final Duration EQUITY_CURVES_TTL = Duration.ofHours(48);
 
-    private static final ObjectMapper JSON = com.quant.alpharsix.ai.util.JsonYamlMappers.prettyJson();
-    private static final ObjectMapper COMPACT_JSON = com.quant.alpharsix.ai.util.JsonYamlMappers.json();
-    private static final ObjectMapper YAML = com.quant.alpharsix.ai.util.JsonYamlMappers.yaml();
-
-    private final Path configYamlPath;
-    private final Path auditJsonlPath;
-    private final Path equityCurvePath;
     private final AdminEventBus eventBus;
     private final Consumer<String> riskAlertSink;
-    private final HotStateStore hotStateStore;
+    private final Mt5StrategyControlPersistence persistence;
     private final Object stateLock = new Object();
     private final AtomicLong configVersion = new AtomicLong(1L);
     private long controlSequence;
@@ -133,15 +111,18 @@ public final class Mt5StrategyControlService implements StrategyRouter, AutoClos
             Consumer<String> riskAlertSink,
             HotStateStore hotStateStore
     ) {
-        this.configYamlPath = configYamlPath;
-        this.auditJsonlPath = outputDir.resolve("mt5_audit.jsonl");
-        this.equityCurvePath = outputDir.resolve("mt5_equity_curve.json");
         this.eventBus = eventBus;
         this.riskAlertSink = riskAlertSink;
-        this.hotStateStore = hotStateStore != null ? hotStateStore : HotStateStore.noop();
-        this.config = loadOrInitConfig();
-        loadAuditHistory();
-        loadEquityCurves();
+        this.persistence = new Mt5StrategyControlPersistence(
+                configYamlPath,
+                outputDir.resolve("mt5_audit.jsonl"),
+                outputDir.resolve("mt5_equity_curve.json"),
+                hotStateStore,
+                MAX_AUDIT_ENTRIES
+        );
+        this.config = this.persistence.loadOrInitConfig();
+        this.persistence.loadAuditHistory(this.auditLog);
+        this.persistence.loadEquityCurves(this.equityCurvesByAccount);
         scheduler.scheduleAtFixedRate(this::runPeriodicTick, 2, 2, TimeUnit.SECONDS);
     }
 
@@ -469,224 +450,22 @@ public final class Mt5StrategyControlService implements StrategyRouter, AutoClos
         long nowMs = System.currentTimeMillis();
         synchronized (stateLock) {
             refreshOnlineFlagsLocked(nowMs);
-
-            List<Map<String, Object>> accountSummaries = new ArrayList<>();
-            List<AccountRuntimeState> sortedAccounts = new ArrayList<>(accounts.values());
-            sortedAccounts.sort(Comparator.comparing(a -> a.accountId));
-
-            AccountRuntimeState activeAcc = null;
-            for (AccountRuntimeState a : sortedAccounts) {
-                Map<String, Object> sum = buildAccountSummary(a, nowMs);
-                accountSummaries.add(sum);
-                if (requestedAccountId != null && !requestedAccountId.isBlank()
-                        && requestedAccountId.equalsIgnoreCase(a.accountId)) {
-                    activeAcc = a;
-                }
-            }
-            if (activeAcc == null && !sortedAccounts.isEmpty()) {
-                activeAcc = sortedAccounts.stream().filter(a -> a.online).findFirst().orElse(sortedAccounts.get(0));
-            }
-
-            // Build magic -> strategy lookup
-            Map<Long, StrategyConfig> magicToStrategy = new HashMap<>();
-            for (StrategyConfig st : config.getStrategies()) {
-                magicToStrategy.put(st.getMagicNumber(), st);
-            }
-
-            // Aggregate per-strategy live stats from active account
-            Map<Long, List<PositionSnapshot>> posByMagic = new HashMap<>();
-            Map<Long, List<ClosedDealSnapshot>> dealsByMagic = new HashMap<>();
-            if (activeAcc != null) {
-                for (PositionSnapshot p : activeAcc.positions) {
-                    posByMagic.computeIfAbsent(p.getMagicNumber(), k -> new ArrayList<>()).add(p);
-                }
-                for (ClosedDealSnapshot d : activeAcc.closedDealsToday) {
-                    dealsByMagic.computeIfAbsent(d.getMagicNumber(), k -> new ArrayList<>()).add(d);
-                }
-            }
-
-            List<Map<String, Object>> strategyRows = new ArrayList<>();
-            for (StrategyConfig st : config.getStrategies()) {
-                EffectiveResolution res = resolveEffective(st, activeAcc);
-                List<PositionSnapshot> stPos = posByMagic.getOrDefault(st.getMagicNumber(), List.of());
-                List<ClosedDealSnapshot> stDeals = dealsByMagic.getOrDefault(st.getMagicNumber(), List.of());
-
-                double buyLots = 0.0, sellLots = 0.0, floatPnl = 0.0;
-                for (PositionSnapshot p : stPos) {
-                    if ("BUY".equalsIgnoreCase(p.getSide())) buyLots += p.getVolume();
-                    else sellLots += p.getVolume();
-                    floatPnl += p.netPnl();
-                }
-                double realizedToday = 0.0;
-                int wins = 0;
-                for (ClosedDealSnapshot d : stDeals) {
-                    double np = d.netPnl();
-                    realizedToday += np;
-                    if (np > 0.0001) wins++;
-                }
-
-                String actualMode = activeAcc != null && matchesAccount(st, activeAcc.accountId)
-                        ? activeAcc.reportedActualModes.get(st.getMagicNumber()) : null;
-                String syncStatus;
-                if (activeAcc == null || !activeAcc.online) {
-                    syncStatus = "OFFLINE";
-                } else if (actualMode == null) {
-                    syncStatus = "UNBOUND";
-                } else if (activeAcc.controlConfirmed && actualMode.equals(res.effectiveMode())) {
-                    syncStatus = "SYNCED";
-                } else {
-                    syncStatus = "SYNCING";
-                }
-
-                Map<String, Object> row = new LinkedHashMap<>();
-                row.put("strategyId", st.getStrategyId());
-                row.put("name", st.getName());
-                row.put("magicNumber", st.getMagicNumber());
-                row.put("symbol", st.getSymbol());
-                row.put("accountId", st.getAccountId());
-                row.put("desiredMode", st.getDesiredMode());
-                row.put("effectiveMode", res.effectiveMode());
-                row.put("effectiveModeCode", modeToCode(res.effectiveMode()));
-                row.put("effectiveReason", res.reason());
-                row.put("actualMode", actualMode);
-                row.put("syncStatus", syncStatus);
-                row.put("haltAutoPause", st.isHaltAutoPause());
-                row.put("alpharsixTimeframe", st.getAlpharsixTimeframe());
-                row.put("allowedAlpharsixs", new ArrayList<>(st.getAllowedAlpharsixs()));
-                row.put("dailyLossLimitUsd", st.getDailyLossLimitUsd());
-                row.put("notes", st.getNotes());
-                row.put("globalVarKey", "MR_MODE_" + st.getMagicNumber());
-                row.put("openPositionsCount", stPos.size());
-                row.put("buyLots", round2(buyLots));
-                row.put("sellLots", round2(sellLots));
-                row.put("netLots", round2(buyLots - sellLots));
-                row.put("floatingPnl", round2(floatPnl));
-                row.put("todayRealizedPnl", round2(realizedToday));
-                row.put("todayTotalPnl", round2(realizedToday + floatPnl));
-                row.put("todayTrades", stDeals.size());
-                row.put("todayWinRate", stDeals.isEmpty() ? null : round2((wins * 100.0) / stDeals.size()));
-                row.put("symbolAlpharsixs", buildSymbolAlpharsixBadges(st.getSymbol()));
-                strategyRows.add(row);
-            }
-
-            // Enriched open positions + per-symbol exposure
-            List<Map<String, Object>> positionRows = new ArrayList<>();
-            Map<String, double[]> exposureAgg = new LinkedHashMap<>(); // [buyLots, sellLots, floatPnl, count]
-            if (activeAcc != null) {
-                for (PositionSnapshot p : activeAcc.positions) {
-                    StrategyConfig matched = magicToStrategy.get(p.getMagicNumber());
-                    Map<String, Object> row = new LinkedHashMap<>();
-                    row.put("ticket", p.getTicket());
-                    row.put("magicNumber", p.getMagicNumber());
-                    row.put("strategyId", matched != null ? matched.getStrategyId() : "");
-                    row.put("strategyName", matched != null ? matched.getName() : ("Magic " + p.getMagicNumber()));
-                    row.put("symbol", p.getSymbol());
-                    row.put("side", p.getSide());
-                    row.put("volume", round2(p.getVolume()));
-                    row.put("openPrice", p.getOpenPrice());
-                    row.put("currentPrice", p.getCurrentPrice());
-                    row.put("sl", p.getSl());
-                    row.put("tp", p.getTp());
-                    row.put("profit", round2(p.getProfit()));
-                    row.put("swap", round2(p.getSwap()));
-                    row.put("commission", round2(p.getCommission()));
-                    row.put("netPnl", round2(p.netPnl()));
-                    row.put("pips", round1(p.getPips()));
-                    row.put("openTimeUtcMs", p.getOpenTimeUtcMs());
-                    row.put("holdingSec", p.getOpenTimeUtcMs() > 0 ? Math.max(0L, (nowMs - p.getOpenTimeUtcMs()) / 1000L) : 0L);
-                    row.put("comment", p.getComment() == null ? "" : p.getComment());
-                    positionRows.add(row);
-
-                    double[] agg = exposureAgg.computeIfAbsent(p.getSymbol(), k -> new double[4]);
-                    if ("BUY".equalsIgnoreCase(p.getSide())) agg[0] += p.getVolume();
-                    else agg[1] += p.getVolume();
-                    agg[2] += p.netPnl();
-                    agg[3] += 1;
-                }
-            }
-            positionRows.sort((a, b) -> Long.compare(
-                    ((Number) b.get("openTimeUtcMs")).longValue(),
-                    ((Number) a.get("openTimeUtcMs")).longValue()));
-
-            List<Map<String, Object>> exposureRows = new ArrayList<>();
-            for (Map.Entry<String, double[]> e : exposureAgg.entrySet()) {
-                double[] v = e.getValue();
-                Map<String, Object> er = new LinkedHashMap<>();
-                er.put("symbol", e.getKey());
-                er.put("buyLots", round2(v[0]));
-                er.put("sellLots", round2(v[1]));
-                er.put("netLots", round2(v[0] - v[1]));
-                er.put("floatingPnl", round2(v[2]));
-                er.put("positionCount", (int) v[3]);
-                exposureRows.add(er);
-            }
-
-            List<Map<String, Object>> closedDealRows = new ArrayList<>();
-            if (activeAcc != null) {
-                for (ClosedDealSnapshot d : activeAcc.closedDealsToday) {
-                    StrategyConfig matched = magicToStrategy.get(d.getMagicNumber());
-                    Map<String, Object> dr = new LinkedHashMap<>();
-                    dr.put("dealTicket", d.getDealTicket());
-                    dr.put("positionId", d.getPositionId());
-                    dr.put("magicNumber", d.getMagicNumber());
-                    dr.put("strategyName", matched != null ? matched.getName() : ("Magic " + d.getMagicNumber()));
-                    dr.put("symbol", d.getSymbol());
-                    dr.put("side", d.getSide());
-                    dr.put("volume", round2(d.getVolume()));
-                    dr.put("openPrice", d.getOpenPrice());
-                    dr.put("closePrice", d.getClosePrice());
-                    dr.put("profit", round2(d.getProfit()));
-                    dr.put("swap", round2(d.getSwap()));
-                    dr.put("commission", round2(d.getCommission()));
-                    dr.put("netPnl", round2(d.netPnl()));
-                    dr.put("closeTimeUtcMs", d.getCloseTimeUtcMs());
-                    dr.put("comment", d.getComment() == null ? "" : d.getComment());
-                    closedDealRows.add(dr);
-                }
-            }
-
-            List<EquityPoint> curve = activeAcc != null
-                    ? new ArrayList<>(equityCurvesByAccount.getOrDefault(activeAcc.accountId, List.of()))
-                    : List.of();
-
-            Map<String, Object> cfgView = new LinkedHashMap<>();
-            cfgView.put("globalMode", config.getGlobalMode());
-            cfgView.put("controlRearmRequired", activeAcc != null && activeAcc.rearmRequired);
-            cfgView.put("controlRearmAvailable", activeAcc != null && activeAcc.online
-                    && activeAcc.controlConfirmed && activeAcc.rearmRequired);
-            cfgView.put("heartbeatTimeoutSec", config.getHeartbeatTimeoutSec());
-            cfgView.put("maxDailyLossUsd", config.getMaxDailyLossUsd());
-            cfgView.put("maxDailyLossPct", config.getMaxDailyLossPct());
-            cfgView.put("autoPauseOnDailyLoss", config.isAutoPauseOnDailyLoss());
-            cfgView.put("pauseOnStaleMarketData", config.isPauseOnStaleMarketData());
-            cfgView.put("staleMarketDataSec", config.getStaleMarketDataSec());
-            cfgView.put("marketDataStale", marketDataStale);
-            cfgView.put("marketDataAgeSec", marketDataAgeSec >= 0 ? marketDataAgeSec : null);
-            cfgView.put("marketDataStaleReason", marketDataStaleReason);
-            cfgView.put("mockEnabled", config.isMockEnabled());
-            cfgView.put("configVersion", configVersion.get());
-            cfgView.put("tokenRequired", !expectedBridgeToken().isEmpty());
-
-            Map<String, Object> bridgeInfo = new LinkedHashMap<>();
-            bridgeInfo.put("heartbeatUrl", "http://127.0.0.1:8088/api/mt5/bridge/heartbeat");
-            bridgeInfo.put("directApiUrl", "http://127.0.0.1:8089/api/mt5/bridge/heartbeat");
-            bridgeInfo.put("tokenRequired", !expectedBridgeToken().isEmpty());
-            bridgeInfo.put("bridgeScriptPath", "scripts/mql5/AlpharsixBridgeEA.mq5");
-            bridgeInfo.put("includeHeaderPath", "scripts/mql5/AlpharsixSwitchClient.mqh");
-
-            Map<String, Object> out = new LinkedHashMap<>();
-            out.put("serverUtcMs", nowMs);
-            out.put("config", cfgView);
-            out.put("accounts", accountSummaries);
-            out.put("activeAccount", activeAcc != null ? buildAccountSummary(activeAcc, nowMs) : null);
-            out.put("strategies", strategyRows);
-            out.put("positions", positionRows);
-            out.put("symbolExposure", exposureRows);
-            out.put("closedDealsToday", closedDealRows);
-            out.put("equityCurve", curve);
-            out.put("auditLog", new ArrayList<>(auditLog));
-            out.put("bridgeInfo", bridgeInfo);
-            return out;
+            return Mt5StrategyOverviewBuilder.buildOverviewLocked(
+                    nowMs,
+                    requestedAccountId,
+                    config,
+                    configVersion.get(),
+                    !expectedBridgeToken().isEmpty(),
+                    marketDataStale,
+                    marketDataAgeSec,
+                    marketDataStaleReason,
+                    accounts,
+                    dailyLossTriggeredByAccount,
+                    latestSnapshotsBySymbol,
+                    equityCurvesByAccount,
+                    auditLog,
+                    this::resolveEffective
+            );
         }
     }
 
@@ -871,34 +650,7 @@ public final class Mt5StrategyControlService implements StrategyRouter, AutoClos
 
     public Map<String, Object> getMql5IntegrationSnippet() {
         synchronized (stateLock) {
-            StringBuilder vars = new StringBuilder();
-            for (StrategyConfig st : config.getStrategies()) {
-                vars.append("// ").append(st.getName()).append(" (").append(st.getSymbol())
-                        .append("): Magic=").append(st.getMagicNumber())
-                        .append(" -> GlobalVariable \"MR_MODE_").append(st.getMagicNumber()).append("\"\n");
-            }
-            String snippet = """
-                    // 1. 将 scripts/mql5/AlpharsixSwitchClient.mqh 复制到 MT5 的 MQL5/Include/ 目录
-                    // 2. 在你的业务 EA (.mq5) 顶部引入头文件：
-                    #include <AlpharsixSwitchClient.mqh>
-
-                    // 3. 保持已有持仓保护独立运行，在开仓前检查权限：
-                    void OnTick()
-                    {
-                       // ... 这里保留你原有的已有持仓止损 / 移动止盈管理逻辑 ...
-
-                       // 开新仓之前校验是否允许开单（PAUSE_NEW / HALT 熔断 / 日亏保护时自动拦截）
-                       if (!AlpharsixCanOpenNewTrade(InpMagic)) return;
-
-                       // ... 原有开新仓逻辑 ...
-                    }
-                    """;
-            Map<String, Object> res = new LinkedHashMap<>();
-            res.put("heartbeatUrl", "http://127.0.0.1:8088/api/mt5/bridge/heartbeat");
-            res.put("allowedUrlEntry", "http://127.0.0.1:8088");
-            res.put("strategyVarList", vars.toString());
-            res.put("mql5Snippet", snippet);
-            return res;
+            return Mt5StrategyOverviewBuilder.buildMql5IntegrationSnippet(config.getStrategies());
         }
     }
 
@@ -952,7 +704,7 @@ public final class Mt5StrategyControlService implements StrategyRouter, AutoClos
 
     // ==================== Effective Mode & Risk Helpers ====================
 
-    private record EffectiveResolution(String effectiveMode, String reason) {}
+    record EffectiveResolution(String effectiveMode, String reason) {}
 
     private EffectiveResolution resolveEffective(StrategyConfig st, AccountRuntimeState acc) {
         Mt5ModeResolver.AccountGuardContext accCtx = acc == null ? null : new Mt5ModeResolver.AccountGuardContext(
@@ -995,69 +747,6 @@ public final class Mt5StrategyControlService implements StrategyRouter, AutoClos
             if (d.getMagicNumber() == magic) sum += d.netPnl();
         }
         return sum;
-    }
-
-    private Map<String, Object> buildSymbolAlpharsixBadges(String symbol) {
-        Map<String, Object> badges = new LinkedHashMap<>();
-        MultiTimeframeSnapshot snap = latestSnapshotsBySymbol.get(normalizeSymbol(symbol));
-        if (snap == null || snap.states() == null) {
-            return badges;
-        }
-        for (Timeframe tf : List.of(Timeframe.MICRO, Timeframe.M15, Timeframe.H1, Timeframe.H4)) {
-            TimeframeAlpharsixState st = snap.states().get(tf);
-            if (st != null && st.alpharsix() != null) {
-                Map<String, Object> m = new LinkedHashMap<>();
-                m.put("alpharsix", st.alpharsix().name());
-                m.put("direction", st.direction() != null ? st.direction().name() : "NEUTRAL");
-                m.put("haltActive", snap.executionHaltActive() || st.alpharsix() == MarketAlpharsix.HALT);
-                badges.put(tf.name(), m);
-            }
-        }
-        return badges;
-    }
-
-    private Map<String, Object> buildAccountSummary(AccountRuntimeState acc, long nowMs) {
-        double dailyTotal = round2(acc.todayRealizedPnl + acc.floatingPnl);
-        double floatPct = acc.balance > 0 ? round2((acc.floatingPnl / acc.balance) * 100.0) : 0.0;
-        double dailyPct = acc.balance > 0 ? round2((dailyTotal / acc.balance) * 100.0) : 0.0;
-        double buyLots = 0.0, sellLots = 0.0;
-        for (PositionSnapshot p : acc.positions) {
-            if ("BUY".equalsIgnoreCase(p.getSide())) buyLots += p.getVolume();
-            else sellLots += p.getVolume();
-        }
-        Map<String, Object> m = new LinkedHashMap<>();
-        m.put("accountId", acc.accountId);
-        m.put("login", acc.login);
-        m.put("server", acc.server);
-        m.put("broker", acc.broker);
-        m.put("accountMode", acc.accountMode);
-        m.put("currency", acc.currency);
-        m.put("balance", round2(acc.balance));
-        m.put("equity", round2(acc.equity));
-        m.put("margin", round2(acc.margin));
-        m.put("freeMargin", round2(acc.freeMargin));
-        m.put("marginLevel", round2(acc.marginLevel));
-        m.put("floatingPnl", round2(acc.floatingPnl));
-        m.put("floatingPnlPct", floatPct);
-        m.put("todayRealizedPnl", round2(acc.todayRealizedPnl));
-        m.put("todayTotalPnl", dailyTotal);
-        m.put("todayTotalPnlPct", dailyPct);
-        m.put("todayTrades", acc.todayTrades);
-        m.put("todayWinCount", acc.todayWinCount);
-        m.put("todayLossCount", acc.todayLossCount);
-        m.put("todayWinRate", acc.todayTrades > 0 ? round2((acc.todayWinCount * 100.0) / acc.todayTrades) : null);
-        m.put("openPositionsCount", acc.positions.size());
-        m.put("totalLots", round2(buyLots + sellLots));
-        m.put("buyLots", round2(buyLots));
-        m.put("sellLots", round2(sellLots));
-        m.put("netLots", round2(buyLots - sellLots));
-        m.put("tradeAllowed", acc.tradeAllowed);
-        m.put("online", acc.online);
-        m.put("lastHeartbeatUtcMs", acc.lastHeartbeatUtcMs);
-        m.put("heartbeatAgeSec", acc.lastHeartbeatUtcMs > 0 ? Math.max(0L, (nowMs - acc.lastHeartbeatUtcMs) / 1000L) : -1L);
-        m.put("bridgeVersion", acc.bridgeVersion);
-        m.put("dailyLossBreached", dailyLossTriggeredByAccount.getOrDefault(acc.accountId, false));
-        return m;
     }
 
     private void refreshOnlineFlagsLocked(long nowMs) {
@@ -1157,165 +846,25 @@ public final class Mt5StrategyControlService implements StrategyRouter, AutoClos
                 auditLog.removeLast();
             }
         }
-        try {
-            if (auditJsonlPath.getParent() != null) {
-                Files.createDirectories(auditJsonlPath.getParent());
-            }
-            String line = COMPACT_JSON.writeValueAsString(entry) + "\n";
-            Files.writeString(auditJsonlPath, line, StandardCharsets.UTF_8,
-                    StandardOpenOption.CREATE, StandardOpenOption.APPEND);
-        } catch (Exception ex) {
-            log.warn("Failed to append MT5 audit log: {}", ex.getMessage());
-        }
+        persistence.appendAuditLine(entry);
     }
 
     // ==================== Persistence Helpers ====================
 
-    private Mt5StrategiesConfig loadOrInitConfig() {
-        try {
-            if (Files.exists(configYamlPath)) {
-                Mt5StrategiesConfig loaded = YAML.readValue(configYamlPath.toFile(), Mt5StrategiesConfig.class);
-                if (loaded != null) {
-                    normalizeConfig(loaded);
-                    return loaded;
-                }
-            }
-        } catch (Exception ex) {
-            log.warn("Failed to parse {}, falling back to defaults: {}", configYamlPath, ex.getMessage());
-        }
-        Mt5StrategiesConfig def = createDefaultConfig();
-        try {
-            if (configYamlPath.getParent() != null) {
-                Files.createDirectories(configYamlPath.getParent());
-            }
-            writeYamlAtomic(configYamlPath, def);
-        } catch (Exception ex) {
-            log.warn("Unable to persist default MT5 config: {}", ex.getMessage());
-        }
-        return def;
-    }
-
     private void saveConfigLocked() throws IOException {
-        normalizeConfig(this.config);
-        writeYamlAtomic(configYamlPath, this.config);
-    }
-
-    private void writeYamlAtomic(Path path, Mt5StrategiesConfig cfg) throws IOException {
-        com.quant.alpharsix.ai.util.JsonYamlMappers.writeYamlAtomic(path, cfg);
-    }
-
-    private void loadAuditHistory() {
-        if (!Files.exists(auditJsonlPath)) return;
-        try (var reader = Files.newBufferedReader(auditJsonlPath, StandardCharsets.UTF_8)) {
-            ArrayDeque<String> tail = new ArrayDeque<>(MAX_AUDIT_ENTRIES);
-            String raw;
-            while ((raw = reader.readLine()) != null) {
-                String trimmed = raw.trim();
-                if (trimmed.isEmpty()) continue;
-                if (tail.size() >= MAX_AUDIT_ENTRIES) {
-                    tail.pollFirst();
-                }
-                tail.addLast(trimmed);
-            }
-            for (String line : tail) {
-                try {
-                    AuditEntry e = COMPACT_JSON.readValue(line, AuditEntry.class);
-                    auditLog.addFirst(e);
-                } catch (Exception ignored) {
-                }
-            }
-        } catch (Exception ex) {
-            log.debug("Failed to load MT5 audit history: {}", ex.getMessage());
-        }
+        persistence.saveConfig(this.config);
     }
 
     private void mirrorAccountHotStateQuietly(
             AccountRuntimeState acc,
             String effectiveGlobalMode,
-            Map<String, String> effectiveModeNames
-    ) {
-        if (!hotStateStore.isAvailable() || acc == null || MOCK_ACCOUNT_ID.equals(acc.accountId)) return;
-        try {
-            long ttlSec = Math.max(60L, config.getHeartbeatTimeoutSec() * 3L);
-            Duration ttl = Duration.ofSeconds(ttlSec);
-            String accKey = REDIS_ACCOUNT_PREFIX + acc.accountId;
-            hotStateStore.hset(accKey, "online", String.valueOf(acc.online), ttl);
-            hotStateStore.hset(accKey, "server", acc.server != null ? acc.server : "", ttl);
-            hotStateStore.hset(accKey, "currency", acc.currency != null ? acc.currency : "USD", ttl);
-            hotStateStore.hset(accKey, "balance", String.valueOf(acc.balance), ttl);
-            hotStateStore.hset(accKey, "equity", String.valueOf(acc.equity), ttl);
-            hotStateStore.hset(accKey, "floatingPnl", String.valueOf(acc.floatingPnl), ttl);
-            hotStateStore.hset(accKey, "todayRealizedPnl", String.valueOf(acc.todayRealizedPnl), ttl);
-            hotStateStore.hset(accKey, "lastHeartbeatUtcMs", String.valueOf(acc.lastHeartbeatUtcMs), ttl);
-            hotStateStore.hset(accKey, "configVersion", String.valueOf(configVersion.get()), ttl);
-            hotStateStore.hset(accKey, "effectiveGlobalMode", effectiveGlobalMode != null ? effectiveGlobalMode : MODE_ON, ttl);
-            hotStateStore.hset(accKey, "effectiveModes", COMPACT_JSON.writeValueAsString(effectiveModeNames), ttl);
-            hotStateStore.hset(accKey, "reportedActualModes", COMPACT_JSON.writeValueAsString(acc.reportedActualModes), ttl);
-            hotStateStore.set(REDIS_POSITIONS_PREFIX + acc.accountId, COMPACT_JSON.writeValueAsString(acc.positions), ttl);
-        } catch (Exception ex) {
-            log.debug("Failed to mirror MT5 account hot state {} to {}: {}", acc.accountId, hotStateStore.backendName(), ex.getMessage());
-        }
-    }
-
-    private void loadEquityCurves() {
-        Map<String, List<EquityPoint>> loaded = null;
-        if (hotStateStore.isAvailable()) {
-            try {
-                Optional<String> raw = hotStateStore.get(REDIS_EQUITY_CURVES_KEY);
-                if (raw.isPresent() && !raw.get().isBlank()) {
-                    loaded = COMPACT_JSON.readValue(raw.get(), new TypeReference<>() {});
-                }
-            } catch (Exception ex) {
-                log.debug("Failed to load MT5 equity curves from {}: {}", hotStateStore.backendName(), ex.getMessage());
-            }
-        }
-        if (loaded == null && Files.exists(equityCurvePath)) {
-            try {
-                loaded = COMPACT_JSON.readValue(equityCurvePath.toFile(), new TypeReference<>() {});
-            } catch (Exception ex) {
-                log.debug("Failed to load MT5 equity curves from disk: {}", ex.getMessage());
-            }
-        }
-        if (loaded != null) {
-            String today = LocalDate.now(ZoneOffset.UTC).toString();
-            for (Map.Entry<String, List<EquityPoint>> e : loaded.entrySet()) {
-                if (MOCK_ACCOUNT_ID.equals(e.getKey())) continue;
-                List<EquityPoint> todayPts = new ArrayList<>();
-                for (EquityPoint pt : e.getValue()) {
-                    if (today.equals(pt.getUtcDay())) {
-                        todayPts.add(pt);
-                    }
-                }
-                if (!todayPts.isEmpty()) {
-                    equityCurvesByAccount.put(e.getKey(), todayPts);
-                }
-            }
-        }
+            Map<String, String> effectiveModeNames) {
+        persistence.mirrorAccountHotStateQuietly(
+                acc, config.getHeartbeatTimeoutSec(), configVersion.get(), effectiveGlobalMode, effectiveModeNames);
     }
 
     private void saveEquityCurvesQuietly() {
-        try {
-            Map<String, List<EquityPoint>> toSave = new LinkedHashMap<>();
-            for (Map.Entry<String, List<EquityPoint>> e : equityCurvesByAccount.entrySet()) {
-                if (!MOCK_ACCOUNT_ID.equals(e.getKey())) {
-                    toSave.put(e.getKey(), new ArrayList<>(e.getValue()));
-                }
-            }
-            if (hotStateStore.isAvailable()) {
-                try {
-                    hotStateStore.set(REDIS_EQUITY_CURVES_KEY, COMPACT_JSON.writeValueAsString(toSave), EQUITY_CURVES_TTL);
-                } catch (Exception ex) {
-                    log.debug("Failed to mirror MT5 equity curves to {}: {}", hotStateStore.backendName(), ex.getMessage());
-                }
-            }
-            if (equityCurvePath.getParent() != null) {
-                Files.createDirectories(equityCurvePath.getParent());
-            }
-            Path tmp = equityCurvePath.resolveSibling(equityCurvePath.getFileName() + ".tmp");
-            COMPACT_JSON.writeValue(tmp.toFile(), toSave);
-            Files.move(tmp, equityCurvePath, StandardCopyOption.REPLACE_EXISTING);
-        } catch (Exception ignored) {
-        }
+        persistence.saveEquityCurvesQuietly(equityCurvesByAccount);
     }
 
     private StrategyConfig findStrategyLocked(String strategyId) {
@@ -1328,79 +877,13 @@ public final class Mt5StrategyControlService implements StrategyRouter, AutoClos
         return null;
     }
 
-    private boolean matchesAccount(StrategyConfig st, String accountId) {
+    static boolean matchesAccount(StrategyConfig st, String accountId) {
         return st.getAccountId() == null || st.getAccountId().isBlank()
                 || st.getAccountId().equalsIgnoreCase(accountId);
     }
 
-    private static Mt5StrategiesConfig createDefaultConfig() {
-        Mt5StrategiesConfig cfg = new Mt5StrategiesConfig();
-        List<StrategyConfig> list = new ArrayList<>();
-
-        StrategyConfig s1 = new StrategyConfig();
-        s1.setStrategyId("xau-trend-1001");
-        s1.setName("黄金趋势突破 EA");
-        s1.setMagicNumber(1001L);
-        s1.setSymbol("XAUUSD");
-        s1.setDesiredMode(MODE_ON);
-        s1.setHaltAutoPause(true);
-        s1.setAlpharsixTimeframe("H1");
-        s1.setAllowedAlpharsixs(new ArrayList<>(List.of("HIGH_VOL_TREND", "NORMAL_MOMENTUM")));
-        s1.setDailyLossLimitUsd(250.0);
-        s1.setNotes("顺势单边突破策略，HALT 黑窗期自动禁止开新仓");
-        list.add(s1);
-
-        StrategyConfig s2 = new StrategyConfig();
-        s2.setStrategyId("xau-range-1002");
-        s2.setName("黄金震荡回归 EA");
-        s2.setMagicNumber(1002L);
-        s2.setSymbol("XAUUSD");
-        s2.setDesiredMode(MODE_PAUSE_NEW);
-        s2.setHaltAutoPause(true);
-        s2.setAlpharsixTimeframe("M15");
-        s2.setAllowedAlpharsixs(new ArrayList<>(List.of("LOW_VOL_RANGE")));
-        s2.setDailyLossLimitUsd(150.0);
-        s2.setNotes("震荡区间均值回归策略");
-        list.add(s2);
-
-        StrategyConfig s3 = new StrategyConfig();
-        s3.setStrategyId("usdjpy-swing-2001");
-        s3.setName("美日波段策略 EA");
-        s3.setMagicNumber(2001L);
-        s3.setSymbol("USDJPY");
-        s3.setDesiredMode(MODE_ON);
-        s3.setHaltAutoPause(true);
-        s3.setAlpharsixTimeframe("H1");
-        s3.setAllowedAlpharsixs(new ArrayList<>(List.of("HIGH_VOL_TREND", "NORMAL_MOMENTUM")));
-        s3.setDailyLossLimitUsd(200.0);
-        s3.setNotes("主流直盘 H1 波段跟踪策略");
-        list.add(s3);
-
-        cfg.setStrategies(list);
-        return cfg;
-    }
-
-    private static void normalizeConfig(Mt5StrategiesConfig cfg) {
-        cfg.setGlobalMode(normalizeGlobalMode(cfg.getGlobalMode()));
-        if (cfg.getHeartbeatTimeoutSec() < 4) cfg.setHeartbeatTimeoutSec(12);
-        if (cfg.getHeartbeatTimeoutSec() > 120) cfg.setHeartbeatTimeoutSec(120);
-        if (cfg.getStrategies() == null) cfg.setStrategies(new ArrayList<>());
-        for (StrategyConfig st : cfg.getStrategies()) {
-            st.setSymbol(normalizeSymbol(st.getSymbol()));
-            st.setDesiredMode(normalizeStrategyMode(st.getDesiredMode()));
-            st.setAlpharsixTimeframe(normalizeTimeframe(st.getAlpharsixTimeframe()));
-            if (st.getAllowedAlpharsixs() == null) {
-                st.setAllowedAlpharsixs(new ArrayList<>(List.of("HIGH_VOL_TREND")));
-            }
-        }
-    }
-
     private static Mt5StrategiesConfig deepCopyConfig(Mt5StrategiesConfig src) {
-        try {
-            return COMPACT_JSON.readValue(COMPACT_JSON.writeValueAsString(src), Mt5StrategiesConfig.class);
-        } catch (Exception ex) {
-            return src;
-        }
+        return Mt5StrategyControlPersistence.deepCopyConfig(src);
     }
 
     private static String resolveAccountId(HeartbeatPayload p) {
@@ -1432,7 +915,7 @@ public final class Mt5StrategyControlService implements StrategyRouter, AutoClos
         return MODE_OFF;
     }
 
-    private static String normalizeGlobalMode(Object raw) {
+    static String normalizeGlobalMode(Object raw) {
         String s = raw == null ? MODE_ON : String.valueOf(raw).trim().toUpperCase(Locale.ROOT);
         if (!VALID_GLOBAL_MODES.contains(s)) {
             throw new IllegalArgumentException("无效全局模式: " + raw + "（允许 ON / PAUSE_NEW / OFF）");
@@ -1454,7 +937,7 @@ public final class Mt5StrategyControlService implements StrategyRouter, AutoClos
         return ("LIVE".equals(u) || "REAL".equals(u)) ? "LIVE" : "DEMO";
     }
 
-    private static String normalizeSymbol(String raw) {
+    static String normalizeSymbol(String raw) {
         return raw == null ? "" : raw.trim().toUpperCase(Locale.ROOT);
     }
 
@@ -1464,7 +947,7 @@ public final class Mt5StrategyControlService implements StrategyRouter, AutoClos
         return ("SELL".equals(u) || "SHORT".equals(u) || "1".equals(u)) ? "SELL" : "BUY";
     }
 
-    private static String normalizeTimeframe(String raw) {
+    static String normalizeTimeframe(String raw) {
         if (raw == null || raw.isBlank()) return "H1";
         try {
             return Timeframe.valueOf(raw.trim().toUpperCase(Locale.ROOT)).name();
@@ -1491,11 +974,11 @@ public final class Mt5StrategyControlService implements StrategyRouter, AutoClos
         return fallback;
     }
 
-    private static double round1(double v) {
+    static double round1(double v) {
         return Math.round(v * 10.0) / 10.0;
     }
 
-    private static double round2(double v) {
+    static double round2(double v) {
         return Math.round(v * 100.0) / 100.0;
     }
 
@@ -1809,7 +1292,7 @@ public final class Mt5StrategyControlService implements StrategyRouter, AutoClos
         public void setReason(String reason) { this.reason = reason; }
     }
 
-    private static final class AccountRuntimeState {
+    static final class AccountRuntimeState {
         final String accountId;
         long login;
         String server = "";

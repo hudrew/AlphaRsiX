@@ -245,6 +245,28 @@ class Mt5StrategyControlTest {
         }
     }
 
+    @Test
+    @SuppressWarnings("unchecked")
+    void globalOffOverridesAllAndUnknownModesFailClosed(@TempDir Path tempDir) throws Exception {
+        try (AdminEventBus bus = new AdminEventBus();
+             Mt5StrategyControlService svc = new Mt5StrategyControlService(tempDir.resolve("mt5-strategies.yaml"), tempDir, bus)) {
+            assertThrows(IllegalArgumentException.class, () -> svc.updateGlobalSettings(Map.of("globalMode", "UNKNOWN_MODE")));
+            assertThrows(IllegalArgumentException.class, () -> svc.updateStrategyMode("xau-trend-1001", "FORCE_OPEN", "invalid"));
+
+            var hb = new Mt5StrategyControlService.HeartbeatPayload();
+            hb.setAccountId("DEMO_PRIORITY");
+            acknowledge(hb, svc.processHeartbeat(hb));
+            var paused = svc.processHeartbeat(hb);
+            svc.updateGlobalSettings(Map.of("globalMode", "OFF"));
+            acknowledge(hb, paused);
+            var respOff = svc.processHeartbeat(hb);
+            assertEquals(0, respOff.get("globalModeCode"));
+            Map<String, Integer> effOff = (Map<String, Integer>) respOff.get("effectiveModes");
+            assertEquals(0, effOff.get("1001"), "Global OFF must override strategy ON");
+            assertEquals(0, effOff.get("2001"), "Global OFF must override all strategies");
+        }
+    }
+
     @SuppressWarnings("unchecked")
     static void acknowledge(Mt5StrategyControlService.HeartbeatPayload hb, Map<String, Object> response) {
         hb.setControlAck((Long) response.get("controlId"));
