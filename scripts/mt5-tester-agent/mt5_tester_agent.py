@@ -19,6 +19,7 @@ import json
 import math
 import os
 import platform
+import re
 import shutil
 import socket
 import subprocess
@@ -409,6 +410,55 @@ def retry_report_upload(api: ApiClient, pending_report: Path) -> None:
     pending_report.unlink()
 
 
+def _resolve_metaeditor_exe(terminal_path: Path) -> Optional[Path]:
+    for name in ("MetaEditor64.exe", "metaeditor64.exe"):
+        candidate = terminal_path.parent / name
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _compile_mql5_portable(
+    terminal_path: Path,
+    main_mq5: Path,
+    compile_log_path: Path,
+    timeout_sec: int = 120,
+) -> tuple[bool, str]:
+    """Require a fresh zero-error compile summary and a fresh EX5 in Portable mode."""
+    metaeditor = _resolve_metaeditor_exe(terminal_path)
+    if metaeditor is None:
+        return False, "MetaEditor64.exe not found beside the Portable terminal"
+    ex5_path = main_mq5.with_suffix(".ex5")
+    try:
+        ex5_path.unlink(missing_ok=True)
+        compile_log_path.unlink(missing_ok=True)
+    except OSError as exc:
+        return False, f"Could not remove stale MetaEditor output: {exc}"
+    try:
+        cmd = [
+            str(metaeditor),
+            "/portable",
+            f"/compile:{to_windows_path(main_mq5)}",
+            f"/log:{to_windows_path(compile_log_path)}",
+        ]
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_sec)
+        if not compile_log_path.is_file():
+            return False, f"MetaEditor (exit {proc.returncode}) did not write a compile log"
+        raw = compile_log_path.read_bytes()
+        encoding = "utf-16" if raw.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig"
+        compile_log = raw.decode(encoding, errors="replace")
+        summaries = re.findall(r"^[ \t]*Result:[ \t]*(\d+)[ \t]+errors?\b", compile_log, re.I | re.M)
+        diagnostics = compile_log.strip()[-4000:]
+        # Windows MetaEditor can return 1 on success and 0 on failure.
+        if proc.returncode not in (0, 1) or not summaries or int(summaries[-1]) != 0:
+            return False, f"MetaEditor compile failed (exit {proc.returncode})\n{diagnostics}"
+        if not ex5_path.is_file() or ex5_path.stat().st_size == 0:
+            return False, f"MetaEditor (exit {proc.returncode}) did not write a nonempty EX5\n{diagnostics}"
+        return True, diagnostics
+    except (OSError, subprocess.SubprocessError) as exc:
+        return False, f"MetaEditor compile exception: {exc}"
+
+
 def run_alpha_rsi_compile_and_backtest_job(
     api: ApiClient,
     job: dict,
@@ -457,23 +507,14 @@ def run_alpha_rsi_compile_and_backtest_job(
             return False, f"红线拦截：禁止修改受保护 Core 或越界路径: {slot_rel}"
         slot_path.parent.mkdir(parents=True, exist_ok=True)
         slot_path.write_text(candidate_slot_source, encoding="utf-8")
-        metaeditor = terminal_path.parent / "metaeditor64.exe"
-        if not metaeditor.exists():
-            return True, "metaeditor64.exe not found; skipped local compilation"
         compile_log_path = tester_dir / f"compile_{job_id}.log"
         main_mq5 = ea_root / "Core" / "AlphaRsiMain.mq5"
-        try:
-            cmd = [
-                str(metaeditor),
-                f"/compile:{to_windows_path(main_mq5)}",
-                f"/log:{to_windows_path(compile_log_path)}",
-            ]
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=int(job.get("compileTimeoutSec", 120)))
-            c_log = compile_log_path.read_text(encoding="utf-16", errors="replace")[:4000] if compile_log_path.is_file() else ""
-            ok = (proc.returncode == 0) and ("0 errors" in c_log.lower() or not c_log.strip())
-            return ok, c_log
-        except Exception as exc:
-            return False, f"MetaEditor compile exception: {exc}"
+        return _compile_mql5_portable(
+            terminal_path,
+            main_mq5,
+            compile_log_path,
+            timeout_sec=int(job.get("compileTimeoutSec", 120)),
+        )
 
     if slot_rel and isinstance(slot_source, str) and slot_source.strip():
         slot_path = (ea_root / slot_rel).resolve()
@@ -651,19 +692,18 @@ def run_mt5_backtest_job(
                 return
             slot_path.parent.mkdir(parents=True, exist_ok=True)
             slot_path.write_text(slot_source, encoding="utf-8")
-            metaeditor = terminal_path.parent / "metaeditor64.exe"
-            if metaeditor.exists():
-                compile_log_path = tester_dir / f"compile_holdout_{job['jobId']}.log"
-                proc = subprocess.run(
-                    [str(metaeditor), f"/compile:{to_windows_path(ea_root / 'Core' / 'AlphaRsiMain.mq5')}", f"/log:{to_windows_path(compile_log_path)}"],
-                    capture_output=True, text=True, timeout=int(job.get("compileTimeoutSec", 120)),
-                )
-                c_log = compile_log_path.read_text(encoding="utf-16", errors="replace")[:4000] if compile_log_path.is_file() else ""
-                if proc.returncode != 0 or (c_log.strip() and "0 errors" not in c_log.lower()):
-                    api.post_json(f"/api/mt5/backtest/agent/jobs/{job['jobId']}/progress", {
-                        "agentId": job.get("agentId", ""), "status": "FAILED", "error": f"HOLDOUT 冠军插槽编译失败: {c_log[:300]}"
-                    })
-                    return
+            compile_log_path = tester_dir / f"compile_holdout_{job['jobId']}.log"
+            compile_ok, c_log = _compile_mql5_portable(
+                terminal_path,
+                ea_root / "Core" / "AlphaRsiMain.mq5",
+                compile_log_path,
+                timeout_sec=int(job.get("compileTimeoutSec", 120)),
+            )
+            if not compile_ok:
+                api.post_json(f"/api/mt5/backtest/agent/jobs/{job['jobId']}/progress", {
+                    "agentId": job.get("agentId", ""), "status": "FAILED", "error": f"HOLDOUT 冠军插槽编译失败: {c_log[:300]}"
+                })
+                return
 
     job_id = job["jobId"]
     agent_id = job.get("agentId", "")
