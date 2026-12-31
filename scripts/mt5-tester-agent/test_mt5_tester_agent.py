@@ -70,5 +70,118 @@ class ReportUploadTest(unittest.TestCase):
         self.assertEqual(1, len(list((self.root / "pending-jobs").glob("*/report-upload.json"))))
 
 
+class MetaEditorPortableCompileTest(unittest.TestCase):
+    def test_real_metaeditor_exit_code_1_with_zero_errors_and_ex5_passes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            terminal = root / "terminal64.exe"
+            terminal.touch()
+            (root / "MetaEditor64.exe").touch()
+            mq5 = root / "MQL5" / "Experts" / "AlphaRsi" / "Core" / "AlphaRsiMain.mq5"
+            mq5.parent.mkdir(parents=True)
+            mq5.write_text("// stub", encoding="utf-8")
+            log_path = root / "compile.log"
+
+            def fake_run(cmd, capture_output, text, timeout):
+                self.assertIn("/portable", cmd)
+                log_path.write_text(
+                    "including source.mqh\n" * 250 + "Result: 0 errors, 0 warnings, 500 ms elapsed\n",
+                    encoding="utf-16",
+                )
+                mq5.with_suffix(".ex5").write_bytes(b"EX5")
+                return SimpleNamespace(returncode=1)
+
+            with patch.object(agent, "to_windows_path", side_effect=str), patch.object(
+                agent.subprocess, "run", side_effect=fake_run
+            ):
+                ok, c_log = agent._compile_mql5_portable(terminal, mq5, log_path)
+            self.assertTrue(ok)
+            self.assertIn("0 errors", c_log)
+
+    def test_real_metaeditor_exit_code_0_with_compile_error_fails_even_with_stale_ex5(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            terminal = root / "terminal64.exe"
+            terminal.touch()
+            (root / "MetaEditor64.exe").touch()
+            mq5 = root / "MQL5" / "Experts" / "AlphaRsi" / "Core" / "AlphaRsiMain.mq5"
+            mq5.parent.mkdir(parents=True)
+            mq5.write_text("// broken", encoding="utf-8")
+            # Pre-existing stale .ex5 must be deleted before compilation
+            mq5.with_suffix(".ex5").write_bytes(b"STALE")
+            log_path = root / "compile.log"
+
+            def fake_run(cmd, capture_output, text, timeout):
+                log_path.write_bytes("Result: 1 errors, 0 warnings\r\n".encode("utf-16"))
+                return SimpleNamespace(returncode=0)
+
+            with patch.object(agent, "to_windows_path", side_effect=str), patch.object(
+                agent.subprocess, "run", side_effect=fake_run
+            ):
+                ok, c_log = agent._compile_mql5_portable(terminal, mq5, log_path)
+            self.assertFalse(ok)
+            self.assertFalse(mq5.with_suffix(".ex5").exists())
+            self.assertIn("1 errors", c_log)
+
+    def test_missing_metaeditor_fails_without_launching(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch.object(agent.subprocess, "run") as compile_run:
+                ok, c_log = agent._compile_mql5_portable(root / "terminal64.exe", root / "ea.mq5", root / "compile.log")
+            self.assertFalse(ok)
+            self.assertIn("not found", c_log)
+            compile_run.assert_not_called()
+
+    def test_locked_stale_output_fails_without_launching(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            terminal = root / "terminal64.exe"
+            (root / "MetaEditor64.exe").touch()
+            mq5 = root / "ea.mq5"
+            log_path = root / "compile.log"
+            real_unlink = Path.unlink
+            for locked_path in (mq5.with_suffix(".ex5"), log_path):
+                with self.subTest(locked=locked_path.name):
+                    locked_path.touch()
+
+                    def unlink(path, *, missing_ok=False):
+                        if path == locked_path:
+                            raise PermissionError("file locked")
+                        return real_unlink(path, missing_ok=missing_ok)
+
+                    with patch.object(Path, "unlink", unlink), patch.object(agent.subprocess, "run") as compile_run:
+                        ok, c_log = agent._compile_mql5_portable(terminal, mq5, log_path)
+                    self.assertFalse(ok)
+                    self.assertIn("Could not remove stale MetaEditor output", c_log)
+                    compile_run.assert_not_called()
+                    locked_path.unlink()
+
+    def test_compile_requires_exact_zero_summary_and_nonempty_artifact(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            terminal = root / "terminal64.exe"
+            (root / "MetaEditor64.exe").touch()
+            mq5 = root / "ea.mq5"
+            log_path = root / "compile.log"
+            for summary, artifact in (("Result: 10 errors, 0 warnings", b"EX5"),
+                                      ("note: 0 errors", b"EX5"),
+                                      ("Result: 0 errors, 0 warnings", None),
+                                      ("Result: 0 errors, 0 warnings", b"")):
+                with self.subTest(summary=summary, artifact=artifact):
+
+                    def fake_run(cmd, capture_output, text, timeout):
+                        log_path.write_text(summary, encoding="utf-8")
+                        if artifact is not None:
+                            mq5.with_suffix(".ex5").write_bytes(artifact)
+                        return SimpleNamespace(returncode=0)
+
+                    with patch.object(agent, "to_windows_path", side_effect=str), patch.object(
+                        agent.subprocess, "run", side_effect=fake_run
+                    ):
+                        ok, c_log = agent._compile_mql5_portable(terminal, mq5, log_path)
+                    self.assertFalse(ok)
+                    self.assertIn(summary, c_log)
+
+
 if __name__ == "__main__":
     unittest.main()
