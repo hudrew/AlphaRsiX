@@ -39,6 +39,11 @@
           </template>
         </el-table-column>
         <el-table-column prop="symbol" label="品种" width="85" />
+        <el-table-column label="周期" width="74">
+          <template #default="{ row }">
+            <el-tag size="small" type="info" effect="plain">{{ row.timeframe || 'M15' }}</el-tag>
+          </template>
+        </el-table-column>
         <el-table-column prop="evolutionLevel" label="层级" width="105" />
         <el-table-column label="隔断期" width="85">
           <template #default="{ row }">{{ row.embargoSec ?? 3600 }}s</template>
@@ -87,7 +92,7 @@
           </template>
         </el-table-column>
       </el-table>
-      <el-empty v-else description="暂无进化战役，请先在「Harness 配置」登记 EA Profile 后点击「新建战役」" />
+      <el-empty v-else description="暂无进化战役，请先在「① 策略资产与选参」登记 EA 策略并识别参数后点击「新建战役」" />
     </el-card>
 
     <!-- Frozen Policy & Split Snapshot of Selected Campaign -->
@@ -116,6 +121,15 @@
         </el-tag>
         <el-tag size="small" effect="plain">
           VALID: {{ fmtDate(selectedCampaign.validStartUtcMs) }} ~ {{ fmtDate(selectedCampaign.validEndUtcMs) }}
+        </el-tag>
+        <el-tag size="small" type="info" effect="plain">周期: {{ selectedCampaign.timeframe || 'M15' }}</el-tag>
+        <el-tag
+          v-if="selectedCampaign.targetParamKeys?.length"
+          size="small"
+          type="primary"
+          effect="plain"
+        >
+          研究参数 ({{ selectedCampaign.targetParamKeys.length }}): {{ selectedCampaign.targetParamKeys.slice(0, 4).join(', ') }}{{ selectedCampaign.targetParamKeys.length > 4 ? '...' : '' }}
         </el-tag>
         <el-tag size="small" type="info" effect="plain">WFA {{ selectedCampaign.wfaFolds }} 折</el-tag>
         <el-tag v-if="selectedCampaign.regimeFilter" size="small" type="success" effect="plain">
@@ -559,9 +573,13 @@ async function loadAll(silent = false): Promise<void> {
 }
 
 async function loadCampaignDetail(campaignId: string): Promise<void> {
-  const [t, m] = await Promise.all([fetchCampaignTrials(campaignId), fetchCampaignMemories(campaignId)]);
-  trials.value = t;
-  memories.value = m;
+  try {
+    const [t, m] = await Promise.all([fetchCampaignTrials(campaignId), fetchCampaignMemories(campaignId)]);
+    trials.value = t;
+    memories.value = m;
+  } catch (err: unknown) {
+    ElMessage.error(err instanceof Error ? err.message : '加载战役试错与记忆详情失败');
+  }
 }
 
 function onSelectCampaign(row: CampaignRecord | null): void {
@@ -590,10 +608,14 @@ watch(
 );
 
 async function onCampaignCreated(created: CampaignRecord): Promise<void> {
-  await store.refreshArenaData();
-  await store.refreshHealth(true);
-  selectedCampaignId.value = created.campaignId;
-  await loadCampaignDetail(created.campaignId);
+  try {
+    await store.refreshArenaData();
+    await store.refreshHealth(true);
+    selectedCampaignId.value = created.campaignId;
+    await loadCampaignDetail(created.campaignId);
+  } catch (err: unknown) {
+    ElMessage.error(err instanceof Error ? err.message : '刷新新建战役状态失败');
+  }
 }
 
 onMounted(() => {

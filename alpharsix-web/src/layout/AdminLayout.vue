@@ -79,7 +79,6 @@
             <div v-if="favoriteStore.favoriteLeaves.length === 0" class="fav-empty-hint">
               暂无常用菜单
             </div>
-
           </el-sub-menu>
 
           <template v-for="domain in filteredMenuTree" :key="domain.key">
@@ -174,7 +173,8 @@
           <button
             class="icon-btn"
             :title="collapsed ? '展开侧边栏' : '收起侧边栏'"
-            :aria-expanded="!collapsed" aria-controls="workspace-navigation"
+            :aria-expanded="!collapsed"
+            aria-controls="workspace-navigation"
             @click="collapsed = !collapsed"
           >
             <el-icon><Expand v-if="collapsed" /><Fold v-else /></el-icon>
@@ -199,129 +199,7 @@
         </div>
 
         <div class="hdr-right">
-          <!-- REAL-TIME K-LINE STREAM PILL + 1-CLICK SYNC -->
-          <div class="status-cluster">
-            <el-popover placement="bottom-end" :width="356" trigger="click">
-              <template #reference>
-                <button
-                  class="stream-pill"
-                  :class="`ds-${activeDsStatus}`"
-                  title="点击切换 K 线数据源、自动刷新频率或排查健康"
-                >
-                  <span class="live-dot" :class="{ pulsing: store.livePollSec > 0 }" />
-                  <span class="stream-state">{{ store.livePollSec > 0 ? 'LIVE' : '静态' }}</span>
-                  <span class="stream-sep" />
-                  <span class="ds-name">{{ activeDsShortName }}</span>
-                  <span v-if="store.livePollSec > 0" class="stream-rate mono">{{ store.livePollSec }}s</span>
-                </button>
-              </template>
-
-              <div class="ds-pop">
-                <div class="ds-pop-hdr">
-                  <div>
-                    <div class="ds-pop-title">实时行情流与数据源</div>
-                    <div class="ds-pop-sub">
-                      当前: <b>{{ activeDsName }}</b>
-                      <span v-if="activeDsLatency != null" class="mono"> · {{ activeDsLatency }}ms</span>
-                    </div>
-                  </div>
-                  <el-button
-                    link
-                    type="primary"
-                    size="small"
-                    @click="router.push({ path: '/external-sources', query: { tab: 'kline' } })"
-                  >
-                    管理中心 →
-                  </el-button>
-                </div>
-
-                <div class="ds-pop-section">
-                  <div class="ds-pop-lbl">自动轮询刷新</div>
-                  <el-radio-group
-                    :model-value="store.livePollSec"
-                    size="small"
-                    @change="(v: any) => store.setLivePollSec(Number(v))"
-                  >
-                    <el-radio-button :value="15">15s</el-radio-button>
-                    <el-radio-button :value="30">30s</el-radio-button>
-                    <el-radio-button :value="60">60s</el-radio-button>
-                    <el-radio-button :value="0">暂停</el-radio-button>
-                  </el-radio-group>
-                </div>
-
-                <div class="ds-pop-toggle">
-                  <span>异常自动故障切换</span>
-                  <el-switch
-                    :model-value="autoSwitchOn"
-                    size="small"
-                    @change="(v: any) => store.toggleAutoSwitch(Boolean(v))"
-                  />
-                </div>
-
-                <div class="ds-pop-list">
-                  <div
-                    v-for="src in enabledDataSources"
-                    :key="src.id"
-                    class="ds-pop-row"
-                    :class="{ active: src.active }"
-                  >
-                    <div class="ds-pop-row-left">
-                      <span class="ds-dot" :class="`dot-${src.health?.status || 'UNKNOWN'}`" />
-                      <div>
-                        <div class="ds-pop-row-name">
-                          {{ src.name }}
-                          <el-tag v-if="src.active" size="small" type="success" style="margin-left: 4px">活跃</el-tag>
-                        </div>
-                        <div class="ds-pop-row-meta mono">
-                          P{{ src.priority }} · {{ src.type }}
-                          <span v-if="src.health?.latencyMs != null"> · {{ src.health.latencyMs }}ms</span>
-                        </div>
-                      </div>
-                    </div>
-                    <el-button
-                      v-if="!src.active"
-                      size="small"
-                      type="primary"
-                      plain
-                      :loading="store.switchingDataSource"
-                      @click="store.switchDataSource(src.id, true)"
-                    >
-                      切换
-                    </el-button>
-                  </div>
-                </div>
-
-                <div class="ds-pop-foot">
-                  <el-button
-                    size="small"
-                    :loading="store.checkingDataSources"
-                    @click="store.runDataSourcesHealthCheck(false)"
-                  >
-                    仅检查健康
-                  </el-button>
-                  <el-button
-                    size="small"
-                    type="primary"
-                    :loading="store.syncingLive"
-                    @click="store.syncFreeApiNow()"
-                  >
-                    立即拉取 K 线
-                  </el-button>
-                </div>
-              </div>
-            </el-popover>
-
-            <el-tooltip content="立即同步实时行情" placement="bottom">
-              <button
-                class="icon-btn sync-btn"
-                :class="{ spinning: store.syncingLive }"
-                :disabled="store.syncingLive"
-                @click="store.syncFreeApiNow()"
-              >
-                <el-icon><Refresh /></el-icon>
-              </button>
-            </el-tooltip>
-          </div>
+          <AdminDataSourcePopover />
 
           <!-- MT5 LIVE PNL MINI PILL -->
           <el-tooltip
@@ -375,47 +253,18 @@
       </el-header>
 
       <!-- COMPACT TAGSVIEW MULTI-TAB BAR -->
-      <div class="tags-view-bar" role="tablist" aria-label="已打开视图页签">
-        <div class="tags-scroll">
-          <button
-            v-for="tag in visitedTabs"
-            :key="tag.key"
-            type="button"
-            role="tab"
-            class="tag-tab"
-            :class="{ active: tag.key === activeTabKey }"
-            @click="activateVisitedTab(tag)"
-            @click.middle.prevent="!tag.pinned && closeTab(tag.key)"
-          >
-            <span class="tag-tab-dot" />
-            <span class="tag-tab-label">{{ tag.label }}</span>
-            <span
-              v-if="!tag.pinned"
-              class="tag-tab-close"
-              title="关闭页签"
-              @click.stop="closeTab(tag.key)"
-            >
-              ×
-            </span>
-          </button>
-        </div>
-
-        <el-dropdown trigger="click" size="small" @command="onTagAction">
-          <button type="button" class="tags-more-btn" title="页签操作">
-            <el-icon><ArrowDown /></el-icon>
-          </button>
-          <template #dropdown>
-            <el-dropdown-menu>
-              <el-dropdown-item command="close-others">关闭其他页签</el-dropdown-item>
-              <el-dropdown-item command="close-right">关闭右侧页签</el-dropdown-item>
-              <el-dropdown-item command="close-all">关闭全部非固定页签</el-dropdown-item>
-            </el-dropdown-menu>
-          </template>
-        </el-dropdown>
-      </div>
+      <AdminTagsBar
+        :visited-tabs="visitedTabs"
+        :active-tab-key="activeTabKey"
+        @activate="activateVisitedTab"
+        @close="closeTab"
+        @action="onTagAction"
+      />
 
       <el-main class="admin-main">
-        <router-view />
+        <AppErrorBoundary :reset-key="route.fullPath">
+          <router-view />
+        </AppErrorBoundary>
       </el-main>
     </el-container>
 
@@ -425,171 +274,14 @@
     <!-- FAVORITE MENU CONFIGURATION MODAL -->
     <FavoriteMenuDialog v-model="favoriteStore.dialogOpen" />
 
-    <!-- GLOBAL MODAL: SUBMIT NEW ENGINE BACKTEST TASK -->
-    <el-dialog v-model="store.newTaskDialogOpen" title="提交引擎离线评估任务（全 8 周期）" width="620px">
-      <el-form :model="taskForm" label-width="130px" label-position="top">
-        <el-form-item label="选择回测品种（可多选）">
-          <el-checkbox-group v-model="taskForm.symbols">
-            <el-checkbox
-              v-for="sym in allInstrumentSymbols"
-              :key="sym"
-              :label="sym"
-              :value="sym"
-            />
-          </el-checkbox-group>
-        </el-form-item>
-        <div class="form-row-2">
-          <el-form-item label="行情数据源">
-            <el-select v-model="taskForm.sourceMode" style="width: 100%">
-              <el-option label="内置多形态合成演示流 (Synthetic)" value="SYNTHETIC" />
-              <el-option label="真实 MT5 Tick CSV (/data/ticks)" value="CSV" />
-            </el-select>
-          </el-form-item>
-          <el-form-item label="AI 认知模式">
-            <el-select v-model="taskForm.aiMode" style="width: 100%">
-              <el-option label="mock (零外网确定性 Graph)" value="mock" />
-              <el-option label="off (纯量化对照组)" value="off" />
-              <el-option label="cache-only (仅命中缓存)" value="cache-only" />
-              <el-option label="live (DashScope/OpenAI/Ollama)" value="live" />
-            </el-select>
-          </el-form-item>
-          <el-form-item label="合成流模拟时长 (小时)">
-            <el-input-number v-model="taskForm.demoHours" :min="4" :max="720" style="width: 100%" />
-          </el-form-item>
-          <el-form-item label="并行线程数 (--threads)">
-            <el-input-number v-model="taskForm.threads" :min="1" :max="8" style="width: 100%" />
-          </el-form-item>
-        </div>
-        <el-checkbox v-model="taskForm.exportFeatures">同时导出全周期特征明细 feature_snapshots.csv</el-checkbox>
-      </el-form>
-      <template #footer>
-        <el-button @click="store.newTaskDialogOpen = false">取消</el-button>
-        <el-button type="primary" :loading="submittingTask" @click="submitTask">立即提交后台执行</el-button>
-      </template>
-    </el-dialog>
-
-    <!-- GLOBAL DRAWER: LIGHTWEIGHT REAL-TIME ALERTS INBOX (TOP 20) -->
-    <el-drawer v-model="store.alertDrawerOpen" title="实时提醒收件箱（最近 20 条）" size="440px">
-      <div class="alert-pref-bar">
-        <el-switch v-model="store.alertSoundEnabled" size="small" active-text="提示音" />
-        <el-switch
-          :model-value="store.desktopNotifyEnabled"
-          size="small"
-          active-text="桌面通知"
-          @change="(v: any) => store.toggleDesktopNotify(Boolean(v))"
-        />
-        <el-button size="small" link type="primary" style="margin-left: auto" @click="goToAlertManager">
-          完整处置与胜率 →
-        </el-button>
-      </div>
-      <div class="drawer-scope-note">
-        <span v-if="store.alertConfig?.enabled === false" class="text-danger">提醒已暂停</span>
-        <span v-else-if="store.alertConfig?.monitoredSymbols?.length">
-          监控品种: {{ store.alertConfig.monitoredSymbols.join(', ') }}
-        </span>
-        <span v-else>监控范围: 全部品种</span>
-      </div>
-      <div class="drawer-filters">
-        <el-select v-model="alertSymFilter" size="small" style="flex: 1">
-          <el-option label="全部品种" value="ALL" />
-          <el-option v-for="s in store.activeSymbols" :key="s" :label="s" :value="s" />
-        </el-select>
-        <el-select v-model="alertSevFilter" size="small" style="width: 115px">
-          <el-option label="全部级别" value="ALL" />
-          <el-option label="高优先级" value="HIGH" />
-          <el-option label="中优先级" value="MEDIUM" />
-          <el-option label="一般提示" value="INFO" />
-        </el-select>
-      </div>
-      <div class="drawer-list">
-        <el-empty v-if="filteredAlertList.length === 0" description="暂无符合条件的实时提醒" />
-        <div
-          v-for="sig in filteredAlertList.slice(0, 20)"
-          :key="sig.alertId"
-          class="alert-card"
-          :class="`sev-${sig.severity}`"
-          @click="jumpFromAlert(sig)"
-        >
-          <div class="ai-card-top">
-            <div class="alert-card-title-row">
-              <el-tag
-                size="small"
-                :type="sig.severity === 'HIGH' ? 'danger' : (sig.severity === 'MEDIUM' ? 'warning' : 'info')"
-              >
-                {{ sig.severity }}
-              </el-tag>
-              <b>{{ sig.title }}</b>
-            </div>
-            <el-tag v-if="sig.alpharsixAligned" size="small" type="success">顺势共振</el-tag>
-          </div>
-          <div class="ai-reason">{{ sig.message }}</div>
-          <div class="ai-foot mono">
-            {{ formatBjt(sig.utcTimestampMs) }} BJT · {{ sig.symbol }} {{ tfLabel(sig.timeframe) }} ·
-            价格 {{ sig.triggerPrice }} · 点击看图 →
-          </div>
-        </div>
-      </div>
-    </el-drawer>
-
-    <!-- GLOBAL DRAWER: LIGHTWEIGHT AI INSIGHTS INBOX (TOP 20) -->
-    <el-drawer v-model="store.aiDrawerOpen" title="AI 研判动态（最近 20 条）" size="440px">
-      <CopilotPagePanel :route-name="route.name" :active="store.aiDrawerOpen" />
-      <div class="alert-pref-bar">
-        <span class="drawer-scope-note" style="margin: 0">快速预览近期 AI 灰区复核与结构结论</span>
-        <el-button size="small" link type="primary" style="margin-left: auto" @click="goToAiAudit">
-          完整审计与归因 →
-        </el-button>
-      </div>
-      <div class="drawer-filters">
-        <el-select v-model="aiFilterSym" size="small" style="flex: 1">
-          <el-option label="全部品种" value="ALL" />
-          <el-option v-for="s in store.activeSymbols" :key="s" :label="s" :value="s" />
-        </el-select>
-        <el-select v-model="aiFilterTf" size="small" style="width: 120px">
-          <el-option label="全部周期" value="ALL" />
-          <el-option v-for="tf in TFS" :key="tf" :label="tfLabel(tf)" :value="tf" />
-        </el-select>
-      </div>
-      <div class="drawer-list">
-        <el-empty v-if="filteredAiList.length === 0" description="暂无符合条件的 AI 研判记录" />
-        <div
-          v-for="(item, idx) in filteredAiList.slice(0, 20)"
-          :key="idx"
-          class="ai-card"
-          :class="{ veto: item.vetoRecommended }"
-        >
-          <div class="ai-card-top">
-            <b>{{ item.symbol }} · {{ tfLabel(item.timeframe) }}</b>
-            <el-tag :type="item.vetoRecommended ? 'warning' : 'success'" size="small">
-              {{ item.vetoRecommended ? '灰区否决建议' : (item.agreeWithQuant ? '认同量化' : '结构修正') }}
-            </el-tag>
-          </div>
-          <div class="ai-verdict">
-            AI 判定: <b>{{ item.aiAlpharsix }}</b> ({{ DIR_ICON[item.aiDirection] || '—' }}) · 置信度 {{ Math.round(item.aiConfidence * 100) }}%
-          </div>
-          <div class="ai-tags">
-            <span v-for="p in item.keyPatterns" :key="p" class="ai-pattern-pill">{{ p }}</span>
-          </div>
-          <div class="ai-reason">{{ item.reasoningSummary }}</div>
-          <div class="ai-foot mono">
-            {{ formatUtc(item.utcTimestampMs) }} UTC · {{ item.provider }}/{{ item.model }} ·
-            {{ item.fromCache ? 'SHA256 缓存' : `${item.latencyMs}ms` }}
-          </div>
-        </div>
-      </div>
-    </el-drawer>
-
-    <!-- GLOBAL MODAL: MARKDOWN REPORT PREVIEW -->
-    <el-dialog v-model="store.reportDialogOpen" :title="store.reportTitle" width="880px">
-      <pre class="code-block" style="max-height: 68vh">{{ store.reportMarkdown }}</pre>
-    </el-dialog>
+    <!-- GLOBAL MODALS & DRAWERS -->
+    <AdminGlobalDrawers />
   </el-container>
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed, watch, onMounted, onUnmounted } from 'vue';
+import { ref, computed, watch, onMounted, onUnmounted } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { ElMessage } from 'element-plus';
 import { useAlpharsixStore } from '@/stores/alpharsixStore';
 import { useAlphaRsiStore } from '@/stores/alphaRsiStore';
 import { useThemeStore } from '@/stores/themeStore';
@@ -599,7 +291,6 @@ import {
   toFavMenuIndex,
   useFavoriteMenuStore,
 } from '@/stores/favoriteMenuStore';
-import { apiRequest, TFS, tfLabel, DIR_ICON, formatUtc, formatBjt } from '@/api/client';
 import {
   ADMIN_MENU_TREE,
   buildMenuTarget,
@@ -611,15 +302,10 @@ import {
 } from '@/config/adminMenu';
 import CommandPalette from '@/components/CommandPalette.vue';
 import FavoriteMenuDialog from '@/components/FavoriteMenuDialog.vue';
-import CopilotPagePanel from '@/components/CopilotPagePanel.vue';
-
-interface VisitedTab {
-  key: string;
-  label: string;
-  path: string;
-  tab?: string;
-  pinned?: boolean;
-}
+import AppErrorBoundary from '@/components/AppErrorBoundary.vue';
+import AdminDataSourcePopover from '@/components/layout/AdminDataSourcePopover.vue';
+import AdminTagsBar, { type VisitedTab } from '@/components/layout/AdminTagsBar.vue';
+import AdminGlobalDrawers from '@/components/layout/AdminGlobalDrawers.vue';
 
 const route = useRoute();
 const router = useRouter();
@@ -647,13 +333,7 @@ watch(() => route.fullPath, () => { mobileWorkspaceCollapsed.value = true; });
 const menuFilter = ref('');
 const cmdOpen = ref(false);
 const activeFromFavKey = ref<string | null>(null);
-
 const utcClock = ref('--:--:-- UTC');
-const submittingTask = ref(false);
-const aiFilterSym = ref('ALL');
-const aiFilterTf = ref('ALL');
-const alertSymFilter = ref('ALL');
-const alertSevFilter = ref('ALL');
 
 const leafIndexMap = new Map(flattenMenuLeaves().map((leaf) => [leaf.key, leaf]));
 
@@ -885,79 +565,10 @@ function onTagAction(cmd: string) {
   }
 }
 
-const taskForm = reactive({
-  symbols: ['XAUUSD', 'EURUSD', 'USDJPY', 'GBPJPY'],
-  sourceMode: 'SYNTHETIC',
-  aiMode: 'mock',
-  demoHours: 48,
-  threads: 4,
-  exportFeatures: false
-});
-
-const activeDs = computed(() => store.dataSourcesState?.activeSource || store.sysStatus?.activeKlineSource || null);
-const activeDsName = computed(() => activeDs.value?.name || 'Yahoo Finance 主节点');
-const activeDsShortName = computed(() => {
-  const n = activeDsName.value;
-  return n.length > 13 ? n.slice(0, 13) + '…' : n;
-});
-const activeDsStatus = computed(() => String(activeDs.value?.status || 'UNKNOWN').toLowerCase());
-const activeDsLatency = computed(() => activeDs.value?.latencyMs ?? null);
-const autoSwitchOn = computed(() =>
-  store.dataSourcesState
-    ? Boolean(store.dataSourcesState.autoSwitchEnabled)
-    : Boolean(store.sysStatus?.activeKlineSource?.autoSwitchEnabled ?? true)
-);
-const enabledDataSources = computed<any[]>(() =>
-  (store.dataSourcesState?.sources || []).filter((s: any) => s.enabled)
-);
-const allInstrumentSymbols = computed(() =>
-  store.instruments.length > 0
-    ? store.instruments.map((i: any) => i.symbol)
-    : ['XAUUSD', 'EURUSD', 'USDJPY', 'GBPJPY']
-);
-
-const filteredAlertList = computed(() =>
-  store.activeLiveAlerts.filter((a) => {
-    if (alertSymFilter.value !== 'ALL' && a.symbol !== alertSymFilter.value) return false;
-    if (alertSevFilter.value !== 'ALL' && a.severity !== alertSevFilter.value) return false;
-    return true;
-  })
-);
-
 function openAlertDrawer() {
   store.alertDrawerOpen = true;
   store.markAlertsRead();
 }
-
-function goToAlertManager() {
-  store.alertDrawerOpen = false;
-  void router.push({ path: '/alerts', query: { tab: 'history' } });
-}
-
-function goToAiAudit() {
-  store.aiDrawerOpen = false;
-  void router.push({ path: '/ai-center', query: { tab: 'audit' } });
-}
-
-function jumpFromAlert(sig: any) {
-  store.selectedChartSymbol = sig.symbol;
-  store.selectedChartTf = sig.timeframe;
-  store.alertDrawerOpen = false;
-  void router.push('/chart');
-}
-
-const filteredAiList = computed(() => {
-  let rows: any[] = [];
-  for (const [sym, list] of Object.entries(store.allAiAssessments)) {
-    if (aiFilterSym.value === 'ALL' || aiFilterSym.value === sym) {
-      rows = rows.concat(list);
-    }
-  }
-  if (aiFilterTf.value !== 'ALL') {
-    rows = rows.filter((x) => x.timeframe === aiFilterTf.value);
-  }
-  return rows.sort((a, b) => b.utcTimestampMs - a.utcTimestampMs);
-});
 
 function onGlobalKeydown(e: KeyboardEvent) {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
@@ -977,6 +588,7 @@ const onVisibilityChange = () => {
     void alphaRsiStore.refreshHealth(true);
   }
 };
+
 onMounted(() => {
   store.bootstrap();
   void favoriteStore.loadFromServer();
@@ -1004,26 +616,6 @@ onUnmounted(() => {
   mobileMedia?.removeEventListener('change', onWorkspaceViewportChange);
   store.dispose();
 });
-
-async function submitTask() {
-  if (taskForm.symbols.length === 0) {
-    ElMessage.warning('请至少选择一个品种');
-    return;
-  }
-  submittingTask.value = true;
-  try {
-    const res = await apiRequest('/tasks', 'POST', { ...taskForm });
-    ElMessage.success(`已提交后台回测任务 ${res.taskId}`);
-    store.newTaskDialogOpen = false;
-    store.markTasksSubmitted();
-    await store.refreshRunsAndTasks();
-    void router.push({ path: '/tasks', query: { tab: 'queue' } });
-  } catch (e: any) {
-    ElMessage.error(`提交失败: ${e.message}`);
-  } finally {
-    submittingTask.value = false;
-  }
-}
 </script>
 
 <style scoped>
@@ -1357,91 +949,6 @@ async function submitTask() {
   margin: 0 2px;
 }
 
-/* TagsView Bar */
-.tags-view-bar {
-  height: 34px;
-  background: var(--bg-card);
-  border-bottom: 1px solid var(--border-hairline);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 0 12px;
-  gap: 8px;
-  flex-shrink: 0;
-}
-.tags-scroll {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  overflow-x: auto;
-  scrollbar-width: none;
-  flex: 1;
-  min-width: 0;
-}
-.tags-scroll::-webkit-scrollbar { display: none; }
-.tag-tab {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 24px;
-  padding: 0 9px;
-  border-radius: 6px;
-  border: 1px solid var(--border-hairline);
-  background: var(--bg-subtle);
-  color: var(--text-secondary);
-  font-size: 11.5px;
-  font-weight: 500;
-  white-space: nowrap;
-  cursor: pointer;
-  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
-}
-.tag-tab:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-}
-.tag-tab.active {
-  background: var(--tint-blue);
-  border-color: var(--tint-blue-border);
-  color: var(--apple-blue);
-  font-weight: 600;
-}
-.tag-tab-dot {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: transparent;
-}
-.tag-tab.active .tag-tab-dot {
-  background: var(--apple-blue);
-}
-.tag-tab-close {
-  font-size: 13px;
-  line-height: 1;
-  opacity: 0.6;
-  padding: 0 2px;
-  border-radius: 4px;
-}
-.tag-tab-close:hover {
-  opacity: 1;
-  background: var(--bg-hover);
-}
-.tags-more-btn {
-  width: 24px;
-  height: 24px;
-  border-radius: 6px;
-  border: 1px solid var(--border-hairline);
-  background: var(--bg-subtle);
-  color: var(--text-secondary);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-}
-.tags-more-btn:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-}
-
 .icon-btn {
   position: relative;
   width: 30px;
@@ -1463,8 +970,6 @@ async function submitTask() {
   border-color: var(--border-strong);
 }
 .icon-btn:active { transform: scale(0.95); }
-.sync-btn.spinning .el-icon { animation: spin360 0.9s linear infinite; }
-@keyframes spin360 { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
 
 .icon-badge {
   position: absolute;
@@ -1483,38 +988,6 @@ async function submitTask() {
   justify-content: center;
   line-height: 1;
 }
-
-.status-cluster { display: inline-flex; align-items: center; gap: 6px; }
-.stream-pill {
-  height: 30px;
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  padding: 0 11px;
-  border-radius: 999px;
-  background: var(--bg-subtle);
-  border: 1px solid var(--border-hairline);
-  color: var(--text-primary);
-  font-size: 12px;
-  cursor: pointer;
-  transition: background-color 0.15s ease, border-color 0.15s ease;
-}
-.stream-pill:hover { background: var(--bg-hover); border-color: var(--border-strong); }
-.stream-pill.ds-healthy { border-color: var(--tint-green-border); }
-.stream-pill.ds-degraded { border-color: var(--tint-orange-border); }
-.stream-pill.ds-unhealthy { border-color: var(--tint-red-border); }
-
-.live-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text-tertiary); flex-shrink: 0; }
-.live-dot.pulsing {
-  background: var(--apple-green);
-  box-shadow: 0 0 8px var(--tint-green-border);
-  animation: livePulse 1.8s ease-in-out infinite;
-}
-@keyframes livePulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.4; transform: scale(0.84); } }
-.stream-state { font-size: 11px; font-weight: 700; letter-spacing: 0.03em; color: var(--apple-green); }
-.stream-sep { width: 1px; height: 12px; background: var(--border-color); }
-.ds-name { font-weight: 500; max-width: 118px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-primary); }
-.stream-rate { font-size: 10.5px; color: var(--text-tertiary); }
 
 .ai-pill-btn {
   height: 30px;
@@ -1547,7 +1020,7 @@ async function submitTask() {
 .compact-workspace-shell .admin-header { padding: 0 8px; gap: 6px; }
 .compact-workspace-shell .hdr-left,
 .compact-workspace-shell .hdr-right { gap: 4px; }
-.compact-workspace-shell .status-cluster,
+.compact-workspace-shell :deep(.status-cluster),
 .compact-workspace-shell .mt5-mini-pill { display: none; }
 .compact-workspace-shell .admin-breadcrumb { min-width: 0; }
 .compact-workspace-shell .hdr-left > .icon-btn,
@@ -1558,108 +1031,6 @@ async function submitTask() {
   padding: 16px 20px;
   overflow-y: auto;
 }
-
-/* Popover & Drawer Internals */
-.ds-pop { display: flex; flex-direction: column; gap: 11px; }
-.ds-pop-hdr {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  border-bottom: 1px solid var(--border-hairline);
-  padding-bottom: 9px;
-}
-.ds-pop-title { font-weight: 600; font-size: 13.5px; color: var(--text-primary); }
-.ds-pop-sub { font-size: 11.5px; color: var(--text-secondary); margin-top: 2px; }
-.ds-pop-section { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
-.ds-pop-lbl { font-size: 12px; color: var(--text-secondary); font-weight: 500; }
-.ds-pop-toggle {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: 8px 10px;
-  border-radius: 10px;
-  background: var(--bg-subtle);
-  border: 1px solid var(--border-hairline);
-  font-size: 12px;
-  color: var(--text-primary);
-}
-.ds-pop-list { display: flex; flex-direction: column; gap: 6px; max-height: 220px; overflow-y: auto; }
-.ds-pop-row {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 10px;
-  border-radius: 10px;
-  background: var(--bg-subtle);
-  border: 1px solid var(--border-hairline);
-}
-.ds-pop-row.active { border-color: var(--tint-green-border); background: var(--tint-green); }
-.ds-pop-row-left { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.ds-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; background: var(--text-tertiary); }
-.dot-HEALTHY { background: var(--apple-green); box-shadow: 0 0 6px var(--tint-green-border); }
-.dot-DEGRADED { background: var(--apple-orange); }
-.dot-UNHEALTHY { background: var(--apple-red); box-shadow: 0 0 6px var(--tint-red-border); }
-.dot-DISABLED { background: var(--text-tertiary); }
-.ds-pop-row-name { font-size: 12.5px; font-weight: 600; color: var(--text-primary); }
-.ds-pop-row-meta { font-size: 10.5px; color: var(--text-secondary); }
-.ds-pop-foot {
-  display: flex;
-  justify-content: space-between;
-  gap: 8px;
-  padding-top: 8px;
-  border-top: 1px solid var(--border-hairline);
-}
-
-.form-row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
-.drawer-filters { display: flex; gap: 8px; margin-bottom: 12px; }
-.drawer-list { display: flex; flex-direction: column; gap: 10px; }
-.text-danger { color: var(--apple-red); font-weight: 600; }
-
-.ai-card {
-  background: var(--bg-card);
-  border: 1px solid var(--border-hairline);
-  border-radius: 12px;
-  padding: 12px 14px;
-}
-.ai-card.veto { border-color: var(--tint-orange-border); }
-.ai-card-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px; }
-.ai-verdict { font-size: 12.5px; color: var(--text-primary); margin-bottom: 6px; }
-.ai-tags { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 6px; }
-.ai-pattern-pill {
-  font-size: 11px;
-  font-weight: 600;
-  padding: 2px 8px;
-  border-radius: 6px;
-  background: var(--tint-purple);
-  color: var(--apple-purple);
-  border: 1px solid var(--tint-purple-border);
-}
-.ai-reason { font-size: 12.5px; color: var(--text-secondary); line-height: 1.5; }
-.ai-foot { font-size: 10.5px; color: var(--text-tertiary); margin-top: 7px; }
-
-.alert-pref-bar {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  margin-bottom: 10px;
-  padding-bottom: 10px;
-  border-bottom: 1px solid var(--border-hairline);
-}
-.drawer-scope-note { font-size: 11.5px; color: var(--text-secondary); margin-bottom: 10px; }
-.alert-card {
-  background: var(--bg-card);
-  border: 1px solid var(--border-hairline);
-  border-left: 3px solid var(--apple-blue);
-  border-radius: 11px;
-  padding: 10px 13px;
-  cursor: pointer;
-  transition: border-color 0.14s ease, background-color 0.14s ease, transform 0.12s ease;
-}
-.alert-card:hover { background: var(--bg-hover); border-color: var(--border-strong); transform: translateY(-1px); }
-.alert-card.sev-HIGH { border-left-color: var(--apple-red); }
-.alert-card.sev-MEDIUM { border-left-color: var(--apple-orange); }
-.alert-card-title-row { display: flex; align-items: center; gap: 7px; color: var(--text-primary); }
 
 .mt5-mini-pill {
   display: inline-flex;

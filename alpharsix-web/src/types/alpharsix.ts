@@ -1,12 +1,47 @@
 /**
  * Core TypeScript domain types for the AlphaRsiX web control plane.
- * Index signatures preserve compatibility with evolving backend payloads while
- * providing strict typing for all primary fields.
+ * Structured sub-interfaces provide strong autocomplete & contract clarity while
+ * preserving index signatures for forward-compatible backend payloads.
  */
 
 export type SystemStatusState = 'UNCHECKED' | 'REACHABLE' | 'UNREACHABLE' | 'UNAUTHORIZED';
 
 export type AlertStatus = 'ACTIVE' | 'ACKNOWLEDGED' | 'DISMISSED';
+
+export interface DataSourceHealthInfo {
+  status?: 'HEALTHY' | 'DEGRADED' | 'UNHEALTHY' | 'DISABLED' | 'UNKNOWN' | string;
+  latencyMs?: number | null;
+  lastError?: string | null;
+  checkedAtUtcMs?: number | null;
+  [key: string]: unknown;
+}
+
+export interface ActiveKlineSourceInfo {
+  id?: string;
+  name?: string;
+  provider?: string;
+  type?: string;
+  status?: string;
+  latencyMs?: number | null;
+  autoSwitchEnabled?: boolean;
+  [key: string]: unknown;
+}
+
+export interface MarketPipelineInfo {
+  mode?: string;
+  state?: string;
+  activeFeed?: string;
+  lastTickUtcMs?: number | null;
+  [key: string]: unknown;
+}
+
+export interface LiveSyncSchedulerInfo {
+  enabled?: boolean;
+  intervalSec?: number;
+  lastRunUtcMs?: number | null;
+  lastStatus?: string;
+  [key: string]: unknown;
+}
 
 export interface SystemStatus {
   status?: string;
@@ -32,11 +67,11 @@ export interface SystemStatus {
   totalTasks?: number;
   activeRunId?: string;
   activeRunSymbols?: string[];
-  marketPipeline?: Record<string, any>;
-  liveSyncScheduler?: Record<string, any>;
+  marketPipeline?: MarketPipelineInfo;
+  liveSyncScheduler?: LiveSyncSchedulerInfo;
   taskQueue?: Record<string, any>;
   storage?: Record<string, any>;
-  activeKlineSource?: Record<string, any>;
+  activeKlineSource?: ActiveKlineSourceInfo;
   redis?: Record<string, any>;
   notificationPersistence?: Record<string, any>;
   sseClients?: number;
@@ -54,6 +89,7 @@ export interface DashboardManifest {
   runId?: string;
   generation?: string;
   updatedAtUtcMs?: number;
+  createdAtUtcMs?: number;
   aiMode?: string;
   symbols?: ManifestSymbolEntry[];
   marketDataBySymbol?: Record<string, any>;
@@ -77,6 +113,9 @@ export interface LiveAlert {
   title?: string;
   message?: string;
   utcMs?: number;
+  utcTimestampMs?: number;
+  triggerPrice?: number;
+  alpharsixAligned?: boolean;
   [key: string]: any;
 }
 
@@ -155,13 +194,20 @@ export interface DataSourceItem {
   id: string;
   name?: string;
   provider?: string;
+  type?: string;
+  priority?: number;
+  active?: boolean;
   enabled?: boolean;
   healthy?: boolean;
+  status?: string;
+  latencyMs?: number | null;
+  health?: DataSourceHealthInfo;
   [key: string]: any;
 }
 
 export interface DataSourcesState {
   activeSourceId?: string;
+  activeSource?: ActiveKlineSourceInfo | null;
   autoSwitchEnabled?: boolean;
   sources?: DataSourceItem[];
   [key: string]: any;
@@ -177,12 +223,38 @@ export interface Mt5AccountSummary {
   [key: string]: any;
 }
 
+export interface Mt5StrategyItem {
+  strategyId?: string;
+  name?: string;
+  symbol?: string;
+  magicNumber?: number;
+  desiredMode?: string;
+  effectiveMode?: string;
+  [key: string]: any;
+}
+
+export interface Mt5GlobalSettings {
+  globalSwitch?: string;
+  dailyLossGuardUsd?: number;
+  dailyLossGuardPct?: number;
+  [key: string]: any;
+}
+
 export interface Mt5Overview {
   activeAccount?: Mt5AccountSummary | null;
   accounts?: Mt5AccountSummary[];
-  strategies?: Array<Record<string, any>>;
-  global?: Record<string, any>;
+  strategies?: Mt5StrategyItem[];
+  global?: Mt5GlobalSettings;
   mockEnabled?: boolean;
+  [key: string]: any;
+}
+
+export interface MacroFactorItem {
+  code?: string;
+  name?: string;
+  value?: number | null;
+  changePct?: number | null;
+  bias?: string;
   [key: string]: any;
 }
 
@@ -190,7 +262,7 @@ export interface MacroContext {
   updatedAtUtcMs?: number;
   stale?: boolean;
   alpharsixLabel?: string;
-  factors?: Array<Record<string, any>>;
+  factors?: MacroFactorItem[];
   symbolMacroBias?: Record<string, any>;
   [key: string]: any;
 }

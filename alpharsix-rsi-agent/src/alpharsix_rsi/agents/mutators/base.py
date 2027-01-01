@@ -24,6 +24,9 @@ class MutationContext:
     past_trials: list[dict[str, Any]] = field(default_factory=list)
     l2_dsl: L2DslRenderRequest | None = None
     l3_exit: L3SlotRenderRequest | None = None
+    timeframe: str | None = None
+    target_param_keys: list[str] = field(default_factory=list)
+    research_prompt: str | None = None
 
 
 @dataclass(frozen=True)

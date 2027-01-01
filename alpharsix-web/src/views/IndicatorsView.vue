@@ -229,6 +229,7 @@
 </template>
 
 <script setup lang="ts">
+import { reportClientIssue } from '@/utils/diagnostics';
 import { ref, computed, onMounted } from 'vue';
 import { useRouter } from 'vue-router';
 import { ElMessage } from 'element-plus';
@@ -325,7 +326,9 @@ async function loadConfig() {
       c.orderFlow = { enabled: true, bombVolumeRatio: 2.6, bombRangeAtrRatio: 1.65, bombMinBodyRatio: 0.45, absorptionWickRatio: 0.55, maxStoredAlerts: 2000 };
     }
     cfg.value = c;
-  } catch {}
+  } catch (err: unknown) {
+    reportClientIssue('IndicatorsView:loadConfig', err);
+  }
 }
 
 async function saveConfig() {

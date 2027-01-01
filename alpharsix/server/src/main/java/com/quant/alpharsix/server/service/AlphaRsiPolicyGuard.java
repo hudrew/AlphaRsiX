@@ -34,6 +34,8 @@ public class AlphaRsiPolicyGuard {
     private static final String HARNESS_CONFIG_FILE = "alpha-rsi-harness.yaml";
     private static final String HARNESS_CONFIG_KEY = "alpha_rsi_harness";
     static final Set<String> FORBIDDEN_ROLES = Set.of("HOLDOUT", "BLIND", "TEST_HOLDOUT");
+    static final Set<String> ALLOWED_TIMEFRAMES = Set.of("M1", "M5", "M10", "M15", "M30", "H1", "H4", "D1");
+    private static final Set<String> ALLOWED_RESEARCH_MODES = Set.of("AUTO", "GUIDED");
     private static final Set<String> ALLOWED_PROVIDERS = Set.of(
             "auto", "deepseek", "dashscope", "openai", "openrouter", "ollama", "mock"
     );
@@ -193,6 +195,16 @@ public class AlphaRsiPolicyGuard {
         String changeReason = (req.changeReason() != null && !req.changeReason().isBlank())
                 ? req.changeReason().trim()
                 : "显式创建不可变策略版本";
+        List<String> supportedTimeframes = sanitizeSupportedTimeframes(
+                req.supportedTimeframes(), profile.supportedTimeframes());
+        String defaultTimeframe = normalizeTimeframe(req.defaultTimeframe(), profile.defaultTimeframe());
+        if (defaultTimeframe != null && !supportedTimeframes.isEmpty() && !supportedTimeframes.contains(defaultTimeframe)) {
+            List<String> mergedTfs = new ArrayList<>(supportedTimeframes);
+            mergedTfs.add(0, defaultTimeframe);
+            supportedTimeframes = List.copyOf(mergedTfs);
+        }
+        final List<String> finalSupportedTfs = supportedTimeframes;
+        final String finalDefaultTf = defaultTimeframe;
         boolean setAsActive = req.setAsActive() == null || Boolean.TRUE.equals(req.setAsActive());
         long now = System.currentTimeMillis();
 
@@ -227,7 +239,9 @@ public class AlphaRsiPolicyGuard {
                         contentFingerprint,
                         changeReason,
                         false,
-                        now
+                        now,
+                        finalSupportedTfs,
+                        finalDefaultTf
                 );
                 resolved = store.insertStrategyVersionIdempotent(candidate);
             }
@@ -249,7 +263,9 @@ public class AlphaRsiPolicyGuard {
                         profile.status(),
                         profile.createdAtUtcMs(),
                         now,
-                        resolved.versionId()
+                        resolved.versionId(),
+                        finalSupportedTfs,
+                        finalDefaultTf
                 ));
             }
             return resolved;
@@ -278,6 +294,8 @@ public class AlphaRsiPolicyGuard {
                 profile.symbol(), profile.magicNumber(), profile.baseMq5Path(),
                 profile.coreManifestSha256(), profile.coreFiles(), profile.evolvableSlots(),
                 baseSetSha, searchSpaceSha);
+        List<String> supportedTfs = profile.supportedTimeframes() != null ? profile.supportedTimeframes() : List.of();
+        String defaultTf = profile.defaultTimeframe();
         long now = System.currentTimeMillis();
         return store.inTransaction(() -> {
             AlphaRsiDtos.StrategyVersionRecord existing =
@@ -309,7 +327,9 @@ public class AlphaRsiPolicyGuard {
                         contentFingerprint,
                         "初始基线版本自动固化",
                         false,
-                        profile.createdAtUtcMs() > 0 ? profile.createdAtUtcMs() : now
+                        profile.createdAtUtcMs() > 0 ? profile.createdAtUtcMs() : now,
+                        supportedTfs,
+                        defaultTf
                 );
                 resolved = store.insertStrategyVersionIdempotent(candidate);
             }
@@ -363,6 +383,17 @@ public class AlphaRsiPolicyGuard {
         String resolvedCoreSha = resolveCoreManifestSha256(req.coreManifestSha256(), basePath, coreFiles);
         String baseSetSha = sha256Hex(setContent);
         String searchSpaceSha = computeCanonicalJsonSha256(bounds);
+        List<String> supportedTimeframes = sanitizeSupportedTimeframes(
+                req.supportedTimeframes(), existing != null ? existing.supportedTimeframes() : List.of());
+        String defaultTimeframe = normalizeTimeframe(
+                req.defaultTimeframe(), existing != null ? existing.defaultTimeframe() : null);
+        if (defaultTimeframe != null && !supportedTimeframes.isEmpty() && !supportedTimeframes.contains(defaultTimeframe)) {
+            List<String> mergedTfs = new ArrayList<>(supportedTimeframes);
+            mergedTfs.add(0, defaultTimeframe);
+            supportedTimeframes = List.copyOf(mergedTfs);
+        }
+        final List<String> finalSupportedTfs = supportedTimeframes;
+        final String finalDefaultTf = defaultTimeframe;
         String newFp = computeVersionContentFingerprint(
                 symbol, req.magicNumber(), basePath, resolvedCoreSha, coreFiles, slots, baseSetSha, searchSpaceSha);
 
@@ -384,13 +415,14 @@ public class AlphaRsiPolicyGuard {
                                 + "请调用「创建不可变新版本」接口保留旧版本历史隔离。");
             }
             if (!executionChanged) {
-                // Pure display/status metadata update in place: preserve activeVersionId
+                // Pure display/status/timeframe metadata update in place: preserve activeVersionId
                 AlphaRsiDtos.EaProfileRecord metaUpdated = new AlphaRsiDtos.EaProfileRecord(
                         id, req.eaName().trim(), existing.symbol(), existing.magicNumber(),
                         existing.baseMq5Path(), existing.coreManifestSha256(),
                         existing.coreFiles(), existing.evolvableSlots(), existing.paramBounds(),
                         existing.baseSetContent(), existingSetSha, status,
-                        createdAt, now, existing.activeVersionId()
+                        createdAt, now, existing.activeVersionId(),
+                        finalSupportedTfs, finalDefaultTf
                 );
                 AlphaRsiDtos.EaProfileRecord saved = store.upsertProfile(metaUpdated);
                 if (saved.activeVersionId() == null) {
@@ -400,7 +432,8 @@ public class AlphaRsiPolicyGuard {
                             saved.baseMq5Path(), saved.coreManifestSha256(), saved.coreFiles(),
                             saved.evolvableSlots(), saved.paramBounds(), saved.baseSetContent(),
                             saved.baseSetSha256(), saved.status(), saved.createdAtUtcMs(), now,
-                            ver != null ? ver.versionId() : null);
+                            ver != null ? ver.versionId() : null,
+                            saved.supportedTimeframes(), saved.defaultTimeframe());
                 }
                 return saved;
             }
@@ -421,7 +454,9 @@ public class AlphaRsiPolicyGuard {
                 status,
                 createdAt,
                 now,
-                null
+                null,
+                finalSupportedTfs,
+                finalDefaultTf
         );
         return store.inTransaction(() -> {
             store.upsertProfile(rec);
@@ -456,7 +491,9 @@ public class AlphaRsiPolicyGuard {
                         newFp,
                         existing == null ? "首次登记 EA 策略基线" : "未引用档案基线更新",
                         false,
-                        now
+                        now,
+                        finalSupportedTfs,
+                        finalDefaultTf
                 ));
             }
             store.updateProfileActiveVersion(id, ver.versionId(), now);
@@ -464,7 +501,7 @@ public class AlphaRsiPolicyGuard {
                     rec.profileId(), rec.eaName(), rec.symbol(), rec.magicNumber(), rec.baseMq5Path(),
                     rec.coreManifestSha256(), rec.coreFiles(), rec.evolvableSlots(), rec.paramBounds(),
                     rec.baseSetContent(), rec.baseSetSha256(), rec.status(), rec.createdAtUtcMs(),
-                    now, ver.versionId()
+                    now, ver.versionId(), finalSupportedTfs, finalDefaultTf
             );
         });
     }
@@ -531,6 +568,8 @@ public class AlphaRsiPolicyGuard {
         snap.put("searchSpaceSha256", ver.searchSpaceSha256());
         snap.put("manifestSha256", ver.manifestSha256());
         snap.put("contentFingerprint", ver.contentFingerprint());
+        snap.put("supportedTimeframes", ver.supportedTimeframes() != null ? ver.supportedTimeframes() : List.of());
+        snap.put("defaultTimeframe", ver.defaultTimeframe());
         return snap;
     }
 
@@ -550,9 +589,11 @@ public class AlphaRsiPolicyGuard {
         String baseSet = snap.get("baseSetContent") instanceof String s ? s : "";
         String baseSetSha = strVal(snap, "baseSetSha256", sha256Hex(baseSet));
         String versionId = strVal(snap, "versionId", null);
+        List<String> supportedTfs = toStringList(snap.get("supportedTimeframes"));
+        String defaultTf = strVal(snap, "defaultTimeframe", null);
         return new AlphaRsiDtos.EaProfileRecord(
                 profileId, eaName, symbol, magic, basePath, coreSha, coreFiles, slots, bounds,
-                baseSet, baseSetSha, "ACTIVE", 0L, 0L, versionId
+                baseSet, baseSetSha, "ACTIVE", 0L, 0L, versionId, supportedTfs, defaultTf
         );
     }
 
@@ -691,12 +732,15 @@ public class AlphaRsiPolicyGuard {
         }
     }
 
-    private static Map<String, Object> sanitizeParamBounds(Map<String, Object> rawBounds) {
+    static Map<String, Object> sanitizeParamBounds(Map<String, Object> rawBounds) {
         if (rawBounds == null || rawBounds.isEmpty()) return Map.of();
         Map<String, Object> out = new LinkedHashMap<>();
         for (var entry : rawBounds.entrySet()) {
             String key = entry.getKey() == null ? "" : entry.getKey().trim();
             if (key.isEmpty()) continue;
+            if (!key.matches("^[A-Za-z_][A-Za-z0-9_]{0,63}$")) {
+                throw new BizException(ErrorCode.BAD_REQUEST, "参数标识符非法: " + key);
+            }
             if (!(entry.getValue() instanceof Map<?, ?> m)) {
                 throw new BizException(ErrorCode.BAD_REQUEST, "参数边界配置格式错误: " + key);
             }
@@ -714,9 +758,59 @@ public class AlphaRsiPolicyGuard {
             clean.put("max", maxVal);
             if (stepVal != null) clean.put("step", stepVal);
             if (m.get("integer") instanceof Boolean b) clean.put("integer", b);
+            if (m.get("description") instanceof String desc && !desc.isBlank()) {
+                clean.put("description", sanitizePromptText(desc, 160));
+            }
+            if (m.get("group") instanceof String grp && !grp.isBlank()) {
+                clean.put("group", sanitizePromptText(grp, 64));
+            }
             out.put(key, clean);
         }
         return out;
+    }
+
+    static String normalizeTimeframe(String raw, String fallback) {
+        if (raw == null || raw.isBlank()) return fallback;
+        String norm = raw.trim().toUpperCase(Locale.ROOT);
+        if (!ALLOWED_TIMEFRAMES.contains(norm)) {
+            throw new BizException(ErrorCode.BAD_REQUEST,
+                    "不支持的 K 线周期: " + raw + "（仅支持 M1/M5/M10/M15/M30/H1/H4/D1）");
+        }
+        return norm;
+    }
+
+    static List<String> sanitizeSupportedTimeframes(List<String> raw, List<String> fallback) {
+        if (raw == null || raw.isEmpty()) {
+            return fallback != null ? List.copyOf(fallback) : List.of();
+        }
+        List<String> out = new ArrayList<>();
+        for (String item : raw) {
+            if (item == null || item.isBlank()) continue;
+            String norm = normalizeTimeframe(item, null);
+            if (norm != null && !out.contains(norm)) {
+                out.add(norm);
+            }
+        }
+        return List.copyOf(out);
+    }
+
+    static String normalizeResearchMode(String raw) {
+        if (raw == null || raw.isBlank()) return "AUTO";
+        String norm = raw.trim().toUpperCase(Locale.ROOT);
+        if (!ALLOWED_RESEARCH_MODES.contains(norm)) {
+            throw new BizException(ErrorCode.BAD_REQUEST,
+                    "不支持的 AI 研究模式: " + raw + "（仅支持 AUTO 或 GUIDED）");
+        }
+        return norm;
+    }
+
+    static String sanitizePromptText(String raw, int maxLen) {
+        if (raw == null || raw.isBlank()) return null;
+        String cleaned = raw
+                .replaceAll("[\\u0000-\\u0008\\u000B\\u000C\\u000E-\\u001F\\u007F]", " ")
+                .trim();
+        if (cleaned.isEmpty()) return null;
+        return cleaned.length() > maxLen ? cleaned.substring(0, maxLen) : cleaned;
     }
 
     static Double toFiniteDouble(Object val) {

@@ -67,7 +67,8 @@ final class AlphaRsiCampaignTrialStore {
                         token_usage_total, best_trial_id, best_fitness_score, status, stop_reason,
                         created_by, created_at_utc_ms, updated_at_utc_ms,
                         strategy_version_id, frozen_profile_snapshot_json, manifest_sha256,
-                        base_set_sha256, search_space_sha256, policy_sha256, legacy_unverified
+                        base_set_sha256, search_space_sha256, policy_sha256, legacy_unverified,
+                        timeframe, target_param_keys_json, research_prompt, research_mode
                     ) VALUES (
                         :id, :name, :profileId, :seedDiagId, :symbol,
                         :level, :role, :trainStart, :trainEnd,
@@ -77,7 +78,8 @@ final class AlphaRsiCampaignTrialStore {
                         :tokenTotal, :bestTrialId, :bestFitness, :status, :stopReason,
                         :createdBy, :createdAt, :updatedAt,
                         :strategyVersionId, CAST(:frozenProfileJson AS jsonb), :manifestSha,
-                        :baseSetSha, :searchSpaceSha, :policySha, :legacyUnverified
+                        :baseSetSha, :searchSpaceSha, :policySha, :legacyUnverified,
+                        :timeframe, CAST(:targetParamKeys AS jsonb), :researchPrompt, :researchMode
                     ) ON CONFLICT (campaign_id) DO UPDATE SET
                         current_generation = EXCLUDED.current_generation,
                         total_trials_n = EXCLUDED.total_trials_n,
@@ -125,6 +127,10 @@ final class AlphaRsiCampaignTrialStore {
                     .param("searchSpaceSha", rec.searchSpaceSha256())
                     .param("policySha", rec.policySha256())
                     .param("legacyUnverified", rec.legacyUnverified())
+                    .param("timeframe", rec.timeframe())
+                    .param("targetParamKeys", toJson(rec.targetParamKeys() != null ? rec.targetParamKeys() : List.of()))
+                    .param("researchPrompt", rec.researchPrompt())
+                    .param("researchMode", rec.researchMode() != null ? rec.researchMode() : "AUTO")
                     .update();
             return rec;
         }
@@ -147,7 +153,12 @@ final class AlphaRsiCampaignTrialStore {
                     existing.baseSetSha256() != null ? existing.baseSetSha256() : rec.baseSetSha256(),
                     existing.searchSpaceSha256() != null ? existing.searchSpaceSha256() : rec.searchSpaceSha256(),
                     existing.policySha256() != null ? existing.policySha256() : rec.policySha256(),
-                    existing.legacyUnverified()
+                    existing.legacyUnverified(),
+                    existing.timeframe() != null ? existing.timeframe() : rec.timeframe(),
+                    existing.targetParamKeys() != null && !existing.targetParamKeys().isEmpty()
+                            ? existing.targetParamKeys() : rec.targetParamKeys(),
+                    existing.researchPrompt() != null ? existing.researchPrompt() : rec.researchPrompt(),
+                    existing.researchMode() != null ? existing.researchMode() : rec.researchMode()
             );
         });
         return memCampaigns.get(rec.campaignId());
@@ -165,7 +176,8 @@ final class AlphaRsiCampaignTrialStore {
                            token_usage_total, best_trial_id, best_fitness_score, status, stop_reason,
                            created_by, created_at_utc_ms, updated_at_utc_ms,
                            strategy_version_id, frozen_profile_snapshot_json::text, manifest_sha256,
-                           base_set_sha256, search_space_sha256, policy_sha256, legacy_unverified
+                           base_set_sha256, search_space_sha256, policy_sha256, legacy_unverified,
+                           timeframe, target_param_keys_json::text, research_prompt, research_mode
                     FROM t_rsi_campaign WHERE campaign_id = :id
                     """).param("id", campaignId).query(this::mapCampaignRow).list();
             return rows.isEmpty() ? null : rows.get(0);
@@ -184,7 +196,8 @@ final class AlphaRsiCampaignTrialStore {
                            token_usage_total, best_trial_id, best_fitness_score, status, stop_reason,
                            created_by, created_at_utc_ms, updated_at_utc_ms,
                            strategy_version_id, frozen_profile_snapshot_json::text, manifest_sha256,
-                           base_set_sha256, search_space_sha256, policy_sha256, legacy_unverified
+                           base_set_sha256, search_space_sha256, policy_sha256, legacy_unverified,
+                           timeframe, target_param_keys_json::text, research_prompt, research_mode
                     FROM t_rsi_campaign ORDER BY updated_at_utc_ms DESC
                     """).query(this::mapCampaignRow).list();
         }
@@ -205,7 +218,8 @@ final class AlphaRsiCampaignTrialStore {
                            token_usage_total, best_trial_id, best_fitness_score, status, stop_reason,
                            created_by, created_at_utc_ms, updated_at_utc_ms,
                            strategy_version_id, frozen_profile_snapshot_json::text, manifest_sha256,
-                           base_set_sha256, search_space_sha256, policy_sha256, legacy_unverified
+                           base_set_sha256, search_space_sha256, policy_sha256, legacy_unverified,
+                           timeframe, target_param_keys_json::text, research_prompt, research_mode
                     FROM t_rsi_campaign
                     WHERE strategy_version_id = :versionId
                     ORDER BY updated_at_utc_ms DESC
@@ -494,6 +508,7 @@ final class AlphaRsiCampaignTrialStore {
     private AlphaRsiDtos.CampaignRecord mapCampaignRow(ResultSet rs, int rowNum) throws SQLException {
         String frozenJson = rs.getString("frozen_profile_snapshot_json");
         Map<String, Object> frozenMap = (frozenJson == null || frozenJson.isBlank()) ? null : fromJsonMap(frozenJson);
+        String researchMode = rs.getString("research_mode");
         return new AlphaRsiDtos.CampaignRecord(
                 rs.getString("campaign_id"),
                 rs.getString("campaign_name"),
@@ -530,7 +545,11 @@ final class AlphaRsiCampaignTrialStore {
                 rs.getString("base_set_sha256"),
                 rs.getString("search_space_sha256"),
                 rs.getString("policy_sha256"),
-                rs.getBoolean("legacy_unverified")
+                rs.getBoolean("legacy_unverified"),
+                rs.getString("timeframe"),
+                fromJsonStringList(rs.getString("target_param_keys_json")),
+                rs.getString("research_prompt"),
+                researchMode != null && !researchMode.isBlank() ? researchMode : "AUTO"
         );
     }
 

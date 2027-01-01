@@ -259,20 +259,28 @@ export const ADMIN_MENU_TREE: MenuDomain[] = [
     icon: 'MagicStick',
     children: [
       {
+        key: '/alpha-rsi?tab=assets',
+        path: '/alpha-rsi',
+        tab: 'assets',
+        label: '策略资产与选参',
+        icon: 'Files',
+        keywords: ['α-rsi', 'alpha-rsi', '策略', 'ea', 'mq5', 'set', '版本', '参数', '多周期', '选参']
+      },
+      {
         key: '/alpha-rsi?tab=attribution',
         path: '/alpha-rsi',
         tab: 'attribution',
-        label: '归因实验室',
+        label: '数据归因与找规律',
         icon: 'Histogram',
-        keywords: ['α-rsi', 'alpha-rsi', '归因', '热力图', 'atr', '时段', '5s波动']
+        keywords: ['α-rsi', 'alpha-rsi', '归因', '热力图', '因子挖掘', 'ai', 'agent', '找规律', '提示词']
       },
       {
         key: '/alpha-rsi?tab=arena',
         path: '/alpha-rsi',
         tab: 'arena',
-        label: '进化竞技场',
+        label: '自进化实验场',
         icon: 'Cpu',
-        keywords: ['α-rsi', 'alpha-rsi', '进化', 'agent', 'harness', 'langgraph', '迭代'],
+        keywords: ['α-rsi', 'alpha-rsi', '进化', '战役', '实验场', 'harness', 'langgraph', '迭代'],
         badgeKey: 'rsiRunning',
         badgeTone: 'primary'
       },
@@ -280,9 +288,9 @@ export const ADMIN_MENU_TREE: MenuDomain[] = [
         key: '/alpha-rsi?tab=registry',
         path: '/alpha-rsi',
         tab: 'registry',
-        label: '策略基因库',
+        label: '盲测晋升与导出',
         icon: 'Collection',
-        keywords: ['α-rsi', 'alpha-rsi', '策略', 'ea', 'mq5', 'set', '晋升', '审批'],
+        keywords: ['α-rsi', 'alpha-rsi', 'holdout', '盲测', '晋升', '审批', '漂移', '导出'],
         badgeKey: 'rsiPendingApprove',
         badgeTone: 'danger'
       },
@@ -290,9 +298,9 @@ export const ADMIN_MENU_TREE: MenuDomain[] = [
         key: '/alpha-rsi?tab=config',
         path: '/alpha-rsi',
         tab: 'config',
-        label: 'Harness 配置',
+        label: '门禁与模型配置',
         icon: 'Tools',
-        keywords: ['α-rsi', 'alpha-rsi', 'harness', '门禁', '预算', '模型', '插槽']
+        keywords: ['α-rsi', 'alpha-rsi', 'harness', '门禁', '预算', '模型', '红线', '配置']
       }
     ]
   },
@@ -630,6 +638,11 @@ const TAB_ALIASES: Record<string, Record<string, string>> = {
   '/mt5-backtest': {
     report: 'archives',
     ai: 'archives'
+  },
+  '/alpha-rsi': {
+    profiles: 'assets',
+    strategy: 'assets',
+    params: 'assets'
   }
 };
 

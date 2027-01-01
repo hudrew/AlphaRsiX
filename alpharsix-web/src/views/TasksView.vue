@@ -231,6 +231,7 @@
 </template>
 
 <script setup lang="ts">
+import { reportClientIssue } from '@/utils/diagnostics';
 import { ref, reactive, computed, nextTick, onMounted } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { useAlpharsixStore } from '@/stores/alpharsixStore';
@@ -388,7 +389,9 @@ onMounted(async () => {
       await nextTick();
       renderGridHeatmap();
     }
-  } catch {}
+  } catch (err: unknown) {
+    reportClientIssue('TasksView:loadExperimentsGrid', err);
+  }
 });
 </script>
 

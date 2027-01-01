@@ -156,6 +156,12 @@ export function triggerAiDiagnosis(payload: {
   yFactor: string;
   provider?: string;
   model?: string;
+  profileId?: string | null;
+  strategyVersionId?: string | null;
+  timeframe?: string | null;
+  researchMode?: 'AUTO' | 'GUIDED';
+  userPrompt?: string | null;
+  eaParamNames?: string[];
 }): Promise<DiagnosisRecord> {
   return apiRequest<DiagnosisRecord>('/mt5/alpha-rsi/attribution/ai-diagnose', 'POST', payload);
 }
@@ -182,6 +188,8 @@ export function saveEaProfile(payload: {
   baseSetContent?: string;
   status?: 'ACTIVE' | 'ARCHIVED';
   coreManifestSha256?: string;
+  supportedTimeframes?: string[];
+  defaultTimeframe?: string;
 }): Promise<EaProfileRecord> {
   return apiRequest<EaProfileRecord>('/mt5/alpha-rsi/profiles', 'POST', payload);
 }

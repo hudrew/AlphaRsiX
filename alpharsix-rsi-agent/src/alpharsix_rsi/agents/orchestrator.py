@@ -36,7 +36,7 @@ def compute_candidate_experiment_fingerprint(
     artifact_sha256: str,
 ) -> str:
     """Full experiment fingerprint (Doc 24 P2): binds strategy version, effective artifact, dataset, cost, and policy."""
-    payload = {
+    payload: dict[str, object] = {
         "schema": "alpha-rsi-experiment-fp-v1",
         "symbol": req.symbol.strip().upper(),
         "dataset_role": req.dataset_role.strip().upper(),
@@ -50,6 +50,10 @@ def compute_candidate_experiment_fingerprint(
         "cost_model_sha256": req.cost_model_sha256 or "",
         "artifact_sha256": artifact_sha256,
     }
+    if req.timeframe and req.timeframe.strip():
+        payload["timeframe"] = req.timeframe.strip().upper()
+    if req.target_param_keys:
+        payload["target_param_keys"] = sorted(req.target_param_keys)
     raw = json.dumps(payload, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
@@ -132,6 +136,10 @@ def execute_dual_loop_request(
             settings=settings,
             provider=req.provider,
             role_models=req.role_models,
+            timeframe=req.timeframe,
+            target_param_keys=req.target_param_keys,
+            research_prompt=req.research_prompt,
+            research_mode=req.research_mode,
         )
         state.strategist_ms += (time.perf_counter() - t0) * 1000.0
         state.total_token_usage += strat.token_usage
@@ -150,6 +158,9 @@ def execute_dual_loop_request(
                 past_trials=req.past_trials,
                 l2_dsl=strat.l2_dsl,
                 l3_exit=strat.l3_exit,
+                timeframe=req.timeframe,
+                target_param_keys=list(req.target_param_keys),
+                research_prompt=req.research_prompt,
             )
         )
         state.mutation_ms += (time.perf_counter() - t1) * 1000.0

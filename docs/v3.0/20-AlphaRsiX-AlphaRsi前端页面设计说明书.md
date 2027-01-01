@@ -2,8 +2,8 @@
 
 > 文档编号：`docs/v3.0/20-AlphaRsiX-AlphaRsi前端页面设计说明书.md`\
 > 技术栈：Vue 3 + TypeScript + Vite + Element Plus + ECharts（按需引入 `utils/echarts.ts`）+ Pinia\
-> 状态：**设计提案 v1.0（待评审与变更确认）** · 日期：2026-12-20\
-> 遵守规范：[AGENTS.md §6 前端与监控验收](../../AGENTS.md) · [18 α-Rsi 总体架构](18-AlphaRsiX-AlphaRsi自进化总体架构与Phase1规格说明书.md)
+> 状态：**已落地（v2.0 五步业务工作台已同步，后端 V13 联调与实盘/Tester 验收待完成）** · 更新日期：2026-12-31\
+> 遵守规范：[AGENTS.md §6 前端与监控验收](../../AGENTS.md) · [18 α-Rsi 总体架构](18-AlphaRsiX-AlphaRsi自进化总体架构与Phase1规格说明书.md) · [25 多周期多参数与 AI 双模式方案](25-AlphaRsiX-多周期多参数与AI双模式自进化研究方案.md)
 
 ---
 
@@ -11,23 +11,19 @@
 
 ### 1.1 菜单挂载位置（`alpharsix-web/src/config/adminMenu.ts`）
 
-严格遵循现有 `adminMenu.ts` + `query.tab` 导航体系，在 `domain-mt5`（`MT5 交易`）下方接入 **`α-Rsi`**。提供两种备选方案（默认推荐 **方案 A**，待最终评审确认）：
+采用二级扁平菜单结构，在 `ADMIN_MENU_TREE` 中紧跟 `domain-mt5` 下方挂载顶级 `MenuDomain`：`domain-alpha-rsi`（标签：`α-Rsi 自进化`，图标：`MagicStick`），菜单项严格按**研究业务流从上到下**排列为 5 个步骤（旧链接 `?tab=profiles`、`?tab=strategy`、`?tab=params` 通过 `TAB_ALIASES['/alpha-rsi']` 兼容映射到 `assets`）：
 
-- **方案 A（推荐：作为紧跟在 `domain-mt5` 下方的顶级领域 `domain-alpha-rsi`）**：因为 `α-Rsi` 既消费 MT5 实盘与回测数据，又包含独立的 AI 进化竞技场、归因实验室与基因库，推荐在 `ADMIN_MENU_TREE` 中紧跟 `domain-mt5` 下方新增顶级 `MenuDomain`：`domain-alpha-rsi`（标签：`α-Rsi 自进化`，图标：`MagicStick`）。
-- **方案 B（备选：作为 `domain-mt5.branches` 下的第三个子分组 `branch-mt5-alpha-rsi`）**：与“实盘终端”“策略回测”并列，全部归口在 `MT5 交易` 折叠菜单内。
-
-两种挂载方式共享完全一致的路由与 Tab 结构：
-
-| 菜单项名称 | 路由与 Query Tab | 对应视图模块 | 徽标（Badge） | 关键词搜索 |
-| :--- | :--- | :--- | :--- | :--- |
-| **归因实验室** | `/alpha-rsi?tab=attribution` | `AlphaRsiAttributionPane.vue` | — | `α-rsi`, `归因`, `热力图`, `atr`, `时段`, `5s波动` |
-| **进化竞技场** | `/alpha-rsi?tab=arena` | `AlphaRsiArenaPane.vue` | `rsiRunning`（运行中战役数） | `α-rsi`, `进化`, `agent`, `harness`, `langgraph`, `迭代` |
-| **策略基因库** | `/alpha-rsi?tab=registry` | `AlphaRsiRegistryPane.vue` | `rsiPendingApprove`（待人工审批数） | `α-rsi`, `策略`, `ea`, `mq5`, `set`, `晋升`, `审批` |
-| **Harness 配置** | `/alpha-rsi?tab=config` | `AlphaRsiConfigPane.vue` | — | `α-rsi`, `harness`, `门禁`, `预算`, `模型`, `插槽` |
+| 顺序 | 菜单项名称 | 路由与 Query Tab | 对应视图模块 | 徽标（Badge） | 关键词搜索 |
+| :---: | :--- | :--- | :--- | :--- | :--- |
+| ① | **策略资产与选参** | `/alpha-rsi?tab=assets`（默认） | `AlphaRsiStrategyAssetsPane.vue` | — | `α-rsi`, `策略`, `ea`, `mq5`, `set`, `版本`, `周期`, `选参` |
+| ② | **数据归因与找规律** | `/alpha-rsi?tab=attribution` | `AlphaRsiAttributionPane.vue` | — | `α-rsi`, `归因`, `找规律`, `热力图`, `ai`, `提示词`, `atr`, `5s波动` |
+| ③ | **自进化实验场** | `/alpha-rsi?tab=arena` | `AlphaRsiArenaPane.vue` | `rsiRunning`（运行中战役数） | `α-rsi`, `进化`, `多周期`, `选参`, `agent`, `harness`, `迭代` |
+| ④ | **盲测晋升与导出** | `/alpha-rsi?tab=registry` | `AlphaRsiRegistryPane.vue` | `rsiPendingApprove`（待人工审批数） | `α-rsi`, `盲测`, `holdout`, `晋升`, `审批`, `漂移`, `导出` |
+| ⑤ | **门禁与模型配置** | `/alpha-rsi?tab=config` | `AlphaRsiConfigPane.vue` | — | `α-rsi`, `harness`, `门禁`, `预算`, `模型`, `红线` |
 
 ### 1.2 路由注册（`alpharsix-web/src/router/index.ts`）
 
-在 `AdminLayout` 的 `children` 中新增：
+在 `AdminLayout` 的 `children` 中注册：
 ```ts
 {
   path: 'alpha-rsi',
@@ -36,114 +32,103 @@
   meta: { group: 'α-Rsi 自进化', title: 'α-Rsi 策略自进化工作台' }
 }
 ```
-同时在 `MenuBadgeKey` 中按需新增 `'rsiRunning'` 与 `'rsiPendingApprove'`，复用到侧边栏状态徽标。
+同时在 `MenuBadgeKey` 中注册 `'rsiRunning'` 与 `'rsiPendingApprove'`，由 `AdminLayout.vue` 低频探测 `alphaRsiStore.refreshHealth(true)` 驱动徽标展示（失焦/隐藏自动暂停）。
 
 ---
 
 ## 2. UI 视觉规范与资产复用约束（对齐 AGENTS.md §4.2 & §6）
 
-1. **禁止私建样式体系**：必须复用 `AdminPageHeader`、共享 `card-hdr`、Element Plus 组件与 `theme.css` / `apple-tokens.css` 变量，确保**深浅主题切换**与**窄屏自适应**开箱即用。
-2. **离线零 CDN**：不引入外部字体或 CDN 图表库；ECharts 统一从 `src/utils/echarts.ts` 按需导入（需补充确认 `HeatmapChart`、`VisualMapComponent` 是否已注册）。
-3. **接口与轮询规范**：所有请求统一经 `src/api/client.ts`（新建 `src/api/alphaRsi.ts` 模块），禁止裸写 `fetch`；进化战役实时日志优先走 SSE，降级走 `usePolling`。
+1. **禁止私建样式体系**：复用 `AdminPageHeader`、共享 `card-hdr`、Element Plus 组件与 `theme.css` / `apple-tokens.css` 变量，确保**深浅主题切换**与**窄屏自适应**开箱即用。
+2. **离线零 CDN**：不引入外部字体或 CDN 图表库；ECharts 统一从 `src/utils/echarts.ts` 按需导入，经 `useECharts` 托管（含 `requestAnimationFrame` 节流自适应缩放与销毁清理）。
+3. **接口与轮询规范**：所有请求统一经 `src/api/client.ts`（`src/api/alphaRsi.ts` 封装），禁止裸写 `fetch`；进化战役实时更新走 `useSseStream`（SSE 断连后自动降级至 `usePolling`，支持 Page Visibility 隐藏暂停与错误回调）；所有挂载加载路径统一做好异常捕获，禁止静默空 `catch {}` 或未捕获 Promise 拒绝。
 4. **状态真实性红线**：
-   - 顶部状态栏必须分别独立展示：**Python AI Harness 健康态**、**本机 MT5 Worker 在线态**、**当前数据集模式（`LIVE` / `BACKTEST` / `TRAIN` / `VALID`）**；
-   - 严禁在连接断开或超时时显示绿色旧状态；
-   - 所有图表与结论卡片强制显示**样本笔数 $N$**，当某分桶样本数 $< 15$ 时以斜线/低透明度标灰，提示“样本不足，不具统计意义”。
+   - 顶部状态栏独立展示：**Python AI Harness 健康态**、**本机 MT5 Worker 在线态**、**Fail-Closed 角色态**；
+   - 严禁在连接断开或超时时显示绿色旧状态；本地开发预览在后端未启动时由 `vite.config.ts` 容错代理返回结构化 `503` JSON，保持真实离线态；
+   - 所有图表与结论卡片强制显示**样本笔数 $N$**，低样本分桶自动灰化并提示“样本不足”。
 
 ---
 
-## 3. 页面布局与四大核心 Tab 详细设计
+## 3. 页面布局与五大核心步骤 Tab 设计
 
-整体采用 `AlphaRsiView.vue` 作为容器页：顶部为 `AdminPageHeader`（含双状态胶囊：AI Harness 状态 + MT5 Worker 状态，以及快捷按钮“+ 导入快照”、“+ 发起进化战役”），下方为 4 个主 Tab。
+整体采用 `AlphaRsiView.vue` 作为容器页：顶部为 `AdminPageHeader`（含 AI Harness 状态、MT5 Worker 状态与快捷入口），紧接常驻可折叠的 **5 步研究引导条（`AlphaRsiWorkflowGuide.vue`）**（实时读取 `alphaRsiStore.health` 展示各步就绪态、上下文推荐下一步跳转与内置术语大白话说明），下方为 5 个按 `lazy` 挂载的主 Tab（详细升级设计见 [25 方案](25-AlphaRsiX-多周期多参数与AI双模式自进化研究方案.md)）。
 
-### Tab 1：归因实验室（`tab=attribution` · Phase 1 核心页）
+### Tab 1：策略资产与选参（`tab=assets` · 默认入口）
 
-**使用场景**：查看实盘与回测的盈利分布规律，回答“哪个时段、哪个 ATR 区间、5 秒波动/ATR 在什么范围收益高，以及实盘比回测多亏了多少滑点”。
+**使用场景**：作为研究起点，管理同一策略的多个不可变版本、可研究周期集合与可调 EA 参数边界。
 
-- **顶部筛选工具条**：
-  - 数据来源切换：`全部` / `实盘 (LIVE)` / `回测存档 (BACKTEST)` / `实盘 vs 回测对照`
-  - 品种选择（默认 `XAUUSD`）、Magic 槽位、时间范围（UTC / 北京时间一键切换）、信号类型（`已成交` / `被过滤拦截`）
-- **第一行：核心 KPI 概览卡片（6 格）**：
-  - 有效交易笔数 $N$、净期望（USD / R 倍数）、Profit Factor、胜率 & 盈亏比、**过滤器净救回收益（Filter Value-Add，基于 `FILTERED_BY_SLOT` 影子回填）**、**实盘平均滑点损耗与信号对齐率（仅 LIVE/对照模式高亮）**
-- **第二行：2D 因子归因热力图 + 1D 分桶收益图（核心视觉区，左右 7:5 布局）**：
-  - **左侧 · 2D 交叉热力图（ECharts Heatmap）**：
-    - X 轴 / Y 轴支持自由组合下拉切换（预设快捷组合：`交易时段 × ATR分位`、`5s波动/ATR × 点差/ATR`、`高影响事件距离 × ATR分位`、`偏离EMA20(ATR) × 持仓时长`）；
-    - 颜色映射指标可切换：`净期望(R)` / `Profit Factor` / `胜率(%)`；
-    - 每个格子内直接显示 `数值 (n=笔数)`，低样本格子自动灰化并加提示；Hover 浮层显示均值、中位数、最大单笔亏/赚与 95% 置信区间。
-  - **右侧 · 单因子分桶期望与样本量双轴图（ECharts Bar + Line）**：
-    - 柱状图表示该分桶净期望（盈利绿/红随主题一致），折线表示样本笔数，直观看清“参数高原”还是“样本孤峰”。
-- **第三行：MFE/MAE 出场效率诊断 + 实盘-回测逐单对齐面板（左右 6:6 布局）**：
-  - **左侧 · MAE vs MFE 散点与止损/止盈效率曲线**：直观标出“90% 盈利单最大 MAE 下限”与“盈利单 MFE 回吐比例”，直接指导 `AlphaExitRule.mqh` 优化；
-  - **右侧 · 逐单对齐偏差诊断（`实盘 vs 回测对照` 模式激活）**：按 `±5s` 同方向配对展示信号对齐率、漏单/幽灵单列表、入场与出场滑点分位分布。
-- **第四行：AI 只读归因诊断抽屉/卡片（Phase 1 即可用）**：
-  - 点击“AI 归因分析”按钮，调用 `POST /api/mt5/alpha-rsi/attribution/ai-diagnose`；
-  - 输出结构化卡片：**Top 3 盈利优势区间**、**Top 3 失血黑洞区间（含高影响宏观事件窗口）**、**MFE/MAE 出场与实盘-回测偏差诊断**、以及**可证伪改进假设建议（每条均附带确定性统计证据与一键“以此假设发起进化”按钮）**。
+- **EA 策略档案与不可变版本管理**：登记 EA 路径、绑定品种与 `supportedTimeframes` / `defaultTimeframe`，锁定 `Core/` 只读哈希与 `Slots/` 白名单，支持抽屉查看与新建不可变版本快照（`v1/v2/...`）。
+- **`.mq5` + `.set` 双源参数自动识别（`alphaRsiSetParser.ts`）**：自动解析 `input` / `input group` / 注释与 `.set` 边界，按 `signal / risk / exit / filter / system` 自动分类并默认过滤 `MagicNumber / Comment / Debug` 等非策略参数，实时估算搜索空间维度过拟合风险。
+- **一键发起研究**：支持直接勾选 2–5 个重点 EA 参数并携带版本与默认周期一键跳转第 3 步发起战役。
 
-### Tab 2：进化竞技场（`tab=arena` · Phase 2–3 核心页）
+### Tab 2：数据归因与找规律（`tab=attribution`）
 
-**使用场景**：监控 LangGraph + AI Harness 的自动递归进化全过程，透明审计每一代 AI 为什么这么改、回测结果如何、为什么被裁判门拒绝。
+**使用场景**：绑定策略档案与周期，导入成交快照（MT5 存档 / CSV / JSONL），结合确定性归因图表与 AI 双模式找出盈利优势区与失血黑洞。
 
-- **左侧栏（280px）：进化战役列表（Campaign List）**：
-  - 显示战役名称、进化层级标签（`L1 参数` / `L2 模板` / `L3 插槽`）、当前代数（如 `Gen 8 / 20`）、最佳 OOS Fitness、状态徽标（运行中/早停收敛/预算熔断/已完成）及操作按钮（启动/暂停/中止）。
-- **主工作区上部：代际演进曲线与预算仪表盘**：
-  - **代际适应度折线图（ECharts）**：X 轴为 `Trial #1..N`，同时绘制 `IS Fitness`、`WFA OOS Fitness` 与 `当前历史最佳线`，一眼看出是否出现“IS 飙升但 OOS 掉头”的过拟合迹象；
-  - 右上角显示实时预算条：`Token 消耗`、`已运行耗时`、`连续无提升代数（Early Stop 进度）`。
-- **主工作区中部：LangGraph 实时执行流水线（SSE 驱动）**：
-  - 步骤条实时高亮当前所处 Harness 节点：`上下文与归因 → 提出假设 → 静态审计门 → 红队审查 → MT5编译(内环重试) → 真实Tick回测 → 四道裁判门 → 沉淀记忆`；
-  - 可展开查看本代结构化 `HypothesisSpec`、编译日志、以及四道硬闸门（显著性 / WFA衰减 / 滑点压力 / 参数高原）的逐项绿灯/红灯明细。
-- **主工作区下部：不可擦除试错账本（Trials Ledger Table）**：
-  - 展示全部试错记录（含失败与拦截，支持筛选 `全部 / 仅通过 / 仅拦截`），点击任意行弹出侧边抽屉查看 **参数 `.set` Diff / `.mqh` 代码 Diff** 与 **WFA 各折净值曲线**。
+- **渐进式筛选栏**：顶部仅保留高频主筛选项（绑定策略、周期、品种、来源模式、时间窗与导入下拉菜单），次要筛选折叠至“高级筛选”展开区。
+- **核心分析区**：6 格 KPI 概览、2D 因子交叉热力图 + 1D 分桶双轴图（`FactorHeatmapCard.vue`）、BH-FDR 全因子挖掘（`FactorMiningCard.vue`）、MFE/MAE 出场效率诊断（`ExitDiagnosticsCard.vue`）与实盘-回测逐单对账。
+- **AI Agent 双模式找规律（`AiPatternCopilotCard.vue` + `AttributionAiDrawer.vue`）**：支持「Agent 自动探索（`AUTO`）」与「人工提示词引导（`GUIDED`）」，内置 4 个高频研究快捷提示词；每条假设自动匹配建议中涉及的当前策略 EA 参数，支持一键带参带提示词跳入第 3 步。
 
-### Tab 3：策略基因库与晋升审批（`tab=registry` · Phase 2–4 核心页）
+### Tab 3：自进化实验场（`tab=arena`）
 
-**使用场景**：管理所有通过 Harness 裁判门的冠军候选策略，执行严格的人工晋升审批流，杜绝 AI 私自改实盘。
+**使用场景**：创建与监控多版本、多周期、可选 EA 参数子集的离线进化战役。
 
-- **状态看板/筛选栏**：`候选草稿 (BACKTEST_PASS)` → `待盲测申请 (OOS_PENDING)` → `盲测通过 (OOS_PASS)` → `模拟盘观察中 (DEMO_OBSERVE)` → `已签发导出 (APPROVED_EXPORT)` → `已归档/回退 (RETIRED)`。
-- **候选详情对比抽屉**：
-  - **五维红线与蒙特卡洛体检单**：IS vs OOS 收益衰减比、去极值期望、压力滑点后 PF、参数高原稳定率、与现役实盘策略的相关性，以及 **1,000 次蒙特卡洛路径重排输出（DD95 / DD99 最大回撤、触及日亏熔断概率、建议单笔风险仓位上限）**；
-  - **只读源码与参数 Diff**：高亮展示相对基线版本的改动（确认 `Core/` 哈希未变）；
-  - **在线漂移雷达卡片（`DEMO_OBSERVE` / `APPROVED_EXPORT` 状态展示）**：实时对比最近 30–50 笔真实交易与 OOS 基准分布（**PSI 特征偏移 + CUSUM 期望值突变 + 实盘滑点超限率**）；触发 `WARN` / `RETIRE_SUGGESTED` 时高亮告警，并提供一键“以最新实盘区间排队离线再进化”（严禁盘中自动调参）；
-  - **人工审批操作区（仅 `ADMIN` 角色可见）**：
-    - `申请一次性 HOLDOUT 盲测`（弹出二次确认、预登记理由输入框及盲测分区可用状态核验，消耗后自动锁定）；
-    - `转入 Demo 模拟盘观察`；
-    - `人工签发并下载 .set / .mq5 制品包`（附带源码/`.set`/数据版本 SHA-256 校验码与部署说明，明确提示“系统不自动覆盖实盘，请人工核对后加载至 MT5”）。
+- **多周期多参数新建向导（`CreateCampaignDialog.vue`）**：支持选定策略不可变版本、勾选单周期或多周期（批量创建同源并行战役）、按战役勾选 L1 聚焦 EA 参数子集与上下界微调、填写研究先验提示词，并强制校验 `VALID 开始 >= TRAIN 结束 + Embargo`。
+- **实时监控与试错账本**：左侧战役列表（展示版本/周期/状态），右侧展示 WFA OOS Fitness 与 IS 期望曲线、LangGraph 实时执行流水线（`HarnessPipelineStepper.vue`）、不可擦除试错账本（`TrialDiffDrawer.vue`）与跨代经验记忆。
 
-### Tab 4：Harness 与插槽配置（`tab=config` · Phase 1–3）
+### Tab 4：盲测晋升与导出（`tab=registry`）
 
-- **EA 插槽基线管理**：登记受管 EA 路径、锁定 `Core/` 只读文件哈希、`Slots/` 可进化文件白名单与参数可调边界（Min/Max/Step）。
-- **四道硬裁判门阈值配置**：配置最小 OOS 交易笔数（默认 100）、最大参数自由度、WFA 衰减比下限（0.50）、滑点压力倍率、参数高原扰动幅度（±10%）。
-- **AI 模型与预算熔断配置**：分别绑定 `Analyst / Strategist / Critic / Reflector` 使用的模型 Provider、单战役最大代数、最大 Token 预算、早停耐心值（Patience）。
+**使用场景**：管理通过裁判门的候选策略，严格执行 `BACKTEST_PASS → OOS_REQUESTED → OOS_PASS → DEMO_OBSERVE → APPROVED_EXPORT` 晋升与人工签发流程。
+
+- 包含一次性 `HOLDOUT` 盲测槽位管理（`HoldoutSlotPanel.vue`）、候选详情与蒙特卡洛体检抽屉（`CandidateDetailDrawer.vue`）、实盘/模拟盘漂移雷达（`DriftRadarPanel.vue`，衰退时仅告警与一键排队离线再进化，严禁热改实盘）及 `ADMIN` 专属人工签发导出清单。
+
+### Tab 5：门禁与模型配置（`tab=config`）
+
+**使用场景**：纯治理与系统配置页（不再与 EA 策略资产混排）。
+
+- 集中配置防过拟合四道硬裁判门底线（最小 OOS 样本、最大参数自由度、WFA 衰减比、滑点压力倍率、高原扰动幅度）、AI 四角色模型路由与 Token/时长预算，并展示只读锁定的系统安全红线。
 
 ---
 
-## 4. 前端代码文件组织规划
+## 4. 现行前端代码文件组织
 
 ```text
 alpharsix-web/src/
 ├── api/
-│   └── alphaRsi.ts                         # 统一封装 /api/mt5/alpha-rsi/** 请求与 SSE 订阅
+│   └── alphaRsi.ts                         # 统一封装 /api/mt5/alpha-rsi/** 请求
 ├── types/
-│   └── alphaRsi.ts                         # TypeScript 接口定义（对齐后端 DTO）
+│   └── alphaRsi.ts                         # TypeScript 契约（含多周期/选参/AI双模式可选字段）
+├── utils/
+│   ├── alphaRsiSetParser.ts                # .mq5 + .set 双源参数识别、分类过滤与搜索空间估算
+│   └── diagnostics.ts                      # 客户端结构化诊断环形缓冲日志
 ├── stores/
-│   └── alphaRsiStore.ts                    # Pinia 状态（活跃战役、筛选条件、服务健康态）
+│   └── alphaRsiStore.ts                    # Pinia 状态（健康态、Fail-Closed isAdmin、跨Tab草案传递）
 ├── views/
-│   └── AlphaRsiView.vue                    # 主容器页（AdminPageHeader + 4 Tab 路由联动）
+│   └── AlphaRsiView.vue                    # 主容器页（AdminPageHeader + 5步引导条 + 5 Tab lazy 联动）
 └── components/alpha-rsi/
-    ├── AlphaRsiAttributionPane.vue         # Tab 1: 归因实验室
-    ├── FactorHeatmapCard.vue               # ECharts 2D 交叉热力图组件（含低样本灰化）
-    ├── AttributionAiDrawer.vue             # AI 只读归因诊断结果抽屉
-    ├── AlphaRsiArenaPane.vue               # Tab 2: 进化竞技场
+    ├── AlphaRsiWorkflowGuide.vue           # 顶部 5 步研究进度引导条与术语说明
+    ├── AlphaRsiStrategyAssetsPane.vue      # Tab 1: 策略资产、多版本快照与双源选参
+    ├── AlphaRsiAttributionPane.vue         # Tab 2: 数据归因与找规律主工作台
+    ├── AiPatternCopilotCard.vue            # AI 双模式（AUTO/GUIDED）数据找规律与带参启动卡
+    ├── FactorHeatmapCard.vue               # ECharts 2D 交叉热力图与 1D 分桶双轴图
+    ├── FactorMiningCard.vue                # BH-FDR 正交/区间/规则挖掘卡片
+    ├── ExitDiagnosticsCard.vue             # MFE/MAE 出场效率散点诊断
+    ├── AttributionAiDrawer.vue             # AI 归因历史与完整假设抽屉
+    ├── AlphaRsiArenaPane.vue               # Tab 3: 自进化实验场主工作台
+    ├── CreateCampaignDialog.vue            # 多版本 × 多周期批量建战役 × 按战役选参向导
     ├── HarnessPipelineStepper.vue          # LangGraph + Harness 实时节点状态条
     ├── TrialDiffDrawer.vue                 # 参数/代码 Diff 与四道裁判门详情抽屉
-    ├── AlphaRsiRegistryPane.vue            # Tab 3: 策略基因库与人工审批流
-    └── AlphaRsiConfigPane.vue              # Tab 4: Harness 门禁与预算配置
+    ├── AlphaRsiRegistryPane.vue            # Tab 4: 盲测晋升审批、漂移雷达与导出
+    ├── HoldoutSlotPanel.vue                # 一次性 HOLDOUT 盲测槽位管理
+    ├── CandidateDetailDrawer.vue           # 候选体检单与 Monte Carlo 详情抽屉
+    ├── DriftRadarPanel.vue                 # 在线 PSI/CUSUM 漂移告警与离线再进化入口
+    └── AlphaRsiConfigPane.vue              # Tab 5: 门禁阈值、AI 路由预算与只读安全红线
 ```
 
 ---
 
-## 5. 前端验收清单（对齐 AGENTS.md §5 & §6）
+## 5. 前端验证状态与待验收项（对齐 AGENTS.md §5 & §6）
 
-- [ ] `npm run typecheck`、`npm test`（含 `adminMenu.spec.ts` 新增菜单断言与热力图低样本掩码单测）、`npm run build` 全部通过；
-- [ ] 深色 / 浅色主题及 1280px 窄屏下无文字重叠、热力图清晰可读；
-- [ ] 模拟 Python AI Harness 离线或 SSE 断连时，顶部胶囊立即变红/灰并提示降级原因，绝不残留绿色假在线状态；
-- [ ] 非 `ADMIN`（如 `VIEWER`）角色下，启动进化战役、修改 Harness 门禁、审批签发策略按钮均不可操作且后端同步拦截。
+- [x] `npm run typecheck`、`npm test`（42 个测试文件 / 165 条单测全通过，含 `adminMenu.spec.ts`、`alphaRsiSetParser.spec.ts`、`AlphaRsiResearchWorkflow.spec.ts` 与 `coreInfra.spec.ts`）、`npm run build` 均已通过；
+- [x] 后端离线时所有 α-Rsi Tab 均已捕获异常并展示明确提示，不抛出未捕获 Promise 拒绝，且 `isAdmin` 保持 Fail-Closed 禁用态；
+- [ ] Java `V13` 迁移与 Python `GUIDED` / `target_param_keys` 后端联调待在完整 Maven + Python 环境中验证；
+- [ ] 真实 Portable MT5 Tester、一次性 `HOLDOUT` 盲测与 `DEMO` 模拟盘端到端验收待授权环境实测。

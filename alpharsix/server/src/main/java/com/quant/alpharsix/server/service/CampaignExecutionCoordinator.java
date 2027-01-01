@@ -253,6 +253,16 @@ final class CampaignExecutionCoordinator {
         pyPayload.put("param_bounds", profile.paramBounds() != null ? profile.paramBounds() : Map.of());
         pyPayload.put("max_mutated_params", cfg.maxMutatedParams());
         pyPayload.put("provider", cfg.defaultProvider());
+        if (c.timeframe() != null && !c.timeframe().isBlank()) {
+            pyPayload.put("timeframe", c.timeframe());
+        }
+        if (c.targetParamKeys() != null && !c.targetParamKeys().isEmpty()) {
+            pyPayload.put("target_param_keys", c.targetParamKeys());
+        }
+        if (c.researchPrompt() != null && !c.researchPrompt().isBlank()) {
+            pyPayload.put("research_prompt", c.researchPrompt());
+        }
+        pyPayload.put("research_mode", c.researchMode() != null && !c.researchMode().isBlank() ? c.researchMode() : "AUTO");
         if (c.strategyVersionId() != null && !c.strategyVersionId().isBlank()) {
             pyPayload.put("strategy_version_id", c.strategyVersionId());
         }
@@ -576,7 +586,8 @@ final class CampaignExecutionCoordinator {
                         "MQL5/Files/alpha_rsi_snapshots_" + c.symbol() + ".csv",
                         c.currentGeneration() + 1,
                         c.bestFitnessScore(),
-                        false
+                        false,
+                        c.timeframe() != null && !c.timeframe().isBlank() ? c.timeframe() : "M15"
                 )
         );
         String activeJobId = queuedJob.jobId;

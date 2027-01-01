@@ -56,14 +56,21 @@ def _format_value(value: float, is_int: bool) -> str:
     return f"{value:.4f}".rstrip("0").rstrip(".") or "0"
 
 
-def _extract_hypothesis_priority_keys(hypothesis: dict[str, Any] | None, param_bounds: dict[str, Any]) -> list[str]:
-    """Identify declared param_bounds keys explicitly referenced by the Strategist hypothesis."""
-    if not hypothesis or not param_bounds:
+def _extract_hypothesis_priority_keys(
+    hypothesis: dict[str, Any] | None,
+    param_bounds: dict[str, Any],
+    research_prompt: str | None = None,
+) -> list[str]:
+    """Identify declared param_bounds keys explicitly referenced by the Strategist hypothesis or research_prompt."""
+    if not param_bounds:
         return []
-    haystack = " ".join(
+    parts = [
         str(hypothesis.get(f, ""))
         for f in ("title", "rationale", "evidence_summary", "proposed_change")
-    ).lower()
+    ] if hypothesis else []
+    if research_prompt:
+        parts.append(str(research_prompt))
+    haystack = " ".join(parts).lower()
     if not haystack.strip():
         return []
     matched: list[str] = []
@@ -80,32 +87,46 @@ def _extract_hypothesis_priority_keys(hypothesis: dict[str, Any] | None, param_b
     return matched
 
 
+def _resolve_effective_param_bounds(
+    param_bounds: dict[str, Any],
+    target_param_keys: list[str] | None,
+) -> dict[str, Any]:
+    """Fail-Closed subset filter: when target_param_keys is non-empty, ONLY mutate those declared keys."""
+    if not target_param_keys:
+        return param_bounds
+    allowed = [k.strip() for k in target_param_keys if isinstance(k, str) and k.strip()]
+    if not allowed:
+        return param_bounds
+    return {k: param_bounds[k] for k in allowed if k in param_bounds}
+
+
 def propose_l1_set_mutation(req: L1MutationProposalRequest) -> L1MutationProposalResponse:
-    """Bounded L1 .set parameter mutator enforcing max_mutated_params & Fail-Closed holdout firewall."""
+    """Bounded L1 .set parameter mutator enforcing target_param_keys subset, max_mutated_params & Fail-Closed holdout firewall."""
     assert_not_holdout(req.dataset_role)
 
     lines, index = _parse_set_content(req.base_set_content)
     max_changes = max(1, min(req.max_mutated_params, 10))
     generation = max(1, req.generation)
+    effective_bounds = _resolve_effective_param_bounds(req.param_bounds, req.target_param_keys)
 
     changes: list[ParamChange] = []
     mutated_lines = list(lines)
 
     guided, search_engine = (
         suggest_l1_params_with_engine(
-            req.param_bounds, req.past_trials, max_mutated_params=max_changes, seed=42 + generation
+            effective_bounds, req.past_trials, max_mutated_params=max_changes, seed=42 + generation
         )
-        if req.past_trials
+        if req.past_trials and effective_bounds
         else ({}, "deterministic-sweep")
     )
     step_factors = [-0.15, 0.15, -0.30, 0.30, -0.10, 0.10]
     factor = step_factors[(generation - 1) % len(step_factors)]
 
-    priority_keys = _extract_hypothesis_priority_keys(req.hypothesis, req.param_bounds)
-    base_keys = list(guided.keys()) if guided else sorted(req.param_bounds.keys())
+    priority_keys = _extract_hypothesis_priority_keys(req.hypothesis, effective_bounds, req.research_prompt)
+    base_keys = list(guided.keys()) if guided else sorted(effective_bounds.keys())
     candidate_keys: list[str] = []
-    for k in [*priority_keys, *base_keys, *sorted(req.param_bounds.keys())]:
-        if k not in candidate_keys and k in req.param_bounds:
+    for k in [*priority_keys, *base_keys, *sorted(effective_bounds.keys())]:
+        if k not in candidate_keys and k in effective_bounds:
             candidate_keys.append(k)
     if priority_keys and search_engine == "deterministic-sweep":
         search_engine = "hypothesis-guided-sweep"
@@ -114,7 +135,7 @@ def propose_l1_set_mutation(req: L1MutationProposalRequest) -> L1MutationProposa
             break
         if not _VALID_SET_KEY_RE.match(key):
             raise ValueError(f"Invalid .set parameter identifier: {key!r}")
-        bound = req.param_bounds.get(key)
+        bound = effective_bounds.get(key)
         if not isinstance(bound, dict):
             continue
         # Support explicit boolean or discrete enum bounds cleanly
@@ -192,9 +213,10 @@ def propose_l1_set_mutation(req: L1MutationProposalRequest) -> L1MutationProposa
     if req.base_set_content.endswith("\n") and mutated_set_content:
         mutated_set_content += "\n"
 
+    tf_label = f" {req.timeframe.strip().upper()}" if req.timeframe and req.timeframe.strip() else ""
     diff_lines = [
-        f"--- base.set ({req.symbol})",
-        f"+++ gen_{generation}.set ({req.symbol})",
+        f"--- base.set ({req.symbol}{tf_label})",
+        f"+++ gen_{generation}.set ({req.symbol}{tf_label})",
     ]
     for ch in changes:
         diff_lines.append(f"-{ch.param}={ch.old_value}")
@@ -204,9 +226,10 @@ def propose_l1_set_mutation(req: L1MutationProposalRequest) -> L1MutationProposa
     diff_text = "\n".join(diff_lines)
 
     artifact_sha256 = hashlib.sha256(mutated_set_content.encode("utf-8")).hexdigest()
+    subset_note = f" [subset={len(effective_bounds)}]" if req.target_param_keys else ""
     rationale = (
-        f"Generation {generation} L1 bounded mutation on {req.symbol} via {search_engine} "
-        f"({len(changes)}/{max_changes} params adjusted within declared bounds)."
+        f"Generation {generation} L1 bounded mutation on {req.symbol}{tf_label} via {search_engine} "
+        f"({len(changes)}/{max_changes} params adjusted within declared bounds{subset_note})."
     )
     return L1MutationProposalResponse(
         symbol=req.symbol,
@@ -224,10 +247,11 @@ class L1SetMutator:
     level: EvolutionLevel = "L1_SET"
 
     def mutate(self, ctx: MutationContext) -> MutationResult:
+        effective_bounds = _resolve_effective_param_bounds(ctx.param_bounds, ctx.target_param_keys)
         search_engine = "deterministic-sweep"
-        if ctx.past_trials:
+        if ctx.past_trials and effective_bounds:
             _, search_engine = suggest_l1_params_with_engine(
-                ctx.param_bounds,
+                effective_bounds,
                 ctx.past_trials,
                 max_mutated_params=ctx.max_mutated_params,
                 seed=42 + ctx.generation,
@@ -238,10 +262,13 @@ class L1SetMutator:
                 dataset_role=ctx.dataset_role,
                 generation=ctx.generation,
                 base_set_content=ctx.base_set_content,
-                param_bounds=ctx.param_bounds,
+                param_bounds=effective_bounds,
                 max_mutated_params=ctx.max_mutated_params,
                 hypothesis=ctx.hypothesis.model_dump(),
                 past_trials=ctx.past_trials,
+                timeframe=ctx.timeframe,
+                target_param_keys=list(ctx.target_param_keys),
+                research_prompt=ctx.research_prompt,
             )
         )
         mutated_params_map: dict[str, Any] = {}

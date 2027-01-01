@@ -1,0 +1,15 @@
+{
+  "name": "alpharsix-workspace",
+  "private": true,
+  "workspaces": [
+    "alpharsix-web"
+  ],
+  "scripts": {
+    "dev": "npm run dev --workspace=alpharsix-dashboard",
+    "build": "npm run build --workspace=alpharsix-dashboard",
+    "preview": "npm run preview --workspace=alpharsix-dashboard",
+    "lint": "npm run typecheck --workspace=alpharsix-dashboard",
+    "typecheck": "npm run typecheck --workspace=alpharsix-dashboard",
+    "test": "npm run test --workspace=alpharsix-dashboard"
+  }
+}

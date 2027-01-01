@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia';
 import { ref, computed, watch } from 'vue';
+import { reportClientIssue } from '@/utils/diagnostics';
 
 export type UiTheme = 'dark' | 'light';
 
@@ -10,7 +11,9 @@ function readInitialTheme(): UiTheme {
   try {
     const saved = window.localStorage.getItem(THEME_KEY);
     if (saved === 'light' || saved === 'dark') return saved;
-  } catch {}
+  } catch (err: unknown) {
+    reportClientIssue('themeStore:readInitialTheme', err);
+  }
   return 'light';
 }
 
@@ -19,7 +22,9 @@ function readInitialChartDark(initialTheme: UiTheme): boolean {
     const saved = window.localStorage.getItem(CHART_DARK_KEY);
     if (saved === 'false') return false;
     if (saved === 'true') return true;
-  } catch {}
+  } catch (err: unknown) {
+    reportClientIssue('themeStore:readInitialChartDark', err);
+  }
   return initialTheme === 'dark';
 }
 
@@ -50,13 +55,17 @@ export const useThemeStore = defineStore('theme', () => {
     chartCanvasDark.value = val === 'dark';
     try {
       window.localStorage.setItem(THEME_KEY, val);
-    } catch {}
+    } catch (err: unknown) {
+      reportClientIssue('themeStore:persistTheme', err);
+    }
   });
 
   watch(chartCanvasDark, (val) => {
     try {
       window.localStorage.setItem(CHART_DARK_KEY, val ? 'true' : 'false');
-    } catch {}
+    } catch (err: unknown) {
+      reportClientIssue('themeStore:persistChartDark', err);
+    }
   });
 
   function toggleTheme() {

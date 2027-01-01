@@ -86,6 +86,10 @@ const alphaStore = useAlphaRsiStore();
 const props = defineProps<{
   visible: boolean;
   diagnosis: DiagnosisRecord | null;
+  profileId?: string;
+  strategyVersionId?: string;
+  timeframe?: string;
+  eaParamNames?: string[];
 }>();
 
 const emit = defineEmits<{
@@ -98,11 +102,19 @@ function launchFromHypothesis(hyp: DiagnosisHypothesis): void {
   const level = hyp.target_slot === 'L2_DSL' || hyp.target_slot === 'L3_SLOT_CODE'
     ? hyp.target_slot
     : 'L1_SET';
+  const corpus = `${hyp.title} ${hyp.rationale} ${hyp.proposed_change}`.toLowerCase();
+  const matchedParams = (props.eaParamNames || []).filter((p) => corpus.includes(p.toLowerCase()));
   emit('launch-evolution', {
     diagnosisId: props.diagnosis.diagnosisId,
     campaignName: `${props.diagnosis.symbol} · ${hyp.title}`.slice(0, 80),
     evolutionLevel: level,
-    symbol: props.diagnosis.symbol
+    symbol: props.diagnosis.symbol,
+    profileId: props.profileId || props.diagnosis.profileId || undefined,
+    strategyVersionId: props.strategyVersionId || undefined,
+    timeframe: props.timeframe || undefined,
+    targetParamKeys: matchedParams.length > 0 ? matchedParams : undefined,
+    researchPrompt: hyp.rationale,
+    proposedChangeSummary: hyp.proposed_change
   });
   emit('update:visible', false);
 }

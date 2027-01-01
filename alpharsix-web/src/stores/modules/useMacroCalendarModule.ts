@@ -1,6 +1,7 @@
 import { ref, computed, type Ref } from 'vue';
 import { apiRequest } from '@/api/client';
 import type { CalendarEvent, CalendarMeta, MacroContext, SessionBriefing } from '@/types/alpharsix';
+import { reportClientIssue } from '@/utils/diagnostics';
 
 export function createMacroCalendarModule(apiOnline: Ref<boolean>) {
   const calendarEvents = ref<CalendarEvent[]>([]);
@@ -56,7 +57,9 @@ export function createMacroCalendarModule(apiOnline: Ref<boolean>) {
         upcomingHighGoldCount: res.upcomingHighGoldCount,
         imminent24hGoldCount: res.imminent24hGoldCount
       };
-    } catch {}
+    } catch (err: unknown) {
+      reportClientIssue('useMacroCalendarModule:refreshCalendarEvents', err);
+    }
   }
 
   async function refreshMacroContext(force = false) {

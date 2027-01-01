@@ -37,10 +37,10 @@ AlphaRsiX/
 | 公共模型、行情识别、指标 | [common](../../alpharsix/common)、[engine](../../alpharsix/engine)、[indicator](../../alpharsix/indicator) |
 | 数据加载、外部行情源与离线回测 CLI | `backtest` 的 [loader](../../alpharsix/backtest/src/main/java/com/quant/alpharsix/backtest/loader)、[datasource](../../alpharsix/backtest/src/main/java/com/quant/alpharsix/backtest/datasource)、[BacktestRunner](../../alpharsix/backtest/src/main/java/com/quant/alpharsix/backtest/BacktestRunner.java) 与 [SymbolBacktestPipeline](../../alpharsix/backtest/src/main/java/com/quant/alpharsix/backtest/SymbolBacktestPipeline.java) |
 | 应用服务、REST/SSE 控制器与任务管理 | `server` 的 [service](../../alpharsix/server/src/main/java/com/quant/alpharsix/server/service)（含 `BacktestTaskRecord`、`AlphaRsiService`、`AlphaRsiStore`）与 [controller](../../alpharsix/server/src/main/java/com/quant/alpharsix/server/controller)（17 个控制器，含 `AlphaRsiController`） |
-| 数据库基线与 Flyway 增量迁移 | [schema.sql](../../alpharsix/server/src/main/resources/db/schema.sql)（V1 八表基线）与 [db/migration](../../alpharsix/server/src/main/resources/db/migration)（V2～V7，含 `V7__alpha_rsi_evolution.sql`） |
+| 数据库基线与 Flyway 增量迁移 | [schema.sql](../../alpharsix/server/src/main/resources/db/schema.sql)（V1 八表基线）与 [db/migration](../../alpharsix/server/src/main/resources/db/migration)（已落地 V2～V12，含 α-Rsi `V7`～`V12`；`V13` 多周期/选参持久化蓝图见 [25 方案](25-AlphaRsiX-多周期多参数与AI双模式自进化研究方案.md)） |
 | AI、MT5 与通知 | [extensions](../../alpharsix/extensions) 负责 AI；MT5 与通知领域实现归 `backtest` 与 `server`；本机端工具见 [scripts](../../scripts)（含 [MQL5 AlphaRsi](../../scripts/mql5/AlphaRsi/README.md)） |
 | OpenAPI 与契约样例 | [contracts](../../alpharsix/contracts) |
-| 看板前端 | [alpharsix-web](../../alpharsix-web)（19 条有效页面路由；Store 拆分至 `stores/modules/` 与 `stores/alphaRsiStore.ts`；α-Rsi 工作台位于 `views/AlphaRsiView.vue` 与 `components/alpha-rsi/`） |
+| 看板前端 | [alpharsix-web](../../alpharsix-web)（19 条有效页面路由；Store 拆分至 `stores/modules/` 与 `stores/alphaRsiStore.ts`；布局抽离至 `components/layout/` 与 `components/AppErrorBoundary.vue`；MT5 指引抽离至 `components/mt5/`；诊断日志归 `utils/diagnostics.ts`；α-Rsi 五步工作台位于 `views/AlphaRsiView.vue` 与 `components/alpha-rsi/`；`vite.config.ts` 内置后端离线 503 Fail-Closed 容错开发代理） |
 | α-Rsi 离线协处理器 | [alpharsix-rsi-agent](../../alpharsix-rsi-agent/README.md)（本机 `127.0.0.1:8095`，仅通过回环 REST/SSE 与 `alpharsix-server` 通信） |
 
 `engine` 与 `indicator` 各自只依赖 `common`，禁止引入 Spring、AI、数据库、网络或 MT5 依赖。

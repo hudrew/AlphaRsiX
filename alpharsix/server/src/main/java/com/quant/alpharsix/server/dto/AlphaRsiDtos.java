@@ -333,8 +333,28 @@ public final class AlphaRsiDtos {
             String xFactor,
             String yFactor,
             String provider,
-            String model
-    ) {}
+            String model,
+            String profileId,
+            String timeframe,
+            String researchMode,
+            String userPrompt,
+            List<String> eaParamNames
+    ) {
+        public AiDiagnoseRequest(
+                String symbol,
+                String runMode,
+                Long magicNumber,
+                String signalAction,
+                Long fromUtcMs,
+                Long toUtcMs,
+                String xFactor,
+                String yFactor,
+                String provider,
+                String model) {
+            this(symbol, runMode, magicNumber, signalAction, fromUtcMs, toUtcMs,
+                    xFactor, yFactor, provider, model, null, null, null, null, null);
+        }
+    }
 
     public record FactorMiningRequest(
             String symbol,
@@ -363,8 +383,32 @@ public final class AlphaRsiDtos {
             int tokenUsage,
             long latencyMs,
             String createdBy,
-            long createdAtUtcMs
-    ) {}
+            long createdAtUtcMs,
+            String researchMode,
+            String userPrompt,
+            String timeframe
+    ) {
+        public DiagnosisRecord(
+                String diagnosisId,
+                String profileId,
+                String symbol,
+                Map<String, Object> queryFilter,
+                String inputStatsSha256,
+                int sampleCount,
+                String provider,
+                String model,
+                String promptVersion,
+                Map<String, Object> findings,
+                List<Map<String, Object>> hypotheses,
+                int tokenUsage,
+                long latencyMs,
+                String createdBy,
+                long createdAtUtcMs) {
+            this(diagnosisId, profileId, symbol, queryFilter, inputStatsSha256, sampleCount,
+                    provider, model, promptVersion, findings, hypotheses, tokenUsage, latencyMs,
+                    createdBy, createdAtUtcMs, "AUTO", null, null);
+        }
+    }
 
     public record EaProfileRequest(
             String profileId,
@@ -377,7 +421,9 @@ public final class AlphaRsiDtos {
             Map<String, Object> paramBounds,
             String baseSetContent,
             String status,
-            String coreManifestSha256
+            String coreManifestSha256,
+            List<String> supportedTimeframes,
+            String defaultTimeframe
     ) {
         public EaProfileRequest(
                 String profileId,
@@ -390,7 +436,7 @@ public final class AlphaRsiDtos {
                 Map<String, Object> paramBounds,
                 String baseSetContent) {
             this(profileId, eaName, symbol, magicNumber, baseMq5Path,
-                    coreFiles, evolvableSlots, paramBounds, baseSetContent, "ACTIVE", null);
+                    coreFiles, evolvableSlots, paramBounds, baseSetContent, "ACTIVE", null, null, null);
         }
 
         public EaProfileRequest(
@@ -405,7 +451,23 @@ public final class AlphaRsiDtos {
                 String baseSetContent,
                 String status) {
             this(profileId, eaName, symbol, magicNumber, baseMq5Path,
-                    coreFiles, evolvableSlots, paramBounds, baseSetContent, status, null);
+                    coreFiles, evolvableSlots, paramBounds, baseSetContent, status, null, null, null);
+        }
+
+        public EaProfileRequest(
+                String profileId,
+                String eaName,
+                String symbol,
+                Long magicNumber,
+                String baseMq5Path,
+                List<String> coreFiles,
+                List<String> evolvableSlots,
+                Map<String, Object> paramBounds,
+                String baseSetContent,
+                String status,
+                String coreManifestSha256) {
+            this(profileId, eaName, symbol, magicNumber, baseMq5Path,
+                    coreFiles, evolvableSlots, paramBounds, baseSetContent, status, coreManifestSha256, null, null);
         }
     }
 
@@ -424,7 +486,9 @@ public final class AlphaRsiDtos {
             String status,
             long createdAtUtcMs,
             long updatedAtUtcMs,
-            String activeVersionId
+            String activeVersionId,
+            List<String> supportedTimeframes,
+            String defaultTimeframe
     ) {
         public EaProfileRecord(
                 String profileId,
@@ -443,7 +507,28 @@ public final class AlphaRsiDtos {
                 long updatedAtUtcMs) {
             this(profileId, eaName, symbol, magicNumber, baseMq5Path, coreManifestSha256,
                     coreFiles, evolvableSlots, paramBounds, baseSetContent, baseSetSha256,
-                    status, createdAtUtcMs, updatedAtUtcMs, null);
+                    status, createdAtUtcMs, updatedAtUtcMs, null, List.of(), null);
+        }
+
+        public EaProfileRecord(
+                String profileId,
+                String eaName,
+                String symbol,
+                Long magicNumber,
+                String baseMq5Path,
+                String coreManifestSha256,
+                List<String> coreFiles,
+                List<String> evolvableSlots,
+                Map<String, Object> paramBounds,
+                String baseSetContent,
+                String baseSetSha256,
+                String status,
+                long createdAtUtcMs,
+                long updatedAtUtcMs,
+                String activeVersionId) {
+            this(profileId, eaName, symbol, magicNumber, baseMq5Path, coreManifestSha256,
+                    coreFiles, evolvableSlots, paramBounds, baseSetContent, baseSetSha256,
+                    status, createdAtUtcMs, updatedAtUtcMs, activeVersionId, List.of(), null);
         }
     }
 
@@ -460,8 +545,29 @@ public final class AlphaRsiDtos {
             String parentVersionId,
             String originTrialId,
             String changeReason,
-            Boolean setAsActive
-    ) {}
+            Boolean setAsActive,
+            List<String> supportedTimeframes,
+            String defaultTimeframe
+    ) {
+        public CreateStrategyVersionRequest(
+                String eaName,
+                String symbol,
+                Long magicNumber,
+                String baseMq5Path,
+                List<String> coreFiles,
+                List<String> evolvableSlots,
+                Map<String, Object> paramBounds,
+                String baseSetContent,
+                String coreManifestSha256,
+                String parentVersionId,
+                String originTrialId,
+                String changeReason,
+                Boolean setAsActive) {
+            this(eaName, symbol, magicNumber, baseMq5Path, coreFiles, evolvableSlots, paramBounds,
+                    baseSetContent, coreManifestSha256, parentVersionId, originTrialId, changeReason,
+                    setAsActive, null, null);
+        }
+    }
 
     public record StrategyVersionRecord(
             String versionId,
@@ -485,8 +591,39 @@ public final class AlphaRsiDtos {
             String contentFingerprint,
             String changeReason,
             boolean legacyUnverified,
-            long createdAtUtcMs
-    ) {}
+            long createdAtUtcMs,
+            List<String> supportedTimeframes,
+            String defaultTimeframe
+    ) {
+        public StrategyVersionRecord(
+                String versionId,
+                String profileId,
+                int versionNo,
+                String parentVersionId,
+                String originTrialId,
+                String eaName,
+                String symbol,
+                Long magicNumber,
+                String baseMq5Path,
+                String coreManifestSha256,
+                List<String> coreFiles,
+                List<String> evolvableSlots,
+                Map<String, Object> paramBounds,
+                String baseSetContent,
+                String baseSetSha256,
+                String searchSpaceSha256,
+                Map<String, Object> manifest,
+                String manifestSha256,
+                String contentFingerprint,
+                String changeReason,
+                boolean legacyUnverified,
+                long createdAtUtcMs) {
+            this(versionId, profileId, versionNo, parentVersionId, originTrialId, eaName, symbol,
+                    magicNumber, baseMq5Path, coreManifestSha256, coreFiles, evolvableSlots, paramBounds,
+                    baseSetContent, baseSetSha256, searchSpaceSha256, manifest, manifestSha256,
+                    contentFingerprint, changeReason, legacyUnverified, createdAtUtcMs, List.of(), null);
+        }
+    }
 
     public record HarnessConfig(
             int minOosTrades,
@@ -598,7 +735,12 @@ public final class AlphaRsiDtos {
             String datasetVersionSha256,
             String regimeFilter,
             Boolean autoStart,
-            String strategyVersionId
+            String strategyVersionId,
+            String timeframe,
+            List<String> targetParamKeys,
+            Map<String, Object> paramBoundsOverride,
+            String researchPrompt,
+            String researchMode
     ) {
         public CreateCampaignRequest(
                 String campaignName,
@@ -616,7 +758,8 @@ public final class AlphaRsiDtos {
                 Map<String, Object> budgetConfig) {
             this(campaignName, profileId, seedDiagnosisId, symbol, evolutionLevel, datasetRole,
                     trainStartUtcMs, trainEndUtcMs, validStartUtcMs, validEndUtcMs,
-                    wfaFolds, maxGenerations, budgetConfig, null, null, null, false, null);
+                    wfaFolds, maxGenerations, budgetConfig, null, null, null, false, null,
+                    null, null, null, null, null);
         }
 
         public CreateCampaignRequest(
@@ -636,7 +779,8 @@ public final class AlphaRsiDtos {
                 Integer embargoSec) {
             this(campaignName, profileId, seedDiagnosisId, symbol, evolutionLevel, datasetRole,
                     trainStartUtcMs, trainEndUtcMs, validStartUtcMs, validEndUtcMs,
-                    wfaFolds, maxGenerations, budgetConfig, embargoSec, null, null, false, null);
+                    wfaFolds, maxGenerations, budgetConfig, embargoSec, null, null, false, null,
+                    null, null, null, null, null);
         }
 
         public CreateCampaignRequest(
@@ -658,7 +802,8 @@ public final class AlphaRsiDtos {
                 String regimeFilter) {
             this(campaignName, profileId, seedDiagnosisId, symbol, evolutionLevel, datasetRole,
                     trainStartUtcMs, trainEndUtcMs, validStartUtcMs, validEndUtcMs,
-                    wfaFolds, maxGenerations, budgetConfig, embargoSec, datasetVersionSha256, regimeFilter, false, null);
+                    wfaFolds, maxGenerations, budgetConfig, embargoSec, datasetVersionSha256, regimeFilter, false, null,
+                    null, null, null, null, null);
         }
 
         public CreateCampaignRequest(
@@ -681,7 +826,33 @@ public final class AlphaRsiDtos {
                 Boolean autoStart) {
             this(campaignName, profileId, seedDiagnosisId, symbol, evolutionLevel, datasetRole,
                     trainStartUtcMs, trainEndUtcMs, validStartUtcMs, validEndUtcMs,
-                    wfaFolds, maxGenerations, budgetConfig, embargoSec, datasetVersionSha256, regimeFilter, autoStart, null);
+                    wfaFolds, maxGenerations, budgetConfig, embargoSec, datasetVersionSha256, regimeFilter, autoStart, null,
+                    null, null, null, null, null);
+        }
+
+        public CreateCampaignRequest(
+                String campaignName,
+                String profileId,
+                String seedDiagnosisId,
+                String symbol,
+                String evolutionLevel,
+                String datasetRole,
+                long trainStartUtcMs,
+                long trainEndUtcMs,
+                long validStartUtcMs,
+                long validEndUtcMs,
+                Integer wfaFolds,
+                Integer maxGenerations,
+                Map<String, Object> budgetConfig,
+                Integer embargoSec,
+                String datasetVersionSha256,
+                String regimeFilter,
+                Boolean autoStart,
+                String strategyVersionId) {
+            this(campaignName, profileId, seedDiagnosisId, symbol, evolutionLevel, datasetRole,
+                    trainStartUtcMs, trainEndUtcMs, validStartUtcMs, validEndUtcMs,
+                    wfaFolds, maxGenerations, budgetConfig, embargoSec, datasetVersionSha256, regimeFilter, autoStart,
+                    strategyVersionId, null, null, null, null, null);
         }
     }
 
@@ -721,7 +892,11 @@ public final class AlphaRsiDtos {
             String baseSetSha256,
             String searchSpaceSha256,
             String policySha256,
-            boolean legacyUnverified
+            boolean legacyUnverified,
+            String timeframe,
+            List<String> targetParamKeys,
+            String researchPrompt,
+            String researchMode
     ) {
         public CampaignRecord(
                 String campaignId,
@@ -754,7 +929,7 @@ public final class AlphaRsiDtos {
                     trainStartUtcMs, trainEndUtcMs, validStartUtcMs, validEndUtcMs, embargoSec, wfaFolds,
                     harnessPolicy, budgetConfig, maxGenerations, currentGeneration, totalTrialsN, tokenUsageTotal,
                     bestTrialId, bestFitnessScore, status, stopReason, createdBy, createdAtUtcMs, updatedAtUtcMs,
-                    null, null, null, null, null, null, null, null, null, false);
+                    null, null, null, null, null, null, null, null, null, false, null, List.of(), null, "AUTO");
         }
 
         public CampaignRecord(
@@ -790,7 +965,8 @@ public final class AlphaRsiDtos {
                     trainStartUtcMs, trainEndUtcMs, validStartUtcMs, validEndUtcMs, embargoSec, wfaFolds,
                     harnessPolicy, budgetConfig, maxGenerations, currentGeneration, totalTrialsN, tokenUsageTotal,
                     bestTrialId, bestFitnessScore, status, stopReason, createdBy, createdAtUtcMs, updatedAtUtcMs,
-                    datasetVersionSha256, regimeFilter, null, null, null, null, null, null, null, false);
+                    datasetVersionSha256, regimeFilter, null, null, null, null, null, null, null, false,
+                    null, List.of(), null, "AUTO");
         }
 
         public CampaignRecord(
@@ -828,7 +1004,53 @@ public final class AlphaRsiDtos {
                     harnessPolicy, budgetConfig, maxGenerations, currentGeneration, totalTrialsN, tokenUsageTotal,
                     bestTrialId, bestFitnessScore, status, stopReason, createdBy, createdAtUtcMs, updatedAtUtcMs,
                     datasetVersionSha256, regimeFilter, activeMt5JobId,
-                    null, null, null, null, null, null, false);
+                    null, null, null, null, null, null, false, null, List.of(), null, "AUTO");
+        }
+
+        public CampaignRecord(
+                String campaignId,
+                String campaignName,
+                String profileId,
+                String seedDiagnosisId,
+                String symbol,
+                String evolutionLevel,
+                String datasetRole,
+                long trainStartUtcMs,
+                long trainEndUtcMs,
+                long validStartUtcMs,
+                long validEndUtcMs,
+                int embargoSec,
+                int wfaFolds,
+                Map<String, Object> harnessPolicy,
+                Map<String, Object> budgetConfig,
+                int maxGenerations,
+                int currentGeneration,
+                int totalTrialsN,
+                long tokenUsageTotal,
+                String bestTrialId,
+                Double bestFitnessScore,
+                String status,
+                String stopReason,
+                String createdBy,
+                long createdAtUtcMs,
+                long updatedAtUtcMs,
+                String datasetVersionSha256,
+                String regimeFilter,
+                String activeMt5JobId,
+                String strategyVersionId,
+                Map<String, Object> frozenProfileSnapshot,
+                String manifestSha256,
+                String baseSetSha256,
+                String searchSpaceSha256,
+                String policySha256,
+                boolean legacyUnverified) {
+            this(campaignId, campaignName, profileId, seedDiagnosisId, symbol, evolutionLevel, datasetRole,
+                    trainStartUtcMs, trainEndUtcMs, validStartUtcMs, validEndUtcMs, embargoSec, wfaFolds,
+                    harnessPolicy, budgetConfig, maxGenerations, currentGeneration, totalTrialsN, tokenUsageTotal,
+                    bestTrialId, bestFitnessScore, status, stopReason, createdBy, createdAtUtcMs, updatedAtUtcMs,
+                    datasetVersionSha256, regimeFilter, activeMt5JobId, strategyVersionId, frozenProfileSnapshot,
+                    manifestSha256, baseSetSha256, searchSpaceSha256, policySha256, legacyUnverified,
+                    null, List.of(), null, "AUTO");
         }
 
         public CampaignRecord withRuntimeState(
@@ -848,7 +1070,8 @@ public final class AlphaRsiDtos {
                     nextBestTrialId, nextBestFitnessScore, nextStatus, nextStopReason, createdBy,
                     createdAtUtcMs, nextUpdatedAtUtcMs, datasetVersionSha256, regimeFilter, nextActiveMt5JobId,
                     strategyVersionId, frozenProfileSnapshot, manifestSha256, baseSetSha256,
-                    searchSpaceSha256, policySha256, legacyUnverified
+                    searchSpaceSha256, policySha256, legacyUnverified,
+                    timeframe, targetParamKeys, researchPrompt, researchMode
             );
         }
     }

@@ -421,7 +421,73 @@ public class AlphaRsiCampaignOrchestrator {
                 ? req.regimeFilter().trim().toUpperCase(Locale.ROOT)
                 : null;
 
+        String defaultVerTf = (boundVersion.defaultTimeframe() != null && !boundVersion.defaultTimeframe().isBlank())
+                ? boundVersion.defaultTimeframe()
+                : "M15";
+        String resolvedTimeframe = normalizeTimeframe(req.timeframe(), defaultVerTf);
+        String resolvedResearchMode = normalizeResearchMode(req.researchMode());
+        String resolvedResearchPrompt = sanitizePromptText(req.researchPrompt(), 1000);
+        if ("GUIDED".equals(resolvedResearchMode) && resolvedResearchPrompt == null) {
+            resolvedResearchMode = "AUTO";
+        }
+
+        Map<String, Object> baseBounds = boundVersion.paramBounds() != null
+                ? new LinkedHashMap<>(boundVersion.paramBounds())
+                : new LinkedHashMap<>();
+        Map<String, Object> sanitizedOverride = (req.paramBoundsOverride() != null && !req.paramBoundsOverride().isEmpty())
+                ? sanitizeParamBounds(req.paramBoundsOverride())
+                : Map.of();
+        if (!sanitizedOverride.isEmpty() && !baseBounds.isEmpty()) {
+            for (String overrideKey : sanitizedOverride.keySet()) {
+                if (!baseBounds.containsKey(overrideKey)) {
+                    throw new BizException(ErrorCode.BAD_REQUEST,
+                            "参数边界覆盖项不在绑定策略版本的已声明参数空间中: " + overrideKey);
+                }
+            }
+        }
+        Map<String, Object> mergedBounds = new LinkedHashMap<>(baseBounds);
+        mergedBounds.putAll(sanitizedOverride);
+
+        List<String> targetParamKeys = new ArrayList<>();
+        if (req.targetParamKeys() != null) {
+            for (String rawKey : req.targetParamKeys()) {
+                if (rawKey == null || rawKey.isBlank()) continue;
+                String key = rawKey.trim();
+                if (!key.matches("^[A-Za-z_][A-Za-z0-9_]{0,63}$")) {
+                    throw new BizException(ErrorCode.BAD_REQUEST, "目标参数标识符非法: " + key);
+                }
+                if (!mergedBounds.isEmpty() && !mergedBounds.containsKey(key)) {
+                    throw new BizException(ErrorCode.BAD_REQUEST,
+                            "目标参数不在绑定策略版本的可调参数边界中: " + key);
+                }
+                if (!targetParamKeys.contains(key)) {
+                    targetParamKeys.add(key);
+                }
+            }
+        }
+        List<String> immutableTargetKeys = List.copyOf(targetParamKeys);
+
+        Map<String, Object> effectiveBounds;
+        if (!immutableTargetKeys.isEmpty()) {
+            effectiveBounds = new LinkedHashMap<>();
+            for (String k : immutableTargetKeys) {
+                if (mergedBounds.containsKey(k)) {
+                    effectiveBounds.put(k, mergedBounds.get(k));
+                }
+            }
+        } else {
+            effectiveBounds = mergedBounds;
+        }
+
         Map<String, Object> frozenSnapshot = AlphaRsiPolicyGuard.buildFrozenProfileSnapshot(boundVersion);
+        frozenSnapshot.put("timeframe", resolvedTimeframe);
+        frozenSnapshot.put("targetParamKeys", immutableTargetKeys);
+        String effectiveSearchSpaceSha = boundVersion.searchSpaceSha256();
+        if (!immutableTargetKeys.isEmpty() || !sanitizedOverride.isEmpty()) {
+            frozenSnapshot.put("paramBounds", effectiveBounds);
+            effectiveSearchSpaceSha = policyGuard.computeCanonicalJsonSha256(effectiveBounds);
+            frozenSnapshot.put("searchSpaceSha256", effectiveSearchSpaceSha);
+        }
         String policySha = policyGuard.computeCanonicalJsonSha256(policyMap);
 
         AlphaRsiDtos.CampaignRecord rec = new AlphaRsiDtos.CampaignRecord(
@@ -458,9 +524,13 @@ public class AlphaRsiCampaignOrchestrator {
                 frozenSnapshot,
                 boundVersion.manifestSha256(),
                 boundVersion.baseSetSha256(),
-                boundVersion.searchSpaceSha256(),
+                effectiveSearchSpaceSha,
                 policySha,
-                false
+                false,
+                resolvedTimeframe,
+                immutableTargetKeys,
+                resolvedResearchPrompt,
+                resolvedResearchMode
         );
         AlphaRsiDtos.CampaignRecord saved = store.upsertCampaign(rec);
         if (Boolean.TRUE.equals(req.autoStart())) {

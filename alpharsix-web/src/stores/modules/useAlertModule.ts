@@ -2,13 +2,15 @@ import { ref, computed, watch, type Ref } from 'vue';
 import { ElMessage, ElNotification } from 'element-plus';
 import { apiRequest } from '@/api/client';
 import type { AlertConfig, AlertPersistenceInfo, AlertStatus, LiveAlert } from '@/types/alpharsix';
+import { reportClientIssue } from '@/utils/diagnostics';
 
 function readBoolPref(key: string, fallback: boolean): boolean {
   try {
     const raw = window.localStorage.getItem(key);
     if (raw === null) return fallback;
     return raw === 'true';
-  } catch {
+  } catch (err: unknown) {
+    reportClientIssue('useAlertModule:readBoolPref', err, { key });
     return fallback;
   }
 }
@@ -16,7 +18,9 @@ function readBoolPref(key: string, fallback: boolean): boolean {
 function writeBoolPref(key: string, value: boolean) {
   try {
     window.localStorage.setItem(key, value ? 'true' : 'false');
-  } catch {}
+  } catch (err: unknown) {
+    reportClientIssue('useAlertModule:writeBoolPref', err, { key });
+  }
 }
 
 function severityRank(sev?: string): number {
@@ -107,7 +111,9 @@ export function createAlertModule(apiOnline: Ref<boolean>) {
       gain.connect(ctx.destination);
       osc.start();
       osc.stop(ctx.currentTime + 0.3);
-    } catch {}
+    } catch (err: unknown) {
+      reportClientIssue('useAlertModule:playAlertChime', err);
+    }
   }
 
   async function toggleDesktopNotify(enable: boolean) {
@@ -165,7 +171,9 @@ export function createAlertModule(apiOnline: Ref<boolean>) {
           if (desktopNotifyEnabled.value && 'Notification' in window && Notification.permission === 'granted') {
             try {
               new Notification(sig.title || `${sig.symbol} 指标信号`, { body: sig.message });
-            } catch {}
+            } catch (err: unknown) {
+              reportClientIssue('useAlertModule:desktopNotification', err);
+            }
           }
         });
       }
@@ -182,7 +190,9 @@ export function createAlertModule(apiOnline: Ref<boolean>) {
       if (alertsBootstrapped && unreadAlertCount.value > activeLiveAlerts.value.length) {
         unreadAlertCount.value = Math.min(activeLiveAlerts.value.length, 99);
       }
-    } catch {}
+    } catch (err: unknown) {
+      reportClientIssue('useAlertModule:refreshAlertConfig', err);
+    }
   }
 
   async function saveAlertConfig(nextAlerts: AlertConfig) {
@@ -199,7 +209,9 @@ export function createAlertModule(apiOnline: Ref<boolean>) {
     try {
       const res = await apiRequest('/alerts/custom');
       customAlertRules.value = Array.isArray(res?.rules) ? res.rules : [];
-    } catch {}
+    } catch (err: unknown) {
+      reportClientIssue('useAlertModule:refreshCustomAlerts', err);
+    }
   }
 
   async function ackAlerts(alertIds: string[], status: AlertStatus, note?: string) {

@@ -1,5 +1,6 @@
 import { onBeforeUnmount, ref } from 'vue';
 import { usePolling } from '@/composables/usePolling';
+import { reportClientIssue } from '@/utils/diagnostics';
 
 export type SseConnectionState = 'sse' | 'polling' | 'error';
 
@@ -16,8 +17,8 @@ export interface UseSseStreamOptions {
 
 /**
  * Shared SSE connection lifecycle composable with automatic polling degradation.
- * Guarantees Fail-Closed connection state reporting (never shows green on error)
- * and cleans up EventSource + polling timers on unmount.
+ * Guarantees Fail-Closed connection state reporting (never shows green on error),
+ * avoids premature fallback polling before connect(), and cleans up EventSource + timers on unmount.
  */
 export function useSseStream(options: UseSseStreamOptions) {
   const sseConnected = ref(false);
@@ -33,7 +34,18 @@ export function useSseStream(options: UseSseStreamOptions) {
       await options.onPoll();
     },
     options.pollIntervalMs ?? 5000,
-    { immediate: false, preventOverlap: true }
+    {
+      immediate: false,
+      autoStart: false,
+      preventOverlap: true,
+      pauseWhenHidden: true,
+      resumeImmediately: true,
+      onError: (err) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        markSyncError(msg);
+        reportClientIssue('useSseStream:poll', err);
+      }
+    }
   );
 
   function close(): void {
@@ -80,7 +92,8 @@ export function useSseStream(options: UseSseStreamOptions) {
         fallbackPolling.start();
       };
       eventSource = es;
-    } catch {
+    } catch (err: unknown) {
+      reportClientIssue('useSseStream:connect', err, { url });
       sseConnected.value = false;
       connectionState.value = 'polling';
       fallbackPolling.start();

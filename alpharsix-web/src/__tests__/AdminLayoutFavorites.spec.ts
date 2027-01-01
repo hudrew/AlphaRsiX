@@ -2,9 +2,9 @@ import { flushPromises, mount } from '@vue/test-utils';
 import { createPinia } from 'pinia';
 import { createMemoryHistory, createRouter } from 'vue-router';
 import ElementPlus from 'element-plus';
-import { Expand, Fold, Setting, Star } from '@element-plus/icons-vue';
 import { expect, it, vi } from 'vitest';
 import AdminLayout from '@/layout/AdminLayout.vue';
+import { ICON_REGISTRY } from '@/config/iconRegistry';
 import { useFavoriteMenuStore } from '@/stores/favoriteMenuStore';
 
 vi.mock('@/stores/alpharsixStore', () => ({
@@ -27,7 +27,7 @@ it('opens the favorites dialog without navigating or toggling the favorites sect
   });
   await router.push('/chart');
   const wrapper = mount(AdminLayout, {
-    global: { plugins: [pinia, router, ElementPlus], components: { Expand, Fold, Setting, Star },
+    global: { plugins: [pinia, router, ElementPlus], components: ICON_REGISTRY,
       stubs: { FavoriteMenuDialog: true, CommandPalette: true } },
   });
   try {
@@ -76,7 +76,7 @@ it('gives the chart workspace the narrow viewport and still lets the user open n
   });
   await router.push('/chart');
   const wrapper = mount(AdminLayout, {
-    global: { plugins: [createPinia(), router, ElementPlus], components: { Expand, Fold, Setting, Star },
+    global: { plugins: [createPinia(), router, ElementPlus], components: ICON_REGISTRY,
       stubs: { FavoriteMenuDialog: true, CommandPalette: true } },
   });
   try {
@@ -104,7 +104,7 @@ it('renders α-Rsi 自进化 as a 2-level submenu without a redundant middle bra
   const wrapper = mount(AdminLayout, {
     global: {
       plugins: [pinia, router, ElementPlus],
-      components: { Expand, Fold, Setting, Star },
+      components: ICON_REGISTRY,
       stubs: { FavoriteMenuDialog: true, CommandPalette: true },
     },
   });
@@ -116,12 +116,13 @@ it('renders α-Rsi 自进化 as a 2-level submenu without a redundant middle bra
     expect(alphaSubmenu!.findAll('.el-sub-menu')).toHaveLength(0);
     expect(alphaSubmenu!.text()).not.toContain('策略自进化');
     expect(alphaSubmenu!.findAll('.el-menu-item').map((n) => n.text())).toEqual([
-      '归因实验室',
-      '进化竞技场',
-      '策略基因库',
-      'Harness 配置',
+      '策略资产与选参',
+      '数据归因与找规律',
+      '自进化实验场',
+      '盲测晋升与导出',
+      '门禁与模型配置',
     ]);
-    expect(wrapper.findAll('.el-breadcrumb__inner').map((n) => n.text())).toEqual(['α-Rsi 自进化', '进化竞技场']);
+    expect(wrapper.findAll('.el-breadcrumb__inner').map((n) => n.text())).toEqual(['α-Rsi 自进化', '自进化实验场']);
   } finally {
     wrapper.unmount();
   }

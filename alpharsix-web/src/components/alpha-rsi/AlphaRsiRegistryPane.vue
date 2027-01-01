@@ -315,6 +315,8 @@ async function loadCandidates(): Promise<void> {
     ]);
     holdoutSlots.value = slots;
     driftSnapshots.value = drifts;
+  } catch (err: unknown) {
+    ElMessage.error(err instanceof Error ? err.message : '加载候选与盲测槽位失败');
   } finally {
     loading.value = false;
   }

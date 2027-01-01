@@ -1,6 +1,7 @@
 import { onUnmounted, shallowRef, watch, type Ref, type WatchSource } from 'vue';
 import * as echarts from '@/utils/echarts';
 import { useThemeStore } from '@/stores/themeStore';
+import { reportClientIssue } from '@/utils/diagnostics';
 
 export interface UseEChartsOptions {
   /** Re-render callback invoked when dependencies or theme change. */
@@ -13,8 +14,8 @@ export interface UseEChartsOptions {
 
 /**
  * Shared ECharts lifecycle composable:
- * lazily initializes on container ref, attaches ResizeObserver, tracks theme changes,
- * and guarantees disposal on component unmount.
+ * lazily initializes on container ref, attaches rAF-throttled ResizeObserver,
+ * tracks theme changes, and guarantees disposal on component unmount.
  */
 export function useECharts(
   elRef: Ref<HTMLElement | null | undefined>,
@@ -23,7 +24,24 @@ export function useECharts(
   const themeStore = useThemeStore();
   const instance = shallowRef<echarts.ECharts | null>(null);
   let observer: ResizeObserver | null = null;
+  let resizeRafId: number | null = null;
+  let windowResizeBound = false;
   let disposed = false;
+
+  function scheduleResize(): void {
+    if (disposed || !instance.value) return;
+    if (typeof requestAnimationFrame === 'undefined') {
+      instance.value.resize();
+      return;
+    }
+    if (resizeRafId !== null) return;
+    resizeRafId = requestAnimationFrame(() => {
+      resizeRafId = null;
+      if (!disposed) {
+        instance.value?.resize();
+      }
+    });
+  }
 
   function ensureChart(): echarts.ECharts | null {
     if (disposed || !elRef.value) return null;
@@ -32,33 +50,44 @@ export function useECharts(
       instance.value = ch;
       if (typeof ResizeObserver !== 'undefined') {
         observer = new ResizeObserver(() => {
-          if (!disposed) ch.resize();
+          scheduleResize();
         });
         observer.observe(elRef.value);
+      } else if (typeof window !== 'undefined' && !windowResizeBound) {
+        window.addEventListener('resize', scheduleResize);
+        windowResizeBound = true;
       }
     }
     return instance.value;
   }
 
-  function render() {
+  function render(): void {
     const ch = ensureChart();
     if (ch && options.onRender) {
       options.onRender(ch);
     }
   }
 
-  function resize() {
-    if (!disposed) instance.value?.resize();
+  function resize(): void {
+    scheduleResize();
   }
 
-  function dispose() {
+  function dispose(): void {
+    if (resizeRafId !== null && typeof cancelAnimationFrame !== 'undefined') {
+      cancelAnimationFrame(resizeRafId);
+      resizeRafId = null;
+    }
     observer?.disconnect();
     observer = null;
+    if (windowResizeBound && typeof window !== 'undefined') {
+      window.removeEventListener('resize', scheduleResize);
+      windowResizeBound = false;
+    }
     if (instance.value) {
       try {
         instance.value.dispose();
-      } catch {
-        // ignore disposal errors on detached nodes
+      } catch (err: unknown) {
+        reportClientIssue('useECharts:dispose', err);
       }
       instance.value = null;
     }

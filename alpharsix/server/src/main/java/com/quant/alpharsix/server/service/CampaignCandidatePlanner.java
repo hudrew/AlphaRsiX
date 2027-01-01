@@ -44,6 +44,15 @@ final class CampaignCandidatePlanner {
         pyPayload.put("base_set_content", profile.baseSetContent());
         pyPayload.put("param_bounds", profile.paramBounds());
         pyPayload.put("max_mutated_params", maxMutatedParams);
+        if (campaign.timeframe() != null && !campaign.timeframe().isBlank()) {
+            pyPayload.put("timeframe", campaign.timeframe());
+        }
+        if (campaign.targetParamKeys() != null && !campaign.targetParamKeys().isEmpty()) {
+            pyPayload.put("target_param_keys", campaign.targetParamKeys());
+        }
+        if (campaign.researchPrompt() != null && !campaign.researchPrompt().isBlank()) {
+            pyPayload.put("research_prompt", campaign.researchPrompt());
+        }
         if (hypothesis != null) pyPayload.put("hypothesis", hypothesis);
 
         var remote = sidecarClient != null ? sidecarClient.proposeL1(pyPayload) : java.util.Optional.<Map<String, Object>>empty();
@@ -110,11 +119,16 @@ final class CampaignCandidatePlanner {
         if (a == null || b == null) return false;
         if (!Objects.equals(a.strategyVersionId(), b.strategyVersionId())) return false;
         if (!Objects.equals(a.symbol(), b.symbol())) return false;
+        if (!Objects.equals(normTimeframe(a.timeframe()), normTimeframe(b.timeframe()))) return false;
         if (!Objects.equals(a.evolutionLevel(), b.evolutionLevel())) return false;
         if (!Objects.equals(a.baseSetSha256(), b.baseSetSha256())) return false;
         if (!Objects.equals(a.searchSpaceSha256(), b.searchSpaceSha256())) return false;
         if (!Objects.equals(a.policySha256(), b.policySha256())) return false;
         return Objects.equals(a.datasetVersionSha256(), b.datasetVersionSha256());
+    }
+
+    private static String normTimeframe(String tf) {
+        return (tf == null || tf.isBlank()) ? "" : tf.trim().toUpperCase(java.util.Locale.ROOT);
     }
 
     AlphaRsiDtos.TrialRecord selectEliteParentTrial(

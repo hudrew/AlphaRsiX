@@ -18,6 +18,10 @@ vi.mock('@/api/client', async importOriginal => ({
   apiRequest: mocks.api,
   fetchDataJson: mocks.data,
 }));
+vi.mock('vue-router', () => ({
+  useRoute: () => ({ path: '/chart', query: {}, params: {}, fullPath: '/chart' }),
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn() })
+}));
 vi.mock('element-plus', () => ({ ElMessage: { success: vi.fn() } }));
 vi.mock('@/stores/alpharsixStore', () => ({ useAlpharsixStore: () => state }));
 vi.mock('@/utils/echarts', () => ({
@@ -59,7 +63,7 @@ function open() {
     ElDialog: { props: ['modelValue'], template: '<section v-if="modelValue"><slot /><slot name="footer" /></section>' },
     ElButton: { template: '<button><slot /></button>' },
     ElSelect: true, ElOption: true, ElIcon: true, ElTag: true,
-    ElDrawer: true, ElInput: true, ElTooltip: true,
+    ElDrawer: true, ElInput: true, ElTooltip: true, ElCheckbox: true, ElPopover: true,
     ElAlert: { props: ['title'], template: '<div role="alert">{{ title }}</div>' }, ElEmpty: true,
   } } });
 }

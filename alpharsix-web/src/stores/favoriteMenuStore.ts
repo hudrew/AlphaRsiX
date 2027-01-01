@@ -2,6 +2,7 @@ import { defineStore } from 'pinia';
 import { computed, ref } from 'vue';
 import { apiRequest } from '@/api/client';
 import { flattenMenuLeaves, type FlattenedMenuItem } from '@/config/adminMenu';
+import { reportClientIssue } from '@/utils/diagnostics';
 
 export const FAVORITE_STORAGE_KEY = 'alpharsix_favorite_menus_v1';
 export const MAX_FAVORITE_MENUS = 12;
@@ -85,7 +86,9 @@ function readCachedFavorites(): CachedFavoriteState {
           : sanitizeFavoriteKeys(DEFAULT_FAVORITE_MENU_KEYS),
       };
     }
-  } catch {}
+  } catch (err: unknown) {
+    reportClientIssue('favoriteMenuStore:readCachedFavorites', err);
+  }
   return { configured: false, keys: sanitizeFavoriteKeys(DEFAULT_FAVORITE_MENU_KEYS) };
 }
 
@@ -93,7 +96,9 @@ function writeCachedFavorites(keys: string[], configured = true): void {
   try {
     const payload: CachedFavoriteState = { configured, keys };
     window.localStorage.setItem(FAVORITE_STORAGE_KEY, JSON.stringify(payload));
-  } catch {}
+  } catch (err: unknown) {
+    reportClientIssue('favoriteMenuStore:writeCachedFavorites', err);
+  }
 }
 
 export const useFavoriteMenuStore = defineStore('favoriteMenu', () => {

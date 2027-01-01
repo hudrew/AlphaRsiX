@@ -622,6 +622,7 @@
 </template>
 
 <script setup lang="ts">
+import { reportClientIssue } from '@/utils/diagnostics';
 import { ref, reactive, computed, onMounted } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { useAlpharsixStore } from '@/stores/alpharsixStore';
@@ -1098,7 +1099,9 @@ async function loadF5Analytics() {
     ]);
     aiAttribution.value = attrRes?.attribution || null;
     if (ragRes) ragState.value = ragRes;
-  } catch {}
+  } catch (err: unknown) {
+    reportClientIssue('AiCenterView:loadF5Analytics', err);
+  }
 }
 
 onMounted(() => {

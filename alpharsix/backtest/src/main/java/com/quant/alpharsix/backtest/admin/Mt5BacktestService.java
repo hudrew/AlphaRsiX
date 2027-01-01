@@ -628,7 +628,8 @@ public final class Mt5BacktestService implements AutoCloseable {
             String snapshotCsvRelPath,
             int generation,
             Double plateauFloorFitness,
-            boolean skipPlateau) {
+            boolean skipPlateau,
+            String timeframe) {
         public AlphaRsiBacktestJobSpec(
                 String campaignId,
                 String eaName,
@@ -654,7 +655,37 @@ public final class Mt5BacktestService implements AutoCloseable {
             this(campaignId, eaName, eaPath, symbol, trainStartUtcMs, trainEndUtcMs, validStartUtcMs, validEndUtcMs,
                     wfaFolds, embargoSec, slippageStressMultiplier, plateauPerturbRatio, minOosTrades, coreFiles,
                     slotRelPath, slotSource, rawSetContent, mutatedParamKeys, paramBounds, snapshotCsvRelPath,
-                    generation, null, false);
+                    generation, null, false, "M1");
+        }
+
+        public AlphaRsiBacktestJobSpec(
+                String campaignId,
+                String eaName,
+                String eaPath,
+                String symbol,
+                long trainStartUtcMs,
+                long trainEndUtcMs,
+                long validStartUtcMs,
+                long validEndUtcMs,
+                int wfaFolds,
+                int embargoSec,
+                double slippageStressMultiplier,
+                double plateauPerturbRatio,
+                int minOosTrades,
+                List<String> coreFiles,
+                String slotRelPath,
+                String slotSource,
+                String rawSetContent,
+                List<String> mutatedParamKeys,
+                Map<String, Object> paramBounds,
+                String snapshotCsvRelPath,
+                int generation,
+                Double plateauFloorFitness,
+                boolean skipPlateau) {
+            this(campaignId, eaName, eaPath, symbol, trainStartUtcMs, trainEndUtcMs, validStartUtcMs, validEndUtcMs,
+                    wfaFolds, embargoSec, slippageStressMultiplier, plateauPerturbRatio, minOosTrades, coreFiles,
+                    slotRelPath, slotSource, rawSetContent, mutatedParamKeys, paramBounds, snapshotCsvRelPath,
+                    generation, plateauFloorFitness, skipPlateau, "M1");
         }
     }
 
@@ -685,6 +716,15 @@ public final class Mt5BacktestService implements AutoCloseable {
                 spec.snapshotCsvRelPath(),
                 spec.generation()
         );
+        if (spec.timeframe() != null && !spec.timeframe().isBlank()) {
+            String tf = spec.timeframe().trim().toUpperCase(Locale.ROOT);
+            if (Set.of("M1", "M5", "M10", "M15", "M30", "H1", "H4", "D1").contains(tf)) {
+                job.timeframe = tf;
+                job.name = "α-Rsi Gen " + spec.generation() + " · "
+                        + (spec.eaName() != null ? spec.eaName() : "EA")
+                        + " (" + job.symbol + " " + tf + ")";
+            }
+        }
         job.plateauFloorFitness = spec.plateauFloorFitness();
         job.skipPlateau = spec.skipPlateau();
         return job;

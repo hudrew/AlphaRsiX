@@ -234,6 +234,10 @@ class DiagnosisRequest(BaseModel):
     y_factor: str = "atr_pct_rank_60m"
     provider: str | None = None
     model: str | None = None
+    research_mode: Literal["AUTO", "GUIDED"] = "AUTO"
+    user_prompt: str | None = Field(default=None, max_length=1200)
+    timeframe: str | None = Field(default=None, max_length=16)
+    ea_param_names: list[str] = Field(default_factory=list)
 
 
 class DiagnosisResponse(BaseModel):
@@ -248,6 +252,9 @@ class DiagnosisResponse(BaseModel):
     hypotheses: list[HypothesisSpec]
     token_usage: int
     latency_ms: int
+    research_mode: Literal["AUTO", "GUIDED"] = "AUTO"
+    user_prompt: str | None = None
+    timeframe: str | None = None
 
 
 class Mql5AuditViolation(BaseModel):
@@ -337,6 +344,9 @@ class L1MutationProposalRequest(BaseModel):
     max_mutated_params: int = Field(default=3, ge=1, le=10)
     hypothesis: dict[str, Any] | None = None
     past_trials: list[dict[str, Any]] = Field(default_factory=list)
+    timeframe: str | None = Field(default=None, max_length=16)
+    target_param_keys: list[str] = Field(default_factory=list)
+    research_prompt: str | None = Field(default=None, max_length=1000)
 
 
 class L1MutationProposalResponse(BaseModel):
@@ -560,6 +570,10 @@ class DualLoopRunRequest(BaseModel):
     policy_sha256: str | None = None
     dataset_version_sha256: str | None = None
     cost_model_sha256: str | None = None
+    timeframe: str | None = Field(default=None, max_length=16)
+    target_param_keys: list[str] = Field(default_factory=list)
+    research_prompt: str | None = Field(default=None, max_length=1000)
+    research_mode: Literal["AUTO", "GUIDED"] = "AUTO"
 
 
 class DualLoopRunResponse(BaseModel):

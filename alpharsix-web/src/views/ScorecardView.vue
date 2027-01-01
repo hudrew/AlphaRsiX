@@ -181,6 +181,7 @@
 </template>
 
 <script setup lang="ts">
+import { reportClientIssue } from '@/utils/diagnostics';
 import ForecastAccuracyPanel from '@/components/ForecastAccuracyPanel.vue';
 import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue';
 import * as echarts from '@/utils/echarts';
@@ -402,7 +403,9 @@ onMounted(async () => {
       await nextTick();
       renderWfChart();
     }
-  } catch {}
+  } catch (err: unknown) {
+    reportClientIssue('ScorecardView:loadWalkForward', err);
+  }
 });
 onUnmounted(() => {
   window.removeEventListener('resize', onResize);

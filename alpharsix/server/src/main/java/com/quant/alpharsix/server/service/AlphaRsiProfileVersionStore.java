@@ -50,7 +50,8 @@ final class AlphaRsiProfileVersionStore {
                     SELECT profile_id, ea_name, symbol, magic_number, base_mq5_path,
                            core_manifest_sha256, core_files_json::text, evolvable_slots_json::text,
                            param_bounds_json::text, base_set_content, base_set_sha256, status,
-                           created_at_utc_ms, updated_at_utc_ms, active_version_id
+                           created_at_utc_ms, updated_at_utc_ms, active_version_id,
+                           supported_timeframes_json::text, default_timeframe
                     FROM t_rsi_ea_profile WHERE profile_id = :id
                     """).param("id", profileId).query(this::mapProfileRow).list();
             return rows.isEmpty() ? null : rows.get(0);
@@ -65,11 +66,12 @@ final class AlphaRsiProfileVersionStore {
                         profile_id, ea_name, symbol, magic_number, base_mq5_path,
                         core_manifest_sha256, core_files_json, evolvable_slots_json, param_bounds_json,
                         base_set_content, base_set_sha256, status, created_at_utc_ms, updated_at_utc_ms,
-                        active_version_id
+                        active_version_id, supported_timeframes_json, default_timeframe
                     ) VALUES (
                         :id, :eaName, :symbol, :magicNumber, :baseMq5Path,
                         :coreSha, CAST(:coreFiles AS jsonb), CAST(:slots AS jsonb), CAST(:bounds AS jsonb),
-                        :setContent, :setSha, :status, :createdAt, :updatedAt, :activeVersionId
+                        :setContent, :setSha, :status, :createdAt, :updatedAt, :activeVersionId,
+                        CAST(:supportedTimeframes AS jsonb), :defaultTimeframe
                     ) ON CONFLICT (profile_id) DO UPDATE SET
                         ea_name = EXCLUDED.ea_name,
                         symbol = EXCLUDED.symbol,
@@ -83,7 +85,9 @@ final class AlphaRsiProfileVersionStore {
                         base_set_sha256 = EXCLUDED.base_set_sha256,
                         status = EXCLUDED.status,
                         updated_at_utc_ms = EXCLUDED.updated_at_utc_ms,
-                        active_version_id = COALESCE(EXCLUDED.active_version_id, t_rsi_ea_profile.active_version_id)
+                        active_version_id = COALESCE(EXCLUDED.active_version_id, t_rsi_ea_profile.active_version_id),
+                        supported_timeframes_json = EXCLUDED.supported_timeframes_json,
+                        default_timeframe = EXCLUDED.default_timeframe
                     """)
                     .param("id", rec.profileId())
                     .param("eaName", rec.eaName())
@@ -100,6 +104,8 @@ final class AlphaRsiProfileVersionStore {
                     .param("createdAt", rec.createdAtUtcMs())
                     .param("updatedAt", rec.updatedAtUtcMs())
                     .param("activeVersionId", rec.activeVersionId())
+                    .param("supportedTimeframes", toJson(rec.supportedTimeframes() != null ? rec.supportedTimeframes() : List.of()))
+                    .param("defaultTimeframe", rec.defaultTimeframe())
                     .update();
             return rec;
         }
@@ -113,7 +119,8 @@ final class AlphaRsiProfileVersionStore {
                     SELECT profile_id, ea_name, symbol, magic_number, base_mq5_path,
                            core_manifest_sha256, core_files_json::text, evolvable_slots_json::text,
                            param_bounds_json::text, base_set_content, base_set_sha256, status,
-                           created_at_utc_ms, updated_at_utc_ms, active_version_id
+                           created_at_utc_ms, updated_at_utc_ms, active_version_id,
+                           supported_timeframes_json::text, default_timeframe
                     FROM t_rsi_ea_profile ORDER BY updated_at_utc_ms DESC
                     """).query(this::mapProfileRow).list();
         }
@@ -140,7 +147,8 @@ final class AlphaRsiProfileVersionStore {
         memProfiles.computeIfPresent(profileId, (k, p) -> new AlphaRsiDtos.EaProfileRecord(
                 p.profileId(), p.eaName(), p.symbol(), p.magicNumber(), p.baseMq5Path(),
                 p.coreManifestSha256(), p.coreFiles(), p.evolvableSlots(), p.paramBounds(),
-                p.baseSetContent(), p.baseSetSha256(), p.status(), p.createdAtUtcMs(), nowMs, versionId));
+                p.baseSetContent(), p.baseSetSha256(), p.status(), p.createdAtUtcMs(), nowMs, versionId,
+                p.supportedTimeframes(), p.defaultTimeframe()));
     }
 
     void incrementProfileCumulativeTrials(String profileId, long nowMs) {
@@ -186,7 +194,8 @@ final class AlphaRsiProfileVersionStore {
                            ea_name, symbol, magic_number, base_mq5_path, core_manifest_sha256,
                            core_files_json::text, evolvable_slots_json::text, param_bounds_json::text,
                            base_set_content, base_set_sha256, search_space_sha256, manifest_json::text,
-                           manifest_sha256, content_fingerprint, change_reason, legacy_unverified, created_at_utc_ms
+                           manifest_sha256, content_fingerprint, change_reason, legacy_unverified, created_at_utc_ms,
+                           supported_timeframes_json::text, default_timeframe
                     FROM t_rsi_strategy_version
                     WHERE profile_id = :profileId AND content_fingerprint = :fp
                     LIMIT 1
@@ -208,7 +217,8 @@ final class AlphaRsiProfileVersionStore {
                            ea_name, symbol, magic_number, base_mq5_path, core_manifest_sha256,
                            core_files_json::text, evolvable_slots_json::text, param_bounds_json::text,
                            base_set_content, base_set_sha256, search_space_sha256, manifest_json::text,
-                           manifest_sha256, content_fingerprint, change_reason, legacy_unverified, created_at_utc_ms
+                           manifest_sha256, content_fingerprint, change_reason, legacy_unverified, created_at_utc_ms,
+                           supported_timeframes_json::text, default_timeframe
                     FROM t_rsi_strategy_version
                     WHERE version_id = :id
                     """).param("id", versionId).query(this::mapStrategyVersionRow).list();
@@ -225,7 +235,8 @@ final class AlphaRsiProfileVersionStore {
                            ea_name, symbol, magic_number, base_mq5_path, core_manifest_sha256,
                            core_files_json::text, evolvable_slots_json::text, param_bounds_json::text,
                            base_set_content, base_set_sha256, search_space_sha256, manifest_json::text,
-                           manifest_sha256, content_fingerprint, change_reason, legacy_unverified, created_at_utc_ms
+                           manifest_sha256, content_fingerprint, change_reason, legacy_unverified, created_at_utc_ms,
+                           supported_timeframes_json::text, default_timeframe
                     FROM t_rsi_strategy_version
                     WHERE profile_id = :profileId
                     ORDER BY version_no DESC
@@ -262,13 +273,15 @@ final class AlphaRsiProfileVersionStore {
                         ea_name, symbol, magic_number, base_mq5_path, core_manifest_sha256,
                         core_files_json, evolvable_slots_json, param_bounds_json,
                         base_set_content, base_set_sha256, search_space_sha256, manifest_json,
-                        manifest_sha256, content_fingerprint, change_reason, legacy_unverified, created_at_utc_ms
+                        manifest_sha256, content_fingerprint, change_reason, legacy_unverified, created_at_utc_ms,
+                        supported_timeframes_json, default_timeframe
                     ) VALUES (
                         :versionId, :profileId, :versionNo, :parentVersionId, :originTrialId,
                         :eaName, :symbol, :magicNumber, :baseMq5Path, :coreSha,
                         CAST(:coreFiles AS jsonb), CAST(:slots AS jsonb), CAST(:bounds AS jsonb),
                         :setContent, :setSha, :searchSpaceSha, CAST(:manifestJson AS jsonb),
-                        :manifestSha, :fp, :changeReason, :legacy, :createdAt
+                        :manifestSha, :fp, :changeReason, :legacy, :createdAt,
+                        CAST(:supportedTimeframes AS jsonb), :defaultTimeframe
                     ) ON CONFLICT (profile_id, content_fingerprint) DO NOTHING
                     """)
                     .param("versionId", rec.versionId())
@@ -293,6 +306,8 @@ final class AlphaRsiProfileVersionStore {
                     .param("changeReason", rec.changeReason())
                     .param("legacy", rec.legacyUnverified())
                     .param("createdAt", rec.createdAtUtcMs())
+                    .param("supportedTimeframes", toJson(rec.supportedTimeframes() != null ? rec.supportedTimeframes() : List.of()))
+                    .param("defaultTimeframe", rec.defaultTimeframe())
                     .update();
             AlphaRsiDtos.StrategyVersionRecord persisted = findStrategyVersionByFingerprint(rec.profileId(), rec.contentFingerprint());
             return persisted != null ? persisted : rec;
@@ -313,11 +328,13 @@ final class AlphaRsiProfileVersionStore {
                     INSERT INTO t_rsi_diagnosis_report (
                         diagnosis_id, profile_id, symbol, query_filter_json, input_stats_sha256,
                         sample_count, provider, model, prompt_version, findings_json, hypotheses_json,
-                        token_usage, latency_ms, created_by, created_at_utc_ms
+                        token_usage, latency_ms, created_by, created_at_utc_ms,
+                        research_mode, user_prompt, timeframe
                     ) VALUES (
                         :id, :profileId, :symbol, CAST(:queryJson AS jsonb), :sha,
                         :sampleCount, :provider, :model, :promptVersion, CAST(:findingsJson AS jsonb), CAST(:hypJson AS jsonb),
-                        :tokenUsage, :latencyMs, :createdBy, :createdAt
+                        :tokenUsage, :latencyMs, :createdBy, :createdAt,
+                        :researchMode, :userPrompt, :timeframe
                     )
                     """)
                     .param("id", rec.diagnosisId())
@@ -335,6 +352,9 @@ final class AlphaRsiProfileVersionStore {
                     .param("latencyMs", rec.latencyMs())
                     .param("createdBy", rec.createdBy())
                     .param("createdAt", rec.createdAtUtcMs())
+                    .param("researchMode", rec.researchMode() != null ? rec.researchMode() : "AUTO")
+                    .param("userPrompt", rec.userPrompt())
+                    .param("timeframe", rec.timeframe())
                     .update();
             return;
         }
@@ -352,7 +372,8 @@ final class AlphaRsiProfileVersionStore {
             var rows = jdbc.sql("""
                     SELECT diagnosis_id, profile_id, symbol, query_filter_json::text, input_stats_sha256,
                            sample_count, provider, model, prompt_version, findings_json::text, hypotheses_json::text,
-                           token_usage, latency_ms, created_by, created_at_utc_ms
+                           token_usage, latency_ms, created_by, created_at_utc_ms,
+                           research_mode, user_prompt, timeframe
                     FROM t_rsi_diagnosis_report WHERE diagnosis_id = :id
                     """).param("id", diagnosisId).query(this::mapDiagnosisRow).list();
             return rows.isEmpty() ? null : rows.get(0);
@@ -363,8 +384,8 @@ final class AlphaRsiProfileVersionStore {
     List<AlphaRsiDtos.DiagnosisRecord> listDiagnoses(String symbol, int limit) {
         if (jdbc != null) {
             String sql = (symbol != null && !symbol.isBlank() && !"ALL".equalsIgnoreCase(symbol))
-                    ? "SELECT diagnosis_id, profile_id, symbol, query_filter_json::text, input_stats_sha256, sample_count, provider, model, prompt_version, findings_json::text, hypotheses_json::text, token_usage, latency_ms, created_by, created_at_utc_ms FROM t_rsi_diagnosis_report WHERE symbol = :symbol ORDER BY created_at_utc_ms DESC LIMIT :limit"
-                    : "SELECT diagnosis_id, profile_id, symbol, query_filter_json::text, input_stats_sha256, sample_count, provider, model, prompt_version, findings_json::text, hypotheses_json::text, token_usage, latency_ms, created_by, created_at_utc_ms FROM t_rsi_diagnosis_report ORDER BY created_at_utc_ms DESC LIMIT :limit";
+                    ? "SELECT diagnosis_id, profile_id, symbol, query_filter_json::text, input_stats_sha256, sample_count, provider, model, prompt_version, findings_json::text, hypotheses_json::text, token_usage, latency_ms, created_by, created_at_utc_ms, research_mode, user_prompt, timeframe FROM t_rsi_diagnosis_report WHERE symbol = :symbol ORDER BY created_at_utc_ms DESC LIMIT :limit"
+                    : "SELECT diagnosis_id, profile_id, symbol, query_filter_json::text, input_stats_sha256, sample_count, provider, model, prompt_version, findings_json::text, hypotheses_json::text, token_usage, latency_ms, created_by, created_at_utc_ms, research_mode, user_prompt, timeframe FROM t_rsi_diagnosis_report ORDER BY created_at_utc_ms DESC LIMIT :limit";
             var stmt = jdbc.sql(sql).param("limit", limit);
             if (symbol != null && !symbol.isBlank() && !"ALL".equalsIgnoreCase(symbol)) {
                 stmt = stmt.param("symbol", symbol.trim().toUpperCase());
@@ -393,7 +414,9 @@ final class AlphaRsiProfileVersionStore {
                 rs.getString("status"),
                 rs.getLong("created_at_utc_ms"),
                 rs.getLong("updated_at_utc_ms"),
-                rs.getString("active_version_id")
+                rs.getString("active_version_id"),
+                fromJsonStringList(rs.getString("supported_timeframes_json")),
+                rs.getString("default_timeframe")
         );
     }
 
@@ -420,11 +443,14 @@ final class AlphaRsiProfileVersionStore {
                 rs.getString("content_fingerprint"),
                 rs.getString("change_reason"),
                 rs.getBoolean("legacy_unverified"),
-                rs.getLong("created_at_utc_ms")
+                rs.getLong("created_at_utc_ms"),
+                fromJsonStringList(rs.getString("supported_timeframes_json")),
+                rs.getString("default_timeframe")
         );
     }
 
     private AlphaRsiDtos.DiagnosisRecord mapDiagnosisRow(ResultSet rs, int rowNum) throws SQLException {
+        String mode = rs.getString("research_mode");
         return new AlphaRsiDtos.DiagnosisRecord(
                 rs.getString("diagnosis_id"),
                 rs.getString("profile_id"),
@@ -440,7 +466,10 @@ final class AlphaRsiProfileVersionStore {
                 rs.getInt("token_usage"),
                 rs.getLong("latency_ms"),
                 rs.getString("created_by"),
-                rs.getLong("created_at_utc_ms")
+                rs.getLong("created_at_utc_ms"),
+                mode != null && !mode.isBlank() ? mode : "AUTO",
+                rs.getString("user_prompt"),
+                rs.getString("timeframe")
         );
     }
 

@@ -15,7 +15,7 @@
 |---|---|
 | Java 服务与回放 | [alpharsix/pom.xml](alpharsix/pom.xml) |
 | Web 看板 | [alpharsix-web/package.json](alpharsix-web/package.json) |
-| 自进化 | [Python 协处理器](alpharsix-rsi-agent/README.md) · [总体架构](docs/v3.0/18-AlphaRsiX-AlphaRsi自进化总体架构与Phase1规格说明书.md) · [闭环方案](docs/v3.0/22-AlphaRsiX-AlphaRsi全链路整改与闭环实施方案.md) |
+| 自进化 | [Python 协处理器](alpharsix-rsi-agent/README.md) · [总体架构](docs/v3.0/18-AlphaRsiX-AlphaRsi自进化总体架构与Phase1规格说明书.md) · [闭环方案](docs/v3.0/22-AlphaRsiX-AlphaRsi全链路整改与闭环实施方案.md) · [多周期多参数与 AI 双模式方案](docs/v3.0/25-AlphaRsiX-多周期多参数与AI双模式自进化研究方案.md) |
 | 黄金新闻研究 | [独立试点](docs/news-event-momentum-pilot.md) · [DEMO EA](scripts/mql5/AlphaRsiNewsDemo/README.md) |
 | 验收进度 | [P0 差距与验收跟踪](docs/v3.0/08-AlphaRsiX-P0差距与验收跟踪.md) |
 

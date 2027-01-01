@@ -167,17 +167,49 @@ public class AlphaRsiAttributionService {
         if (req == null) {
             throw new BizException(ErrorCode.BAD_REQUEST, "AI 诊断请求参数不能为空");
         }
-        String symbol = (req.symbol() == null || req.symbol().isBlank()) ? "XAUUSD" : req.symbol().trim().toUpperCase();
+        String symbol = (req.symbol() == null || req.symbol().isBlank()) ? "XAUUSD" : req.symbol().trim().toUpperCase(Locale.ROOT);
         String xFactor = (req.xFactor() == null || req.xFactor().isBlank()) ? "session_bucket" : req.xFactor().trim();
         String yFactor = (req.yFactor() == null || req.yFactor().isBlank()) ? "atr_pct_rank_60m" : req.yFactor().trim();
         if (!AlphaRsiFactorRegistry.isAllowed(xFactor) || !AlphaRsiFactorRegistry.isAllowed(yFactor)) {
             throw new BizException(ErrorCode.BAD_REQUEST, "仅允许使用无量纲白名单因子进行归因诊断: " + xFactor + ", " + yFactor);
         }
 
+        String researchMode = normalizeResearchMode(req.researchMode());
+        String userPrompt = sanitizePromptText(req.userPrompt(), 1200);
+        if ("GUIDED".equals(researchMode) && userPrompt == null) {
+            researchMode = "AUTO";
+        }
+        String timeframe = normalizeTimeframe(req.timeframe(), null);
+        String profileId = (req.profileId() != null && !req.profileId().isBlank()) ? req.profileId().trim() : null;
+        AlphaRsiDtos.EaProfileRecord boundProfile = profileId != null ? store.getProfile(profileId) : null;
+
+        List<String> eaParamNames = new ArrayList<>();
+        if (req.eaParamNames() != null) {
+            for (String p : req.eaParamNames()) {
+                if (p == null || p.isBlank()) continue;
+                String trimmed = p.trim();
+                if (trimmed.matches("^[A-Za-z_][A-Za-z0-9_]{0,63}$") && !eaParamNames.contains(trimmed)) {
+                    eaParamNames.add(trimmed);
+                    if (eaParamNames.size() >= 64) break;
+                }
+            }
+        }
+        if (eaParamNames.isEmpty() && boundProfile != null && boundProfile.paramBounds() != null) {
+            for (String k : boundProfile.paramBounds().keySet()) {
+                if (k != null && k.matches("^[A-Za-z_][A-Za-z0-9_]{0,63}$") && !eaParamNames.contains(k)) {
+                    eaParamNames.add(k);
+                    if (eaParamNames.size() >= 64) break;
+                }
+            }
+        }
+
         List<AlphaRsiDtos.SnapshotRecord> snaps = store.querySnapshots(
-                symbol, req.runMode(), req.magicNumber(), req.signalAction(), req.fromUtcMs(), req.toUtcMs());
+                        symbol, req.runMode(), req.magicNumber(), req.signalAction(), req.fromUtcMs(), req.toUtcMs())
+                .stream()
+                .filter(s -> s.datasetRole() == null || !FORBIDDEN_ROLES.contains(s.datasetRole().trim().toUpperCase(Locale.ROOT)))
+                .toList();
         if (snaps.isEmpty()) {
-            throw new BizException(ErrorCode.BAD_REQUEST, "当前筛选条件下没有可分析的特征快照，请先导入快照数据。");
+            throw new BizException(ErrorCode.BAD_REQUEST, "当前筛选条件下没有可分析的非 HOLDOUT 特征快照，请先导入快照数据。");
         }
 
         Map<String, Object> queryFilter = new LinkedHashMap<>();
@@ -186,11 +218,25 @@ public class AlphaRsiAttributionService {
         if (req.magicNumber() != null) queryFilter.put("magicNumber", req.magicNumber());
         queryFilter.put("xFactor", xFactor);
         queryFilter.put("yFactor", yFactor);
+        queryFilter.put("researchMode", researchMode);
+        if (timeframe != null) queryFilter.put("timeframe", timeframe);
+        if (profileId != null) queryFilter.put("profileId", profileId);
+        if (!eaParamNames.isEmpty()) queryFilter.put("eaParamNames", List.copyOf(eaParamNames));
 
         Map<String, Object> pyPayload = new LinkedHashMap<>();
         pyPayload.put("symbol", symbol);
         pyPayload.put("x_factor", xFactor);
         pyPayload.put("y_factor", yFactor);
+        pyPayload.put("research_mode", researchMode);
+        if (userPrompt != null) {
+            pyPayload.put("user_prompt", userPrompt);
+        }
+        if (timeframe != null) {
+            pyPayload.put("timeframe", timeframe);
+        }
+        if (!eaParamNames.isEmpty()) {
+            pyPayload.put("ea_param_names", List.copyOf(eaParamNames));
+        }
         AlphaRsiDtos.HarnessConfig cfg = policyGuard.getHarnessConfig();
         pyPayload.put("provider", req.provider() != null ? req.provider() : cfg.defaultProvider());
         String resolvedModel = (req.model() != null && !req.model().isBlank())
@@ -208,7 +254,7 @@ public class AlphaRsiAttributionService {
             Map<String, Object> parsed = remoteDiag.get();
             AlphaRsiDtos.DiagnosisRecord rec = new AlphaRsiDtos.DiagnosisRecord(
                     "diag_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12),
-                    null,
+                    profileId,
                     symbol,
                     queryFilter,
                     String.valueOf(parsed.get("input_stats_sha256")),
@@ -221,13 +267,17 @@ public class AlphaRsiAttributionService {
                     ((Number) parsed.getOrDefault("token_usage", 0)).intValue(),
                     ((Number) parsed.getOrDefault("latency_ms", 0)).longValue(),
                     actor,
-                    System.currentTimeMillis()
+                    System.currentTimeMillis(),
+                    researchMode,
+                    userPrompt,
+                    timeframe
             );
             store.saveDiagnosis(rec);
             return rec;
         }
         log.warn("Python AI Harness unavailable for ai-diagnose, degrading to deterministic Java analyst");
-        return buildLocalDeterministicDiagnosis(symbol, xFactor, yFactor, queryFilter, snaps, actor);
+        return buildLocalDeterministicDiagnosis(
+                profileId, symbol, xFactor, yFactor, researchMode, userPrompt, timeframe, eaParamNames, queryFilter, snaps, actor);
     }
 
     public List<AlphaRsiDtos.DiagnosisRecord> listDiagnoses(String symbol, int limit) {
@@ -235,9 +285,14 @@ public class AlphaRsiAttributionService {
     }
 
     private AlphaRsiDtos.DiagnosisRecord buildLocalDeterministicDiagnosis(
+            String profileId,
             String symbol,
             String xFactor,
             String yFactor,
+            String researchMode,
+            String userPrompt,
+            String timeframe,
+            List<String> eaParamNames,
             Map<String, Object> queryFilter,
             List<AlphaRsiDtos.SnapshotRecord> snaps,
             String actor) {
@@ -266,32 +321,54 @@ public class AlphaRsiAttributionService {
                 ? String.format(Locale.US, "实盘平均滑点较回测偏高 %+.2f pips，建议纳入滑点压力测试门。", summary.liveVsBacktestSlippageDeltaPips())
                 : "当前样本未同时包含实盘与回测滑点字段，暂无法计算双模滑点偏差。";
 
+        List<String> cautions = new ArrayList<>();
+        cautions.add("Python AI Harness 离线，当前结果为 Java 确定性统计降级诊断（只读）。");
+        cautions.add("有效成交样本 n=" + summary.executedCount() + "，低于 15 笔的分桶已自动灰化隔离。");
+        if ("GUIDED".equals(researchMode) && userPrompt != null) {
+            cautions.add("当前为人工引导模式（GUIDED），聚焦方向：" + userPrompt);
+        }
+
         Map<String, Object> findings = new LinkedHashMap<>();
         findings.put("top_edge_zones", edgeZones);
         findings.put("top_bleed_zones", bleedZones);
         findings.put("live_backtest_drift", driftText);
-        findings.put("cautions", List.of(
-                "Python AI Harness 离线，当前结果为 Java 确定性统计降级诊断（只读）。",
-                "有效成交样本 n=" + summary.executedCount() + "，低于 15 笔的分桶已自动灰化隔离。"
-        ));
+        findings.put("cautions", List.copyOf(cautions));
+        findings.put("research_mode", researchMode);
+        if (timeframe != null) findings.put("timeframe", timeframe);
+
+        String suggestedParamsText = eaParamNames.isEmpty()
+                ? (xFactor + " / " + yFactor)
+                : String.join(", ", eaParamNames.stream().limit(3).toList());
 
         List<Map<String, Object>> hypotheses = new ArrayList<>();
         if (!topBleed.isEmpty()) {
             var w = topBleed.get(0);
             Map<String, Object> h = new LinkedHashMap<>();
-            h.put("title", "过滤负期望分桶：" + w.xLabel() + " × " + w.yLabel());
+            h.put("title", "过滤负期望分桶：" + w.xLabel() + " × " + w.yLabel() + (timeframe != null ? " [" + timeframe + "]" : ""));
             h.put("target_slot", "L1_SET");
-            h.put("rationale", "该无量纲区间在充足样本下呈负期望，优先验证收紧过滤参数。");
+            h.put("rationale", "GUIDED".equals(researchMode) && userPrompt != null
+                    ? "结合人工研究提示「" + userPrompt + "」：该无量纲区间在充足样本下呈负期望，建议优先聚焦目标参数验证。"
+                    : "该无量纲区间在充足样本下呈负期望，优先验证收紧过滤参数。");
             h.put("evidence_summary", String.format(Locale.US, "n=%d, expectancy_r=%+.3f, PF=%.2f", w.count(), w.expectancyR(), w.profitFactor()));
-            h.put("proposed_change", "在 Slots/AlphaEntryFilter.mqh 或 .set 参数中收紧 " + xFactor + " / " + yFactor + " 范围。");
+            h.put("proposed_change", "优先在 .set 参数子集 (" + suggestedParamsText + ") 中收紧 " + xFactor + " / " + yFactor + " 过滤范围。");
             h.put("falsification_criteria", "WFA OOS PF 提升 >= 0.08 且有效样本 >= 100，±10% 邻域高原留存 >= 70%。");
+            hypotheses.add(h);
+        } else if ("GUIDED".equals(researchMode) && userPrompt != null) {
+            Map<String, Object> h = new LinkedHashMap<>();
+            h.put("title", "人工引导参数聚焦假设" + (timeframe != null ? " [" + timeframe + "]" : ""));
+            h.put("target_slot", "L1_SET");
+            h.put("rationale", "依据人工引导方向「" + userPrompt + "」，建议在限定参数子集上进行小步长 L1 进化验证。");
+            h.put("evidence_summary", String.format(Locale.US, "n=%d, expectancy_r=%+.3f, PF=%.2f", summary.executedCount(), summary.expectancyR(), summary.profitFactor()));
+            h.put("proposed_change", "针对参数子集 (" + suggestedParamsText + ") 启动定向 L1_SET 战役并对比基线 OOS 期望。");
+            h.put("falsification_criteria", "WFA OOS 期望 > 0、盈利折数 >= 60%、压力测试 PF >= 1.15、高原留存 >= 70%。");
             hypotheses.add(h);
         }
 
-        String sha = sha256Hex(symbol + "|" + summary.executedCount() + "|" + summary.netProfitUsd() + "|" + xFactor + "|" + yFactor);
+        String sha = sha256Hex(symbol + "|" + summary.executedCount() + "|" + summary.netProfitUsd()
+                + "|" + xFactor + "|" + yFactor + "|" + researchMode + "|" + (timeframe != null ? timeframe : ""));
         AlphaRsiDtos.DiagnosisRecord rec = new AlphaRsiDtos.DiagnosisRecord(
                 "diag_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12),
-                null,
+                profileId,
                 symbol,
                 queryFilter,
                 sha,
@@ -304,7 +381,10 @@ public class AlphaRsiAttributionService {
                 0,
                 Math.max(1L, System.currentTimeMillis() - started),
                 actor,
-                System.currentTimeMillis()
+                System.currentTimeMillis(),
+                researchMode,
+                userPrompt,
+                timeframe
         );
         store.saveDiagnosis(rec);
         return rec;

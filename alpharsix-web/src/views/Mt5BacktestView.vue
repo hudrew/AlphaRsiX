@@ -904,6 +904,7 @@ void OnTesterDeinit()
 </template>
 
 <script setup lang="ts">
+import { reportClientIssue } from '@/utils/diagnostics';
 import { useCopilotPageContext } from '@/composables/useCopilotPageContext';
 import { ref, computed, watch, onMounted } from 'vue';
 import { ElMessage } from 'element-plus';
@@ -1142,7 +1143,9 @@ async function loadAiModels() {
   try {
     const res = await apiRequest('/config/ai');
     aiModels.value = (res?.config?.models || []).filter((m: any) => m.enabled);
-  } catch {}
+  } catch (err: unknown) {
+    reportClientIssue('Mt5BacktestView:loadAiModels', err);
+  }
 }
 
 async function refreshAll() {

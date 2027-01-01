@@ -169,11 +169,21 @@ export interface ExitDiagnosticsResponse {
   computedBy: string;
 }
 
+export type AlphaRsiTimeframe = 'M1' | 'M5' | 'M10' | 'M15' | 'M30' | 'H1' | 'H4' | 'D1';
+
+export type AiResearchMode = 'AUTO' | 'GUIDED';
+
 export interface SeedCampaignDraft {
   diagnosisId: string;
   campaignName: string;
   evolutionLevel: 'L1_SET' | 'L2_DSL' | 'L3_SLOT_CODE';
   symbol: string;
+  profileId?: string;
+  strategyVersionId?: string;
+  timeframe?: AlphaRsiTimeframe | string;
+  targetParamKeys?: string[];
+  researchPrompt?: string;
+  proposedChangeSummary?: string;
 }
 
 export interface CampaignControlResponse {
@@ -363,6 +373,9 @@ export interface ParamBoundSpec {
   max: number;
   step?: number;
   integer?: boolean;
+  description?: string;
+  category?: string;
+  group?: string;
 }
 
 export interface EaProfileRecord {
@@ -381,6 +394,8 @@ export interface EaProfileRecord {
   createdAtUtcMs: number;
   updatedAtUtcMs: number;
   activeVersionId?: string | null;
+  supportedTimeframes?: string[];
+  defaultTimeframe?: string;
 }
 
 export interface CreateStrategyVersionRequest {
@@ -397,6 +412,8 @@ export interface CreateStrategyVersionRequest {
   originTrialId?: string | null;
   changeReason?: string;
   setAsActive?: boolean;
+  supportedTimeframes?: string[];
+  defaultTimeframe?: string;
 }
 
 export interface StrategyVersionRecord {
@@ -422,6 +439,8 @@ export interface StrategyVersionRecord {
   changeReason: string | null;
   legacyUnverified: boolean;
   createdAtUtcMs: number;
+  supportedTimeframes?: string[];
+  defaultTimeframe?: string;
 }
 
 export interface HarnessConfig {
@@ -483,6 +502,10 @@ export interface CampaignRecord {
   searchSpaceSha256?: string | null;
   policySha256?: string | null;
   legacyUnverified?: boolean;
+  timeframe?: string | null;
+  targetParamKeys?: string[];
+  researchPrompt?: string | null;
+  researchMode?: AiResearchMode | null;
 }
 
 export interface CreateCampaignRequest {
@@ -503,6 +526,11 @@ export interface CreateCampaignRequest {
   datasetVersionSha256?: string | null;
   regimeFilter?: string | null;
   strategyVersionId?: string | null;
+  timeframe?: string | null;
+  targetParamKeys?: string[];
+  paramBoundsOverride?: Record<string, ParamBoundSpec>;
+  researchPrompt?: string | null;
+  researchMode?: AiResearchMode | null;
 }
 
 export interface TrialRecord {

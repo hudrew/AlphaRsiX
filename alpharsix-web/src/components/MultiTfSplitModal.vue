@@ -38,6 +38,7 @@
 </template>
 
 <script setup lang="ts">
+import { reportClientIssue } from '@/utils/diagnostics';
 import { ref, computed, nextTick, onMounted, onUnmounted, watch } from 'vue';
 import * as echarts from '@/utils/echarts';
 import { fetchDataJson, tfLabel, ALPHARSIX_CN, DIR_ICON, formatBjt } from '@/api/client';
@@ -68,18 +69,50 @@ function open() {
   visible.value = true;
 }
 
+let resizeRafId: number | null = null;
+
 function disposeAll() {
-  try { echarts.disconnect('mtf-sync'); } catch {}
+  if (resizeRafId !== null && typeof cancelAnimationFrame !== 'undefined') {
+    cancelAnimationFrame(resizeRafId);
+    resizeRafId = null;
+  }
+  try {
+    echarts.disconnect('mtf-sync');
+  } catch (err: unknown) {
+    reportClientIssue('MultiTfSplitModal:disconnect', err);
+  }
   for (const ch of chartMap.values()) {
-    try { ch.dispose(); } catch {}
+    try {
+      ch.dispose();
+    } catch (err: unknown) {
+      reportClientIssue('MultiTfSplitModal:dispose', err);
+    }
   }
   chartMap.clear();
 }
 
 function handleResize() {
-  for (const ch of chartMap.values()) {
-    try { ch.resize(); } catch {}
+  if (typeof requestAnimationFrame === 'undefined') {
+    for (const ch of chartMap.values()) {
+      try {
+        ch.resize();
+      } catch (err: unknown) {
+        reportClientIssue('MultiTfSplitModal:resize', err);
+      }
+    }
+    return;
   }
+  if (resizeRafId !== null) return;
+  resizeRafId = requestAnimationFrame(() => {
+    resizeRafId = null;
+    for (const ch of chartMap.values()) {
+      try {
+        ch.resize();
+      } catch (err: unknown) {
+        reportClientIssue('MultiTfSplitModal:resize', err);
+      }
+    }
+  });
 }
 
 onMounted(() => window.addEventListener('resize', handleResize));

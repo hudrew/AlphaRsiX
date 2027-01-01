@@ -75,27 +75,42 @@ def _build_deterministic_hypothesis(
     first_seed: dict[str, Any],
     past_count: int,
     lesson_count: int,
+    timeframe: str | None = None,
+    target_param_keys: list[str] | None = None,
+    research_prompt: str | None = None,
+    research_mode: Literal["AUTO", "GUIDED"] = "AUTO",
 ) -> HypothesisSpec:
+    tf_tag = f" {timeframe.strip().upper()}" if timeframe and timeframe.strip() else ""
     title_base = (
-        f"{symbol} Compile Self-Heal #{compile_retry_count + 1}"
+        f"{symbol}{tf_tag} Compile Self-Heal #{compile_retry_count + 1}"
         if compile_error_feedback and compile_error_feedback.strip()
-        else str(first_seed.get("title") or f"{symbol} Gen {generation} {evolution_level} refinement")
+        else str(first_seed.get("title") or f"{symbol}{tf_tag} Gen {generation} {evolution_level} refinement")
     )
     evidence = str(
         first_seed.get("evidence_summary")
-        or f"Observed {past_count} historical trials and {lesson_count} failed lessons on {symbol}."
+        or f"Observed {past_count} historical trials and {lesson_count} failed lessons on {symbol}{tf_tag}."
+    )
+    subset_hint = (
+        f" focusing on target params ({', '.join(target_param_keys[:5])})"
+        if target_param_keys
+        else ""
+    )
+    guided_hint = (
+        f" Guided focus: {research_prompt.strip()[:180]}."
+        if research_mode == "GUIDED" and research_prompt and research_prompt.strip()
+        else ""
     )
     proposed_change = (
         effective_feedback
         or str(first_seed.get("proposed_change") or "")
-        or f"Apply dimensionless {evolution_level} adjustment for generation {generation} (variant {generation % 5 + 1})."
+        or f"Apply dimensionless {evolution_level} adjustment on {symbol}{tf_tag}{subset_hint} for generation {generation} (variant {generation % 5 + 1}).{guided_hint}"
     )
     return HypothesisSpec(
         title=f"{title_base} [G{generation}]"[:120],
         target_slot=evolution_level,
         rationale=str(
             first_seed.get("rationale")
-            or f"Bounded dimensionless {evolution_level} optimization avoiding {lesson_count} known traps."
+            or f"Bounded dimensionless {evolution_level} optimization ({research_mode}) avoiding {lesson_count} known traps.{guided_hint}"
         ),
         evidence_summary=evidence,
         proposed_change=proposed_change,
@@ -126,6 +141,10 @@ def propose_strategy_hypothesis(
     settings: Settings | None = None,
     provider: str | None = None,
     role_models: dict[str, str] | None = None,
+    timeframe: str | None = None,
+    target_param_keys: list[str] | None = None,
+    research_prompt: str | None = None,
+    research_mode: Literal["AUTO", "GUIDED"] = "AUTO",
 ) -> StrategistOutput:
     """Strategist node coordinating structured LLM proposals with deterministic fallback."""
     prompt_text = load_strategist_prompt()
@@ -152,8 +171,12 @@ def propose_strategy_hypothesis(
     if explicit_hypothesis is None and settings is not None:
         user_ctx: dict[str, Any] = {
             "symbol": symbol,
+            "timeframe": timeframe,
             "evolution_level": evolution_level,
             "generation": generation,
+            "research_mode": research_mode,
+            "research_prompt": research_prompt,
+            "target_param_keys": target_param_keys or [],
             "feedback": effective_feedback,
             "compile_retry_count": compile_retry_count,
             "seed_diagnosis": seed_diagnosis,
@@ -210,6 +233,10 @@ def propose_strategy_hypothesis(
             first_seed=first_seed,
             past_count=past_count,
             lesson_count=lesson_count,
+            timeframe=timeframe,
+            target_param_keys=target_param_keys,
+            research_prompt=research_prompt,
+            research_mode=research_mode,
         )
 
     l2_req = explicit_l2_dsl or llm_l2
@@ -236,7 +263,10 @@ def propose_strategy_hypothesis(
         "prompt_version": PROMPT_VERSION,
         "prompt_sha256": hashlib.sha256(prompt_text.encode("utf-8")).hexdigest()[:16],
         "symbol": symbol,
+        "timeframe": timeframe or "",
         "evolution_level": evolution_level,
+        "research_mode": research_mode,
+        "target_param_keys": list(target_param_keys or []),
         "generation": generation,
         "hypothesis": hyp.model_dump(),
         "past_trials_count": past_count,

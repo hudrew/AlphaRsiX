@@ -1,6 +1,7 @@
 import { ref, computed, type Ref } from 'vue';
 import { apiRequest } from '@/api/client';
 import type { Mt5AccountSummary, Mt5Overview } from '@/types/alpharsix';
+import { reportClientIssue } from '@/utils/diagnostics';
 
 export function createMt5Module(apiOnline: Ref<boolean>) {
   const mt5Overview = ref<Mt5Overview | null>(null);
@@ -33,7 +34,8 @@ export function createMt5Module(apiOnline: Ref<boolean>) {
         mt5SelectedAccountId.value = res.activeAccount.accountId;
       }
       return res;
-    } catch {
+    } catch (err: unknown) {
+      reportClientIssue('useMt5Module:refreshMt5Overview', err);
       return mt5Overview.value;
     } finally {
       mt5RefreshInFlight = false;
@@ -51,13 +53,13 @@ export function createMt5Module(apiOnline: Ref<boolean>) {
     return res;
   }
 
-  async function updateMt5GlobalSettings(patch: Record<string, any>) {
+  async function updateMt5GlobalSettings(patch: Record<string, unknown>) {
     const res: Mt5Overview = await apiRequest('/mt5/global', 'PUT', patch);
     mt5Overview.value = res;
     return res;
   }
 
-  async function saveMt5Strategy(strategy: Record<string, any>, editingId?: string) {
+  async function saveMt5Strategy(strategy: Record<string, unknown>, editingId?: string) {
     const res: Mt5Overview = editingId
       ? await apiRequest(`/mt5/strategies/${encodeURIComponent(editingId)}`, 'PUT', strategy)
       : await apiRequest('/mt5/strategies', 'POST', strategy);
@@ -85,7 +87,9 @@ export function createMt5Module(apiOnline: Ref<boolean>) {
     try {
       const ov = await apiRequest('/mt5/backtest/overview');
       mt5BtRunningCount.value = Number(ov?.runningJobCount || 0);
-    } catch {}
+    } catch (err: unknown) {
+      reportClientIssue('useMt5Module:refreshMt5BtBadge', err);
+    }
   }
 
   return {

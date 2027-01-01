@@ -770,67 +770,25 @@
     </el-dialog>
 
     <!-- DRAWER: MQL5 ZERO-DLL INTEGRATION GUIDE -->
-    <el-drawer v-model="guideDrawerOpen" title="本机 Windows MT5 快速接入指南（零 DLL）" size="560px">
-      <div class="guide-body">
-        <el-steps direction="vertical" :active="3" finish-status="success">
-          <el-step title="第一步：MT5 允许本机 WebRequest">
-            <template #description>
-              打开 MT5 → <b>工具 → 选项 → EA 交易</b>，勾选「允许算法交易」和「允许 WebRequest 用于列出的 URL」，添加：
-              <div class="copy-line mono">
-                <code>{{ snippetData?.allowedUrlEntry || 'http://127.0.0.1:8088' }}</code>
-                <el-button size="small" link type="primary" @click="copyText(snippetData?.allowedUrlEntry || 'http://127.0.0.1:8088')">
-                  复制
-                </el-button>
-              </div>
-            </template>
-          </el-step>
-          <el-step title="第二步：挂载心跳桥接 EA">
-            <template #description>
-              将项目中的 <code>scripts/mql5/AlpharsixBridgeEA.mq5</code> 复制到 MT5 的 <code>MQL5/Experts/</code> 编译并拖到任意一张图表。
-              默认心跳地址：
-              <div class="copy-line mono">
-                <code>{{ snippetData?.heartbeatUrl || 'http://127.0.0.1:8088/api/mt5/bridge/heartbeat' }}</code>
-                <el-button size="small" link type="primary" @click="copyText(snippetData?.heartbeatUrl || 'http://127.0.0.1:8088/api/mt5/bridge/heartbeat')">
-                  复制
-                </el-button>
-              </div>
-            </template>
-          </el-step>
-          <el-step title="第三步：业务 EA (.mq5) 加 3 行开关判断">
-            <template #description>
-              将 <code>scripts/mql5/AlpharsixSwitchClient.mqh</code> 复制到 MT5 的 <code>MQL5/Include/</code>，并在业务 EA 中加入：
-            </template>
-          </el-step>
-        </el-steps>
-
-        <div class="snippet-header">
-          <span>业务 EA 集成代码示例 (.mq5)</span>
-          <el-button size="small" type="primary" plain @click="copyText(snippetData?.mql5Snippet || '')">
-            一键复制代码
-          </el-button>
-        </div>
-        <pre class="snippet-code mono">{{ snippetData?.mql5Snippet || '加载中...' }}</pre>
-
-        <div v-if="snippetData?.strategyVarList" class="snippet-header" style="margin-top: 14px">
-          <span>当前已配置策略对应的 MT5 GlobalVariable 键名</span>
-        </div>
-        <pre v-if="snippetData?.strategyVarList" class="snippet-code mono">{{ snippetData.strategyVarList }}</pre>
-      </div>
-    </el-drawer>
+    <Mt5GuideDrawer v-model="guideDrawerOpen" :snippet-data="snippetData" />
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed, watch, onMounted, onUnmounted, nextTick } from 'vue';
-import * as echarts from '@/utils/echarts';
+import { reportClientIssue } from '@/utils/diagnostics';
+import { ref, reactive, computed, watch, onMounted, nextTick } from 'vue';
+import type * as echarts from '@/utils/echarts';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { useAlpharsixStore } from '@/stores/alpharsixStore';
 import { useThemeStore } from '@/stores/themeStore';
 import { apiRequest, TFS, tfLabel, ALPHARSIX_CN, DIR_ICON, formatBjt } from '@/api/client';
 import { useUrlTab } from '@/composables/useUrlTab';
+import { useECharts } from '@/composables/useECharts';
+import { usePolling } from '@/composables/usePolling';
 import Mt5DockWorkspace from '@/components/mt5-terminal/Mt5DockWorkspace.vue';
 import Mt5MarketWatchPane from '@/components/mt5-terminal/Mt5MarketWatchPane.vue';
 import Mt5NavigatorPane from '@/components/mt5-terminal/Mt5NavigatorPane.vue';
+import Mt5GuideDrawer, { type Mt5SnippetData } from '@/components/mt5/Mt5GuideDrawer.vue';
 
 const store = useAlpharsixStore();
 const themeStore = useThemeStore();
@@ -885,12 +843,9 @@ const strategyDialogOpen = ref(false);
 const editingStrategyId = ref<string | null>(null);
 const riskDialogOpen = ref(false);
 const guideDrawerOpen = ref(false);
-const snippetData = ref<any>(null);
+const snippetData = ref<Mt5SnippetData | null>(null);
 
 const curveChartEl = ref<HTMLElement | null>(null);
-let curveChart: echarts.ECharts | null = null;
-let resizeObserver: ResizeObserver | null = null;
-let fallbackPollTimer: number | null = null;
 
 const strategyForm = reactive({
   name: '',
@@ -1187,30 +1142,19 @@ async function openGuideDrawer() {
   guideDrawerOpen.value = true;
   try {
     snippetData.value = await apiRequest('/mt5/mql5-snippet');
-  } catch {}
-}
-
-async function copyText(text: string) {
-  if (!text) return;
-  try {
-    await navigator.clipboard.writeText(text);
-    ElMessage.success('已复制到剪贴板');
-  } catch {
-    ElMessage.warning('浏览器限制剪贴板写入，请手动选中复制');
+  } catch (err: unknown) {
+    reportClientIssue('Mt5TradingView:openGuideDrawer', err);
   }
 }
 
-function renderEquityChart() {
-  if (!curveChartEl.value || equityCurve.value.length === 0) return;
-  if (!curveChart) {
-    curveChart = echarts.init(curveChartEl.value);
-  }
+function renderEquityChartOption(chart: echarts.ECharts) {
+  if (equityCurve.value.length === 0) return;
   const dark = themeStore.isDark;
   const times = equityCurve.value.map((p) => formatBjt(p.utcMs).slice(6));
   const floatVals = equityCurve.value.map((p) => Number(p.floatingPnl || 0));
   const totalVals = equityCurve.value.map((p) => Number(p.totalDailyPnl || 0));
 
-  curveChart.setOption({
+  chart.setOption({
     animation: false,
     tooltip: {
       trigger: 'axis',
@@ -1257,20 +1201,29 @@ function renderEquityChart() {
   });
 }
 
-watch([equityCurve, () => themeStore.isDark, mainView], async () => {
+const { chart: equityChart, render: renderEquityChart, resize: resizeEquityChart, dispose: disposeEquityChart } =
+  useECharts(curveChartEl, { onRender: renderEquityChartOption });
+
+usePolling(
+  async () => {
+    if (!store.sseConnected && store.apiOnline) {
+      await store.refreshMt5Overview(undefined, true);
+    }
+  },
+  3000,
+  { immediate: false, pauseWhenHidden: true, resumeImmediately: true }
+);
+
+watch([equityCurve, mainView], async () => {
   if (mainView.value === 'chart') {
     await nextTick();
-    if (curveChart && curveChartEl.value && curveChart.getDom() !== curveChartEl.value) {
-      curveChart.dispose();
-      curveChart = null;
+    if (equityChart.value && curveChartEl.value && equityChart.value.getDom() !== curveChartEl.value) {
+      disposeEquityChart();
     }
-    renderEquityChart();
-    if (curveChartEl.value && typeof ResizeObserver !== 'undefined') {
-      resizeObserver?.disconnect();
-      resizeObserver = new ResizeObserver(() => curveChart?.resize());
-      resizeObserver.observe(curveChartEl.value);
+    if (equityCurve.value.length > 0) {
+      renderEquityChart();
+      resizeEquityChart();
     }
-    curveChart?.resize();
   }
 });
 
@@ -1278,28 +1231,9 @@ onMounted(async () => {
   applyUrlTab(activeTab.value);
   await store.refreshMt5Overview(undefined, false);
   await nextTick();
-  if (mainView.value === 'chart') {
+  if (mainView.value === 'chart' && equityCurve.value.length > 0) {
     renderEquityChart();
-    if (curveChartEl.value && typeof ResizeObserver !== 'undefined') {
-      resizeObserver = new ResizeObserver(() => curveChart?.resize());
-      resizeObserver.observe(curveChartEl.value);
-    }
   }
-  fallbackPollTimer = window.setInterval(() => {
-    if (!store.sseConnected && store.apiOnline) {
-      store.refreshMt5Overview(undefined, true);
-    }
-  }, 3000);
-});
-
-onUnmounted(() => {
-  if (fallbackPollTimer !== null) {
-    clearInterval(fallbackPollTimer);
-    fallbackPollTimer = null;
-  }
-  resizeObserver?.disconnect();
-  curveChart?.dispose();
-  curveChart = null;
 });
 </script>
 

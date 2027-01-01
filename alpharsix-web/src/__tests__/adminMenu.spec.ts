@@ -55,15 +55,16 @@ describe('config/adminMenu.ts', () => {
     expect(buildMenuTarget({ path: '/dashboard' })).toEqual({ path: '/dashboard' });
   });
 
-  it('keeps α-Rsi 自进化 as a 2-level domain with direct leaves and no middle branch', () => {
+  it('keeps α-Rsi 自进化 as a 2-level domain ordered top-to-bottom along the business workflow', () => {
     const alphaRsi = ADMIN_MENU_TREE.find((d) => d.key === 'domain-alpha-rsi');
     expect(alphaRsi).toBeDefined();
     expect(alphaRsi?.branches).toBeUndefined();
     expect(alphaRsi?.children?.map((c) => c.label)).toEqual([
-      '归因实验室',
-      '进化竞技场',
-      '策略基因库',
-      'Harness 配置'
+      '策略资产与选参',
+      '数据归因与找规律',
+      '自进化实验场',
+      '盲测晋升与导出',
+      '门禁与模型配置'
     ]);
 
     const arena = resolveActiveMenu('/alpha-rsi', 'arena');
@@ -71,9 +72,12 @@ describe('config/adminMenu.ts', () => {
     expect(arena?.branch).toBeUndefined();
     expect(arena?.leaf.key).toBe('/alpha-rsi?tab=arena');
 
+    const aliasProfiles = resolveActiveMenu('/alpha-rsi', 'profiles');
+    expect(aliasProfiles?.leaf.key).toBe('/alpha-rsi?tab=assets');
+
     const fallback = resolveActiveMenu('/alpha-rsi', null);
     expect(fallback?.domain.label).toBe('α-Rsi 自进化');
     expect(fallback?.branch).toBeUndefined();
-    expect(fallback?.leaf.key).toBe('/alpha-rsi?tab=attribution');
+    expect(fallback?.leaf.key).toBe('/alpha-rsi?tab=assets');
   });
 });

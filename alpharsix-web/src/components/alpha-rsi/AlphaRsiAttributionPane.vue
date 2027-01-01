@@ -1,9 +1,32 @@
 <template>
   <div class="rsi-attribution-pane">
-    <!-- Filter & Action Bar -->
+    <el-alert
+      title="第 2 步指南：先绑定策略并导入成交快照，再通过热力图、全因子挖掘与「AI Agent 找规律」（支持自动扫描与人工提示词协作）定位优势与失血区间，点击建议卡片即可带参进入第 3 步自进化。"
+      type="info"
+      show-icon
+      :closable="false"
+    />
+
+    <!-- Primary & Collapsible Advanced Filter Bar -->
     <el-card shadow="never" class="filter-bar-card">
       <div class="filter-row">
-        <el-select v-model="filters.runMode" size="small" style="width: 150px" @change="refreshAll">
+        <el-select
+          v-model="filters.profileId"
+          size="small"
+          clearable
+          placeholder="绑定策略档案（可选）"
+          style="width: 190px"
+          @change="onProfileChange"
+        >
+          <el-option
+            v-for="p in profiles"
+            :key="p.profileId"
+            :label="`${p.eaName} (${p.symbol})`"
+            :value="p.profileId"
+          />
+        </el-select>
+
+        <el-select v-model="filters.runMode" size="small" style="width: 145px" @change="refreshAll">
           <el-option label="全部模式" value="ALL" />
           <el-option label="实盘 (LIVE)" value="LIVE" />
           <el-option label="模拟 (DEMO)" value="DEMO" />
@@ -11,8 +34,35 @@
           <el-option label="实盘 vs 回测对照" value="COMPARE" />
         </el-select>
 
-        <el-input v-model="filters.symbol" size="small" style="width: 100px" placeholder="品种" @change="refreshAll" />
+        <el-input v-model="filters.symbol" size="small" style="width: 96px" placeholder="品种" @change="refreshAll" />
 
+        <el-select v-model="filters.timeframe" size="small" style="width: 88px">
+          <el-option v-for="tf in TIMEFRAME_OPTIONS" :key="tf" :label="tf" :value="tf" />
+        </el-select>
+
+        <el-button size="small" link type="primary" @click="showAdvancedFilters = !showAdvancedFilters">
+          {{ showAdvancedFilters ? '收起高级筛选' : '高级筛选（时段/Magic/热力图轴）' }}
+        </el-button>
+
+        <div class="filter-spacer" />
+
+        <el-button size="small" :loading="refreshing" @click="refreshAll">刷新</el-button>
+
+        <el-dropdown trigger="click" @command="handleImportCommand">
+          <el-button size="small" :disabled="!isAdmin" :loading="loadingSample">
+            导入数据 ▾
+          </el-button>
+          <template #dropdown>
+            <el-dropdown-menu>
+              <el-dropdown-item command="mt5-archive">从 MT5 回测存档一键导入（推荐）</el-dropdown-item>
+              <el-dropdown-item command="csv-jsonl">上传 / 粘贴 CSV 或 JSONL 快照</el-dropdown-item>
+              <el-dropdown-item command="fixture" divided>加载合成测试夹具（体验流程）</el-dropdown-item>
+            </el-dropdown-menu>
+          </template>
+        </el-dropdown>
+      </div>
+
+      <div v-if="showAdvancedFilters" class="advanced-filter-row">
         <el-input-number
           v-model="filters.magicNumber"
           size="small"
@@ -60,21 +110,10 @@
           <el-option label="胜率 (%)" value="win_rate" />
           <el-option label="样本量 (n)" value="count" />
         </el-select>
-
-        <div class="filter-spacer" />
-
-        <el-button size="small" :loading="refreshing" @click="refreshAll">刷新</el-button>
-        <el-button size="small" :disabled="!isAdmin" :loading="loadingSample" @click="loadSyntheticFixture">
-          加载测试夹具
-        </el-button>
-        <el-button size="small" :disabled="!isAdmin" @click="openMt5ArchiveDialog">从 MT5 存档导入</el-button>
-        <el-button size="small" :disabled="!isAdmin" @click="importDialogVisible = true">导入 CSV/JSONL</el-button>
-        <el-button size="small" type="primary" :disabled="!isAdmin" :loading="diagnosing" @click="runDiagnosis">
-          AI 归因分析
-        </el-button>
       </div>
+
       <div class="preset-row">
-        <span class="preset-label">快捷组合：</span>
+        <span class="preset-label">快捷热力图组合：</span>
         <el-button
           v-for="p in heatmapPresets"
           :key="p.label"
@@ -185,6 +224,20 @@
         </div>
       </div>
     </div>
+
+    <!-- Dual-Mode AI Agent Pattern Discovery & Strategy Suggestion Copilot -->
+    <AiPatternCopilotCard
+      :symbol="filters.symbol"
+      :timeframe="filters.timeframe"
+      :sample-count="summary?.executedCount ?? 0"
+      :bound-profile="boundProfile"
+      :latest-diagnosis="latestDiagnosis"
+      :loading="diagnosing"
+      :is-admin="isAdmin"
+      @run="runDiagnosisWithOptions"
+      @open-drawer="openDiagnosis"
+      @launch-evolution="(draft) => emit('launch-evolution', draft)"
+    />
 
     <!-- 2D Heatmap + 1D Bucket Bar Chart -->
     <FactorHeatmapCard :heatmap="heatmap" />
@@ -324,6 +377,10 @@
     <AttributionAiDrawer
       v-model:visible="drawerVisible"
       :diagnosis="activeDiagnosis"
+      :profile-id="boundProfile?.profileId"
+      :strategy-version-id="boundProfile?.activeVersionId || undefined"
+      :timeframe="filters.timeframe"
+      :ea-param-names="boundProfileParamNames"
       @launch-evolution="(draft) => emit('launch-evolution', draft)"
     />
   </div>
@@ -338,6 +395,7 @@ import {
   fetchAttributionSummary,
   fetchDiagnoses,
   fetchDimensionlessFactors,
+  fetchEaProfiles,
   fetchExitDiagnostics,
   fetchFactorMining,
   fetchMt5BacktestArchives,
@@ -351,6 +409,7 @@ import {
 import type {
   AttributionSummary,
   DiagnosisRecord,
+  EaProfileRecord,
   ExitDiagnosticsResponse,
   FactorMiningResponse,
   HeatmapResponse,
@@ -359,6 +418,7 @@ import type {
   SeedCampaignDraft
 } from '@/types/alphaRsi';
 import { readTextFileAutoEncoding } from '@/utils/fileEncoding';
+import AiPatternCopilotCard, { type AiCopilotRunPayload } from './AiPatternCopilotCard.vue';
 import FactorHeatmapCard from './FactorHeatmapCard.vue';
 import FactorMiningCard from './FactorMiningCard.vue';
 import ExitDiagnosticsCard from './ExitDiagnosticsCard.vue';
@@ -372,6 +432,9 @@ const emit = defineEmits<{
 const alphaStore = useAlphaRsiStore();
 const isAdmin = computed(() => alphaStore.isAdmin);
 const effectiveRunMode = computed(() => (filters.runMode === 'COMPARE' ? 'ALL' : filters.runMode));
+const TIMEFRAME_OPTIONS = ['M1', 'M5', 'M10', 'M15', 'M30', 'H1', 'H4', 'D1'];
+const showAdvancedFilters = ref(false);
+const profiles = ref<EaProfileRecord[]>([]);
 
 const DEFAULT_FACTOR_OPTIONS = [
   { label: '交易盘口时段', value: 'session_bucket' },
@@ -413,13 +476,62 @@ const heatmapPresets = [
 ];
 
 const filters = reactive({
+  profileId: '' as string,
   symbol: 'XAUUSD',
+  timeframe: 'M5',
   runMode: 'ALL',
   signalAction: 'EXECUTED',
   magicNumber: undefined as number | undefined,
   timeRange: null as [string, string] | null,
   tzMode: 'UTC' as 'UTC' | 'BJT'
 });
+
+const boundProfile = computed<EaProfileRecord | null>(() => {
+  if (!filters.profileId) return null;
+  return profiles.value.find((p) => p.profileId === filters.profileId) ?? null;
+});
+
+const boundProfileParamNames = computed<string[]>(() => {
+  if (!boundProfile.value?.paramBounds) return [];
+  return Object.keys(boundProfile.value.paramBounds);
+});
+
+const latestDiagnosis = computed<DiagnosisRecord | null>(() => {
+  return activeDiagnosis.value ?? diagnoses.value[0] ?? null;
+});
+
+function onProfileChange(profileId: string): void {
+  const p = profiles.value.find((item) => item.profileId === profileId);
+  if (p) {
+    if (p.symbol) filters.symbol = p.symbol;
+    if (p.magicNumber != null) filters.magicNumber = p.magicNumber;
+    if (p.defaultTimeframe) filters.timeframe = p.defaultTimeframe;
+  }
+  void refreshAll();
+}
+
+function handleImportCommand(command: string): void {
+  if (command === 'mt5-archive') {
+    void openMt5ArchiveDialog();
+  } else if (command === 'csv-jsonl') {
+    importDialogVisible.value = true;
+  } else if (command === 'fixture') {
+    void loadSyntheticFixture();
+  }
+}
+
+async function loadProfiles(): Promise<void> {
+  try {
+    profiles.value = await fetchEaProfiles();
+    if (!filters.profileId && profiles.value.length > 0) {
+      const matched = profiles.value.find((p) => p.symbol === filters.symbol) ?? profiles.value[0];
+      filters.profileId = matched.profileId;
+      if (matched.defaultTimeframe) filters.timeframe = matched.defaultTimeframe;
+    }
+  } catch {
+    // Profile binding is optional when offline or unconfigured
+  }
+}
 
 function resolveTimeBounds(): { fromUtcMs: number | null; toUtcMs: number | null } {
   if (!filters.timeRange || filters.timeRange.length !== 2) {
@@ -548,37 +660,51 @@ async function loadSummary(): Promise<void> {
 
 async function loadHeatmap(): Promise<void> {
   const seq = ++heatmapSeq;
-  const { fromUtcMs, toUtcMs } = resolveTimeBounds();
-  const res = await fetchAttributionHeatmap({
-    symbol: filters.symbol,
-    runMode: effectiveRunMode.value,
-    magicNumber: filters.magicNumber ?? null,
-    signalAction: filters.signalAction,
-    fromUtcMs,
-    toUtcMs,
-    xFactor: heatmapParams.xFactor,
-    yFactor: heatmapParams.yFactor,
-    bins: heatmapParams.bins,
-    metric: heatmapParams.metric
-  });
-  if (seq === heatmapSeq) {
-    heatmap.value = res;
+  try {
+    const { fromUtcMs, toUtcMs } = resolveTimeBounds();
+    const res = await fetchAttributionHeatmap({
+      symbol: filters.symbol,
+      runMode: effectiveRunMode.value,
+      magicNumber: filters.magicNumber ?? null,
+      signalAction: filters.signalAction,
+      fromUtcMs,
+      toUtcMs,
+      xFactor: heatmapParams.xFactor,
+      yFactor: heatmapParams.yFactor,
+      bins: heatmapParams.bins,
+      metric: heatmapParams.metric
+    });
+    if (seq === heatmapSeq) {
+      heatmap.value = res;
+    }
+  } catch (err: unknown) {
+    if (seq === heatmapSeq) {
+      ElMessage.error(err instanceof Error ? err.message : '加载因子热力图失败');
+    }
   }
 }
 
 async function loadDiagnoses(): Promise<void> {
-  diagnoses.value = await fetchDiagnoses(filters.symbol, 15);
+  try {
+    diagnoses.value = await fetchDiagnoses(filters.symbol, 15);
+  } catch (err: unknown) {
+    ElMessage.error(err instanceof Error ? err.message : '加载 AI 诊断历史失败');
+  }
 }
 
 async function loadExitDiagnostics(): Promise<void> {
-  const { fromUtcMs, toUtcMs } = resolveTimeBounds();
-  exitDiagnostics.value = await fetchExitDiagnostics({
-    symbol: filters.symbol,
-    runMode: effectiveRunMode.value,
-    magicNumber: filters.magicNumber ?? null,
-    fromUtcMs,
-    toUtcMs
-  });
+  try {
+    const { fromUtcMs, toUtcMs } = resolveTimeBounds();
+    exitDiagnostics.value = await fetchExitDiagnostics({
+      symbol: filters.symbol,
+      runMode: effectiveRunMode.value,
+      magicNumber: filters.magicNumber ?? null,
+      fromUtcMs,
+      toUtcMs
+    });
+  } catch (err: unknown) {
+    ElMessage.error(err instanceof Error ? err.message : '加载出场效率分析失败');
+  }
 }
 
 const compareParams = reactive({
@@ -618,16 +744,20 @@ async function onSnapshotFileSelected(ev: Event): Promise<void> {
 }
 
 async function loadReconcile(): Promise<void> {
-  const { fromUtcMs, toUtcMs } = resolveTimeBounds();
-  reconcileResult.value = await fetchReconcile({
-    symbol: filters.symbol,
-    liveSourceRefId: compareParams.liveSourceRefId.trim() || undefined,
-    backtestSourceRefId: compareParams.backtestSourceRefId.trim() || undefined,
-    magicNumber: filters.magicNumber ?? null,
-    fromUtcMs,
-    toUtcMs,
-    toleranceSec: compareParams.toleranceSec
-  });
+  try {
+    const { fromUtcMs, toUtcMs } = resolveTimeBounds();
+    reconcileResult.value = await fetchReconcile({
+      symbol: filters.symbol,
+      liveSourceRefId: compareParams.liveSourceRefId.trim() || undefined,
+      backtestSourceRefId: compareParams.backtestSourceRefId.trim() || undefined,
+      magicNumber: filters.magicNumber ?? null,
+      fromUtcMs,
+      toUtcMs,
+      toleranceSec: compareParams.toleranceSec
+    });
+  } catch (err: unknown) {
+    ElMessage.error(err instanceof Error ? err.message : '加载实盘/回测偏差对账失败');
+  }
 }
 
 async function refreshAll(): Promise<void> {
@@ -730,7 +860,7 @@ async function submitImport(): Promise<void> {
   }
 }
 
-async function runDiagnosis(): Promise<void> {
+async function runDiagnosisWithOptions(opts?: AiCopilotRunPayload): Promise<void> {
   diagnosing.value = true;
   try {
     const { fromUtcMs, toUtcMs } = resolveTimeBounds();
@@ -742,11 +872,21 @@ async function runDiagnosis(): Promise<void> {
       fromUtcMs,
       toUtcMs,
       xFactor: heatmapParams.xFactor,
-      yFactor: heatmapParams.yFactor
+      yFactor: heatmapParams.yFactor,
+      profileId: boundProfile.value?.profileId ?? null,
+      strategyVersionId: boundProfile.value?.activeVersionId ?? null,
+      timeframe: filters.timeframe || null,
+      researchMode: opts?.researchMode ?? 'AUTO',
+      userPrompt: opts?.userPrompt || null,
+      eaParamNames: opts?.eaParamNames?.length ? opts.eaParamNames : boundProfileParamNames.value
     });
     activeDiagnosis.value = rec;
-    drawerVisible.value = true;
     await loadDiagnoses();
+    ElMessage.success(
+      opts?.researchMode === 'GUIDED'
+        ? 'AI Agent 协作分析完成，已生成策略修改建议'
+        : 'AI Agent 自动扫描完成，已更新盈利/失血规律'
+    );
   } catch (err: unknown) {
     ElMessage.error(err instanceof Error ? err.message : 'AI 归因分析失败');
   } finally {
@@ -767,7 +907,11 @@ function launchEvolutionFromRule(rule: MinedRuleCandidate): void {
     diagnosisId: diagnoses.value[0]?.diagnosisId ?? '',
     campaignName: `L2 挖掘规则 · ${rule.direction} ${condLabel}`.slice(0, 64),
     evolutionLevel: 'L2_DSL',
-    symbol: filters.symbol || 'XAUUSD'
+    symbol: filters.symbol || 'XAUUSD',
+    profileId: boundProfile.value?.profileId,
+    strategyVersionId: boundProfile.value?.activeVersionId || undefined,
+    timeframe: filters.timeframe || undefined,
+    proposedChangeSummary: rule.rationale || `${rule.action} ${rule.direction}: ${condLabel}`
   });
 }
 
@@ -795,6 +939,7 @@ async function runFactorMining(): Promise<void> {
 
 onMounted(() => {
   void loadFactorOptions();
+  void loadProfiles();
   void refreshAll();
 });
 </script>
@@ -807,6 +952,15 @@ onMounted(() => {
 }
 .filter-bar-card :deep(.el-card__body) {
   padding: 10px 14px;
+}
+.advanced-filter-row {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border-hairline);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
 }
 .preset-row {
   margin-top: 8px;

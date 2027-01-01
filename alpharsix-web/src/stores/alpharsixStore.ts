@@ -8,6 +8,7 @@ import { useFavoriteMenuStore } from '@/stores/favoriteMenuStore';
 import { createAlertModule } from '@/stores/modules/useAlertModule';
 import { createMt5Module } from '@/stores/modules/useMt5Module';
 import { createMacroCalendarModule } from '@/stores/modules/useMacroCalendarModule';
+import { reportClientIssue } from '@/utils/diagnostics';
 import type {
   BacktestTask,
   DashboardManifest,
@@ -217,7 +218,9 @@ export const useAlpharsixStore = defineStore('alpharsix', () => {
     if (!apiOnline.value) return;
     try {
       dataSourcesState.value = await apiRequest('/datasources');
-    } catch {}
+    } catch (err: unknown) {
+      reportClientIssue('alpharsixStore:refreshDataSources', err);
+    }
   }
 
   async function toggleAutoSwitch(enabled: boolean) {
@@ -356,7 +359,9 @@ export const useAlpharsixStore = defineStore('alpharsix', () => {
       ]);
       runs.value = runRes.runs || [];
       tasks.value = taskRes.tasks || [];
-    } catch {}
+    } catch (err: unknown) {
+      reportClientIssue('alpharsixStore:refreshRunsAndTasks', err);
+    }
   }
 
   async function refreshInstruments() {
@@ -364,7 +369,9 @@ export const useAlpharsixStore = defineStore('alpharsix', () => {
     try {
       const res = await apiRequest('/instruments');
       instruments.value = res.instruments || [];
-    } catch {}
+    } catch (err: unknown) {
+      reportClientIssue('alpharsixStore:refreshInstruments', err);
+    }
   }
 
   async function openReport(runId: string, target: string) {
@@ -390,10 +397,24 @@ export const useAlpharsixStore = defineStore('alpharsix', () => {
     return metricsCache.value[symbol];
   }
 
+  function parseSsePayload(eventName: string, raw: string | undefined): Record<string, unknown> {
+    try {
+      const parsed = JSON.parse(raw || '{}');
+      return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {};
+    } catch (err: unknown) {
+      reportClientIssue(`alpharsixStore:sse:${eventName}`, err);
+      return {};
+    }
+  }
+
   function connectSseStream() {
     if (!apiOnline.value || typeof EventSource === 'undefined') return;
     if (sseSource) {
-      try { sseSource.close(); } catch {}
+      try {
+        sseSource.close();
+      } catch (err: unknown) {
+        reportClientIssue('alpharsixStore:sseClose', err);
+      }
       sseSource = null;
     }
     try {
@@ -408,41 +429,39 @@ export const useAlpharsixStore = defineStore('alpharsix', () => {
         await refreshSystemStatus();
       });
       es.addEventListener('TASK_UPDATE', async (ev: MessageEvent) => {
-        try {
-          const parsed = JSON.parse(ev.data || '{}');
-          const st = parsed?.payload?.status;
-          if (st === 'COMPLETED') {
-            ElMessage.success('后台回测已完成，结果已归档，当前看板不变');
-          } else if (st === 'FAILED') {
-            ElMessage.error(`SSE 推送：回测任务失败 (${parsed?.payload?.error || ''})`);
-          }
-        } catch {}
+        const parsed = parseSsePayload('TASK_UPDATE', ev.data);
+        const payload = (parsed.payload as Record<string, unknown> | undefined) ?? {};
+        const st = payload.status;
+        if (st === 'COMPLETED') {
+          ElMessage.success('后台回测已完成，结果已归档，当前看板不变');
+        } else if (st === 'FAILED') {
+          ElMessage.error(`SSE 推送：回测任务失败 (${String(payload.error || '')})`);
+        }
         await refreshRunsAndTasks();
         await refreshSystemStatus();
       });
       es.addEventListener('DATA_SOURCE_FAILOVER', async (ev: MessageEvent) => {
-        try {
-          const parsed = JSON.parse(ev.data || '{}');
-          const p = parsed?.payload || {};
+        const parsed = parseSsePayload('DATA_SOURCE_FAILOVER', ev.data);
+        const p = (parsed.payload as Record<string, unknown> | undefined) ?? {};
+        if (Object.keys(p).length > 0) {
           ElNotification({
-            title: `数据源切换 (${p.domain || 'KLINE'})`,
-            message: `${p.from || ''} → ${p.to || ''} (${p.reason || p.mode || ''})`,
+            title: `数据源切换 (${String(p.domain || 'KLINE')})`,
+            message: `${String(p.from || '')} → ${String(p.to || '')} (${String(p.reason || p.mode || '')})`,
             type: 'warning',
             duration: 6000
           });
-        } catch {}
+        }
         await refreshDataSources();
         await refreshSystemStatus();
       });
       es.addEventListener('CONFIG_CHANGED', async (ev: MessageEvent) => {
-        try {
-          const parsed = JSON.parse(ev.data || '{}');
-          const configKey = parsed?.payload?.configKey;
-          if (!configKey || configKey === 'ui_preferences') {
-            void useFavoriteMenuStore().loadFromServer();
-            void useChartIndicatorPrefStore().loadFromServer();
-          }
-        } catch {}
+        const parsed = parseSsePayload('CONFIG_CHANGED', ev.data);
+        const payload = (parsed.payload as Record<string, unknown> | undefined) ?? {};
+        const configKey = payload.configKey;
+        if (!configKey || configKey === 'ui_preferences') {
+          void useFavoriteMenuStore().loadFromServer();
+          void useChartIndicatorPrefStore().loadFromServer();
+        }
         await refreshSystemStatus();
         await alertModule.refreshAlertConfig();
       });
@@ -453,16 +472,16 @@ export const useAlpharsixStore = defineStore('alpharsix', () => {
         await mt5Module.refreshMt5Overview(undefined, true);
       });
       es.addEventListener('MT5_ALERT', async (ev: MessageEvent) => {
-        try {
-          const parsed = JSON.parse(ev.data || '{}');
-          const p = parsed?.payload || {};
+        const parsed = parseSsePayload('MT5_ALERT', ev.data);
+        const p = (parsed.payload as Record<string, unknown> | undefined) ?? {};
+        if (Object.keys(p).length > 0) {
           ElNotification({
             title: p.kind === 'DAILY_LOSS_GUARD' ? 'MT5 日亏风控保护触发' : 'MT5 终端状态预警',
-            message: p.message || 'MT5 状态变更',
+            message: String(p.message || 'MT5 状态变更'),
             type: 'warning',
             duration: 7000
           });
-        } catch {}
+        }
         await mt5Module.refreshMt5Overview(undefined, true);
       });
       es.addEventListener('MT5_BT_STATUS', async () => {
@@ -472,18 +491,16 @@ export const useAlpharsixStore = defineStore('alpharsix', () => {
       es.addEventListener('MT5_BT_ARCHIVED', async (ev: MessageEvent) => {
         mt5Module.mt5BtVersion.value++;
         await mt5Module.refreshMt5BtBadge();
-        try {
-          const parsed = JSON.parse(ev.data || '{}');
-          const p = parsed?.payload || {};
-          if (p.archiveMode === 'AUTO') {
-            ElNotification({
-              title: 'MT5 回测已自动存档',
-              message: `${p.name || p.archiveId} (${p.status === 'STAGING' ? '草稿区' : '正式存档'})`,
-              type: 'success',
-              duration: 5000
-            });
-          }
-        } catch {}
+        const parsed = parseSsePayload('MT5_BT_ARCHIVED', ev.data);
+        const p = (parsed.payload as Record<string, unknown> | undefined) ?? {};
+        if (p.archiveMode === 'AUTO') {
+          ElNotification({
+            title: 'MT5 回测已自动存档',
+            message: `${String(p.name || p.archiveId || '')} (${p.status === 'STAGING' ? '草稿区' : '正式存档'})`,
+            type: 'success',
+            duration: 5000
+          });
+        }
       });
       es.addEventListener('MT5_BT_AI_DONE', async () => {
         mt5Module.mt5BtVersion.value++;
@@ -491,7 +508,8 @@ export const useAlpharsixStore = defineStore('alpharsix', () => {
       es.onerror = () => {
         sseConnected.value = false;
       };
-    } catch {
+    } catch (err: unknown) {
+      reportClientIssue('alpharsixStore:connectSseStream', err);
       sseConnected.value = false;
     }
   }
@@ -577,7 +595,11 @@ export const useAlpharsixStore = defineStore('alpharsix', () => {
       liveTimer = null;
     }
     if (sseSource) {
-      try { sseSource.close(); } catch {}
+      try {
+        sseSource.close();
+      } catch (err: unknown) {
+        reportClientIssue('alpharsixStore:disposeSse', err);
+      }
       sseSource = null;
       sseConnected.value = false;
     }
