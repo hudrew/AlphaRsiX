@@ -3,9 +3,6 @@ package com.quant.alpharsix.backtest.admin;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
-import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
-import com.fasterxml.jackson.dataformat.yaml.YAMLGenerator;
 import com.quant.alpharsix.ai.config.AiAdvisorConfig;
 import com.quant.alpharsix.ai.service.Mt5BacktestAiService;
 import com.quant.alpharsix.backtest.loader.BrokerTimeConverter;
@@ -13,25 +10,20 @@ import com.quant.alpharsix.common.enums.BrokerTimeZoneMode;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Base64;
-import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Random;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -39,8 +31,6 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.function.Supplier;
-import java.util.zip.ZipEntry;
-import java.util.zip.ZipOutputStream;
 
 /**
  * Full-lifecycle MT5 Strategy Tester orchestration, Manual/Auto Archive library,
@@ -57,7 +47,6 @@ import java.util.zip.ZipOutputStream;
 public final class Mt5BacktestService implements AutoCloseable {
     private static final Logger log = LoggerFactory.getLogger(Mt5BacktestService.class);
     private static final ObjectMapper JSON = com.quant.alpharsix.ai.util.JsonYamlMappers.prettyJson();
-    private static final ObjectMapper YAML = com.quant.alpharsix.ai.util.JsonYamlMappers.yaml();
     private static final int MAX_JOBS_RETAINED = 120;
 
     private final Path configYamlPath;
@@ -1130,155 +1119,19 @@ public final class Mt5BacktestService implements AutoCloseable {
     }
 
     private String buildSyntheticMt5ReportJson(BacktestJob job) {
-        Random rng = new Random(Math.abs((job.jobId + job.symbol + job.timeframe).hashCode()));
-        double deposit = job.deposit > 0 ? job.deposit : 10000.0;
-        double bal = deposit;
-        long startMs = Instant.now().minusSeconds(180L * 86400L).toEpochMilli();
-        int totalTrades = 96 + rng.nextInt(48);
-
-        List<Map<String, Object>> trades = new ArrayList<>();
-        for (int i = 0; i < totalTrades; i++) {
-            long openMs = startMs + (long) i * 36L * 3600_000L + rng.nextInt(12) * 3600_000L;
-            boolean buy = rng.nextDouble() < 0.54;
-            int utcHour = Instant.ofEpochMilli(openMs).atZone(ZoneOffset.UTC).getHour();
-            // Intentionally make Rollover / Asia slightly weaker so AI diagnostics find real actionable insights
-            double winProb = (utcHour >= 7 && utcHour < 20) ? 0.56 : 0.42;
-            boolean win = rng.nextDouble() < winProb;
-            double pnl = win ? (35.0 + rng.nextDouble() * 140.0) : -(30.0 + rng.nextDouble() * 115.0);
-            if (!win && i % 27 == 0) pnl *= 2.4; // Occasional tail loss
-            long holdMin = win ? (45 + rng.nextInt(180)) : (90 + rng.nextInt(320));
-            long closeMs = openMs + holdMin * 60_000L;
-            double comm = -3.5;
-            double swap = holdMin > 240 ? -1.8 : 0.0;
-            double net = round2(pnl + comm + swap);
-            bal = round2(bal + net);
-            double basePx = job.symbol.contains("XAU") ? 2620.0 : (job.symbol.contains("JPY") ? 151.5 : 1.085);
-            double openPx = round2(basePx + rng.nextGaussian() * (basePx * 0.01));
-            double closePx = round2(openPx + (buy ? 1 : -1) * (net / 100.0));
-
-            Map<String, Object> tr = new LinkedHashMap<>();
-            tr.put("ticket", 100001L + i);
-            tr.put("symbol", job.symbol);
-            tr.put("side", buy ? "BUY" : "SELL");
-            tr.put("volume", 0.10);
-            tr.put("openTimeUtcMs", openMs);
-            tr.put("closeTimeUtcMs", closeMs);
-            tr.put("openPrice", openPx);
-            tr.put("closePrice", closePx);
-            tr.put("commission", comm);
-            tr.put("swap", swap);
-            tr.put("profit", round2(pnl));
-            tr.put("netProfit", net);
-            tr.put("balanceAfter", bal);
-            tr.put("comment", win ? "tp" : "sl");
-            trades.add(tr);
-        }
-
-        List<Mt5BacktestReportParser.SetParamItem> params = job.parameters != null && !job.parameters.isEmpty()
-                ? job.parameters
-                : List.of(
-                        new Mt5BacktestReportParser.SetParamItem("InpLots", "0.10", "0.05", "0.05", "0.30", false),
-                        new Mt5BacktestReportParser.SetParamItem("InpStopLossPts", "320", "200", "40", "480", true),
-                        new Mt5BacktestReportParser.SetParamItem("InpTakeProfitPts", "520", "320", "50", "800", true),
-                        new Mt5BacktestReportParser.SetParamItem("InpMaxSpreadPts", "40", "20", "5", "60", false),
-                        new Mt5BacktestReportParser.SetParamItem("InpMagicNumber", "1001", "", "", "", false)
-                );
-
-        List<Map<String, Object>> optPasses = new ArrayList<>();
-        if (job.optimization > 0) {
-            for (int sl = 200; sl <= 440; sl += 60) {
-                for (int tp = 350; tp <= 750; tp += 100) {
-                    double pfEst = round2(1.05 + rng.nextDouble() * 0.95);
-                    double prof = round2((pfEst - 1.0) * 1800.0 - rng.nextDouble() * 200.0);
-                    double dd = round2(6.5 + rng.nextDouble() * 14.0);
-                    optPasses.add(Map.of(
-                            "pass", optPasses.size() + 1,
-                            "result", round2(prof / Math.max(1.0, dd)),
-                            "profit", prof,
-                            "expectedPayoff", round2(prof / totalTrades),
-                            "profitFactor", pfEst,
-                            "recoveryFactor", round2(prof / Math.max(100.0, deposit * dd / 100.0)),
-                            "sharpeRatio", round2(0.4 + rng.nextDouble() * 1.9),
-                            "equityDdPct", dd,
-                            "trades", totalTrades,
-                            "params", Map.of("InpStopLossPts", String.valueOf(sl), "InpTakeProfitPts", String.valueOf(tp))
-                    ));
-                }
-            }
-        }
-
-        Map<String, Object> root = new LinkedHashMap<>();
-        root.put("eaName", job.eaName);
-        root.put("symbol", job.symbol);
-        root.put("timeframe", job.timeframe);
-        root.put("periodRange", job.fromDate + " ~ " + job.toDate);
-        root.put("modelingMode", modelLabel(job.model) + " [Mock]");
-        root.put("currency", job.currency);
-        root.put("initialDeposit", deposit);
-        root.put("hasForward", job.forwardMode > 0);
-        root.put("forwardNetProfit", job.forwardMode > 0 ? round2((bal - deposit) * 0.28) : 0.0);
-        root.put("forwardProfitFactor", job.forwardMode > 0 ? 1.32 : 0.0);
-        root.put("parameters", params);
-        root.put("trades", trades);
-        root.put("optimizationPasses", optPasses);
-        try {
-            return JSON.writeValueAsString(root);
-        } catch (Exception ex) {
-            return "{}";
-        }
+        return Mt5BacktestJobPersistence.buildSyntheticMt5ReportJson(job);
     }
 
     private Mt5BacktestConfig loadOrInitConfig() {
-        try {
-            if (configYamlPath != null && Files.exists(configYamlPath)) {
-                String raw = Files.readString(configYamlPath, StandardCharsets.UTF_8);
-                if (!raw.isBlank()) {
-                    Mt5BacktestConfig c = YAML.readValue(raw, Mt5BacktestConfig.class);
-                    if (c != null) {
-                        c.normalize();
-                        return c;
-                    }
-                }
-            }
-        } catch (Exception ex) {
-            log.warn("Failed to load {}: {}", configYamlPath, ex.getMessage());
-        }
-        Mt5BacktestConfig def = new Mt5BacktestConfig();
-        def.normalize();
-        try {
-            saveYamlAtomic(configYamlPath, def);
-        } catch (Exception ex) {
-            log.warn("Failed to persist default MT5 backtest config to {}: {}", configYamlPath, ex.getMessage());
-        }
-        return def;
+        return Mt5BacktestJobPersistence.loadOrInitConfig(configYamlPath);
     }
 
     private void loadJobsHistory() {
-        if (!Files.exists(jobsHistoryPath)) return;
-        try {
-            List<BacktestJob> list = JSON.readValue(jobsHistoryPath.toFile(), new TypeReference<>() {});
-            if (list != null) {
-                for (BacktestJob j : list) {
-                    if (j != null && j.jobId != null) {
-                        if ("PARSING".equals(j.status)) {
-                            j.status = "RUNNING";
-                        }
-                        jobs.put(j.jobId, j);
-                        jobOrder.add(j.jobId);
-                    }
-                }
-            }
-        } catch (Exception ex) {
-            log.warn("Failed to read MT5 backtest jobs history: {}", ex.getMessage());
-        }
+        Mt5BacktestJobPersistence.loadJobsHistory(jobsHistoryPath, jobs, jobOrder);
     }
 
     private void persistJobsHistoryLocked() {
-        try {
-            Mt5BacktestArchiveStore.writeJsonAtomic(jobsHistoryPath, listJobs());
-        } catch (IOException ex) {
-            log.warn("Failed to persist MT5 backtest jobs history: {}", ex.getMessage());
-        }
+        Mt5BacktestJobPersistence.persistJobsHistory(jobsHistoryPath, listJobs());
     }
 
     private void broadcast(String eventType, Map<String, Object> payload) {
@@ -1288,16 +1141,7 @@ public final class Mt5BacktestService implements AutoCloseable {
     }
 
     private static void saveYamlAtomic(Path path, Object obj) throws IOException {
-        if (path == null) return;
-        if (path.getParent() != null) Files.createDirectories(path.getParent());
-        String yaml = YAML.writeValueAsString(obj);
-        Path tmp = path.resolveSibling("." + path.getFileName() + ".tmp_" + System.nanoTime());
-        Files.writeString(tmp, yaml, StandardCharsets.UTF_8);
-        try {
-            Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-        } catch (IOException ex) {
-            Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING);
-        }
+        Mt5BacktestJobPersistence.saveYamlAtomic(path, obj);
     }
 
     private static String extractPayloadText(Object plainObj, Object base64Obj) {
@@ -1333,7 +1177,7 @@ public final class Mt5BacktestService implements AutoCloseable {
         return file.replaceAll("(?i)\\.(ex5|mq5)$", "");
     }
 
-    private static String modelLabel(int model) {
+    static String modelLabel(int model) {
         return switch (model) {
             case 0 -> "Every tick (0)";
             case 1 -> "1 minute OHLC (1)";
