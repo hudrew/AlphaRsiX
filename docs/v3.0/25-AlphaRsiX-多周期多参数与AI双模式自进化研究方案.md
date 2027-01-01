@@ -65,9 +65,9 @@
 - ✅ 全栈前端基座加固：拆分 `AdminLayout.vue`（抽离 `AdminGlobalDrawers` / `AdminDataSourcePopover` / `AdminTagsBar`）与 `Mt5TradingView.vue`（抽离 `Mt5GuideDrawer`）、挂载路由级 `AppErrorBoundary`、清理全部 32 处静默 `catch {}` 并统一接入 `utils/diagnostics.ts`、`usePolling` 支持 Page Visibility 暂停、`useSseStream` 修复未连接前的过早降级轮询、`useECharts` 升级 `requestAnimationFrame` 节流缩放。
 - ✅ 离线前端预览稳定性：`alpharsix-web/vite.config.ts` 接入 5 秒离线退避容错代理（后端未启动时返回结构化 `503` JSON，杜绝 `ECONNREFUSED` 代理刷屏且保持 Fail-Closed 真实离线态），并补齐 `AlphaRsiRegistryPane` / `AlphaRsiArenaPane` / `AlphaRsiAttributionPane` 的异步错误捕获。
 - ✅ 所有新增请求字段（`supportedTimeframes`、`defaultTimeframe`、`timeframe`、`targetParamKeys`、`paramBoundsOverride`、`researchMode`、`userPrompt`、`eaParamNames`、`researchPrompt`）均为可选字段，与现存 Java/Python 后端保持向前兼容。
-- ✅ **已通过验证**：前端 `npm run typecheck`、`npm test`（42 个测试文件 / 165 条单测全绿）、`npm run build` 均已通过；**未在本环境运行**：Java Maven 测试、Python `pytest`/`mypy`、PostgreSQL 集成测试及真实 Portable MT5 Tester / `HOLDOUT` / `DEMO` 端到端验收。
+- ✅ 前端已通过 `npm run typecheck`、`npm test` 与 `npm run build`。组件拆分后的隔离浏览器验收覆盖了 EA 档案保存、从历史版本首次打开实验场并带入冻结版本、周期与参数子集，以及 AI 路由、YAML 保存和缓存清理。浏览器写请求均由本地 Stub 响应。
 
-### 5.2 后端协同改造（代码与单测已落地，待全工具链环境执行实测）
+### 5.2 后端协同改造与实测记录
 
 1. **数据库增量迁移（`V13__alpha_rsi_multitf_param_subset.sql`）** — ✅ 已新增（仅增量 `ADD COLUMN IF NOT EXISTS` 与 `CHECK` 约束，不改写 `V2`–`V12`）：
    - `t_rsi_ea_profile` / `t_rsi_strategy_version` 新增 `supported_timeframes_json`、`default_timeframe` 字段。
@@ -91,6 +91,8 @@
      - Java 核心与控制面（`alpharsix`）：JDK 25 + Maven 全模块编译通过，`common`/`engine`/`indicator`/`extensions`/`server`（114 tests）全绿；`backtest` 103/104 通过（唯一失败 `KlineDataSourceManagerTest` 系本机未提交 `config/kline-datasources.yaml` 切至 `local-csv` 所致）；隔离 PostgreSQL 16 容器实跑 `AlphaRsiStorePgIT` 通过（验证 Flyway V1→V13 迁移、V13 字段读写往返与 `chk_rsi_campaign_research_mode` 负例拦截）。
      - MT5 Tester Agent（`scripts/mt5-tester-agent`）：`pytest`（21 passed），修复了回执 UTF-8 `artifactSha256` 与 Java 冻结候选哈希对齐、`.mq5 → .ex5` 路径规范化、独立 EA `eaRoot` 解析、券商带后缀品种（如 `XAUUSD.s`）大小写保留、Java `alphaRsiLoopbackClient` 强制 `HTTP/1.1` 规避 `uvicorn` `h2c` 400 拒绝，以及中文 MT5 Build 6410 报告标签（`交易总计`/`总净盈利`/`预期收益`/`毛利`/`毛损`）解析。
    - **Doc 24 P0-C 最小 2 轮真实 Portable MT5 闭环与 P2 实测基准已通过**（全隔离临时栈：临时 PG 16 + Python Sidecar + Java Server + `C:\MT5-Tester-Portable\terminal64.exe /portable` `Model=4`，研究 EA `AlphaRsiX-Tester-SmaCross`，`XAUUSD.s` `M15`，`2026-12-01..2026-12-28`）：2 轮真实候选（`8/26` → 继承后 `6/34`，偏离基线 `10/30`）均生成真实 `100%真实报价` 报告并落库（单轮 `durationMs` 33.9s / 34.9s，其中 IS ~22.5s、OOS ~11.5s、解析 ~12ms）；`PortableWorkerPool` 1 vs 2 隔离 Portable 实例实测总耗时由 `74.2s` 降至 `45.2s`（加速比 **`1.642x`**，吞吐 `97.0 → 159.4 trials/h`，5 项 KPI 逐位一致）；且 `HOLDOUT` 战役 `403`、重复回执幂等与篡改 `coreManifestSha256` `403` 均通过。
+   - **Doc 24 P1-B 最小工程闭环**。隔离环境中 L2 和 L3 各完成一次真实编译、Portable Tester `Model=4` 回测和回执入库。OOS 23 笔与 12 笔均触发 `GATE_MIN_TRADES`，逐试验 OOS 快照归属仍待核验。 [24 §3 P1-B](24-AlphaRsiX-Python自进化工程质量与性能实施方案.md)
+   - **AI 双模式与多周期验证**。本地 LLM Stub 验证 `AUTO`，以及 `GUIDED` 遇瞬时 `503` 后第二次成功。持续 `502` 和超时在两次尝试后进入确定性降级，非法 JSON 在一次尝试后降级。隔离 PostgreSQL 核对了归因模式和周期字段，以及同版本多周期战役记录。外部模型连通性、实际推理质量和 Token 成本仍待验证。
    - **仍待完成的下一阶段**：合规长样本准入下的一次性 `HOLDOUT` 盲测与 `DEMO_OBSERVE` 人工签发、黄金新闻试点真实模拟账户事件样本统计、以及独立探活与生产运维现场验收。
 
 ## 6. 安全与统计红线核对

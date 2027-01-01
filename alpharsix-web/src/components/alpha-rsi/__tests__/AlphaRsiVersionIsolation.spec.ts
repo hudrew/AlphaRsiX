@@ -106,7 +106,7 @@ describe('CreateCampaignDialog immutable strategy version binding', () => {
     await wrapper.setProps({ visible: true });
     await flushPromises();
 
-    expect(api.fetchStrategyVersions).toHaveBeenCalledWith('ea_p1');
+    expect(api.fetchStrategyVersions).toHaveBeenCalledExactlyOnceWith('ea_p1');
     const vm = wrapper.vm as unknown as {
       form: { campaignName: string; strategyVersionId: string };
       submitCreate: () => Promise<void>;
@@ -123,5 +123,11 @@ describe('CreateCampaignDialog immutable strategy version binding', () => {
         strategyVersionId: 'ver_v2_frozen'
       })
     );
+
+    await wrapper.setProps({ visible: false });
+    await wrapper.setProps({ visible: true });
+    await flushPromises();
+    expect(api.fetchStrategyVersions).toHaveBeenCalledTimes(2);
+    expect(vm.form.strategyVersionId).toBe('ver_v2_frozen');
   });
 });

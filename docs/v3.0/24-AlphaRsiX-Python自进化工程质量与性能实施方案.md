@@ -1,6 +1,6 @@
 # AlphaRsiX Python 自进化工程质量与性能分阶段实施方案
 
-> 状态：P0-A/B/C（含真实隔离 Portable MT5 `Model=4` 2 轮闭环）、P1-A（`strategist.py` 拆分）及 P2（阶段计时、实验缓存与双 Portable 并发池实测 `1.642x`）已合入 `main`（`38da481`，详见 [25 §5.2](25-AlphaRsiX-多周期多参数与AI双模式自进化研究方案.md)）；P1-B（L2/L3 槽位代码真实编译与回测闭环）及长样本 `HOLDOUT` / `DEMO_OBSERVE` 验收仍待下一阶段完成。配套 [23 策略版本管理与自进化隔离](23-AlphaRsiX-EA策略版本管理与自进化隔离优化方案.md)、[整体架构收敛](../architecture-refactoring-plan.md)、[全链路整改](22-AlphaRsiX-AlphaRsi全链路整改与闭环实施方案.md)。先读 [AGENTS.md](../../AGENTS.md) 与 [PROJECT_STATE.md](../../PROJECT_STATE.md)，重新核对远端 main、活动 PR 和实施范围。本文不是已生效的新规格，不授权实盘、生产部署或降低验证门禁。
+> P0-A/B/C、P1-A 及 P2 已合入 `main`（`38da481`），含两轮隔离 Portable MT5 `Model=4` 闭环和双 Portable 并发池 `1.642x` 实测。P1-B 的审计、回执及有界重试加固也已合入 `main`（`e90e1ca`），隔离 L2/L3 最小工程闭环见下文。逐试验 OOS 快照归属、外部 LLM、长样本 `HOLDOUT` 及 `DEMO_OBSERVE` 人工签发仍待验证。配套 [23 策略版本管理与自进化隔离](23-AlphaRsiX-EA策略版本管理与自进化隔离优化方案.md)、[25 多周期与 AI 双模式](25-AlphaRsiX-多周期多参数与AI双模式自进化研究方案.md)、[整体架构收敛](../architecture-refactoring-plan.md) 和 [全链路整改](22-AlphaRsiX-AlphaRsi全链路整改与闭环实施方案.md)。执行前按 [AGENTS.md](../../AGENTS.md) 和 [PROJECT_STATE.md](../../PROJECT_STATE.md) 核对基线与范围，保持既有规格、实盘隔离和验收门槛。
 
 ## 1. 目标、边界与源码证据
 
@@ -71,6 +71,12 @@ PROPOSED
 | 通用 | 静态审核、编译、确定性样例测试、Hash 一致性、真实 Tester 及性能/成本压力评估分开标记 |
 
 测试应覆盖：禁止 API、未来 bar/动态 shift、绝对价格、路径越界、转义/未支持语法、异常数值、边界组合、Core 哈希变化、编译错误反馈产生新候选必须重新审核、模板生成快照及真实 MetaEditor 编译。补齐负例而不是一味追求覆盖率；自建审计器不宣称完整 AST 解析或免编译。保持 `Core/` 只读、零真实交易下单、Purge/Embargo 与 HOLDOUT 物理隔离。
+
+2027-01-01 的本地隔离验收记录覆盖 `XAUUSD.s` `M15` 的 `TRAIN_VALID`。训练窗为 2026-12-01 至 12-16，验证窗为 12-18 至 12-28。L2（入场过滤）和 L3（出场规则）各完成一次真实 MetaEditor 编译、Portable Tester `Model=4` 回测和试验回执入库。记录包含候选及报告 SHA-256，两次 `Core/` 哈希均保持一致。OOS 成交数分别为 23 和 12，两次试验均以 `GATE_MIN_TRADES` 拒绝，晋升记录为 0。
+
+故障注入覆盖禁止 API 的静态拒绝、真实 MetaEditor 语法失败回执，以及 Core 清单失配返回 `403`。[Python 审计与重试测试](../../alpharsix-rsi-agent/tests/unit/test_p1b_l2_l3_audit_and_llm_resilience.py)和 [Tester Agent 测试](../../scripts/mt5-tester-agent/test_mt5_tester_agent.py)保留可重复的反例。
+
+验收记录按这两笔试验 ID 查询 OOS 快照均为 0。临时库当时有 45 条归因可用快照，逐笔归属及回执到快照的对应关系仍待核验。外部 LLM 未接入，双模式、重试与降级的验证范围见 [25 §5.2](25-AlphaRsiX-多周期多参数与AI双模式自进化研究方案.md)。
 
 ## 4. P2：反馈速度与运行可观测性
 

@@ -192,153 +192,23 @@
     </el-card>
 
     <!-- ROUTING & POLICY -->
-      <el-card shadow="never">
-        <template #header>
-          <div class="card-hdr">
-            <span class="card-hdr-title">场景模型路由与触发护栏策略</span>
-            <el-button size="small" type="primary" :loading="saving" @click="saveGlobalPolicy">
-              保存策略与路由
-            </el-button>
-          </div>
-        </template>
-
-        <el-form v-if="aiCfg" label-position="top" size="small" class="form-grid">
-          <el-form-item label="运行模式 (mode)">
-            <el-select v-model="aiCfg.mode" style="width: 100%">
-              <el-option value="mock" label="mock — 零外网确定性 StateGraph（默认）" />
-              <el-option value="live" label="live — 真实大模型推理（超时自动降级量化）" />
-              <el-option value="cache-only" label="cache-only — 仅命中 SHA-256 缓存" />
-              <el-option value="off" label="off — 关闭 AI，纯量化基线对照" />
-            </el-select>
-          </el-form-item>
-
-          <el-form-item label="全局默认超时降级阈值 (ms)">
-            <el-input-number v-model="aiCfg.timeoutMs" :min="200" :max="120000" :step="200" style="width: 100%" />
-          </el-form-item>
-
-          <el-form-item label="备选降级模型 (Fallback)">
-            <el-select v-model="aiCfg.fallbackModelId" clearable placeholder="不启用（失败直接降级量化）" style="width: 100%">
-              <el-option label="不启用（失败直接降级纯量化）" value="" />
-              <el-option
-                v-for="m in enabledModels.filter((x) => x.id !== aiCfg.activeModelId)"
-                :key="m.id"
-                :value="m.id"
-                :label="`${m.name} (${m.modelName})`"
-              />
-            </el-select>
-          </el-form-item>
-
-          <el-form-item label="Prompt 版本号">
-            <el-input v-model="aiCfg.promptVersion" class="mono" />
-          </el-form-item>
-
-          <el-form-item label="场景 1：行情灰区复核 / K 线按需诊断">
-            <el-select v-model="aiCfg.taskRoutes.alpharsixReviewModelId" clearable placeholder="跟随主模型" style="width: 100%">
-              <el-option label="跟随主模型 (默认)" value="" />
-              <el-option v-for="m in enabledModels" :key="m.id" :value="m.id" :label="`${m.name} (${m.modelName})`" />
-            </el-select>
-          </el-form-item>
-
-          <el-form-item label="场景 2：财经新闻语义冲击评估">
-            <el-select v-model="aiCfg.taskRoutes.newsImpactModelId" clearable placeholder="跟随主模型" style="width: 100%">
-              <el-option label="跟随主模型 (默认)" value="" />
-              <el-option v-for="m in enabledModels" :key="m.id" :value="m.id" :label="`${m.name} (${m.modelName})`" />
-            </el-select>
-          </el-form-item>
-
-          <el-form-item label="场景 3：三盘前瞻作战计划（长超时通道，可选强推理模型）">
-            <el-select v-model="aiCfg.taskRoutes.sessionBriefingModelId" clearable placeholder="跟随主模型" style="width: 100%">
-              <el-option label="跟随主模型 (默认)" value="" />
-              <el-option v-for="m in enabledModels" :key="m.id" :value="m.id" :label="`${m.name} (${m.modelName})`" />
-            </el-select>
-          </el-form-item>
-
-          <el-form-item label="场景 4：MT5 策略回测存档深度诊断与参数建议">
-            <el-select v-model="aiCfg.taskRoutes.mt5BacktestReviewModelId" clearable placeholder="跟随主模型" style="width: 100%">
-              <el-option label="跟随主模型 (默认)" value="" />
-              <el-option v-for="m in enabledModels" :key="m.id" :value="m.id" :label="`${m.name} (${m.modelName})`" />
-            </el-select>
-          </el-form-item>
-
-          <el-form-item label="高周期收盘自动触发 AI 复核" class="span-2">
-            <el-checkbox-group v-model="aiCfg.triggerOnHighTimeframeClose">
-              <el-checkbox v-for="tf in ['M5', 'M10', 'M15', 'M30', 'H1', 'H4', 'D1']" :key="tf" :label="tf" :value="tf" />
-            </el-checkbox-group>
-          </el-form-item>
-
-          <el-form-item label="灰区置信度下限">
-            <el-input-number v-model="aiCfg.grayZoneConfidenceMin" :min="0" :max="1" :step="0.02" :precision="2" style="width: 100%" />
-          </el-form-item>
-          <el-form-item label="灰区置信度上限">
-            <el-input-number v-model="aiCfg.grayZoneConfidenceMax" :min="0" :max="1" :step="0.02" :precision="2" style="width: 100%" />
-          </el-form-item>
-
-          <el-form-item label="允许灰区假信号否决">
-            <el-switch v-model="aiCfg.allowGrayZoneVeto" active-text="启用" inactive-text="仅观察" />
-          </el-form-item>
-          <el-form-item label="宏观方向冲突触发复核">
-            <el-switch v-model="aiCfg.triggerOnMacroConflict" active-text="启用" inactive-text="关闭" />
-          </el-form-item>
-        </el-form>
-      </el-card>
+    <AiRoutingPolicyCard
+      :ai-cfg="aiCfg"
+      :enabled-models="enabledModels"
+      :saving="saving"
+      @save="saveGlobalPolicy"
+    />
     </template>
 
     <!-- LEVEL-3 TAB 2: CACHE, GUARDRAILS & SECRET-FREE YAML -->
-    <el-card v-else-if="activeTab === 'guardrails'" shadow="never">
-        <template #header>
-          <div class="card-hdr">
-            <span class="card-hdr-title">缓存、安全护栏与 YAML 源码</span>
-            <div style="display: flex; gap: 8px">
-              <el-button v-if="rightTab === 'yaml'" size="small" type="primary" :loading="savingYaml" @click="saveRawYaml">
-                保存 YAML
-              </el-button>
-              <el-button size="small" type="danger" plain @click="clearCache">清空缓存</el-button>
-            </div>
-          </div>
-        </template>
-
-        <el-tabs v-model="rightTab" class="compact-tabs">
-          <el-tab-pane label="缓存与护栏" name="guardrails">
-            <el-descriptions v-if="meta" :column="1" border size="small">
-              <el-descriptions-item label="缓存文件路径"><code class="mono">{{ meta.cachePath }}</code></el-descriptions-item>
-              <el-descriptions-item label="已缓存条目数"><b>{{ meta.cacheEntries }}</b> 条（切换模型自动隔离缓存键，二次回测 0 Token）</el-descriptions-item>
-              <el-descriptions-item label="缓存占用体积">{{ formatBytes(meta.cacheSizeBytes) }}</el-descriptions-item>
-              <el-descriptions-item label="本地隔离密钥文件">
-                <code class="mono">{{ meta.secretFilePath }}</code>
-                <el-tag :type="meta.secretFileExists ? 'success' : 'info'" size="small" style="margin-left: 8px">
-                  {{ meta.secretFileExists ? '已存在 (gitignored)' : '未创建（纯环境变量）' }}
-                </el-tag>
-              </el-descriptions-item>
-              <el-descriptions-item label="DashScope 凭据">
-                <el-tag :type="meta.dashscopeKeyConfigured ? 'success' : 'info'" size="small" effect="dark">
-                  {{ meta.dashscopeKeyConfigured ? '已就绪' : '未配置' }}
-                </el-tag>
-              </el-descriptions-item>
-              <el-descriptions-item label="OpenAI / DeepSeek 凭据">
-                <el-tag :type="meta.openaiKeyConfigured ? 'success' : 'info'" size="small" effect="dark">
-                  {{ meta.openaiKeyConfigured ? '已就绪' : '未配置' }}
-                </el-tag>
-              </el-descriptions-item>
-              <el-descriptions-item label="量化级硬护栏">
-                <el-tag type="success" size="small" effect="dark">Prompt 时间/绝对价脱敏 + HALT 不可解除锁已激活</el-tag>
-              </el-descriptions-item>
-            </el-descriptions>
-          </el-tab-pane>
-
-          <el-tab-pane label="YAML 源码 (无明文密钥)" name="yaml">
-            <div class="yaml-note">
-              此文件（<code>config/ai-advisor-default.yaml</code>）仅含模型结构与环境变量名，绝不存储明文 API Key。
-            </div>
-            <el-input
-              v-model="rawYamlText"
-              type="textarea"
-              :rows="14"
-              class="mono yaml-editor"
-              spellcheck="false"
-            />
-          </el-tab-pane>
-        </el-tabs>
-    </el-card>
+    <AiCacheGuardrailsPane
+      v-else-if="activeTab === 'guardrails'"
+      v-model:raw-yaml-text="rawYamlText"
+      :meta="meta"
+      :saving-yaml="savingYaml"
+      @save-yaml="saveRawYaml"
+      @clear-cache="clearCache"
+    />
 
     <!-- LEVEL-3 TAB 3: COGNITION AUDIT TABLE + F5 ATTRIBUTION & RAG ARCHETYPES -->
     <AiAuditAttributionPane
@@ -385,7 +255,9 @@ import { useAlpharsixStore } from '@/stores/alpharsixStore';
 import { apiRequest, formatBytes } from '@/api/client';
 import { useUrlTab } from '@/composables/useUrlTab';
 import AiAuditAttributionPane from '@/components/ai-center/AiAuditAttributionPane.vue';
+import AiCacheGuardrailsPane from '@/components/ai-center/AiCacheGuardrailsPane.vue';
 import AiModelProfileDialog from '@/components/ai-center/AiModelProfileDialog.vue';
+import AiRoutingPolicyCard from '@/components/ai-center/AiRoutingPolicyCard.vue';
 import type {
   AiAttributionStats,
   AiAuditRow,
@@ -410,7 +282,6 @@ const savingYaml = ref(false);
 const aiCfg = ref<AiConfig | null>(null);
 const meta = ref<AiConfigResponse | null>(null);
 const rawYamlText = ref('');
-const rightTab = ref('guardrails');
 
 const symFilter = ref('ALL');
 const vetoFilter = ref('ALL');
@@ -913,109 +784,9 @@ onMounted(() => {
 .kpi-val-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 14px; color: var(--text-primary); }
 .kpi-sub { font-size: 11px; color: var(--text-tertiary); }
 
-.grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(460px, 1fr)); gap: 14px; }
-.form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-.span-2 { grid-column: span 2; }
-
 .model-name-cell { display: flex; flex-direction: column; gap: 2px; }
 .cell-sub { font-size: 11px; color: var(--text-tertiary); margin-top: 2px; }
 .cell-ellipsis { max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; color: var(--text-secondary); }
 .vendor-pill { color: var(--apple-blue); }
 .op-btns { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
-.pattern-pill {
-  display: inline-block;
-  margin: 2px;
-  padding: 2px 7px;
-  border-radius: 6px;
-  font-size: 11px;
-  font-weight: 600;
-  background: var(--tint-purple);
-  color: var(--apple-purple);
-  border: 1px solid var(--tint-purple-border);
-}
-
-.preset-bar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.preset-lbl { font-size: 12px; color: var(--text-secondary); }
-.preset-chip {
-  background: var(--bg-subtle);
-  color: var(--text-secondary);
-  border: 1px solid var(--border-hairline);
-  border-radius: 999px;
-  padding: 4px 11px;
-  font-size: 11.5px;
-  cursor: pointer;
-  transition: all 0.14s ease;
-}
-.preset-chip:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-}
-.preset-chip.active {
-  background: var(--apple-blue);
-  color: #ffffff;
-  border-color: transparent;
-}
-.preset-desc {
-  margin-top: 8px;
-  font-size: 11.5px;
-  color: var(--apple-blue);
-  background: var(--tint-blue);
-  border: 1px solid var(--tint-blue-border);
-  border-radius: 9px;
-  padding: 6px 10px;
-}
-
-.secret-actions {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 8px;
-  margin-top: 4px;
-  width: 100%;
-  flex-wrap: wrap;
-}
-
-.test-banner {
-  margin-top: 8px;
-  padding: 10px 13px;
-  border-radius: 10px;
-  font-size: 12px;
-}
-.test-banner.ok {
-  background: var(--tint-green);
-  border: 1px solid var(--tint-green-border);
-  color: var(--apple-green);
-}
-.test-banner.err {
-  background: var(--tint-red);
-  border: 1px solid var(--tint-red-border);
-  color: var(--apple-red);
-}
-.test-banner-hdr { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 4px; flex-wrap: wrap; }
-.test-preview { font-size: 11.5px; color: var(--text-primary); word-break: break-all; }
-.test-err-msg { font-size: 11.5px; word-break: break-word; }
-
-.yaml-note {
-  font-size: 11.5px;
-  color: var(--text-secondary);
-  margin-bottom: 8px;
-}
-.yaml-editor :deep(textarea) {
-  font-family: "SF Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 12px;
-  line-height: 1.5;
-}
-
-.news-bar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-.news-result {
-  margin-top: 10px;
-  padding: 11px 14px;
-  background: var(--bg-subtle);
-  border: 1px solid var(--border-hairline);
-  border-radius: 11px;
-  display: flex;
-  gap: 10px;
-  align-items: center;
-  flex-wrap: wrap;
-}
 </style>
