@@ -18,9 +18,16 @@
 
 # 如本机安装了多个券商 MT5，可显式指定 terminal64.exe 与自定义监听目录：
 .\scripts\mt5-tester-agent\start-agent.ps1 `
-  -Server "http://127.0.0.1:8088" `
-  -Mt5Exe "C:\Program Files\MetaTrader 5\terminal64.exe" `
+  -Server "http://127.0.0.1:8089" `
+  -Mt5Exe "C:\MT5-Tester-Portable\terminal64.exe" `
+  -Mt5DataDir "C:\MT5-Tester-Portable" `
   -WatchDir "D:\MT5_Reports"
+
+# 多隔离 Portable MT5 并发池（自动隔离槽位并防回退至默认/实盘目录）：
+.\scripts\mt5-tester-agent\start-agent.ps1 `
+  -Server "http://127.0.0.1:8089" `
+  -WorkerDirs @("C:\MT5-Tester-Portable", "C:\MT5-Tester-Portable-2") `
+  -MaxWorkers 2
 ```
 
 ## 网页实时净值与原件下载
