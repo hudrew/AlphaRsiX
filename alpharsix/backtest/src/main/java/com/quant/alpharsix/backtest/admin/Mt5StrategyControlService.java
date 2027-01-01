@@ -123,6 +123,11 @@ public final class Mt5StrategyControlService implements StrategyRouter, AutoClos
         this.config = this.persistence.loadOrInitConfig();
         this.persistence.loadAuditHistory(this.auditLog);
         this.persistence.loadEquityCurves(this.equityCurvesByAccount);
+        if (this.persistence.isConfigCorrupt()) {
+            emitAlert("MT5_CONFIG_CORRUPT", "CRITICAL",
+                    "MT5 策略配置损坏，已备份原文件且未覆盖；全部策略按只平不开处理，修复配置前拒绝写回",
+                    "ALL");
+        }
         scheduler.scheduleAtFixedRate(this::runPeriodicTick, 2, 2, TimeUnit.SECONDS);
     }
 
@@ -471,6 +476,7 @@ public final class Mt5StrategyControlService implements StrategyRouter, AutoClos
 
     public Map<String, Object> updateGlobalSettings(Map<String, Object> patch) throws IOException {
         synchronized (stateLock) {
+            persistence.assertConfigWritable();
             String prevGlobal = config.getGlobalMode();
             if (patch.containsKey("globalMode")) {
                 String nm = normalizeGlobalMode(patch.get("globalMode"));
@@ -518,6 +524,7 @@ public final class Mt5StrategyControlService implements StrategyRouter, AutoClos
     public Map<String, Object> updateStrategyMode(String strategyId, String desiredMode, String reason) throws IOException {
         String normalized = normalizeStrategyMode(desiredMode);
         synchronized (stateLock) {
+            persistence.assertConfigWritable();
             StrategyConfig target = findStrategyLocked(strategyId);
             if (target == null) {
                 throw new IllegalArgumentException("未找到策略: " + strategyId);
@@ -556,6 +563,7 @@ public final class Mt5StrategyControlService implements StrategyRouter, AutoClos
         }
 
         synchronized (stateLock) {
+            persistence.assertConfigWritable();
             StrategyConfig existing = (strategyIdOrNull != null && !strategyIdOrNull.isBlank())
                     ? findStrategyLocked(strategyIdOrNull) : null;
 
@@ -603,6 +611,7 @@ public final class Mt5StrategyControlService implements StrategyRouter, AutoClos
 
     public Map<String, Object> deleteStrategy(String strategyId) throws IOException {
         synchronized (stateLock) {
+            persistence.assertConfigWritable();
             StrategyConfig target = findStrategyLocked(strategyId);
             if (target == null) {
                 throw new IllegalArgumentException("未找到策略: " + strategyId);
@@ -620,6 +629,7 @@ public final class Mt5StrategyControlService implements StrategyRouter, AutoClos
 
     public Map<String, Object> setMockEnabled(boolean enabled) throws IOException {
         synchronized (stateLock) {
+            persistence.assertConfigWritable();
             boolean prev = config.isMockEnabled();
             config.setMockEnabled(enabled);
             saveConfigLocked();
@@ -852,6 +862,7 @@ public final class Mt5StrategyControlService implements StrategyRouter, AutoClos
     // ==================== Persistence Helpers ====================
 
     private void saveConfigLocked() throws IOException {
+        persistence.assertConfigWritable();
         persistence.saveConfig(this.config);
     }
 

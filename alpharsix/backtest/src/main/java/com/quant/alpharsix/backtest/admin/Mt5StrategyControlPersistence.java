@@ -49,6 +49,7 @@ final class Mt5StrategyControlPersistence {
     private final Path equityCurvePath;
     private final HotStateStore hotStateStore;
     private final int maxAuditEntries;
+    private boolean configCorrupt;
 
     Mt5StrategyControlPersistence(
             Path configYamlPath,
@@ -64,6 +65,7 @@ final class Mt5StrategyControlPersistence {
     }
 
     Mt5StrategyControlService.Mt5StrategiesConfig loadOrInitConfig() {
+        configCorrupt = false;
         try {
             if (Files.exists(configYamlPath)) {
                 Mt5StrategyControlService.Mt5StrategiesConfig loaded =
@@ -72,9 +74,10 @@ final class Mt5StrategyControlPersistence {
                     normalizeConfig(loaded);
                     return loaded;
                 }
+                return failClosedAfterCorruptLoad("parsed config was empty");
             }
         } catch (Exception ex) {
-            log.warn("Failed to parse {}, falling back to defaults: {}", configYamlPath, ex.getMessage());
+            return failClosedAfterCorruptLoad(ex.getMessage());
         }
         Mt5StrategyControlService.Mt5StrategiesConfig def = createDefaultConfig();
         try {
@@ -88,9 +91,39 @@ final class Mt5StrategyControlPersistence {
         return def;
     }
 
+    boolean isConfigCorrupt() {
+        return configCorrupt;
+    }
+
+    void assertConfigWritable() throws IOException {
+        if (configCorrupt) {
+            throw new IOException("MT5 strategy config is corrupt; repair " + configYamlPath
+                    + " before saving so the original file is not overwritten");
+        }
+    }
+
     void saveConfig(Mt5StrategyControlService.Mt5StrategiesConfig cfg) throws IOException {
+        assertConfigWritable();
         normalizeConfig(cfg);
         com.quant.alpharsix.ai.util.JsonYamlMappers.writeYamlAtomic(configYamlPath, cfg);
+    }
+
+    private Mt5StrategyControlService.Mt5StrategiesConfig failClosedAfterCorruptLoad(String reason) {
+        configCorrupt = true;
+        Path backup = CorruptFileBackup.backupOnceQuietly(configYamlPath);
+        String hint = backup != null ? (" (backup: " + backup.getFileName() + ")") : "";
+        log.error("Failed to parse {}{}; keeping the original file and forcing close-only: {}",
+                configYamlPath, hint, reason);
+        return createFailClosedConfig();
+    }
+
+    static Mt5StrategyControlService.Mt5StrategiesConfig createFailClosedConfig() {
+        Mt5StrategyControlService.Mt5StrategiesConfig cfg = createDefaultConfig();
+        cfg.setGlobalMode(MODE_PAUSE_NEW);
+        for (Mt5StrategyControlService.StrategyConfig strategy : cfg.getStrategies()) {
+            strategy.setDesiredMode(MODE_PAUSE_NEW);
+        }
+        return cfg;
     }
 
     void loadAuditHistory(Deque<Mt5StrategyControlService.AuditEntry> target) {
