@@ -53,6 +53,7 @@ from mt5_env import (
     format_mt5_date,
     from_user_path,
     get_default_dropbox_dir,
+    get_mt5_common_files_dir,
     is_wsl,
     report_bundle,
     to_windows_path,
@@ -243,6 +244,24 @@ def _resolve_alpha_rsi_ea_root(tester_dir: Path, job: dict, core_rel_paths: List
     return experts_root if experts_root.is_dir() else default_root
 
 
+def _resolve_snapshot_csv_path(tester_dir: Path, snapshot_csv_rel: str) -> Optional[Path]:
+    """Locate FeatureSnapshot CSV in tester_dir or MT5 Common\\Files (used by FILE_COMMON)."""
+    if not snapshot_csv_rel:
+        return None
+    if os.path.isabs(snapshot_csv_rel):
+        cand = from_user_path(snapshot_csv_rel)
+        return cand if cand.is_file() else None
+    direct = tester_dir / snapshot_csv_rel
+    if direct.is_file():
+        return direct
+    common_dir = get_mt5_common_files_dir()
+    if common_dir is not None:
+        common_cand = common_dir / Path(snapshot_csv_rel).name
+        if common_cand.is_file():
+            return common_cand
+    return None
+
+
 def run_alpha_rsi_compile_and_backtest_job(
     api: ApiClient,
     job: dict,
@@ -292,6 +311,7 @@ def run_alpha_rsi_compile_and_backtest_job(
         if not slot_path.is_relative_to(ea_root.resolve()) or "Core" in slot_path.parts:
             return False, f"红线拦截：禁止修改受保护 Core 或越界路径: {slot_rel}"
         slot_path.parent.mkdir(parents=True, exist_ok=True)
+        prev_bytes = slot_path.read_bytes() if slot_path.is_file() else None
         slot_path.write_text(candidate_slot_source, encoding="utf-8")
         compile_log_path = tester_dir / f"compile_{job_id}.log"
         raw_ea = str(job.get("eaPath") or "").strip().replace("\\", "/")
@@ -303,12 +323,18 @@ def run_alpha_rsi_compile_and_backtest_job(
                 main_mq5 = cand_under_root
             elif cand_under_experts.is_file():
                 main_mq5 = cand_under_experts
-        return _compile_mql5_portable(
+        ok, c_log = _compile_mql5_portable(
             terminal_path,
             main_mq5,
             compile_log_path,
             timeout_sec=int(job.get("compileTimeoutSec", 120)),
         )
+        if not ok and prev_bytes is not None:
+            try:
+                slot_path.write_bytes(prev_bytes)
+            except OSError:
+                pass
+        return ok, c_log
 
     if slot_rel and isinstance(slot_source, str) and slot_source.strip():
         slot_path = (ea_root / slot_rel).resolve()
@@ -346,10 +372,14 @@ def run_alpha_rsi_compile_and_backtest_job(
                 log(f"Stage {stage_tag} execution warning: {exc}")
             rep = tester_dir / f"{report_name}.htm"
             snap: Optional[Path] = None
-            if snapshot_csv_rel:
-                cand = from_user_path(snapshot_csv_rel) if os.path.isabs(snapshot_csv_rel) else (tester_dir / snapshot_csv_rel)
-                if cand.is_file():
-                    snap = cand
+            src_snap = _resolve_snapshot_csv_path(tester_dir, snapshot_csv_rel)
+            if src_snap is not None:
+                stage_snap = tester_dir / f"{report_name}_snapshots.csv"
+                try:
+                    shutil.copyfile(src_snap, stage_snap)
+                    snap = stage_snap
+                except OSError:
+                    snap = src_snap
             return (rep if rep.is_file() else None), snap
 
         funnel_result = execute_alpha_rsi_funnel(
@@ -387,13 +417,15 @@ def run_alpha_rsi_compile_and_backtest_job(
             run_causal_check=bool(slot_rel and isinstance(slot_source, str) and slot_source.strip()),
         )
 
+    # Recompute Core/ manifest SHA-256 after compile/backtest to catch any mid-run tampering
+    post_core_sha = compute_core_manifest_sha256(ea_root, core_rel_paths)
     report_path: Optional[Path] = funnel_result.get("lastReportPath")
     snapshot_csv_path: Optional[Path] = funnel_result.get("lastSnapshotPath")
     receipt = build_artifact_receipt(
         set_path=set_path,
         report_path=report_path,
         snapshot_csv_path=snapshot_csv_path,
-        core_manifest_sha256=core_sha,
+        core_manifest_sha256=post_core_sha,
     )
     # Match Java CampaignExecutionCoordinator's frozen expectedArtifactSha256 (UTF-8 SHA-256 of executed candidate artifact)
     executed_candidate_text = (

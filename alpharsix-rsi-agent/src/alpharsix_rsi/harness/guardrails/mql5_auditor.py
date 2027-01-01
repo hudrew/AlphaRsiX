@@ -222,7 +222,7 @@ def _expr_is_price_ref(expr: list[_Token], price_aliases: set[str]) -> bool:
             return True
         if fn == "SymbolInfoDouble":
             joined = " ".join(t.value for t in core)
-            return "SYMBOL_BID" in joined or "SYMBOL_ASK" in joined
+            return "SYMBOL_BID" in joined or "SYMBOL_ASK" in joined or "SYMBOL_LAST" in joined
     return False
 
 
@@ -250,15 +250,15 @@ def audit_mql5_slot_source(source: str) -> Mql5AuditReport:
         if not stripped.startswith("#"):
             continue
         low = stripped.lower()
-        if low.startswith("#import") and ".dll" in low:
-            _add("NO_DLL_IMPORT", line_no, "DLL imports are strictly forbidden under the zero-DLL redline.")
+        if low.startswith("#import") and not low.startswith("#import\n") and low != "#import":
+            _add("NO_DLL_IMPORT", line_no, "External #import directives (DLL/EX5) are strictly forbidden under the zero-DLL redline.")
         if low.startswith("#include"):
             inc_m = _INCLUDE_PATH_RE.search(stripped)
             if inc_m:
                 inc_raw = inc_m.group(1).strip().replace("\\", "/")
                 inc_low = inc_raw.lower()
                 is_abs = inc_raw.startswith("/") or bool(re.match(r"^[a-zA-Z]:", inc_raw))
-                if is_abs or inc_low.count("..") > 1 or (".." in inc_low and inc_low not in _ALLOWED_SLOT_INCLUDES):
+                if is_abs or ".." in inc_low.split("/") and inc_low not in _ALLOWED_SLOT_INCLUDES or inc_low not in _ALLOWED_SLOT_INCLUDES:
                     _add(
                         "NO_PATH_TRAVERSAL_INCLUDE",
                         line_no,

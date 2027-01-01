@@ -144,6 +144,19 @@ def auto_detect_mt5_data_dir() -> Optional[Path]:
     return best[1] if best else None
 
 
+def get_mt5_common_files_dir() -> Optional[Path]:
+    """Return MetaQuotes Common\\Files directory where MQL5 FILE_COMMON writers output CSVs."""
+    if os.name == "nt":
+        appdata = os.environ.get("APPDATA", "")
+        if appdata:
+            return Path(appdata) / "MetaQuotes" / "Terminal" / "Common" / "Files"
+    elif is_wsl():
+        wh = detect_windows_user_home_in_wsl()
+        if wh:
+            return wh / "AppData" / "Roaming" / "MetaQuotes" / "Terminal" / "Common" / "Files"
+    return None
+
+
 def get_default_dropbox_dir() -> Path:
     if os.name == "nt":
         return Path.home() / "Documents" / "MT5-Backtest-AutoArchive"

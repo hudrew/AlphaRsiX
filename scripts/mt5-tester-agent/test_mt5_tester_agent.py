@@ -289,6 +289,55 @@ class AlphaRsiP0CContractTest(unittest.TestCase):
             self.assertTrue(pool.has_idle_slot())
             pool.shutdown(wait=True)
 
+    def test_snapshot_csv_resolves_from_file_common_and_compile_failure_restores_slot(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            tester_dir = root / "portable"
+            common_files = root / "Common" / "Files"
+            common_files.mkdir(parents=True)
+            ea_root = tester_dir / "MQL5" / "Experts" / "AlphaRsi"
+            (ea_root / "Core").mkdir(parents=True)
+            (ea_root / "Slots").mkdir(parents=True)
+            terminal = tester_dir / "terminal64.exe"
+            terminal.touch()
+            (tester_dir / "MetaEditor64.exe").touch()
+            (ea_root / "Core" / "AlphaRsiMain.mq5").write_text("// core\n", encoding="utf-8")
+            slot_file = ea_root / "Slots" / "AlphaEntryFilter.mqh"
+            original_slot = "bool AlphaAllowEntry() { return true; }\n"
+            slot_file.write_text(original_slot, encoding="utf-8")
+
+            # 1. FILE_COMMON fallback resolution
+            common_csv = common_files / "alpha_rsi_snapshots_XAUUSD.s.csv"
+            common_csv.write_text("signal_action,r_multiple\nEXECUTED,1.25\n", encoding="utf-8")
+            with patch.object(agent, "get_mt5_common_files_dir", return_value=common_files):
+                resolved = agent._resolve_snapshot_csv_path(tester_dir, "MQL5/Files/alpha_rsi_snapshots_XAUUSD.s.csv")
+            self.assertEqual(common_csv, resolved)
+
+            # 2. Failed compile restores prior slot source and posts compilePassed=False receipt
+            api = Mock()
+            job = {
+                "jobId": "job-bad-slot",
+                "agentId": "agent-p1b",
+                "campaignId": "camp-p1b",
+                "eaPath": "AlphaRsi/Core/AlphaRsiMain.mq5",
+                "coreFiles": ["Core/AlphaRsiMain.mq5"],
+                "slotRelPath": "Slots/AlphaEntryFilter.mqh",
+                "slotSource": "bool AlphaAllowEntry() { BROKEN_SYNTAX",
+                "symbol": "XAUUSD.s",
+                "timeframe": "M15",
+                "executeBacktest": True,
+            }
+            with patch.object(agent, "_compile_mql5_portable", return_value=(False, "Result: 1 errors")), patch.object(
+                agent, "log"
+            ):
+                agent.run_alpha_rsi_compile_and_backtest_job(api, job, "", terminal, tester_dir)
+
+            # Original slot restored so broken candidate doesn't poison later runs
+            self.assertEqual(original_slot, slot_file.read_text(encoding="utf-8"))
+            receipt_calls = [c for c in api.post_json.call_args_list if c.args[0].endswith("/receipt")]
+            self.assertEqual(1, len(receipt_calls))
+            self.assertFalse(receipt_calls[0].args[1]["compilePassed"])
+
 
 if __name__ == "__main__":
     unittest.main()
