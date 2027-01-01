@@ -703,10 +703,11 @@ function openCreateDialog(): void {
   createVisible.value = true;
 }
 
+// A lazy tab can receive the draft before the profiles used by its dialog are loaded.
 watch(
-  () => props.seedDraft,
-  (draft) => {
-    if (!draft) return;
+  [() => props.seedDraft, loading],
+  ([draft, isLoading]) => {
+    if (!draft || isLoading) return;
     activeSeedDraft.value = { ...draft };
     createVisible.value = true;
     emit('seed-consumed');

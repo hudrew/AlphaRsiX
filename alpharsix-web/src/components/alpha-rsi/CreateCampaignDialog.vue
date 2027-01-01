@@ -439,6 +439,7 @@ watch(
     const ranges = defaultUtcRanges();
     form.trainRange = ranges.train;
     form.validRange = ranges.valid;
+    const previousProfileId = form.profileId;
     if (props.seedDraft) {
       form.campaignName = props.seedDraft.campaignName;
       form.seedDiagnosisId = props.seedDraft.diagnosisId;
@@ -449,7 +450,8 @@ watch(
       form.researchPrompt = '';
       matchProfileForDraft(null);
     }
-    if (form.profileId) {
+    // The profile watcher loads versions when the selection changes.
+    if (form.profileId && form.profileId === previousProfileId) {
       await loadVersionsForProfile(form.profileId);
     }
     try {

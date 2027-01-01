@@ -3,8 +3,9 @@ import { createPinia, setActivePinia } from 'pinia';
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils';
 import ElementPlus from 'element-plus';
 import AlphaRsiArenaPane from '@/components/alpha-rsi/AlphaRsiArenaPane.vue';
+import CreateCampaignDialog from '@/components/alpha-rsi/CreateCampaignDialog.vue';
 import { useAlphaRsiStore } from '@/stores/alphaRsiStore';
-import type { CampaignRecord } from '@/types/alphaRsi';
+import type { CampaignRecord, SeedCampaignDraft } from '@/types/alphaRsi';
 
 vi.mock('@/api/alphaRsi', async () => {
   const actual = await vi.importActual<typeof import('@/api/alphaRsi')>('@/api/alphaRsi');
@@ -85,6 +86,39 @@ describe('AlphaRsiArenaPane SSE reactivity & error fallback', () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
+  });
+
+  it('opens the seeded dialog after loading data on the first visit to the arena', async () => {
+    const store = useAlphaRsiStore();
+    let finishLoading!: () => void;
+    vi.spyOn(store, 'refreshArenaData').mockReturnValue(new Promise<void>((resolve) => {
+      finishLoading = resolve;
+    }));
+    vi.spyOn(store, 'refreshConfigData').mockResolvedValue(undefined);
+    const draft: SeedCampaignDraft = {
+      diagnosisId: '',
+      campaignName: 'Frozen EA v2',
+      profileId: 'ea_1',
+      strategyVersionId: 'ver_2',
+      symbol: 'XAUUSD',
+      evolutionLevel: 'L1_SET',
+      timeframe: 'M15',
+      targetParamKeys: ['InpFast']
+    };
+    const wrapper = mount(AlphaRsiArenaPane, {
+      props: { seedDraft: draft },
+      global: { plugins: [ElementPlus], stubs: { TrialDiffDrawer: true, CreateCampaignDialog: true } }
+    });
+    const dialog = wrapper.getComponent(CreateCampaignDialog);
+    expect(dialog.props('visible')).toBe(false);
+    expect(wrapper.emitted('seed-consumed')).toBeUndefined();
+
+    finishLoading();
+    await flushPromises();
+
+    expect(dialog.props('visible')).toBe(true);
+    expect(dialog.props('seedDraft')).toEqual(draft);
+    expect(wrapper.emitted('seed-consumed')).toHaveLength(1);
   });
 
   it('tracks the selected campaign and reports SSE and polling failures', async () => {
