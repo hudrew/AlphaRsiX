@@ -97,8 +97,15 @@ public class ApiAuthFilter extends OncePerRequestFilter {
             boolean requireTokenWhenAuthEnabled = path.matches("/api/mt5/alpha-rsi/campaigns/[^/]+/receipt")
                     && properties.isAuthEnabled();
             String expected = agent ? mt5Backtest.expectedAgentToken() : mt5Control.expectedBridgeToken();
-            if ((expected.isEmpty() && (remote || requireTokenWhenAuthEnabled)) || (!expected.isEmpty()
-                    && (equalToken(admin, expected) || equalToken(viewer, expected) || !equalToken(token, expected)))) {
+            boolean tokenCollidesWithDashboard = !expected.isEmpty()
+                    && (equalToken(admin, expected) || equalToken(viewer, expected));
+            boolean agentDenied = agent && (expected.isEmpty()
+                    || tokenCollidesWithDashboard
+                    || !mt5Backtest.verifyAgentToken(token)
+                    || !equalToken(token, expected));
+            boolean bridgeDenied = !agent && ((expected.isEmpty() && (remote || requireTokenWhenAuthEnabled))
+                    || (!expected.isEmpty() && (tokenCollidesWithDashboard || !equalToken(token, expected))));
+            if (agentDenied || bridgeDenied) {
                 writeDenied(response, 401, Map.of("error", "Unauthorized: invalid X-MT5-Bridge-Token",
                         "code", ErrorCode.MT5_BRIDGE_UNAUTHORIZED.code(), "traceId", TraceIdFilter.currentTraceId()));
                 return;

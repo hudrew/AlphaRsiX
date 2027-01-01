@@ -103,6 +103,37 @@ class ApiAuthFilterTest {
     }
 
     @Test
+    void loopbackAgentPollRejectsEmptyMissingOrCorruptConfigTokens(@TempDir Path temp) throws Exception {
+        String poll = "/api/mt5/backtest/agent/poll";
+        assertEquals("", tester.expectedAgentToken(), "Fixture starts with the default empty agent token");
+        assertEquals(401, request(filter, "localhost", "127.0.0.1", "POST", poll, null, null, null),
+                "Missing agent token must not reach poll");
+        assertEquals(401, request(filter, "localhost", "127.0.0.1", "POST", poll, null, "", null),
+                "Empty agent token must not reach poll");
+
+        var btCfg = new Mt5BacktestService.Mt5BacktestConfig();
+        btCfg.setAgentToken("fixture-agent-token");
+        tester.updateConfig(btCfg);
+        assertEquals(401, request(filter, "localhost", "127.0.0.1", "POST", poll, null, null, null));
+        assertEquals(401, request(filter, "localhost", "127.0.0.1", "POST", poll, null, "", null));
+        assertEquals(401, request(filter, "localhost", "127.0.0.1", "POST", poll, null, "wrong-token", null));
+        assertEquals(200, request(filter, "localhost", "127.0.0.1", "POST", poll, null, "fixture-agent-token", null));
+
+        Path corruptYaml = temp.resolve("mt5-backtest-corrupt.yaml");
+        java.nio.file.Files.writeString(corruptYaml, """
+                agentToken: fixture-agent-token
+                : : broken
+                """);
+        try (Mt5BacktestService corrupt = new Mt5BacktestService(corruptYaml, temp.resolve("corrupt-out"), null, null)) {
+            ApiAuthFilter corruptFilter = new ApiAuthFilter(properties, JsonMapper.builder().build(), control, corrupt);
+            assertEquals(401, request(corruptFilter, "localhost", "127.0.0.1", "POST", poll, null, null, null),
+                    "Corrupt backtest config must not let a missing token reach poll");
+            assertEquals(401, request(corruptFilter, "localhost", "127.0.0.1", "POST", poll, null, "fixture-agent-token", null),
+                    "Corrupt backtest config must fail the agent token check on the HTTP poll path");
+        }
+    }
+
+    @Test
     void alphaRsiReceiptRequiresBridgeTokenWhenAuthEnabledAndMonteCarloAllowsViewer() throws Exception {
         enableRemote();
         String viewer = basic("viewer:fixture-viewer");
