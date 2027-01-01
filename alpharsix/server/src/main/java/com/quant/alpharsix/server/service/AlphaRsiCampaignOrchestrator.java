@@ -484,6 +484,7 @@ public class AlphaRsiCampaignOrchestrator {
         Map<String, Object> frozenSnapshot = AlphaRsiPolicyGuard.buildFrozenProfileSnapshot(boundVersion);
         frozenSnapshot.put("timeframe", resolvedTimeframe);
         frozenSnapshot.put("targetParamKeys", immutableTargetKeys);
+        freezeTesterExecutionSettings(frozenSnapshot);
         String effectiveSearchSpaceSha = boundVersion.searchSpaceSha256();
         if (!immutableTargetKeys.isEmpty() || !sanitizedOverride.isEmpty()) {
             frozenSnapshot.put("paramBounds", effectiveBounds);
@@ -778,5 +779,20 @@ public class AlphaRsiCampaignOrchestrator {
 
     static List<AlphaRsiDtos.TrialRecord> computeParetoFront(List<AlphaRsiDtos.TrialRecord> trials) {
         return CampaignCandidatePlanner.computeParetoFront(trials);
+    }
+
+    private void freezeTesterExecutionSettings(Map<String, Object> frozenSnapshot) {
+        if (frozenSnapshot == null || portalContext == null || portalContext.getMt5BacktestService() == null) {
+            return;
+        }
+        var cfg = portalContext.getMt5BacktestService().getConfig();
+        if (cfg == null || cfg.getDefaults() == null) {
+            return;
+        }
+        var defaults = cfg.getDefaults();
+        frozenSnapshot.put("testerExecutionMode", defaults.getExecutionMode());
+        frozenSnapshot.put("testerSpread", defaults.getSpread());
+        frozenSnapshot.put("testerDeposit", defaults.getDeposit());
+        frozenSnapshot.put("testerLeverage", defaults.getLeverage());
     }
 }
