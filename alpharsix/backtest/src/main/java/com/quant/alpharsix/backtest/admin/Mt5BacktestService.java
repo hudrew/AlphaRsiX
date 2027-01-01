@@ -61,6 +61,7 @@ public final class Mt5BacktestService implements AutoCloseable {
 
     private final Object stateLock = new Object();
     private volatile Mt5BacktestConfig config;
+    private volatile boolean configFileCorrupt;
     private final Map<String, BacktestJob> jobs = new ConcurrentHashMap<>();
     private final List<String> jobOrder = new CopyOnWriteArrayList<>();
     private final Map<String, ArchiveSummary> archiveIndex = new ConcurrentHashMap<>();
@@ -94,7 +95,9 @@ public final class Mt5BacktestService implements AutoCloseable {
         } catch (IOException ex) {
             log.warn("Failed to create MT5 backtest directories: {}", ex.getMessage());
         }
-        this.config = loadOrInitConfig();
+        Mt5BacktestJobPersistence.ConfigLoad loaded = Mt5BacktestJobPersistence.loadConfig(configYamlPath);
+        this.config = loaded.config();
+        this.configFileCorrupt = loaded.corrupt();
         this.archiveStore = new Mt5BacktestArchiveStore(
                 this.outputDir, this.archivesDir, this.archivesIndexPath, this.jobFiles,
                 this.stateLock, this.archiveIndex, () -> this.config, this::broadcast,
@@ -133,6 +136,7 @@ public final class Mt5BacktestService implements AutoCloseable {
         synchronized (stateLock) {
             this.config = incoming;
             saveYamlAtomic(configYamlPath, incoming);
+            this.configFileCorrupt = false;
             archiveStore.pruneAutoArchivesLocked();
             archiveStore.persistArchiveIndexLocked();
         }
@@ -150,8 +154,9 @@ public final class Mt5BacktestService implements AutoCloseable {
     }
 
     public boolean verifyAgentToken(String provided) {
+        if (configFileCorrupt) return false;
         String expected = expectedAgentToken();
-        if (expected.isEmpty()) return true;
+        if (expected.isEmpty()) return false;
         return expected.equals(provided == null ? "" : provided.trim());
     }
 
@@ -246,6 +251,11 @@ public final class Mt5BacktestService implements AutoCloseable {
             return a;
         });
         st.lastHeartbeatUtcMs = System.currentTimeMillis();
+
+        if (configFileCorrupt) {
+            return Map.of("hasJob", false, "serverUtcMs", System.currentTimeMillis(),
+                    "reason", "CONFIG_CORRUPT");
+        }
 
         synchronized (stateLock) {
             for (int i = jobOrder.size() - 1; i >= 0; i--) {
@@ -1120,10 +1130,6 @@ public final class Mt5BacktestService implements AutoCloseable {
 
     private String buildSyntheticMt5ReportJson(BacktestJob job) {
         return Mt5BacktestJobPersistence.buildSyntheticMt5ReportJson(job);
-    }
-
-    private Mt5BacktestConfig loadOrInitConfig() {
-        return Mt5BacktestJobPersistence.loadOrInitConfig(configYamlPath);
     }
 
     private void loadJobsHistory() {

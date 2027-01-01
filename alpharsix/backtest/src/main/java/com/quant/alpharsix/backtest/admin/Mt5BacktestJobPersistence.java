@@ -31,7 +31,13 @@ final class Mt5BacktestJobPersistence {
 
     private Mt5BacktestJobPersistence() {}
 
+    record ConfigLoad(Mt5BacktestService.Mt5BacktestConfig config, boolean corrupt) {}
+
     static Mt5BacktestService.Mt5BacktestConfig loadOrInitConfig(Path configYamlPath) {
+        return loadConfig(configYamlPath).config();
+    }
+
+    static ConfigLoad loadConfig(Path configYamlPath) {
         try {
             if (configYamlPath != null && Files.exists(configYamlPath)) {
                 String raw = Files.readString(configYamlPath, StandardCharsets.UTF_8);
@@ -39,12 +45,13 @@ final class Mt5BacktestJobPersistence {
                     Mt5BacktestService.Mt5BacktestConfig c = YAML.readValue(raw, Mt5BacktestService.Mt5BacktestConfig.class);
                     if (c != null) {
                         c.normalize();
-                        return c;
+                        return new ConfigLoad(c, false);
                     }
                 }
+                return failClosedConfigLoad(configYamlPath, "config file was empty or parsed as null");
             }
         } catch (Exception ex) {
-            log.warn("Failed to load {}: {}", configYamlPath, ex.getMessage());
+            return failClosedConfigLoad(configYamlPath, ex.getMessage());
         }
         Mt5BacktestService.Mt5BacktestConfig def = new Mt5BacktestService.Mt5BacktestConfig();
         def.normalize();
@@ -53,7 +60,17 @@ final class Mt5BacktestJobPersistence {
         } catch (Exception ex) {
             log.warn("Failed to persist default MT5 backtest config to {}: {}", configYamlPath, ex.getMessage());
         }
-        return def;
+        return new ConfigLoad(def, false);
+    }
+
+    private static ConfigLoad failClosedConfigLoad(Path configYamlPath, String reason) {
+        Path backup = CorruptFileBackup.backupOnceQuietly(configYamlPath);
+        String hint = backup != null ? (" (backup: " + backup.getFileName() + ")") : "";
+        log.error("Failed to load {}{}; keeping the original file and refusing agent claims: {}",
+                configYamlPath, hint, reason);
+        Mt5BacktestService.Mt5BacktestConfig def = new Mt5BacktestService.Mt5BacktestConfig();
+        def.normalize();
+        return new ConfigLoad(def, true);
     }
 
     static void saveYamlAtomic(Path path, Object obj) throws IOException {

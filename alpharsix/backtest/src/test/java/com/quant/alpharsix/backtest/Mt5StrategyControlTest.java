@@ -13,6 +13,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
@@ -20,6 +21,56 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.*;
 
 class Mt5StrategyControlTest {
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void corruptStrategyConfigIsBackedUpWithoutOverwriteAndForcesCloseOnly(@TempDir Path tempDir) throws Exception {
+        Path yamlPath = tempDir.resolve("mt5-strategies.yaml");
+        Path outDir = Files.createDirectories(tempDir.resolve("output"));
+        String original = """
+                globalMode: ON
+                strategies:
+                  - strategyId: xau-trend-1001
+                    name: 黄金趋势突破 EA
+                    magicNumber: 1001
+                    symbol: XAUUSD
+                    desiredMode: OFF
+                  - strategyId: usdjpy-swing-2001
+                    name: 美日波段策略 EA
+                    magicNumber: 2001
+                    symbol: USDJPY
+                    desiredMode: OFF
+                : : broken
+                """;
+        Files.writeString(yamlPath, original);
+        List<String> alerts = new ArrayList<>();
+
+        try (AdminEventBus bus = new AdminEventBus();
+             Mt5StrategyControlService svc = new Mt5StrategyControlService(yamlPath, outDir, bus, alerts::add)) {
+            assertEquals(original, Files.readString(yamlPath), "Corrupt strategy config must stay unchanged");
+            assertEquals(1, countCorruptBackups(tempDir, "mt5-strategies.yaml"));
+            assertFalse(alerts.isEmpty(), "Corrupt strategy config must raise an alert");
+            assertTrue(alerts.getFirst().contains("只平不开"));
+
+            Map<String, Object> overview = svc.getOverview(null);
+            Map<String, Object> cfg = (Map<String, Object>) overview.get("config");
+            assertNotEquals("ON", cfg.get("globalMode"));
+            assertNotEquals("ON", findStrategyRow(overview, 1001L).get("desiredMode"));
+            assertNotEquals("ON", findStrategyRow(overview, 1001L).get("effectiveMode"));
+            assertNotEquals("ON", findStrategyRow(overview, 2001L).get("desiredMode"));
+            assertNotEquals("ON", findStrategyRow(overview, 2001L).get("effectiveMode"));
+
+            assertThrows(Exception.class, () -> svc.updateGlobalSettings(Map.of("globalMode", "ON")));
+            assertEquals(original, Files.readString(yamlPath), "A later save must not overwrite the corrupt file");
+        }
+
+        try (AdminEventBus bus = new AdminEventBus();
+             Mt5StrategyControlService ignored = new Mt5StrategyControlService(yamlPath, outDir, bus)) {
+            assertEquals(original, Files.readString(yamlPath));
+            assertEquals(1, countCorruptBackups(tempDir, "mt5-strategies.yaml"),
+                    "The same corrupt file must be backed up only once");
+        }
+    }
 
     @Test
     @SuppressWarnings("unchecked")
@@ -283,6 +334,12 @@ class Mt5StrategyControlTest {
         }
         fail("Strategy magic " + magic + " not found");
         return Map.of();
+    }
+
+    static long countCorruptBackups(Path dir, String fileName) throws Exception {
+        try (var listing = Files.list(dir)) {
+            return listing.filter(path -> path.getFileName().toString().startsWith(fileName + ".corrupt.")).count();
+        }
     }
 
     private static MultiTimeframeSnapshot buildSnapshot(

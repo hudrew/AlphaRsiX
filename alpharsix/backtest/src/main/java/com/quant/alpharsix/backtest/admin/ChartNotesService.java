@@ -3,7 +3,8 @@ package com.quant.alpharsix.backtest.admin;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -19,11 +20,13 @@ import java.util.UUID;
  * Manages chart review annotations persisted to output/chart_notes.json (F7).
  */
 public final class ChartNotesService {
+    private static final Logger log = LoggerFactory.getLogger(ChartNotesService.class);
     private static final int MAX_NOTES = 1000;
     private static final ObjectMapper JSON = com.quant.alpharsix.ai.util.JsonYamlMappers.prettyJson();
 
     private final Path notesPath;
     private final Object lock = new Object();
+    private boolean notesCorrupt;
 
     public ChartNotesService(Path outputDir) {
         this.notesPath = outputDir.resolve("chart_notes.json");
@@ -98,16 +101,33 @@ public final class ChartNotesService {
     }
 
     private List<ChartNote> loadLocked() {
+        notesCorrupt = false;
         if (!Files.exists(notesPath)) return new ArrayList<>();
         try {
             List<ChartNote> list = JSON.readValue(notesPath.toFile(), new TypeReference<>() {});
-            return list != null ? new ArrayList<>(list) : new ArrayList<>();
+            if (list == null) {
+                markNotesCorrupt("parsed notes were empty");
+                return new ArrayList<>();
+            }
+            return new ArrayList<>(list);
         } catch (Exception ex) {
+            markNotesCorrupt(ex.getMessage());
             return new ArrayList<>();
         }
     }
 
+    private void markNotesCorrupt(String reason) {
+        notesCorrupt = true;
+        Path backup = CorruptFileBackup.backupOnceQuietly(notesPath);
+        String hint = backup != null ? (" (backup: " + backup.getFileName() + ")") : "";
+        log.error("Failed to parse {}{}; keeping the original file: {}", notesPath, hint, reason);
+    }
+
     private void saveLocked(List<ChartNote> list) throws IOException {
+        if (notesCorrupt) {
+            throw new IOException("Chart notes file is corrupt; repair " + notesPath
+                    + " before saving so the original file is not overwritten");
+        }
         if (notesPath.getParent() != null) Files.createDirectories(notesPath.getParent());
         Path tmp = notesPath.getParent().resolve("." + notesPath.getFileName() + ".tmp_" + System.nanoTime());
         Files.writeString(tmp, JSON.writeValueAsString(list), StandardCharsets.UTF_8);
