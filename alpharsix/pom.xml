@@ -49,6 +49,7 @@
 
         <!-- Test Runner & Code Coverage (Java 25 compatible) -->
         <surefire.version>3.6.1</surefire.version>
+        <failsafe.version>3.6.1</failsafe.version>
         <jacoco.version>0.8.16</jacoco.version>
         <argLine></argLine>
     </properties>
@@ -177,6 +178,24 @@
                     <configuration>
                         <argLine>@{argLine} -Duser.timezone=UTC -Dfile.encoding=UTF-8</argLine>
                     </configuration>
+                </plugin>
+                <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-failsafe-plugin</artifactId>
+                    <version>${failsafe.version}</version>
+                    <configuration>
+                        <argLine>@{argLine} -Duser.timezone=UTC -Dfile.encoding=UTF-8</argLine>
+                        <!-- Spring Boot repackages classes into BOOT-INF/classes; Failsafe must load target/classes. -->
+                        <classesDirectory>${project.build.outputDirectory}</classesDirectory>
+                    </configuration>
+                    <executions>
+                        <execution>
+                            <goals>
+                                <goal>integration-test</goal>
+                                <goal>verify</goal>
+                            </goals>
+                        </execution>
+                    </executions>
                 </plugin>
                 <plugin>
                     <groupId>org.jacoco</groupId>

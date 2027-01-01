@@ -60,7 +60,7 @@ class NewsPersistenceTest {
             var flyway = Flyway.configure().dataSource(data).defaultSchema(schema).locations("classpath:db/migration")
                     .baselineOnMigrate(true).baselineVersion("1").load();
             flyway.migrate();
-            assertEquals("6", flyway.info().current().getVersion().getVersion());
+            assertEquals(FlywayMigrationVersions.latestVersion(), flyway.info().current().getVersion().getVersion());
             assertEquals(NewsService.hash("telegram:url-key:v1:" + legacyKey),
                     jdbc.sql("SELECT url_key FROM t_news_item WHERE source_id='already-public'").query(String.class).single());
             jdbc.sql("DELETE FROM t_news_source WHERE id='already-public'").update();
