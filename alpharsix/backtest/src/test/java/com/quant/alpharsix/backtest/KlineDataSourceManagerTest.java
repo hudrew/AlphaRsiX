@@ -213,6 +213,43 @@ class KlineDataSourceManagerTest {
         }
     }
 
+    @Test
+    void autoFailoverToLocalCsvDoesNotOverwritePersistedLivePrimary(@TempDir Path tempDir) throws Exception {
+        Path cfgPath = tempDir.resolve("kline-datasources.yaml");
+        Path tickDir = Files.createDirectories(tempDir.resolve("ticks"));
+        Files.writeString(tickDir.resolve("XAUUSD.csv"),
+                "<DATE>\t<TIME>\t<BID>\t<ASK>\t<LAST>\t<VOLUME>\n2026.12.01\t00:00:00.000\t2650.00\t2650.20\t\t1\n");
+
+        KlineDataSourceConfig initial = new KlineDataSourceConfig();
+        initial.setActiveSourceId("live-primary");
+        initial.setAutoSwitchEnabled(true);
+        initial.setAutoFailbackEnabled(true);
+        initial.setAutoHealthCheckEnabled(false);
+        initial.setFailureThreshold(1);
+        initial.setHealthCheckSymbol("XAUUSD");
+        initial.setSources(List.of(
+                KlineDataSourceConfig.SourceEntry.of("live-primary", "Live Primary", "CUSTOM_HTTP", true, 1,
+                        "http://127.0.0.1:1/unreachable", "", "", 2, "DIRECT", "primary", Map.of()),
+                KlineDataSourceConfig.SourceEntry.of("local-csv", "Local CSV", "LOCAL_CSV", true, 99,
+                        "", "", "", 5, "DIRECT", "offline", Map.of())
+        ));
+        KlineDataSourceConfig.saveYamlAtomic(cfgPath, initial);
+
+        KlineDataSourceManager mgr = new KlineDataSourceManager(cfgPath, tickDir);
+        Map<String, Object> hc = mgr.checkAllSourcesHealth(true);
+        assertEquals(true, hc.get("autoSwitched"));
+        assertEquals("local-csv", mgr.getActiveSourceId(), "Runtime must fail over to local-csv");
+
+        KlineDataSourceConfig onDisk = KlineDataSourceConfig.loadYamlOrDefault(cfgPath);
+        assertEquals("live-primary", onDisk.getActiveSourceId(),
+                "Transient automatic fallback to LOCAL_CSV must not overwrite persisted live primary on disk");
+
+        // Explicit manual switch to local-csv must still persist
+        mgr.switchActiveSource("live-primary", "MANUAL", "restore");
+        mgr.switchActiveSource("local-csv", "MANUAL", "explicit offline mode");
+        assertEquals("local-csv", KlineDataSourceConfig.loadYamlOrDefault(cfgPath).getActiveSourceId());
+    }
+
     private static String buildMockBarsJson(double basePrice, int count) {
         long nowSec = (Instant.now().getEpochSecond() / 60L) * 60L - (long) count * 60L;
         StringBuilder sb = new StringBuilder("[");

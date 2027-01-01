@@ -416,10 +416,17 @@ public final class KlineDataSourceManager {
             targetName = target.getName();
             if (!fromId.equalsIgnoreCase(targetKey)) {
                 next.setActiveSourceId(targetKey);
-                persistLocked(next);
+                boolean transientOfflineFallback = "LOCAL_CSV".equals(target.getType())
+                        && mode != null && !"MANUAL".equalsIgnoreCase(mode);
+                if (transientOfflineFallback) {
+                    next.validateAndNormalize();
+                    this.currentConfig = next;
+                } else {
+                    persistLocked(next);
+                }
                 recordSwitch(fromId, targetKey, mode, reason);
-                log.info("Switched active K-line data source: {} -> {} (mode={}, reason={})",
-                        fromId, targetKey, mode, reason);
+                log.info("Switched active K-line data source: {} -> {} (mode={}, persisted={}, reason={})",
+                        fromId, targetKey, mode, !transientOfflineFallback, reason);
             }
         }
         Map<String, Object> out = new LinkedHashMap<>();

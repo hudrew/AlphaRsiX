@@ -26,7 +26,7 @@
 - 保持 `TRAIN → VALID → 独立 HOLDOUT` 的角色隔离、训练期选择和验证前冻结；时间序列切分须保留持仓隔断期（Purge/Embargo），保留预热、清洗、因果时间边界、真实成本与可复现证据。禁止用 HOLDOUT 选阈值、校准或喂给模型/RAG；**HOLDOUT 盲测一次性消耗即废**，不得重复用于同族策略筛选。合成 Tick 只验证流程，不证明盈利、真实准确率或可交易阈值。
 - 自进化循环必须维护**不可擦除的全量试错账本（`t_rsi_trial`）**，适应度与晋升审核须计入**累计试验次数 N 惩罚（Deflated Penalty）**；候选须通过最小 OOS 样本量、WFA 衰减、滑点/点差压力测试与参数高原四道硬闸门（及跨策略相关性约束与 Stage-0 预筛），禁止只保留优胜记录或事后调低门槛。
 - 受管执行器只领 `DEV`。研究完成、发布前按隔离流程核验签名、文件、审批与租约；文件 I/O 在事务外，最终写入短事务重新检查权限与版本。原始报价、盲测数据、私有实盘 EA 源码/实盘 `.set`/实盘明细、密钥和执行器凭据不进 Git、看板、制品挂载、模型或日志。单笔信号/成交级特征快照（`FeatureSnapshot`）可入关系库，**原始高频 Tick 序列严禁入关系库**。
-- 普通库基线是 `alpharsix/server/src/main/resources/db/schema.sql`，普通增量在 `alpharsix/server/src/main/resources/db/migration/`（当前覆盖 `V2`–`V11`）。版本以 Flyway 和仓库文件为准，不重写历史迁移，不新增根目录 `sql/`。
+- 普通库基线是 `alpharsix/server/src/main/resources/db/schema.sql`，普通增量在 `alpharsix/server/src/main/resources/db/migration/`（当前覆盖 `V2`–`V13`）。版本以 Flyway 和仓库文件为准，不重写历史迁移，不新增根目录 `sql/`。
 
 ### 2.3 AI 与 MT5
 - AI 仅做辅助判断或研究草稿；按已有白名单和脱敏策略提供上下文，保留哈希复现、限时降级及 Mock 测试，**没有权限解除 HALT、调整实盘参数、盘中实时自动拟合或自动批准策略**。任何候选策略进入实盘前必须走完 `BACKTEST_PASS → OOS_REQUESTED → OOS_PASS → DEMO_OBSERVE → APPROVED_EXPORT（人工签发）` 晋升门禁，签发制品须绑定源码、`.set` 与数据版本哈希；在线衰退仅触发告警与离线再进化排队，不自动热改实盘。

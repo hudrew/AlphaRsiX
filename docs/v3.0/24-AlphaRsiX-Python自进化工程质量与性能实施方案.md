@@ -1,6 +1,6 @@
 # AlphaRsiX Python 自进化工程质量与性能分阶段实施方案
 
-> 状态：设计及执行手册，尚未实施。审查基线 main `e6ee681a72a9a9dfb7f1c630e8fc0e4a13c259ca`，PR #46 已合并但 Java/Python 定向测试和真实 MT5 证据仍待补。配套 [23 策略版本管理与自进化隔离](23-AlphaRsiX-EA策略版本管理与自进化隔离优化方案.md)、[整体架构收敛](../architecture-refactoring-plan.md)、[全链路整改](22-AlphaRsiX-AlphaRsi全链路整改与闭环实施方案.md)。先读 [AGENTS.md](../../AGENTS.md) 与 [PROJECT_STATE.md](../../PROJECT_STATE.md)，重新核对远端 main、活动 PR 和实施范围。本文不是已生效的新规格，不授权实盘、生产部署或降低验证门禁。
+> 状态：P0-A/B/C（含真实隔离 Portable MT5 `Model=4` 2 轮闭环）、P1-A（`strategist.py` 拆分）及 P2（阶段计时、实验缓存与双 Portable 并发池实测 `1.642x`）已合入 `main`（`38da481`，详见 [25 §5.2](25-AlphaRsiX-多周期多参数与AI双模式自进化研究方案.md)）；P1-B（L2/L3 槽位代码真实编译与回测闭环）及长样本 `HOLDOUT` / `DEMO_OBSERVE` 验收仍待下一阶段完成。配套 [23 策略版本管理与自进化隔离](23-AlphaRsiX-EA策略版本管理与自进化隔离优化方案.md)、[整体架构收敛](../architecture-refactoring-plan.md)、[全链路整改](22-AlphaRsiX-AlphaRsi全链路整改与闭环实施方案.md)。先读 [AGENTS.md](../../AGENTS.md) 与 [PROJECT_STATE.md](../../PROJECT_STATE.md)，重新核对远端 main、活动 PR 和实施范围。本文不是已生效的新规格，不授权实盘、生产部署或降低验证门禁。
 
 ## 1. 目标、边界与源码证据
 

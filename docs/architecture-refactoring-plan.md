@@ -1,6 +1,6 @@
 # AlphaRsiX 架构收敛与分阶段重构实施方案（AGY 执行）
 
-> 状态：方案，未实施。审查基线为 main `ca7d6f9fc21c2980ae84b5283b006436bf6af3ce`（2026-12-28 北京时间）。代码不断演进，执行前重新核对最新 SHA、现有实现、正在工作的分支与 [共享项目状态](../PROJECT_STATE.md)。不覆盖其他 Agent 的修改。
+> 状态：P1（PR A–D）与 P2（P2-1/2/3）核心重构已合入 `main`（`65e3d9d`、`0ad5e0e`，当前基线 `38da481`）；剩余增量热点（`Mt5BacktestService` 任务协调、`AlphaRsiPolicyGuard` 配置仓储、`mt5_tester_agent.py` 模块化、`AiCenterView` / `AlphaRsiStrategyAssetsPane`）按需小步收敛。执行前重新核对最新 SHA、现有实现、正在工作的分支与 [共享项目状态](../PROJECT_STATE.md)。不覆盖其他 Agent 的修改。
 >
 > 用户意图：保持代码规整、简洁、易扩展；先完成 AGY 正在进行的业务优化，再由 AGY 逐阶段收敛架构。**本方案不授权改动交易参数、策略行为、实盘、数据准入、数据库历史迁移或自动发布。**
 
