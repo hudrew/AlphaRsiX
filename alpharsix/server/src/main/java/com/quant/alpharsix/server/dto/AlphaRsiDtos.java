@@ -1209,7 +1209,8 @@ public final class AlphaRsiDtos {
             Boolean skipPlateau,
             Map<String, Object> hypothesis,
             String oosSnapshotCsv,
-            Boolean causalCheckPassed
+            Boolean causalCheckPassed,
+            Map<String, Object> stageTimingsMs
     ) {
         public TesterReceiptRequest(
                 String jobId,
@@ -1241,7 +1242,7 @@ public final class AlphaRsiDtos {
                     compilePassed, compileLog, wfaFoldCount, oosTrades, isExpectancy, oosExpectancy,
                     wfaProfitableFoldRatio, stressExpectancy, stressPf, centerFitness,
                     plateauNeighborAvgFitness, plateauHasCliffLoss, oosCalmar, oosPf, ddPenalty,
-                    oosTradeReturns, maxCorrExisting, skipPlateau, hypothesis, null, null);
+                    oosTradeReturns, maxCorrExisting, skipPlateau, hypothesis, null, null, null);
         }
 
         public TesterReceiptRequest(
@@ -1275,7 +1276,42 @@ public final class AlphaRsiDtos {
                     compilePassed, compileLog, wfaFoldCount, oosTrades, isExpectancy, oosExpectancy,
                     wfaProfitableFoldRatio, stressExpectancy, stressPf, centerFitness,
                     plateauNeighborAvgFitness, plateauHasCliffLoss, oosCalmar, oosPf, ddPenalty,
-                    oosTradeReturns, maxCorrExisting, skipPlateau, hypothesis, oosSnapshotCsv, null);
+                    oosTradeReturns, maxCorrExisting, skipPlateau, hypothesis, oosSnapshotCsv, null, null);
+        }
+
+        public TesterReceiptRequest(
+                String jobId,
+                String trialId,
+                String parentTrialId,
+                String artifactSha256,
+                String coreManifestSha256,
+                String reportSha256,
+                boolean compilePassed,
+                String compileLog,
+                Integer wfaFoldCount,
+                int oosTrades,
+                double isExpectancy,
+                double oosExpectancy,
+                double wfaProfitableFoldRatio,
+                double stressExpectancy,
+                double stressPf,
+                double centerFitness,
+                double plateauNeighborAvgFitness,
+                boolean plateauHasCliffLoss,
+                double oosCalmar,
+                double oosPf,
+                Double ddPenalty,
+                List<Double> oosTradeReturns,
+                Double maxCorrExisting,
+                Boolean skipPlateau,
+                Map<String, Object> hypothesis,
+                String oosSnapshotCsv,
+                Boolean causalCheckPassed) {
+            this(jobId, trialId, parentTrialId, artifactSha256, coreManifestSha256, reportSha256,
+                    compilePassed, compileLog, wfaFoldCount, oosTrades, isExpectancy, oosExpectancy,
+                    wfaProfitableFoldRatio, stressExpectancy, stressPf, centerFitness,
+                    plateauNeighborAvgFitness, plateauHasCliffLoss, oosCalmar, oosPf, ddPenalty,
+                    oosTradeReturns, maxCorrExisting, skipPlateau, hypothesis, oosSnapshotCsv, causalCheckPassed, null);
         }
     }
 

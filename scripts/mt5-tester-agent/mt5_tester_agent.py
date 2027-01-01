@@ -14,11 +14,13 @@ Supports running natively on Windows Python 3 OR seamlessly inside WSL2 Python 3
 
 import argparse
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import math
 import os
 import platform
+import queue
 import re
 import shutil
 import socket
@@ -459,6 +461,38 @@ def _compile_mql5_portable(
         return False, f"MetaEditor compile exception: {exc}"
 
 
+def _normalize_expert_ex5_rel_path(raw_path: str) -> str:
+    """Normalize an EA relative path from Java profile/job metadata to MT5 INI Expert=... (.ex5, backslashes)."""
+    cleaned = str(raw_path or "").strip().replace("/", "\\").lstrip("\\")
+    for prefix in ("MQL5\\Experts\\", "mql5\\experts\\"):
+        if cleaned.lower().startswith(prefix.lower()):
+            cleaned = cleaned[len(prefix):]
+            break
+    if not cleaned:
+        return "AlphaRsi\\Core\\AlphaRsiMain.ex5"
+    if cleaned.lower().endswith(".mq5"):
+        cleaned = cleaned[:-4] + ".ex5"
+    return cleaned
+
+
+def _resolve_alpha_rsi_ea_root(tester_dir: Path, job: dict, core_rel_paths: List[str]) -> Path:
+    """Resolve the EA root directory containing Core/ files inside an isolated Portable MT5 directory."""
+    explicit = str(job.get("eaRoot") or "").strip()
+    if explicit:
+        return from_user_path(explicit)
+    default_root = tester_dir / "MQL5" / "Experts" / "AlphaRsi"
+    experts_root = tester_dir / "MQL5" / "Experts"
+    cleaned_cores = [str(p).replace("\\", "/") for p in core_rel_paths if str(p).strip()]
+    if cleaned_cores:
+        if default_root.is_dir() and all((default_root / rel).is_file() for rel in cleaned_cores):
+            return default_root
+        if experts_root.is_dir() and all((experts_root / rel).is_file() for rel in cleaned_cores):
+            return experts_root
+    if default_root.is_dir():
+        return default_root
+    return experts_root if experts_root.is_dir() else default_root
+
+
 def run_alpha_rsi_compile_and_backtest_job(
     api: ApiClient,
     job: dict,
@@ -467,6 +501,7 @@ def run_alpha_rsi_compile_and_backtest_job(
     data_dir: Optional[Path],
 ) -> None:
     """Isolated α-Rsi compile + WFA Model=4 backtest job with SHA-256 verifiable receipt."""
+    t_job_start = time.perf_counter()
     job_id = job["jobId"]
     agent_id = job.get("agentId", "")
     campaign_id = str(job.get("campaignId") or "").strip()
@@ -482,8 +517,8 @@ def run_alpha_rsi_compile_and_backtest_job(
     tester_dir = from_user_path(str(job.get("portableTesterDir") or (data_dir or terminal_path.parent)))
     live_dirs_raw = job.get("liveDirGuards") or job.get("liveDirs") or []
     live_dirs = [from_user_path(str(p)) for p in live_dirs_raw if str(p).strip()]
-    ea_root = from_user_path(str(job.get("eaRoot") or (tester_dir / "MQL5" / "Experts" / "AlphaRsi")))
     core_rel_paths = [str(p) for p in (job.get("coreFiles") or [])]
+    ea_root = _resolve_alpha_rsi_ea_root(tester_dir, job, core_rel_paths)
 
     try:
         assert_portable_isolated(tester_dir, live_dirs)
@@ -496,6 +531,7 @@ def run_alpha_rsi_compile_and_backtest_job(
 
     compile_passed = True
     compile_log = ""
+    compile_ms = 0
     slot_rel = str(job.get("slotRelPath") or "").strip()
     slot_source = job.get("slotSource")
 
@@ -508,7 +544,15 @@ def run_alpha_rsi_compile_and_backtest_job(
         slot_path.parent.mkdir(parents=True, exist_ok=True)
         slot_path.write_text(candidate_slot_source, encoding="utf-8")
         compile_log_path = tester_dir / f"compile_{job_id}.log"
+        raw_ea = str(job.get("eaPath") or "").strip().replace("\\", "/")
         main_mq5 = ea_root / "Core" / "AlphaRsiMain.mq5"
+        if raw_ea.lower().endswith(".mq5"):
+            cand_under_root = ea_root / raw_ea
+            cand_under_experts = tester_dir / "MQL5" / "Experts" / raw_ea
+            if cand_under_root.is_file():
+                main_mq5 = cand_under_root
+            elif cand_under_experts.is_file():
+                main_mq5 = cand_under_experts
         return _compile_mql5_portable(
             terminal_path,
             main_mq5,
@@ -523,7 +567,9 @@ def run_alpha_rsi_compile_and_backtest_job(
             log(f"ERROR: {err}")
             api.post_json(f"{job_endpoint}/progress", {"agentId": agent_id, "status": "FAILED", "error": err})
             return
+        t_compile = time.perf_counter()
         compile_passed, compile_log = _write_and_compile_slot(slot_source)
+        compile_ms = int(round((time.perf_counter() - t_compile) * 1000))
 
     tester_profiles_dir = tester_dir / "MQL5" / "Profiles" / "Tester"
     tester_profiles_dir.mkdir(parents=True, exist_ok=True)
@@ -561,7 +607,7 @@ def run_alpha_rsi_compile_and_backtest_job(
             live_dirs=live_dirs,
             ea_root=ea_root,
             core_rel_paths=core_rel_paths,
-            expert_rel_path=str(job.get("eaPath") or "AlphaRsi\\Core\\AlphaRsiMain.ex5"),
+            expert_rel_path=_normalize_expert_ex5_rel_path(str(job.get("eaPath") or "AlphaRsi\\Core\\AlphaRsiMain.ex5")),
             symbol=str(job.get("symbol") or "XAUUSD"),
             period=MT5_PERIOD_MAP.get(str(job.get("timeframe", "M1")).upper(), "M1"),
             train_start_utc_ms=int(job.get("trainStartUtcMs", 0)),
@@ -599,15 +645,27 @@ def run_alpha_rsi_compile_and_backtest_job(
         snapshot_csv_path=snapshot_csv_path,
         core_manifest_sha256=core_sha,
     )
+    # Match Java CampaignExecutionCoordinator's frozen expectedArtifactSha256 (UTF-8 SHA-256 of executed candidate artifact)
+    executed_candidate_text = (
+        slot_source if (slot_rel and isinstance(slot_source, str) and slot_source.strip()) else effective_set
+    )
+    candidate_artifact_sha256 = hashlib.sha256(executed_candidate_text.encode("utf-8")).hexdigest()
+    total_job_ms = max(1, int(round((time.perf_counter() - t_job_start) * 1000)))
+    stage_timings: dict = {}
+    if isinstance(funnel_result.get("stageTimingsMs"), dict):
+        stage_timings.update(funnel_result["stageTimingsMs"])
+    stage_timings["compileMs"] = compile_ms
+    stage_timings["totalJobMs"] = total_job_ms
     payload = {
         "jobId": job_id,
         "trialId": job.get("trialId"),
-        "artifactSha256": receipt["artifact_sha256"],
+        "artifactSha256": candidate_artifact_sha256,
         "coreManifestSha256": receipt["core_manifest_sha256"],
         "reportSha256": receipt["report_sha256"],
         "compilePassed": compile_passed,
         "compileLog": compile_log,
         "wfaFoldCount": int(funnel_result.get("wfaFoldCount") or max(1, int(job.get("wfaFolds", 3)))),
+        "stageTimingsMs": stage_timings,
     }
     for k in (
         "isExpectancy",
@@ -648,7 +706,10 @@ def run_alpha_rsi_compile_and_backtest_job(
         "agentId": agent_id,
         "status": "COMPLETED" if compile_passed else "FAILED",
         "progressPct": 100,
-        "log": f"α-Rsi funnel receipt generated (stage={funnel_result.get('stageReached', 'COMPILE')}, sha={receipt['artifact_sha256'][:12]})",
+        "log": (
+            f"α-Rsi funnel receipt generated (stage={funnel_result.get('stageReached', 'COMPILE')}, "
+            f"sha={candidate_artifact_sha256[:12]}, total={total_job_ms}ms)"
+        ),
     })
 
 
@@ -957,6 +1018,84 @@ class DirectoryAutoWatcher(threading.Thread):
             self._stop_evt.wait(self.interval_sec)
 
 
+class PortableWorkerPool:
+    """Controlled multi-instance Portable MT5 worker pool (Doc 24 §4.2 P2).
+
+    Enforces strict 1:1 exclusive lease between each active job and a physically separate
+    Portable MT5 directory so concurrent runs never share INI, .set, or report files.
+    """
+
+    def __init__(self, slots: List[Tuple[Optional[Path], Optional[Path]]], max_workers: int = 1) -> None:
+        if not slots:
+            raise ValueError("PortableWorkerPool requires at least 1 worker slot")
+        effective_max = max(1, min(int(max_workers), len(slots)))
+        selected = slots[:effective_max]
+        # Fail-closed: reject duplicate or overlapping Portable MT5 directories across concurrent slots
+        resolved_dirs: List[Path] = []
+        for term, ddir in selected:
+            base = ddir or (term.parent if term else None)
+            if base is None:
+                continue
+            assert_portable_isolated(base, resolved_dirs)
+            resolved_dirs.append(base.resolve())
+        self.max_workers = effective_max
+        self._slots: "queue.Queue[Tuple[Optional[Path], Optional[Path]]]" = queue.Queue()
+        for slot in selected:
+            self._slots.put(slot)
+        self._lock = threading.Lock()
+        self._active = 0
+        self._executor = ThreadPoolExecutor(max_workers=effective_max, thread_name_prefix="mt5-worker")
+
+    def active_count(self) -> int:
+        with self._lock:
+            return self._active
+
+    def has_idle_slot(self) -> bool:
+        with self._lock:
+            return self._active < self.max_workers
+
+    def submit(self, fn, *args):
+        """Lease one exclusive Portable MT5 slot and run fn(*args, terminal_path, data_dir)."""
+        slot = self._slots.get(block=False)
+        with self._lock:
+            self._active += 1
+
+        def _wrapped():
+            term, ddir = slot
+            try:
+                return fn(*args, term, ddir)
+            finally:
+                with self._lock:
+                    self._active -= 1
+                self._slots.put(slot)
+
+        return self._executor.submit(_wrapped)
+
+    def shutdown(self, wait: bool = True) -> None:
+        self._executor.shutdown(wait=wait)
+
+
+def build_worker_slots(
+    primary_terminal: Optional[Path],
+    primary_data_dir: Optional[Path],
+    worker_dirs_raw: List[str],
+) -> List[Tuple[Optional[Path], Optional[Path]]]:
+    """Parse --worker-dirs into isolated (terminal64.exe, data_dir) tuples."""
+    parsed_dirs: List[Path] = []
+    for raw in worker_dirs_raw:
+        for item in str(raw).split(","):
+            s = item.strip()
+            if s:
+                parsed_dirs.append(from_user_path(s))
+    if not parsed_dirs:
+        return [(primary_terminal, primary_data_dir)]
+    slots: List[Tuple[Optional[Path], Optional[Path]]] = []
+    for d in parsed_dirs:
+        term = d / "terminal64.exe"
+        slots.append((term if term.exists() else primary_terminal, d))
+    return slots
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Windows/WSL2 Local MT5 Strategy Tester Agent")
     parser.add_argument("--server", default=os.environ.get("MR_SERVER_URL", "http://127.0.0.1:8088"),
@@ -967,6 +1106,10 @@ def main() -> None:
                         help="Path to MT5 terminal64.exe (auto-detected if omitted)")
     parser.add_argument("--mt5-data-dir", default=os.environ.get("MT5_DATA_DIR", ""),
                         help="Path to MT5 Data Directory (auto-detected if omitted)")
+    parser.add_argument("--worker-dirs", action="append", default=[],
+                        help="Comma-separated or repeatable isolated Portable MT5 directories for P2 multi-instance concurrency")
+    parser.add_argument("--max-workers", type=int, default=int(os.environ.get("MT5_MAX_WORKERS", "1")),
+                        help="Maximum concurrent Portable MT5 workers (default: 1; capped to isolated worker directories)")
     parser.add_argument("--watch-dir", action="append", default=[],
                         help="Extra folder(s) to watch for manual MT5 GUI report exports (auto-archive)")
     parser.add_argument("--agent-id", default=f"win-{socket.gethostname().lower()}",
@@ -985,6 +1128,8 @@ def main() -> None:
 
     terminal_path = from_user_path(args.mt5_exe) if args.mt5_exe else auto_detect_mt5_terminal()
     data_dir = from_user_path(args.mt5_data_dir) if args.mt5_data_dir else auto_detect_mt5_data_dir()
+    worker_slots = build_worker_slots(terminal_path, data_dir, args.worker_dirs)
+    worker_pool = PortableWorkerPool(worker_slots, max_workers=args.max_workers)
 
     watch_dirs: List[Path] = [from_user_path(w) for w in args.watch_dir if w.strip()]
     if data_dir and data_dir.exists():
@@ -1001,6 +1146,7 @@ def main() -> None:
     log(f"Agent ID        : {args.agent_id} ({mode_str})")
     log(f"MT5 Terminal    : {to_windows_path(terminal_path) if terminal_path else '未自动发现'}")
     log(f"MT5 Data Dir    : {to_windows_path(data_dir) if data_dir else '未自动发现'}")
+    log(f"Worker Pool     : max_workers={worker_pool.max_workers}, slots={len(worker_slots)}")
     log(f"Auto-Watch Dirs : {[to_windows_path(d) for d in watch_dirs]}")
 
     watcher = DirectoryAutoWatcher(api, watch_dirs)
@@ -1022,6 +1168,8 @@ def main() -> None:
                         "watchDirs": [to_windows_path(d) for d in watch_dirs],
                         "discoveredExperts": experts,
                         "discoveredPresets": presets,
+                        "maxWorkers": worker_pool.max_workers,
+                        "activeWorkers": worker_pool.active_count(),
                     })
                     watcher.enabled = bool(ack.get("autoArchiveFromWatcher", True))
                     last_hb = now
@@ -1030,25 +1178,37 @@ def main() -> None:
                     time.sleep(5.0)
                     continue
 
-            try:
-                polled = api.post_json("/api/mt5/backtest/agent/poll", {"agentId": args.agent_id})
-                if polled.get("hasJob") and polled.get("job"):
-                    run_mt5_backtest_job(
-                        api,
-                        polled["job"],
-                        polled.get("setContent", ""),
-                        terminal_path,
-                        data_dir,
-                    )
-            except urllib.error.URLError as exc:
-                log(f"Poll connection error: {exc}")
-            except Exception as exc:
-                log(f"Poll error: {exc}")
+            if worker_pool.has_idle_slot():
+                try:
+                    polled = api.post_json("/api/mt5/backtest/agent/poll", {"agentId": args.agent_id})
+                    if polled.get("hasJob") and polled.get("job"):
+                        if worker_pool.max_workers <= 1:
+                            run_mt5_backtest_job(
+                                api,
+                                polled["job"],
+                                polled.get("setContent", ""),
+                                worker_slots[0][0],
+                                worker_slots[0][1],
+                            )
+                        else:
+                            worker_pool.submit(
+                                run_mt5_backtest_job,
+                                api,
+                                polled["job"],
+                                polled.get("setContent", ""),
+                            )
+                except queue.Empty:
+                    pass
+                except urllib.error.URLError as exc:
+                    log(f"Poll connection error: {exc}")
+                except Exception as exc:
+                    log(f"Poll error: {exc}")
 
             time.sleep(max(1.5, args.poll_sec))
     except KeyboardInterrupt:
         log("Shutting down MT5 Tester Agent...")
         watcher.stop()
+        worker_pool.shutdown(wait=True)
 
 
 if __name__ == "__main__":

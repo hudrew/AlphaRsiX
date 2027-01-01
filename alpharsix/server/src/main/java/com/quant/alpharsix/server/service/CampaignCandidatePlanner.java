@@ -131,6 +131,110 @@ final class CampaignCandidatePlanner {
         return (tf == null || tf.isBlank()) ? "" : tf.trim().toUpperCase(java.util.Locale.ROOT);
     }
 
+    /**
+     * Full-identity experiment fingerprint for verified evidence deduplication (Doc 24 §4.2).
+     * Any change in strategy version, manifest, Core hash, full artifact, symbol, timeframe,
+     * data window/version, WFA folds/embargo, or cost/gate policy automatically invalidates cache hits.
+     */
+    static String computeExperimentFingerprint(
+            AlphaRsiDtos.CampaignRecord campaign,
+            AlphaRsiDtos.EaProfileRecord profile,
+            String artifactSha256) {
+        String key = String.join("|",
+                String.valueOf(campaign != null ? campaign.strategyVersionId() : ""),
+                String.valueOf(campaign != null ? campaign.manifestSha256() : ""),
+                String.valueOf(profile != null ? profile.coreManifestSha256() : ""),
+                String.valueOf(artifactSha256 != null ? artifactSha256.trim().toLowerCase(java.util.Locale.ROOT) : ""),
+                String.valueOf(campaign != null ? campaign.symbol() : ""),
+                normTimeframe(campaign != null ? campaign.timeframe() : null),
+                String.valueOf(campaign != null ? campaign.evolutionLevel() : ""),
+                String.valueOf(campaign != null ? campaign.datasetRole() : ""),
+                String.valueOf(campaign != null ? campaign.datasetVersionSha256() : ""),
+                String.valueOf(campaign != null ? campaign.trainStartUtcMs() : 0L),
+                String.valueOf(campaign != null ? campaign.trainEndUtcMs() : 0L),
+                String.valueOf(campaign != null ? campaign.validStartUtcMs() : 0L),
+                String.valueOf(campaign != null ? campaign.validEndUtcMs() : 0L),
+                String.valueOf(campaign != null ? campaign.wfaFolds() : 0),
+                String.valueOf(campaign != null ? campaign.embargoSec() : 0),
+                String.valueOf(campaign != null ? campaign.policySha256() : "")
+        );
+        return sha256Hex(key);
+    }
+
+    /**
+     * Finds a previously verified real-MT5 trial matching the exact experiment identity (Doc 24 §4.2).
+     * Strictly limited to TRAIN_VALID (never caches HOLDOUT), non-legacy frozen versions, identical
+     * train/valid windows/folds/embargo/policy/dataset/version/manifest/artifact, and real MT5 evidence.
+     */
+    AlphaRsiDtos.TrialRecord findVerifiedCachedTrial(
+            AlphaRsiDtos.CampaignRecord current,
+            List<AlphaRsiDtos.TrialRecord> currentCampaignTrials,
+            String artifactSha256) {
+        if (current == null
+                || current.legacyUnverified()
+                || !"TRAIN_VALID".equalsIgnoreCase(current.datasetRole())
+                || current.strategyVersionId() == null
+                || current.strategyVersionId().isBlank()
+                || artifactSha256 == null
+                || artifactSha256.isBlank()) {
+            return null;
+        }
+        String targetSha = artifactSha256.trim().toLowerCase(java.util.Locale.ROOT);
+        List<AlphaRsiDtos.TrialRecord> candidates = new ArrayList<>();
+        if (currentCampaignTrials != null) {
+            candidates.addAll(currentCampaignTrials);
+        }
+        for (AlphaRsiDtos.CampaignRecord sibling : store.listCampaignsByVersion(current.strategyVersionId())) {
+            if (sibling.campaignId().equals(current.campaignId()) || sibling.legacyUnverified()) {
+                continue;
+            }
+            if (!isExactExperimentCompatible(current, sibling)) {
+                continue;
+            }
+            candidates.addAll(store.listTrials(sibling.campaignId()));
+        }
+        for (AlphaRsiDtos.TrialRecord tr : candidates) {
+            if (tr == null || !Boolean.TRUE.equals(tr.compilePassed())) {
+                continue;
+            }
+            if (tr.guardrailReport() != null && Boolean.TRUE.equals(tr.guardrailReport().get("cache_hit"))) {
+                continue;
+            }
+            boolean hasRealMt5Evidence = (tr.mt5JobId() != null && !tr.mt5JobId().isBlank())
+                    && tr.oosMetrics() != null && !tr.oosMetrics().isEmpty();
+            if (!hasRealMt5Evidence) {
+                continue;
+            }
+            if (tr.strategyVersionId() != null && !current.strategyVersionId().equals(tr.strategyVersionId())) {
+                continue;
+            }
+            if (current.manifestSha256() != null && tr.manifestSha256() != null
+                    && !current.manifestSha256().equalsIgnoreCase(tr.manifestSha256())) {
+                continue;
+            }
+            if (tr.artifactSha256() != null && targetSha.equalsIgnoreCase(tr.artifactSha256().trim())) {
+                return tr;
+            }
+        }
+        return null;
+    }
+
+    static boolean isExactExperimentCompatible(
+            AlphaRsiDtos.CampaignRecord a,
+            AlphaRsiDtos.CampaignRecord b) {
+        if (!isCompatibleSiblingCampaign(a, b)) return false;
+        if (!Objects.equals(a.manifestSha256(), b.manifestSha256())) return false;
+        if (!"TRAIN_VALID".equalsIgnoreCase(a.datasetRole()) || !"TRAIN_VALID".equalsIgnoreCase(b.datasetRole())) {
+            return false;
+        }
+        return a.trainStartUtcMs() == b.trainStartUtcMs()
+                && a.trainEndUtcMs() == b.trainEndUtcMs()
+                && a.validStartUtcMs() == b.validStartUtcMs()
+                && a.validEndUtcMs() == b.validEndUtcMs()
+                && a.wfaFolds() == b.wfaFolds()
+                && a.embargoSec() == b.embargoSec();
+    }
+
     AlphaRsiDtos.TrialRecord selectEliteParentTrial(
             AlphaRsiDtos.CampaignRecord campaign,
             List<AlphaRsiDtos.TrialRecord> historyTrials,

@@ -181,6 +181,19 @@ final class CampaignExecutionCoordinator {
                 return;
             }
 
+            // P2 Experiment Fingerprint Cache (Doc 24 §4.2): reuse verified TRAIN_VALID MT5 evidence
+            // for identical version/manifest/artifact/window/policy while preserving full ledger N discipline.
+            String proposedArtifactSha = sha256Hex(proposedArtifact != null ? proposedArtifact : "");
+            AlphaRsiDtos.TrialRecord cachedTrial = candidatePlanner.findVerifiedCachedTrial(c, historyTrials, proposedArtifactSha);
+            if (cachedTrial != null) {
+                handleExperimentCacheHit(
+                        campaignId, c, profile, cachedTrial, parentBestTrial, proposedMutationType,
+                        proposedDiffText, proposedArtifact, proposedArtifactSha, proposedMutatedParams,
+                        proposedHypothesis, proposedTraceSha, addedTokens, updatedTokenTotal,
+                        consecutiveNoImprove, patience, stopFlag, actor, callbacks);
+                return;
+            }
+
             String activeJobId = dispatchToMt5Tester(
                     campaignId, c, profile, cfg, parentBestTrial, proposedMutationType, proposedArtifact,
                     proposedDiffText, proposedMutatedParams, proposedHypothesis, proposedTraceSha,
@@ -513,6 +526,118 @@ final class CampaignExecutionCoordinator {
         } else {
             nextStatus = "RUNNING";
             note = "Gen " + nextGen + " Stage 0 预筛拦截（已节省 MT5 算力），自动推进下一代：" + psReason;
+        }
+        final String finalNextStatus = nextStatus;
+        final String finalNote = note;
+        callbacks.updateCampaignLocked(campaignId, latest -> latest.withRuntimeState(
+                nextGen, nextSeq, Math.max(latest.tokenUsageTotal(), updatedTokenTotal),
+                latest.bestTrialId(), latest.bestFitnessScore(), finalNextStatus, finalNote, ts, null
+        ), !shouldContinue);
+        callbacks.broadcastCampaignState(campaignId, finalNextStatus, finalNote, ts);
+        if (shouldContinue) {
+            callbacks.scheduleNextGeneration(campaignId, stopFlag, actor);
+        }
+    }
+
+    private void handleExperimentCacheHit(
+            String campaignId,
+            AlphaRsiDtos.CampaignRecord c,
+            AlphaRsiDtos.EaProfileRecord profile,
+            AlphaRsiDtos.TrialRecord cached,
+            AlphaRsiDtos.TrialRecord parentBestTrial,
+            String proposedMutationType,
+            String proposedDiffText,
+            String proposedArtifact,
+            String proposedArtifactSha,
+            Map<String, Object> proposedMutatedParams,
+            Map<String, Object> proposedHypothesis,
+            String proposedTraceSha,
+            long addedTokens,
+            long updatedTokenTotal,
+            int consecutiveNoImprove,
+            int patience,
+            AtomicBoolean stopFlag,
+            String actor,
+            OrchestrationCallbacks callbacks) {
+        long ts = System.currentTimeMillis();
+        int nextGen = c.currentGeneration() + 1;
+        int nextSeq = c.totalTrialsN() + 1;
+        String trialId = "trl_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+        String fingerprint = CampaignCandidatePlanner.computeExperimentFingerprint(c, profile, proposedArtifactSha);
+        Map<String, Object> guardrailReport = new LinkedHashMap<>();
+        guardrailReport.put("passed", true);
+        guardrailReport.put("core_manifest_sha256", profile.coreManifestSha256() != null ? profile.coreManifestSha256() : "");
+        guardrailReport.put("cache_hit", true);
+        guardrailReport.put("cached_from_trial_id", cached.trialId());
+        guardrailReport.put("experiment_fingerprint", fingerprint);
+        guardrailReport.put("independent_statistical_sample", false);
+        guardrailReport.put("stage_timings_ms", Map.of(
+                "cacheHit", true,
+                "savedBacktestMs", Math.max(0L, cached.durationMs()),
+                "totalJobMs", 1L
+        ));
+        String slotRel = "L2_DSL".equals(proposedMutationType)
+                ? "Slots/AlphaEntryFilter.mqh"
+                : ("L3_SLOT_CODE".equals(proposedMutationType) ? "Slots/AlphaExitRule.mqh" : null);
+        // Ledger discipline: record cached trial with exact verified evidence; never fabricate a new independent win
+        AlphaRsiDtos.TrialRecord cachedRecord = new AlphaRsiDtos.TrialRecord(
+                trialId,
+                campaignId,
+                nextGen,
+                nextSeq,
+                parentBestTrial != null ? parentBestTrial.trialId() : null,
+                proposedHypothesis,
+                proposedMutationType,
+                proposedDiffText,
+                proposedArtifactSha,
+                cached.artifactRelPath(),
+                true,
+                guardrailReport,
+                "APPROVED",
+                "实验指纹命中已验证证据缓存 (source=" + cached.trialId() + ", 不计作新增独立统计样本)",
+                true,
+                0,
+                null,
+                cached.isMetrics() != null ? cached.isMetrics() : Map.of(),
+                cached.oosMetrics() != null ? cached.oosMetrics() : Map.of(),
+                cached.stressMetrics() != null ? cached.stressMetrics() : Map.of(),
+                cached.plateauMetrics() != null ? cached.plateauMetrics() : Map.of(),
+                cached.gatesVerdict() != null ? cached.gatesVerdict() : Map.of(),
+                cached.fitnessScore(),
+                cached.deflatedPenalty(),
+                cached.finalVerdict(),
+                cached.rejectCode(),
+                cached.rejectDetail(),
+                proposedTraceSha,
+                (int) Math.min(Integer.MAX_VALUE, addedTokens),
+                1L,
+                ts,
+                proposedMutatedParams,
+                proposedArtifact,
+                slotRel,
+                c.strategyVersionId(),
+                c.manifestSha256()
+        );
+        store.appendTrial(cachedRecord);
+        int nextNoImprove = consecutiveNoImprove + 1;
+        boolean shouldContinue = !stopFlag.get()
+                && nextGen < c.maxGenerations()
+                && nextNoImprove < patience;
+        String nextStatus;
+        String note;
+        if (stopFlag.get()) {
+            nextStatus = "STOPPED";
+            note = "检测到人工中止指令，已停止缓存复用后推进";
+        } else if (nextGen >= c.maxGenerations()) {
+            nextStatus = "COMPLETED";
+            note = "已达到最大代数，战役自动完成（Gen " + nextGen + " 命中已验证实验指纹缓存）";
+        } else if (nextNoImprove >= patience) {
+            nextStatus = "EARLY_STOPPED";
+            note = "连续 " + nextNoImprove + " 代无新增 OOS Fitness 提升（含重复候选缓存命中），自动早停收敛";
+        } else {
+            nextStatus = "RUNNING";
+            note = "Gen " + nextGen + " 命中已验证实验指纹缓存（复用 " + cached.trialId()
+                    + "，节省约 " + Math.max(0L, cached.durationMs()) + "ms MT5 回测），自动推进下一代";
         }
         final String finalNextStatus = nextStatus;
         final String finalNote = note;

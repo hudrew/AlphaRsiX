@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -207,7 +208,7 @@ def parse_mt5_html_report_metrics(report_path: Path, deposit: float = 10000.0) -
     trades = _extract_first_number(
         text,
         (
-            r"(?:Total Trades|总交易(?:次数)?)[^<]*</t[dh]>\s*<t[dh][^>]*>\s*<b>?([0-9][0-9\s,]*)</b>?",
+            r"(?:Total Trades|交易总计|总交易(?:次数)?)[^<]*</t[dh]>\s*<t[dh][^>]*>\s*<b>?([0-9][0-9\s,]*)</b>?",
         ),
     )
     if trades is not None:
@@ -225,7 +226,7 @@ def parse_mt5_html_report_metrics(report_path: Path, deposit: float = 10000.0) -
     exp = _extract_first_number(
         text,
         (
-            r"(?:Expected Payoff|预期盈利)[^<]*</t[dh]>\s*<t[dh][^>]*>\s*<b>?(-?[0-9][0-9\s,.]*)</b>?",
+            r"(?:Expected Payoff|预期收益|预期盈利)[^<]*</t[dh]>\s*<t[dh][^>]*>\s*<b>?(-?[0-9][0-9\s,.]*)</b>?",
         ),
     )
     if exp is not None:
@@ -234,7 +235,7 @@ def parse_mt5_html_report_metrics(report_path: Path, deposit: float = 10000.0) -
     net = _extract_first_number(
         text,
         (
-            r"(?:Total Net Profit|总净利润)[^<]*</t[dh]>\s*<t[dh][^>]*>\s*<b>?(-?[0-9][0-9\s,.]*)</b>?",
+            r"(?:Total Net Profit|总净盈利|总净利润)[^<]*</t[dh]>\s*<t[dh][^>]*>\s*<b>?(-?[0-9][0-9\s,.]*)</b>?",
         ),
     )
     if net is not None:
@@ -243,7 +244,7 @@ def parse_mt5_html_report_metrics(report_path: Path, deposit: float = 10000.0) -
     gross_profit = _extract_first_number(
         text,
         (
-            r"(?:Gross Profit|总盈利)[^<]*</t[dh]>\s*<t[dh][^>]*>\s*<b>?(-?[0-9][0-9\s,.]*)</b>?",
+            r"(?:Gross Profit|总盈利|毛利)[^<]*</t[dh]>\s*<t[dh][^>]*>\s*<b>?(-?[0-9][0-9\s,.]*)</b>?",
         ),
     )
     if gross_profit is not None:
@@ -252,7 +253,7 @@ def parse_mt5_html_report_metrics(report_path: Path, deposit: float = 10000.0) -
     gross_loss = _extract_first_number(
         text,
         (
-            r"(?:Gross Loss|总亏损)[^<]*</t[dh]>\s*<t[dh][^>]*>\s*<b>?(-?[0-9][0-9\s,.]*)</b>?",
+            r"(?:Gross Loss|总亏损|毛损)[^<]*</t[dh]>\s*<t[dh][^>]*>\s*<b>?(-?[0-9][0-9\s,.]*)</b>?",
         ),
     )
     if gross_loss is not None:
@@ -550,11 +551,24 @@ def execute_alpha_rsi_funnel(
     Stage B: Slippage/execution stress test (multiplier * base latency + stress spread/slippage)
     Stage C: ±plateau_perturb_ratio neighborhood plateau test across mutated_param_keys (<=3 params).
     """
+    t_funnel_start = time.perf_counter()
     live_list = list(live_dirs)
     if require_live_dir_guards and not live_list:
         raise ValueError("Redline violation: liveDirs guard list must not be empty for isolated MT5 Tester runs")
     assert_portable_isolated(tester_dir, live_list)
+    t_core = time.perf_counter()
     core_sha = compute_core_manifest_sha256(ea_root, core_rel_paths)
+    core_check_ms = int(round((time.perf_counter() - t_core) * 1000))
+    stage_timings_ms: dict[str, int] = {
+        "coreCheckMs": core_check_ms,
+        "isBacktestMs": 0,
+        "oosBacktestMs": 0,
+        "reportParseMs": 0,
+        "stressBacktestMs": 0,
+        "plateauBacktestMs": 0,
+        "causalCheckMs": 0,
+        "totalFunnelMs": 0,
+    }
     folds = build_wfa_folds(
         train_start_utc_ms,
         valid_end_utc_ms,
@@ -584,10 +598,14 @@ def execute_alpha_rsi_funnel(
             deposit=int(deposit),
             execution_mode_ms=base_execution_mode_ms,
         )
+        t_is = time.perf_counter()
         is_rep, _ = run_tester_fn(is_ini, set_content, is_report_name, f"IS_FOLD_{f.fold_index}")
+        stage_timings_ms["isBacktestMs"] += int(round((time.perf_counter() - t_is) * 1000))
         if is_rep and is_rep.is_file():
+            t_parse = time.perf_counter()
             stage_report_hashes[f"is_fold_{f.fold_index}"] = sha256_file(is_rep)
             parsed_is = parse_mt5_html_report_metrics(is_rep, deposit=deposit)
+            stage_timings_ms["reportParseMs"] += int(round((time.perf_counter() - t_parse) * 1000))
             if parsed_is:
                 is_fold_metrics.append(parsed_is)
 
@@ -603,16 +621,22 @@ def execute_alpha_rsi_funnel(
             deposit=int(deposit),
             execution_mode_ms=base_execution_mode_ms,
         )
+        t_oos = time.perf_counter()
         oos_rep, snap_csv = run_tester_fn(oos_ini, set_content, oos_report_name, f"OOS_FOLD_{f.fold_index}")
+        stage_timings_ms["oosBacktestMs"] += int(round((time.perf_counter() - t_oos) * 1000))
         if oos_rep and oos_rep.is_file():
             last_report_path = oos_rep
+            t_parse = time.perf_counter()
             stage_report_hashes[f"oos_fold_{f.fold_index}"] = sha256_file(oos_rep)
             parsed_oos = parse_mt5_html_report_metrics(oos_rep, deposit=deposit)
+            stage_timings_ms["reportParseMs"] += int(round((time.perf_counter() - t_parse) * 1000))
             if parsed_oos:
                 oos_fold_metrics.append(parsed_oos)
         if snap_csv and snap_csv.is_file():
             last_snapshot_path = snap_csv
+            t_parse = time.perf_counter()
             oos_trade_returns.extend(parse_snapshot_csv_returns(snap_csv))
+            stage_timings_ms["reportParseMs"] += int(round((time.perf_counter() - t_parse) * 1000))
 
     is_agg = aggregate_wfa_fold_metrics(is_fold_metrics, deposit=deposit)
     oos_agg = aggregate_wfa_fold_metrics(oos_fold_metrics, deposit=deposit)
@@ -641,6 +665,7 @@ def execute_alpha_rsi_funnel(
         "plateauHasCliffLoss": False,
         "oosTradeReturns": oos_trade_returns,
         "stageReportHashes": stage_report_hashes,
+        "stageTimingsMs": stage_timings_ms,
         "lastReportPath": last_report_path,
         "lastSnapshotPath": last_snapshot_path,
     }
@@ -648,6 +673,7 @@ def execute_alpha_rsi_funnel(
     # Fast early exit before Stage B/C if Stage A already fails Gate 1 or non-positive OOS expectancy
     if oos_trades < max(1, int(min_oos_trades)) or oos_expectancy <= 0.0:
         result["earlyExited"] = True
+        stage_timings_ms["totalFunnelMs"] = int(round((time.perf_counter() - t_funnel_start) * 1000))
         return result
 
     # Stage B: Slippage & latency stress test on full OOS span
@@ -667,12 +693,16 @@ def execute_alpha_rsi_funnel(
         execution_mode_ms=stress_exec_ms,
     )
     stress_set = _replace_set_param(set_content, "AlphaStressSlippageMult", float(slippage_stress_multiplier))
+    t_stress = time.perf_counter()
     stress_rep, _ = run_tester_fn(stress_ini, stress_set, stress_report_name, "STRESS")
+    stage_timings_ms["stressBacktestMs"] += int(round((time.perf_counter() - t_stress) * 1000))
     result["stageReached"] = "STRESS"
     if stress_rep and stress_rep.is_file():
         last_report_path = stress_rep
+        t_parse = time.perf_counter()
         stage_report_hashes["stress"] = sha256_file(stress_rep)
         parsed_stress = parse_mt5_html_report_metrics(stress_rep, deposit=deposit)
+        stage_timings_ms["reportParseMs"] += int(round((time.perf_counter() - t_parse) * 1000))
         result["stressExpectancy"] = round(float(parsed_stress.get("oosExpectancy", 0.0)), 4)
         result["stressPf"] = round(float(parsed_stress.get("oosPf", 0.0)), 4)
 
@@ -688,7 +718,10 @@ def execute_alpha_rsi_funnel(
         result["plateauSkipped"] = True
         result["lastReportPath"] = last_report_path
         result["lastSnapshotPath"] = last_snapshot_path
+        stage_timings_ms["totalFunnelMs"] = int(round((time.perf_counter() - t_funnel_start) * 1000))
         return result
+
+    t_plateau = time.perf_counter()
 
     neighbors = build_plateau_neighbor_sets(
         set_content,
@@ -758,6 +791,7 @@ def execute_alpha_rsi_funnel(
                     has_cliff_loss = True
                 neighbor_fitnesses.append(max(0.0, n_calmar) * min(max(0.0, n_pf), 3.0) * max(0.0, wfa_ratio))
 
+    stage_timings_ms["plateauBacktestMs"] = int(round((time.perf_counter() - t_plateau) * 1000))
     result["stageReached"] = "PLATEAU"
     result["centerFitness"] = center_fitness
     result["plateauNeighborAvgFitness"] = (
@@ -769,6 +803,7 @@ def execute_alpha_rsi_funnel(
 
     # Optional Stage D: Dynamic causal prefix invariance check for L2/L3 slot code
     if run_causal_check and last_snapshot_path is not None and last_snapshot_path.is_file():
+        t_causal = time.perf_counter()
         cutoff_ms = oos_span_start + int((oos_span_end - oos_span_start) * 0.70)
         if cutoff_ms > oos_span_start + _MS_PER_DAY:
             # Copy full snapshot before truncated re-run overwrites the shared CSV file
@@ -793,7 +828,9 @@ def execute_alpha_rsi_funnel(
                 result["causalCheckDetail"] = c_msg
                 # Restore full snapshot bytes so subsequent receipt upload keeps full OOS CSV
                 last_snapshot_path.write_bytes(full_copy.read_bytes())
+        stage_timings_ms["causalCheckMs"] = int(round((time.perf_counter() - t_causal) * 1000))
 
+    stage_timings_ms["totalFunnelMs"] = int(round((time.perf_counter() - t_funnel_start) * 1000))
     return result
 
 

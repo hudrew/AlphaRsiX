@@ -404,7 +404,7 @@ public class AlphaRsiCampaignOrchestrator {
             boundVersion = policyGuard.ensureVersionForProfile(profile);
         }
         String symbol = (req.symbol() == null || req.symbol().isBlank())
-                ? boundVersion.symbol() : req.symbol().trim().toUpperCase(Locale.ROOT);
+                ? boundVersion.symbol() : AlphaRsiPolicyGuard.normalizeBrokerSymbol(req.symbol());
         if (boundVersion.symbol() != null && !boundVersion.symbol().isBlank()
                 && !boundVersion.symbol().equalsIgnoreCase(symbol)) {
             throw new BizException(ErrorCode.BAD_REQUEST,

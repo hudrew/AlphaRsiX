@@ -183,5 +183,112 @@ class MetaEditorPortableCompileTest(unittest.TestCase):
                     self.assertIn(summary, c_log)
 
 
+class AlphaRsiP0CContractTest(unittest.TestCase):
+    def test_normalize_expert_ex5_rel_path_converts_mq5_and_slashes(self):
+        self.assertEqual(
+            "AlphaRsiX-Tester-SmaCross\\AlphaRsiX-Tester-SmaCross.ex5",
+            agent._normalize_expert_ex5_rel_path("AlphaRsiX-Tester-SmaCross/AlphaRsiX-Tester-SmaCross.mq5"),
+        )
+        self.assertEqual(
+            "AlphaRsi\\Core\\AlphaRsiMain.ex5",
+            agent._normalize_expert_ex5_rel_path("MQL5/Experts/AlphaRsi/Core/AlphaRsiMain.MQ5"),
+        )
+        self.assertEqual(
+            "AlphaRsi\\Core\\AlphaRsiMain.ex5",
+            agent._normalize_expert_ex5_rel_path(""),
+        )
+
+    def test_resolve_ea_root_falls_back_to_experts_dir_for_standalone_ea(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tester_dir = Path(tmp)
+            ea_file = tester_dir / "MQL5" / "Experts" / "AlphaRsiX-Tester-SmaCross" / "AlphaRsiX-Tester-SmaCross.mq5"
+            ea_file.parent.mkdir(parents=True)
+            ea_file.write_text("// ea", encoding="utf-8")
+            resolved = agent._resolve_alpha_rsi_ea_root(
+                tester_dir,
+                {},
+                ["AlphaRsiX-Tester-SmaCross/AlphaRsiX-Tester-SmaCross.mq5"],
+            )
+            self.assertEqual(tester_dir / "MQL5" / "Experts", resolved)
+
+    def test_alpha_rsi_receipt_posts_utf8_candidate_artifact_sha256_matching_java(self):
+        import hashlib
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tester_dir = Path(tmp).resolve()
+            terminal = tester_dir / "terminal64.exe"
+            terminal.touch()
+            ea_file = tester_dir / "MQL5" / "Experts" / "AlphaRsiX-Tester-SmaCross" / "AlphaRsiX-Tester-SmaCross.mq5"
+            ea_file.parent.mkdir(parents=True)
+            ea_file.write_text("// test ea\n", encoding="utf-8")
+
+            set_content = "InpFastPeriod=14\nInpSlowPeriod=34\n"
+            expected_utf8_sha = hashlib.sha256(set_content.encode("utf-8")).hexdigest()
+            api = Mock()
+            job = {
+                "jobId": "job-p0c-1",
+                "agentId": "agent-p0c",
+                "campaignId": "camp-p0c",
+                "eaPath": "AlphaRsiX-Tester-SmaCross/AlphaRsiX-Tester-SmaCross.mq5",
+                "coreFiles": ["AlphaRsiX-Tester-SmaCross/AlphaRsiX-Tester-SmaCross.mq5"],
+                "symbol": "XAUUSD.s",
+                "timeframe": "M15",
+                "executeBacktest": False,
+            }
+            with patch.object(agent, "log"):
+                agent.run_alpha_rsi_compile_and_backtest_job(api, job, set_content, terminal, tester_dir)
+
+            receipt_calls = [c for c in api.post_json.call_args_list if c.args[0].endswith("/receipt")]
+            self.assertEqual(1, len(receipt_calls))
+            payload = receipt_calls[0].args[1]
+            self.assertEqual(expected_utf8_sha, payload["artifactSha256"])
+            self.assertEqual(64, len(payload["coreManifestSha256"]))
+            self.assertIn("stageTimingsMs", payload)
+            self.assertGreaterEqual(payload["stageTimingsMs"]["totalJobMs"], 1)
+
+    def test_portable_worker_pool_rejects_overlapping_dirs_and_leases_exclusively(self):
+        import threading
+        import time
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            d1 = root / "portable_1"
+            d2 = root / "portable_2"
+            d1.mkdir()
+            d2.mkdir()
+            (d1 / "terminal64.exe").touch()
+            (d2 / "terminal64.exe").touch()
+
+            # Reject duplicate/overlapping Portable directories
+            with self.assertRaises(ValueError):
+                agent.PortableWorkerPool([(d1 / "terminal64.exe", d1), (d1 / "terminal64.exe", d1)], max_workers=2)
+            nested = d1 / "child"
+            nested.mkdir()
+            with self.assertRaises(ValueError):
+                agent.PortableWorkerPool([(d1 / "terminal64.exe", d1), (nested / "terminal64.exe", nested)], max_workers=2)
+
+            # Verify 2 concurrent jobs receive distinct exclusive directories
+            slots = agent.build_worker_slots(d1 / "terminal64.exe", d1, [f"{d1},{d2}"])
+            pool = agent.PortableWorkerPool(slots, max_workers=2)
+            barrier = threading.Barrier(2, timeout=5)
+            leased_dirs = []
+            lock = threading.Lock()
+
+            def _job(label, term, ddir):
+                barrier.wait()
+                with lock:
+                    leased_dirs.append(ddir.resolve())
+                time.sleep(0.05)
+                return label
+
+            f1 = pool.submit(_job, "j1")
+            f2 = pool.submit(_job, "j2")
+            self.assertEqual(["j1", "j2"], [f1.result(timeout=5), f2.result(timeout=5)])
+            self.assertEqual({d1, d2}, set(leased_dirs))
+            self.assertEqual(0, pool.active_count())
+            self.assertTrue(pool.has_idle_slot())
+            pool.shutdown(wait=True)
+
+
 if __name__ == "__main__":
     unittest.main()

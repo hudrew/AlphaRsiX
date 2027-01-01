@@ -22,6 +22,9 @@
         <el-tag v-if="trial.mt5JobId" size="small" type="success" effect="plain">
           MT5 Job: {{ trial.mt5JobId }}
         </el-tag>
+        <el-tag v-else-if="isCacheHit" size="small" type="info" effect="plain">
+          实验指纹缓存复用（非新增独立样本）
+        </el-tag>
         <el-tag v-else size="small" type="warning" effect="plain">无独立 Tester 证据</el-tag>
       </div>
 
@@ -29,6 +32,7 @@
         制品 SHA-256: {{ trial.artifactSha256?.slice(0, 24) || '--' }}...
         · Fitness: {{ trial.fitnessScore != null ? trial.fitnessScore.toFixed(4) : '--' }}
         · Deflated: {{ trial.deflatedPenalty != null ? trial.deflatedPenalty.toFixed(4) : '--' }}
+        <span v-if="trial.durationMs"> · 耗时: {{ trial.durationMs >= 1000 ? `${(trial.durationMs / 1000).toFixed(1)}s` : `${trial.durationMs}ms` }}</span>
       </div>
 
       <el-card shadow="never" class="sec-card">
@@ -64,6 +68,22 @@
           <el-table-column prop="stage" label="评估阶段" width="110" />
           <el-table-column prop="summary" label="关键指标" min-width="260" />
         </el-table>
+      </el-card>
+
+      <el-card v-if="stageTimingEntries.length" shadow="never" class="sec-card">
+        <template #header><div class="sec-hdr">P2 阶段耗时分解（Profiling）</div></template>
+        <div class="meta-tags">
+          <el-tag
+            v-for="item in stageTimingEntries"
+            :key="item.label"
+            size="small"
+            type="info"
+            effect="plain"
+            class="mono"
+          >
+            {{ item.label }}: {{ item.value }}
+          </el-tag>
+        </div>
       </el-card>
 
       <el-card shadow="never" class="sec-card">
@@ -165,6 +185,36 @@ const guardrailViolations = computed<string[]>(() => {
   const raw = props.trial?.guardrailReport?.violations;
   if (!Array.isArray(raw)) return [];
   return raw.map((v) => (typeof v === 'string' ? v : String((v as Record<string, unknown>)?.rule_id ?? JSON.stringify(v))));
+});
+
+const isCacheHit = computed(() => Boolean((props.trial?.guardrailReport as Record<string, unknown> | undefined)?.cache_hit === true));
+
+const stageTimingEntries = computed(() => {
+  const gr = props.trial?.guardrailReport as Record<string, unknown> | undefined;
+  const st = gr?.stage_timings_ms as Record<string, unknown> | undefined;
+  if (!st || typeof st !== 'object') return [];
+  const labelMap: Record<string, string> = {
+    compileMs: 'MetaEditor 编译',
+    coreCheckMs: 'Core 哈希校验',
+    isBacktestMs: 'IS 回测',
+    oosBacktestMs: 'OOS 回测',
+    stressBacktestMs: '压力回测',
+    plateauBacktestMs: '高原扰动',
+    reportParseMs: '报告解析',
+    causalCheckMs: '因果前缀检验',
+    totalFunnelMs: '漏斗总耗时',
+    totalJobMs: '任务总耗时',
+    savedBacktestMs: '缓存节省耗时'
+  };
+  return Object.entries(st)
+    .filter(([, v]) => typeof v === 'number' && Number.isFinite(v) && v > 0)
+    .map(([k, v]) => {
+      const ms = Number(v);
+      return {
+        label: labelMap[k] || k,
+        value: ms >= 1000 ? `${(ms / 1000).toFixed(2)}s` : `${Math.round(ms)}ms`
+      };
+    });
 });
 
 const hypothesisEntries = computed(() => {

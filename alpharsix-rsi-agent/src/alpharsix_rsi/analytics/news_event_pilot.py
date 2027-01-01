@@ -4,11 +4,13 @@ from __future__ import annotations
 import argparse
 import csv
 import hashlib
+import itertools
 import json
 import math
 from bisect import bisect_left
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from typing import Any
 
 
 @dataclass(frozen=True)
@@ -58,7 +60,7 @@ class Policy:
             raise ValueError("invalid cost or threshold policy")
 
 
-def replay(quotes: list[Quote], events: list[Event], policy: Policy) -> list[dict]:
+def replay(quotes: list[Quote], events: list[Event], policy: Policy) -> list[dict[str, Any]]:
     """One opportunity per event, first observable decision after the 3s window by default.
 
     Results measure quote-based mark-to-market under explicit modeled costs, not actual fills.
@@ -67,7 +69,7 @@ def replay(quotes: list[Quote], events: list[Event], policy: Policy) -> list[dic
     if not quotes:
         raise ValueError("empty quote feed")
     times = [q.utc_ms for q in quotes]
-    if any(t <= 0 for t in times) or any(a >= b for a, b in zip(times, times[1:])):
+    if any(t <= 0 for t in times) or any(a >= b for a, b in itertools.pairwise(times)):
         raise ValueError("quotes must have strictly increasing positive UTC millisecond timestamps")
     for q in quotes:
         if not (math.isfinite(q.bid) and math.isfinite(q.ask) and 0 < q.bid <= q.ask):
@@ -91,13 +93,13 @@ def replay(quotes: list[Quote], events: list[Event], policy: Policy) -> list[dic
     # Treat overlapping observation/settlement windows as unavailable, not independent samples.
     window = policy.observe_ms + policy.execution_delay_ms + policy.horizon_ms + 3 * policy.max_quote_gap_ms
     conflicted: set[str] = set()
-    for left, right in zip(ordered, ordered[1:]):
+    for left, right in itertools.pairwise(ordered):
         if right.release_utc_ms <= left.release_utc_ms + window:
             conflicted.update((left.event_id, right.event_id))
 
-    rows: list[dict] = []
+    rows: list[dict[str, Any]] = []
     for e in ordered:
-        row: dict = {
+        row: dict[str, Any] = {
             "event_id": e.event_id, "event_type": e.event_type, "release_utc_ms": e.release_utc_ms,
             "status": "UNAVAILABLE", "reason": "", "net_return_bps": None,
         }

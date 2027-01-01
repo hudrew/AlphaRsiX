@@ -160,6 +160,26 @@
           状态说明：{{ selectedCampaign.stopReason }}
         </span>
       </div>
+      <div v-if="p2ProfilingSummary" class="frozen-strip" style="margin-top: 8px">
+        <el-tag size="small" type="info" effect="plain" class="mono">
+          P50/P95 耗时: {{ p2ProfilingSummary.p50Text }} / {{ p2ProfilingSummary.p95Text }}
+        </el-tag>
+        <el-tag size="small" type="info" effect="plain" class="mono">
+          吞吐估算: {{ p2ProfilingSummary.trialsPerHourText }}
+        </el-tag>
+        <el-tag
+          v-if="p2ProfilingSummary.cacheHits > 0"
+          size="small"
+          type="success"
+          effect="plain"
+          class="mono"
+        >
+          指纹缓存命中: {{ p2ProfilingSummary.cacheHits }} 次（节省 {{ p2ProfilingSummary.savedText }}，不计作新增独立样本）
+        </el-tag>
+        <el-tag size="small" effect="plain" class="mono">
+          阶段分布: 通过 {{ p2ProfilingSummary.passed }} · 门禁淘汰 {{ p2ProfilingSummary.rejectedGates }} · 编译失败 {{ p2ProfilingSummary.failedCompile }}
+        </el-tag>
+      </div>
     </el-card>
 
     <HarnessPipelineStepper
@@ -219,10 +239,19 @@
             <span class="mono">{{ formatTrialGeneSummary(row) }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="结果" width="175">
+        <el-table-column label="结果" width="215">
           <template #default="{ row }">
             <el-tag size="small" :type="row.finalVerdict === 'PASSED' ? 'success' : 'danger'">
               {{ row.finalVerdict }}
+            </el-tag>
+            <el-tag
+              v-if="isCacheHitTrial(row)"
+              size="small"
+              type="info"
+              effect="plain"
+              style="margin-left: 4px"
+            >
+              CACHE
             </el-tag>
             <el-tag
               v-if="paretoTrialIds.has(row.trialId)"
@@ -233,6 +262,11 @@
             >
               Pareto
             </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="耗时" width="84">
+          <template #default="{ row }">
+            <span class="mono">{{ formatDurationMs(row.durationMs) }}</span>
           </template>
         </el-table-column>
         <el-table-column label="Fitness" width="90">
@@ -335,6 +369,64 @@ function formatOosSignificance(row: TrialRecord): string {
   const dStr = dsr != null ? `${Math.round(dsr * 100)}%` : '';
   return [tStr, dStr].filter(Boolean).join(' / ');
 }
+
+function isCacheHitTrial(row: TrialRecord): boolean {
+  const gr = row.guardrailReport as Record<string, unknown> | undefined;
+  return Boolean(gr && gr.cache_hit === true);
+}
+
+function formatDurationMs(ms?: number | null): string {
+  if (ms == null || !Number.isFinite(ms) || ms <= 0) return '-';
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  return `${(ms / 1000).toFixed(1)}s`;
+}
+
+const p2ProfilingSummary = computed(() => {
+  if (!trials.value.length) return null;
+  const nonCachedDurations = trials.value
+    .filter((t) => !isCacheHitTrial(t) && typeof t.durationMs === 'number' && t.durationMs > 0)
+    .map((t) => Number(t.durationMs))
+    .sort((a, b) => a - b);
+  const pickQuantile = (arr: number[], q: number): number | null => {
+    if (!arr.length) return null;
+    const idx = Math.min(arr.length - 1, Math.max(0, Math.floor((arr.length - 1) * q)));
+    return arr[idx];
+  };
+  const p50 = pickQuantile(nonCachedDurations, 0.5);
+  const p95 = pickQuantile(nonCachedDurations, 0.95);
+  const avgMs = nonCachedDurations.length
+    ? nonCachedDurations.reduce((acc, v) => acc + v, 0) / nonCachedDurations.length
+    : null;
+  const trialsPerHour = avgMs && avgMs > 0 ? Math.round(3_600_000 / avgMs) : null;
+
+  let cacheHits = 0;
+  let savedMs = 0;
+  let passed = 0;
+  let rejectedGates = 0;
+  let failedCompile = 0;
+  for (const t of trials.value) {
+    if (isCacheHitTrial(t)) {
+      cacheHits += 1;
+      const gr = t.guardrailReport as Record<string, unknown> | undefined;
+      const st = gr?.stage_timings_ms as Record<string, unknown> | undefined;
+      const saved = Number(st?.savedBacktestMs ?? 0);
+      if (Number.isFinite(saved) && saved > 0) savedMs += saved;
+    }
+    if (t.finalVerdict === 'PASSED') passed += 1;
+    else if (t.finalVerdict === 'FAILED_COMPILE') failedCompile += 1;
+    else rejectedGates += 1;
+  }
+  return {
+    p50Text: formatDurationMs(p50),
+    p95Text: formatDurationMs(p95),
+    trialsPerHourText: trialsPerHour != null ? `~${trialsPerHour} 试错/小时` : '-',
+    cacheHits,
+    savedText: formatDurationMs(savedMs),
+    passed,
+    rejectedGates,
+    failedCompile
+  };
+});
 
 const paretoTrialIds = computed<Set<string>>(() => {
   const safeNum = (v: unknown): number => {

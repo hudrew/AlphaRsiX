@@ -92,6 +92,30 @@ def test_parse_mt5_html_report_metrics_and_snapshot_csv(tmp_path: Path) -> None:
     assert metrics["netProfit"] == pytest.approx(1250.50)
     assert metrics["maxDrawdownPct"] == pytest.approx(4.20)
 
+    # Also verify real Chinese MT5 Build 6410 localized labels
+    zh_html = (
+        "<table>"
+        "<tr><td>总净盈利:</td><td><b>-65.87</b></td></tr>"
+        "<tr><td>毛利:</td><td><b>109.11</b></td></tr>"
+        "<tr><td>毛损:</td><td><b>-174.98</b></td></tr>"
+        "<tr><td>盈利因子:</td><td><b>0.62</b></td></tr>"
+        "<tr><td>预期收益:</td><td><b>-2.44</b></td></tr>"
+        "<tr><td>交易总计:</td><td><b>27</b></td></tr>"
+        "<tr><td>相对结余亏损:</td><td><b>1.02% (102.32)</b></td></tr>"
+        "</table>"
+    )
+    zh_rep = tmp_path / "report_zh.htm"
+    zh_rep.write_text(zh_html, encoding="utf-16")
+    zh_metrics = parse_mt5_html_report_metrics(zh_rep)
+    assert zh_metrics["oosTrades"] == 27
+    assert zh_metrics["oosPf"] == pytest.approx(0.62)
+    assert zh_metrics["oosExpectancy"] == pytest.approx(-2.44)
+    assert zh_metrics["netProfit"] == pytest.approx(-65.87)
+    assert zh_metrics["grossProfit"] == pytest.approx(109.11)
+    assert zh_metrics["grossLoss"] == pytest.approx(-174.98)
+    assert zh_metrics["maxDrawdownPct"] == pytest.approx(1.02)
+    assert zh_metrics["oosCalmar"] == pytest.approx(-0.6458, abs=1e-3)
+
     csv_file = tmp_path / "snapshots.csv"
     csv_file.write_text(
         "signal_action,r_multiple\n"
