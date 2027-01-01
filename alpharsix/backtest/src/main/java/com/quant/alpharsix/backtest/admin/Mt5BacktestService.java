@@ -547,7 +547,7 @@ public final class Mt5BacktestService implements AutoCloseable {
                     job.eaName = eaName;
                     job.eaPath = eaPath;
                     job.strategyId = strategyId;
-                    job.symbol = sym.toUpperCase(Locale.ROOT);
+                    job.symbol = normalizeBrokerSymbol(sym);
                     job.timeframe = tf.toUpperCase(Locale.ROOT);
                     job.fromDate = fromDate;
                     job.toDate = toDate;
@@ -689,6 +689,18 @@ public final class Mt5BacktestService implements AutoCloseable {
         }
     }
 
+    static String normalizeBrokerSymbol(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return "XAUUSD";
+        }
+        String trimmed = raw.trim();
+        int dot = trimmed.indexOf('.');
+        if (dot > 0) {
+            return trimmed.substring(0, dot).toUpperCase(Locale.ROOT) + trimmed.substring(dot);
+        }
+        return trimmed.toUpperCase(Locale.ROOT);
+    }
+
     public BacktestJob enqueueAlphaRsiJob(AlphaRsiBacktestJobSpec spec) {
         if (spec == null) {
             throw new IllegalArgumentException("AlphaRsiBacktestJobSpec must not be null");
@@ -782,7 +794,7 @@ public final class Mt5BacktestService implements AutoCloseable {
         job.eaName = eaName != null ? eaName : "AlphaRsiEA";
         job.eaPath = (eaPath != null && !eaPath.isBlank()) ? eaPath : "AlphaRsi\\Core\\AlphaRsiMain.ex5";
         job.strategyId = campaignId != null ? campaignId : "";
-        job.symbol = (symbol != null && !symbol.isBlank()) ? symbol.toUpperCase(Locale.ROOT) : "XAUUSD";
+        job.symbol = normalizeBrokerSymbol(symbol);
         job.timeframe = "M1";
         job.fromDate = Instant.ofEpochMilli(trainStartUtcMs).atZone(ZoneOffset.UTC).toLocalDate().toString();
         job.toDate = Instant.ofEpochMilli(validEndUtcMs).atZone(ZoneOffset.UTC).toLocalDate().toString();
@@ -870,7 +882,7 @@ public final class Mt5BacktestService implements AutoCloseable {
         job.eaName = eaName != null ? eaName : "AlphaRsiEA";
         job.eaPath = (eaPath != null && !eaPath.isBlank()) ? eaPath : "AlphaRsi\\Core\\AlphaRsiMain.ex5";
         job.strategyId = promotionId != null ? promotionId : "";
-        job.symbol = (symbol != null && !symbol.isBlank()) ? symbol.toUpperCase(Locale.ROOT) : "XAUUSD";
+        job.symbol = normalizeBrokerSymbol(symbol);
         job.timeframe = "M1";
         job.fromDate = Instant.ofEpochMilli(windowStartUtcMs).atZone(ZoneOffset.UTC).toLocalDate().toString();
         job.toDate = Instant.ofEpochMilli(windowEndUtcMs).atZone(ZoneOffset.UTC).toLocalDate().toString();

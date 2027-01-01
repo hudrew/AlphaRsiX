@@ -130,7 +130,7 @@ public class AlphaRsiPolicyGuard {
         }
         String eaName = (req.eaName() == null || req.eaName().isBlank()) ? profile.eaName() : req.eaName().trim();
         String symbol = (req.symbol() == null || req.symbol().isBlank())
-                ? profile.symbol() : req.symbol().trim().toUpperCase(Locale.ROOT);
+                ? profile.symbol() : normalizeBrokerSymbol(req.symbol());
         Long magicNumber = req.magicNumber() != null ? req.magicNumber() : profile.magicNumber();
         String basePath = req.baseMq5Path() != null ? req.baseMq5Path().trim() : profile.baseMq5Path();
         validateRelativeProjectPath(basePath, "baseMq5Path");
@@ -349,7 +349,7 @@ public class AlphaRsiPolicyGuard {
         AlphaRsiDtos.EaProfileRecord existing = store.getProfile(id);
         long createdAt = existing != null ? existing.createdAtUtcMs() : now;
 
-        String symbol = (req.symbol() == null || req.symbol().isBlank()) ? "XAUUSD" : req.symbol().trim().toUpperCase(Locale.ROOT);
+        String symbol = (req.symbol() == null || req.symbol().isBlank()) ? "XAUUSD" : normalizeBrokerSymbol(req.symbol());
         String basePath = (req.baseMq5Path() == null) ? "" : req.baseMq5Path().trim();
         validateRelativeProjectPath(basePath, "baseMq5Path");
 
@@ -940,6 +940,18 @@ public class AlphaRsiPolicyGuard {
     @SuppressWarnings("unchecked")
     static List<Map<String, Object>> asListOfMaps(Object obj) {
         return obj instanceof List<?> list ? (List<Map<String, Object>>) list : List.of();
+    }
+
+    static String normalizeBrokerSymbol(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return "XAUUSD";
+        }
+        String trimmed = raw.trim();
+        int dot = trimmed.indexOf('.');
+        if (dot > 0) {
+            return trimmed.substring(0, dot).toUpperCase(Locale.ROOT) + trimmed.substring(dot);
+        }
+        return trimmed.toUpperCase(Locale.ROOT);
     }
 
     static String sha256Hex(String text) {

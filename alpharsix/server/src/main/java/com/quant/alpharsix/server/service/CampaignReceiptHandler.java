@@ -241,6 +241,21 @@ final class CampaignReceiptHandler {
             }
         }
 
+        Map<String, Object> guardrailReport = new LinkedHashMap<>();
+        guardrailReport.put("passed", req.compilePassed());
+        guardrailReport.put("core_manifest_sha256", coreSha);
+        long measuredDurationMs = Math.max(1L, System.currentTimeMillis() - startedMs);
+        if (req.stageTimingsMs() != null && !req.stageTimingsMs().isEmpty()) {
+            guardrailReport.put("stage_timings_ms", new LinkedHashMap<>(req.stageTimingsMs()));
+            Object totalJob = req.stageTimingsMs().get("totalJobMs");
+            Object totalFunnel = req.stageTimingsMs().get("totalFunnelMs");
+            if (totalJob instanceof Number n && n.longValue() > 0L) {
+                measuredDurationMs = n.longValue();
+            } else if (totalFunnel instanceof Number n && n.longValue() > 0L) {
+                measuredDurationMs = n.longValue();
+            }
+        }
+
         AlphaRsiDtos.TrialRecord trial = new AlphaRsiDtos.TrialRecord(
                 trialId,
                 campaignId,
@@ -253,7 +268,7 @@ final class CampaignReceiptHandler {
                 artifactSha,
                 req.reportSha256(),
                 req.compilePassed(),
-                Map.of("passed", req.compilePassed(), "core_manifest_sha256", coreSha),
+                guardrailReport,
                 "APPROVED",
                 "MT5 Tester receipt recorded for offline assessment from " + actor,
                 req.compilePassed(),
@@ -271,7 +286,7 @@ final class CampaignReceiptHandler {
                 rejectDetail,
                 resolvedTraceSha,
                 resolvedTokenUsage,
-                Math.max(1L, System.currentTimeMillis() - startedMs),
+                measuredDurationMs,
                 now,
                 resolvedMutatedParams,
                 resolvedArtifactContent,

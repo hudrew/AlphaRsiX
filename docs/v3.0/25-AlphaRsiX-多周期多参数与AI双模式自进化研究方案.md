@@ -84,9 +84,14 @@
 4. **后端一致性与异常诊断加固** — ✅ 已同步完成：
    - 修正 `test_multitf_param_subset_and_dual_mode.py` 中 `generation` / `mutated_set_content` / `mutated_params` 与 Pydantic 模型的字段及类型对齐；`AlphaRsiCampaignOrchestrator` 修复 `resolveFrozenProfile` 丢失周期元数据与空边界放行未知 `targetParamKeys` 的问题；`AlphaRsiAttributionService` 降级诊断 SHA-256 指纹纳入 `userPrompt` 与 `eaParamNames`。
    - 清理 Java（`alpharsix/server`、`alpharsix/backtest`）与 Python（`analyst.py`）中多处静默吞错 `catch`/`except` 块（覆盖故障切换回调、代理 URL 配置解析、MT5 探活与状态恢复、审计日志/权益曲线落盘、日历与雷达快照读取），统一补充结构化告警/调试日志（不记录敏感凭据或 URL 查询值）。
-5. **验证边界说明**：
-   - 当前容器仅预装 Node.js 与 Python 3.11（未安装 `java`/`mvn`/`pytest`/`ruff`/`mypy`）：前端 `typecheck` / `vitest` / `build` 已通过；Python 已完成全量 `py_compile`、导入顺序与 Pydantic 字段/响应属性 AST 校验（0 错误），Java 已完成 `AlphaRsiDtos` 构造参数个数校验、`AlphaRsi*Store` 文本块 SQL 命名参数校验及全部改动文件的语法定界符检查。
-   - Java（`mvn -B -ntp -f alpharsix/pom.xml clean verify`）、Python（`cd alpharsix-rsi-agent && uv run pytest && uv run ruff check && uv run mypy src`）及 PostgreSQL V13 迁移集成测试需在具备完整工具链的本地或 CI 环境执行。
+5. **验证与真实验收边界说明（2027-01-01 实测更新）**：
+   - **全工具链离线与数据库实测已通过**：
+     - 前端（`alpharsix-web`）：补齐 `f9380a3` 漏提交的 `src/components/external-sources/types.ts` 后，`tsc --noEmit`（0 错误）、Vitest（48 个测试文件全部通过）与 `vite build` 全部通过。
+     - Python 协处理器（`alpharsix-rsi-agent`）：修复 `news_event_pilot.py` 的 `ruff`（2 处 `RUF007`）与 `mypy`（3 处 `dict` 泛型）报错后，`pytest`（82 passed）、`ruff check`（0 错）、`mypy src`（48 文件 0 错）全绿。
+     - Java 核心与控制面（`alpharsix`）：JDK 25 + Maven 全模块编译通过，`common`/`engine`/`indicator`/`extensions`/`server`（114 tests）全绿；`backtest` 103/104 通过（唯一失败 `KlineDataSourceManagerTest` 系本机未提交 `config/kline-datasources.yaml` 切至 `local-csv` 所致）；隔离 PostgreSQL 16 容器实跑 `AlphaRsiStorePgIT` 通过（验证 Flyway V1→V13 迁移、V13 字段读写往返与 `chk_rsi_campaign_research_mode` 负例拦截）。
+     - MT5 Tester Agent（`scripts/mt5-tester-agent`）：`pytest`（21 passed），修复了回执 UTF-8 `artifactSha256` 与 Java 冻结候选哈希对齐、`.mq5 → .ex5` 路径规范化、独立 EA `eaRoot` 解析、券商带后缀品种（如 `XAUUSD.s`）大小写保留、Java `alphaRsiLoopbackClient` 强制 `HTTP/1.1` 规避 `uvicorn` `h2c` 400 拒绝，以及中文 MT5 Build 6410 报告标签（`交易总计`/`总净盈利`/`预期收益`/`毛利`/`毛损`）解析。
+   - **Doc 24 P0-C 最小 2 轮真实 Portable MT5 闭环已实测通过**（全隔离临时栈：临时 PG 16 + Python Sidecar + Java Server + `C:\MT5-Tester-Portable\terminal64.exe /portable` `Model=4`，研究 EA `AlphaRsiX-Tester-SmaCross`，`XAUUSD.s` `M15`，`2026-12-01..2026-12-28`）：2 轮真实候选（`8/26` → 继承后 `6/34`，偏离基线 `10/30`）均生成真实 `100%真实报价` 报告并落库（单轮耗时 ~35–37s，其中 >95% 在 Portable MT5 执行），且 `HOLDOUT` 战役 `403`、重复回执幂等与篡改 `coreManifestSha256` `403` 均通过。
+   - **仍待完成的下一阶段**：Doc 24 P2（基于实测 Profiling 的指纹缓存、受控多实例并发与阶段耗时可观测性）、合规长样本准入下的一次性 `HOLDOUT` 盲测与 `DEMO_OBSERVE` 人工签发、以及黄金新闻试点第 2–6 阶段。
 
 ## 6. 安全与统计红线核对
 

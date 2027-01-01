@@ -17,6 +17,8 @@ class RestClientConfig {
     @Bean
     RestClient alphaRsiLoopbackClient(RestClient.Builder builder) {
         var client = HttpClient.newBuilder()
+                // Python uvicorn/h11 rejects cleartext HTTP/2 (h2c) Upgrade headers on POST requests
+                .version(HttpClient.Version.HTTP_1_1)
                 .proxy(HttpClient.Builder.NO_PROXY)
                 .followRedirects(HttpClient.Redirect.NEVER)
                 .connectTimeout(Duration.ofSeconds(2))
