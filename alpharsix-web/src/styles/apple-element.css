@@ -26,7 +26,7 @@
 .el-table {
   --el-table-bg-color: transparent;
   --el-table-tr-bg-color: transparent;
-  --el-table-header-bg-color: var(--bg-subtle);
+  --el-table-header-bg-color: var(--bg-card-2);
   --el-table-row-hover-bg-color: var(--bg-hover);
   --el-table-border-color: var(--border-hairline);
   --el-table-text-color: var(--text-primary);
@@ -42,6 +42,16 @@
   border-bottom: 1px solid var(--border-hairline) !important;
 }
 
+.el-table th.el-table-fixed-column--left,
+.el-table th.el-table-fixed-column--right {
+  background: var(--bg-card-2) !important;
+}
+
+.el-table td.el-table-fixed-column--left,
+.el-table td.el-table-fixed-column--right {
+  background: var(--bg-card) !important;
+}
+
 .el-table td.el-table__cell {
   border-bottom: 1px solid var(--border-hairline) !important;
   font-variant-numeric: tabular-nums;
@@ -49,6 +59,11 @@
 
 .el-table--striped .el-table__body tr.el-table__row--striped td.el-table__cell {
   background: var(--bg-subtle) !important;
+}
+
+.el-table--striped .el-table__body tr.el-table__row--striped td.el-table-fixed-column--left,
+.el-table--striped .el-table__body tr.el-table__row--striped td.el-table-fixed-column--right {
+  background: var(--bg-card-2) !important;
 }
 
 .el-table__inner-wrapper::before {

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 import time
 from typing import Any
@@ -25,6 +26,8 @@ from alpharsix_rsi.domain.schemas import (
     HypothesisSpec,
 )
 from alpharsix_rsi.harness.orchestration.trace import build_trace_record
+
+logger = logging.getLogger(__name__)
 
 PROMPT_VERSION = "analyst_v1"
 
@@ -411,7 +414,13 @@ async def run_analyst_diagnosis(req: DiagnosisRequest, settings: Settings) -> Di
             user_prompt=clean_prompt,
             timeframe=clean_tf,
         )
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(
+            "Analyst LLM call failed (%s/%s), falling back to deterministic attribution: %s",
+            target.provider,
+            target.model,
+            exc,
+        )
         elapsed_ms = int((time.perf_counter() - started) * 1000)
         fallback_findings.cautions.append(
             f"远程 LLM ({target.provider}/{target.model}) 调用超时或不可用，已自动降级为确定性统计归因。"

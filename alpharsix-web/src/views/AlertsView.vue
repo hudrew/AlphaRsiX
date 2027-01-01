@@ -75,7 +75,7 @@
               effect="plain"
             >
               {{ store.alertPersistence.durableDatabase ? 'PostgreSQL 持久化' : '本地 YAML 持久化' }}
-              <template v-if="store.alertPersistence.lastSavedUtcMs > 0">
+              <template v-if="(store.alertPersistence.lastSavedUtcMs ?? 0) > 0">
                 · {{ formatBjt(store.alertPersistence.lastSavedUtcMs) }}
               </template>
             </el-tag>
@@ -109,7 +109,7 @@
       </template>
 
       <el-tabs v-model="activeTab">
-        <!-- TAB 1: MONITROED SYMBOLS SCOPE -->
+        <!-- TAB 1: MONITORED SYMBOLS SCOPE -->
         <el-tab-pane :label="`监控品种 (${enabledSymbolCount}/${allInstrumentRows.length})`" name="symbols">
           <div class="scope-bar">
             <div class="scope-left">
@@ -177,7 +177,7 @@
                 <el-switch
                   :model-value="isRowEnabled(row.symbol)"
                   :disabled="!form.enabled"
-                  @change="(val: any) => toggleSymbol(row.symbol, Boolean(val))"
+                  @change="(val: string | number | boolean) => toggleSymbol(row.symbol, Boolean(val))"
                 />
               </template>
             </el-table-column>
@@ -260,392 +260,52 @@
 
         <!-- TAB 2: ALERT RULES, TIMEFRAMES & QUIET HOURS -->
         <el-tab-pane label="规则与免打扰" name="rules">
-          <div class="rules-grid">
-            <el-card shadow="never" class="sub-card">
-              <template #header><span>浏览器端实时提醒偏好（即时生效并自动记住）</span></template>
-              <div class="channel-list">
-                <div class="channel-row">
-                  <div>
-                    <div class="ch-title">站内右上角弹窗提醒</div>
-                    <div class="hint-text">检测到已开启品种的新信号时，在页面右上角弹出通知卡片</div>
-                  </div>
-                  <el-switch v-model="store.alertPopupEnabled" />
-                </div>
-                <div class="channel-row">
-                  <div>
-                    <div class="ch-title">提示音播报</div>
-                    <div class="hint-text">新信号到达时播放清脆提示音</div>
-                  </div>
-                  <div style="display: flex; align-items: center; gap: 8px">
-                    <el-button size="small" @click="store.playAlertChime(true)">试听</el-button>
-                    <el-switch v-model="store.alertSoundEnabled" />
-                  </div>
-                </div>
-                <div class="channel-row">
-                  <div>
-                    <div class="ch-title">系统桌面通知 (Browser Notification)</div>
-                    <div class="hint-text">切出浏览器窗口时仍可在操作系统通知栏接收提醒</div>
-                  </div>
-                  <el-switch
-                    :model-value="store.desktopNotifyEnabled"
-                    @change="(v: any) => store.toggleDesktopNotify(Boolean(v))"
-                  />
-                </div>
-              </div>
-            </el-card>
-
-            <el-card shadow="never" class="sub-card">
-              <template #header><span>监控周期、优先级与防刷屏冷却</span></template>
-              <el-form label-position="top" size="small">
-                <div class="form-2">
-                  <el-form-item label="最低提醒级别">
-                    <el-select v-model="form.minSeverity" style="width: 100%">
-                      <el-option label="INFO — 接收全部级别 (高/中/一般)" value="INFO" />
-                      <el-option label="MEDIUM — 仅中优先级与高优先级" value="MEDIUM" />
-                      <el-option label="HIGH — 仅高优先级核心信号" value="HIGH" />
-                    </el-select>
-                  </el-form-item>
-                  <el-form-item label="同规则冷却去重 (秒)">
-                    <el-input-number v-model="form.cooldownSec" :min="0" :step="30" style="width: 100%" />
-                  </el-form-item>
-                </div>
-                <el-form-item label="监控周期（空选则监控全部 8 个周期）">
-                  <el-checkbox-group v-model="form.monitoredTimeframes" class="tf-checks">
-                    <el-checkbox v-for="tf in TFS" :key="tf" :value="tf">{{ tfLabel(tf) }}</el-checkbox>
-                  </el-checkbox-group>
-                </el-form-item>
-              </el-form>
-            </el-card>
-          </div>
-
-          <el-card shadow="never" class="sub-card" style="margin-top: 12px">
-            <template #header><span>技术指标触发规则开关</span></template>
-            <div class="rule-switches">
-              <el-checkbox v-model="form.enableEmaCross">EMA 金叉 / 死叉</el-checkbox>
-              <el-checkbox v-model="form.enableMacdCross">MACD 金叉 / 死叉</el-checkbox>
-              <el-checkbox v-model="form.enableRsiExtreme">RSI 超买 / 超卖</el-checkbox>
-              <el-checkbox v-model="form.enableKdjCross">KDJ 低位金叉 / 高位死叉</el-checkbox>
-              <el-checkbox v-model="form.enableBollBreakout">布林上下轨突破</el-checkbox>
-              <el-checkbox v-model="form.enableBollSqueeze">布林带极度收口 (Squeeze)</el-checkbox>
-              <el-checkbox v-model="form.enablePocBreakout">VPVR 筹码 POC 突破</el-checkbox>
-              <el-checkbox v-model="form.enableVolumeSpike">放量异动预警</el-checkbox>
-              <el-checkbox v-model="form.enableAlpharsixResonance">行情状态 + 指标共振</el-checkbox>
-              <el-checkbox v-model="form.enableCapitalBomb">⚡ 资金炸弹 / 扫损吸收异动</el-checkbox>
-              <el-checkbox v-model="form.enableKeyLevelBreakout">🎯 强共振关键位突破 (KeyLevel)</el-checkbox>
-              <el-checkbox v-model="form.enableLiquiditySweep">🌊 流动性扫损假突破反转 (EQH/EQL/PDH/PDL)</el-checkbox>
-            </div>
-            <div style="margin-top: 12px; display: flex; align-items: center; gap: 12px; flex-wrap: wrap">
-              <span class="hint-text">强共振关键位最低强度门槛 (strength):</span>
-              <el-input-number v-model="form.keyLevelMinStrength" :min="0" :max="100" size="small" style="width: 110px" />
-              <span class="hint-text">默认 4（仅触发多因子叠加的高权重阻力/支撑带）</span>
-            </div>
-          </el-card>
-
-          <el-card shadow="never" class="sub-card" style="margin-top: 12px">
-            <template #header><span>夜间 / 静音免打扰时段（北京时间 UTC+8，仅静默外部 Webhook/Telegram 推送）</span></template>
-            <div style="display: flex; align-items: center; gap: 16px; flex-wrap: wrap">
-              <el-switch v-model="form.quietHoursEnabled" active-text="开启免打扰" inactive-text="全天候推送" />
-              <div style="display: flex; align-items: center; gap: 6px; font-size: 12.5px">
-                <span>开始小时</span>
-                <el-input-number v-model="form.quietHoursStartBjt" :min="0" :max="23" size="small" :disabled="!form.quietHoursEnabled" style="width: 90px" />
-                <span>:00 至 结束小时</span>
-                <el-input-number v-model="form.quietHoursEndBjt" :min="0" :max="23" size="small" :disabled="!form.quietHoursEnabled" style="width: 90px" />
-                <span>:00 (支持跨午夜如 23→7)</span>
-              </div>
-              <el-checkbox v-model="form.quietHoursAllowHigh" :disabled="!form.quietHoursEnabled">
-                静音期仍放行 HIGH 级核心信号
-              </el-checkbox>
-            </div>
-          </el-card>
-
-          <el-card shadow="never" class="sub-card" style="margin-top: 12px">
-            <template #header>
-              <div class="card-hdr">
-                <span>外部 Webhook 通道（单一真源：数据与通道）</span>
-                <el-button
-                  size="small"
-                  type="primary"
-                  plain
-                  @click="router.push({ path: '/external-sources', query: { tab: 'webhooks' } })"
-                >
-                  去管理 Webhook 通道 →
-                </el-button>
-              </div>
-            </template>
-            <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px">
-              <el-tag :type="form.webhookEnabled ? 'success' : 'info'" size="small" effect="plain">
-                基础通道: {{ form.webhookEnabled ? '已启用' : '未启用' }}
-              </el-tag>
-              <el-tag
-                v-for="ch in webhookChannels"
-                :key="ch.id"
-                size="small"
-                :type="ch.enabled ? 'success' : 'info'"
-                effect="plain"
-              >
-                {{ ch.name }} ({{ ch.type || 'WEBHOOK' }} · {{ ch.enabled ? '已启用' : '已停用' }})
-              </el-tag>
-              <span v-if="webhookChannels.length === 0" class="hint-text">尚未在外部接入中心配置多渠道 Webhook</span>
-            </div>
-            <div class="hint-text">
-              所有外部推送均统一由「系统设置 → 数据与通道 → Webhook 通道」维护，并自动遵循监控品种、冷却去重、BJT 免打扰与 HALT 熔断静默红线。
-            </div>
-          </el-card>
+          <AlertRulesConfigTab
+            v-model:alert-popup-enabled="store.alertPopupEnabled"
+            v-model:alert-sound-enabled="store.alertSoundEnabled"
+            :form="form"
+            :webhook-channels="webhookChannels"
+            :desktop-notify-enabled="store.desktopNotifyEnabled"
+            @toggle-desktop-notify="(v) => store.toggleDesktopNotify(v)"
+            @test-chime="store.playAlertChime(true)"
+            @manage-webhooks="router.push({ path: '/external-sources', query: { tab: 'webhooks' } })"
+          />
         </el-tab-pane>
 
         <!-- TAB 3: ALERT MESSAGE LOG -->
         <el-tab-pane :label="`实时消息流 (${filteredAlertLog.length})`" name="history">
-          <div class="filter-bar">
-            <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center">
-              <el-select v-model="logSym" size="small" style="width: 120px">
-                <el-option label="全部品种" value="ALL" />
-                <el-option v-for="s in logSymbolOptions" :key="s" :label="s" :value="s" />
-              </el-select>
-              <el-select v-model="logTf" size="small" style="width: 110px">
-                <el-option label="全部周期" value="ALL" />
-                <el-option v-for="tf in TFS" :key="tf" :label="tfLabel(tf)" :value="tf" />
-              </el-select>
-              <el-select v-model="logSev" size="small" style="width: 110px">
-                <el-option label="全部级别" value="ALL" />
-                <el-option label="HIGH" value="HIGH" />
-                <el-option label="MEDIUM" value="MEDIUM" />
-                <el-option label="INFO" value="INFO" />
-              </el-select>
-              <el-select v-model="logCat" size="small" style="width: 125px">
-                <el-option label="全部类型" value="ALL" />
-                <el-option label="趋势均线" value="TREND" />
-                <el-option label="MACD动能" value="MOMENTUM" />
-                <el-option label="超买超卖" value="OSCILLATOR" />
-                <el-option label="布林波动" value="VOLATILITY" />
-                <el-option label="量价筹码" value="VOLUME" />
-                <el-option label="资金炸弹" value="ORDER_FLOW" />
-                <el-option label="关键位/扫损" value="KEY_LEVEL" />
-                <el-option label="自定义预警" value="CUSTOM_ALERT" />
-                <el-option label="状态共振" value="RESONANCE" />
-              </el-select>
-              <el-input
-                v-model="logKeyword"
-                size="small"
-                placeholder="搜索标题/详情"
-                clearable
-                style="width: 170px"
-              />
-              <el-checkbox v-model="logOnlyMonitored">仅显示已开启提醒品种</el-checkbox>
-            </div>
-            <el-button
-              size="small"
-              :disabled="store.unreadAlertCount === 0"
-              @click="store.markAlertsRead()"
-            >
-              全部标为已读 ({{ store.unreadAlertCount }})
-            </el-button>
-          </div>
-
-          <el-table :data="filteredAlertLog" stripe size="small" max-height="480" empty-text="暂无符合条件的提醒消息">
-            <el-table-column label="北京时间 (UTC+8)" width="145">
-              <template #default="{ row }"><code class="mono">{{ formatBjt(row.utcTimestampMs) }}</code></template>
-            </el-table-column>
-            <el-table-column label="级别" width="85">
-              <template #default="{ row }">
-                <el-tag
-                  size="small"
-                  effect="dark"
-                  :type="row.severity === 'HIGH' ? 'danger' : (row.severity === 'MEDIUM' ? 'warning' : 'info')"
-                >
-                  {{ row.severity }}
-                </el-tag>
-              </template>
-            </el-table-column>
-            <el-table-column label="品种 / 周期" width="125">
-              <template #default="{ row }">
-                <b>{{ row.symbol }}</b> · {{ tfLabel(row.timeframe) }}
-              </template>
-            </el-table-column>
-            <el-table-column prop="title" label="信号标题" width="185" />
-            <el-table-column label="行情共振" width="105">
-              <template #default="{ row }">
-                <el-tag size="small" :type="row.alpharsixAligned ? 'success' : 'info'" effect="plain">
-                  {{ row.alpharsixAligned ? '顺势共振' : row.alpharsixContext }}
-                </el-tag>
-              </template>
-            </el-table-column>
-            <el-table-column prop="message" label="触发详情" min-width="250" />
-            <el-table-column label="处理状态" width="95" align="center">
-              <template #default="{ row }">
-                <el-tag
-                  v-if="alertStateOf(row.alertId)?.status === 'ACKNOWLEDGED'"
-                  size="small"
-                  type="success"
-                  effect="plain"
-                >已确认</el-tag>
-                <el-tag
-                  v-else-if="alertStateOf(row.alertId)?.status === 'DISMISSED'"
-                  size="small"
-                  type="info"
-                  effect="plain"
-                >已忽略</el-tag>
-                <span v-else class="hint-text">待处理</span>
-              </template>
-            </el-table-column>
-            <el-table-column label="操作" width="165" fixed="right">
-              <template #default="{ row }">
-                <el-button link type="primary" size="small" @click="openChart(row.symbol, row.timeframe)">K线</el-button>
-                <el-button
-                  v-if="alertStateOf(row.alertId)?.status !== 'ACKNOWLEDGED'"
-                  link
-                  type="success"
-                  size="small"
-                  @click="setAlertLifecycle(row.alertId, 'ACKNOWLEDGED')"
-                >确认</el-button>
-                <el-button
-                  v-if="alertStateOf(row.alertId)?.status !== 'DISMISSED'"
-                  link
-                  type="info"
-                  size="small"
-                  @click="setAlertLifecycle(row.alertId, 'DISMISSED')"
-                >忽略</el-button>
-              </template>
-            </el-table-column>
-          </el-table>
+          <AlertHistoryLogTab
+            v-model:log-sym="logSym"
+            v-model:log-tf="logTf"
+            v-model:log-sev="logSev"
+            v-model:log-cat="logCat"
+            v-model:log-keyword="logKeyword"
+            v-model:log-only-monitored="logOnlyMonitored"
+            :alerts="filteredAlertLog"
+            :alert-states="store.alertStates"
+            :log-symbol-options="logSymbolOptions"
+            :unread-alert-count="store.unreadAlertCount"
+            @mark-all-read="store.markAlertsRead()"
+            @open-chart="openChart"
+            @set-lifecycle="setAlertLifecycle"
+          />
         </el-tab-pane>
 
         <!-- TAB 4: CUSTOM USER PRICE / CONDITION ALERTS -->
         <el-tab-pane :label="`条件预警 (${store.customAlertRules.length})`" name="custom">
-          <div class="filter-bar">
-            <span class="hint-text">
-              支持价格突破/跌破、8 周期共振分达标、进入特定状态或解除 HALT 熔断预警（也可在 K 线图顶部点击「设置价位预警」一键落点）
-            </span>
-            <div style="display: flex; gap: 8px">
-              <el-button size="small" @click="store.refreshCustomAlerts()">刷新规则</el-button>
-              <el-button size="small" type="primary" @click="openCreateCustomRule">+ 新建自定义预警</el-button>
-            </div>
-          </div>
-
-          <el-table :data="store.customAlertRules" stripe size="small" empty-text="尚未配置自定义预警，点击右上角「+ 新建自定义预警」">
-            <el-table-column label="启用" width="75" align="center">
-              <template #default="{ row }">
-                <el-switch :model-value="Boolean(row.enabled)" size="small" @change="(v: any) => toggleCustomRule(row, Boolean(v))" />
-              </template>
-            </el-table-column>
-            <el-table-column prop="symbol" label="品种" width="95">
-              <template #default="{ row }"><b class="mono">{{ row.symbol }}</b></template>
-            </el-table-column>
-            <el-table-column label="触发条件" min-width="200">
-              <template #default="{ row }">
-                <el-tag size="small" effect="plain" style="margin-right: 6px">{{ customCondLabel(row.conditionType) }}</el-tag>
-                <b class="mono">
-                  {{ row.conditionType === 'ALPHARSIX_ENTER' ? row.targetAlpharsix : (row.conditionType === 'HALT_EXIT' ? 'HALT → 恢复' : row.threshold) }}
-                </b>
-                <span class="hint-text" style="margin-left: 6px">({{ tfLabel(row.timeframe || 'H1') }})</span>
-              </template>
-            </el-table-column>
-            <el-table-column label="模式 / 冷却" width="130">
-              <template #default="{ row }">
-                <el-tag size="small" :type="row.oneShot ? 'warning' : 'success'" effect="plain">
-                  {{ row.oneShot ? '单次触发' : `循环(${row.cooldownSec}s)` }}
-                </el-tag>
-              </template>
-            </el-table-column>
-            <el-table-column label="已触发" width="95" align="center">
-              <template #default="{ row }">
-                <span class="mono">{{ row.triggerCount || 0 }} 次</span>
-              </template>
-            </el-table-column>
-            <el-table-column prop="note" label="备注" min-width="170" />
-            <el-table-column label="操作" width="125" fixed="right">
-              <template #default="{ row }">
-                <el-button link type="primary" size="small" @click="openEditCustomRule(row)">编辑</el-button>
-                <el-button link type="danger" size="small" @click="removeCustomRule(row.id)">删除</el-button>
-              </template>
-            </el-table-column>
-          </el-table>
+          <AlertCustomRulesTab
+            :rules="customAlertRulesList"
+            @refresh="store.refreshCustomAlerts()"
+            @create="openCreateCustomRule"
+            @toggle="toggleCustomRule"
+            @edit="openEditCustomRule"
+            @remove="removeCustomRule"
+          />
         </el-tab-pane>
 
         <!-- TAB 5: ALERT RULE HISTORICAL QUALITY LEADERBOARD -->
         <el-tab-pane label="规则胜率榜" name="quality">
-          <div v-if="!qualityReport || qualityReport.totalAlertsEvaluated === 0">
-            <el-empty description="当前活跃批次尚无已评估的历史提醒统计，请执行一次回测或行情同步后刷新" />
-          </div>
-          <template v-else>
-            <div class="kpi-grid" style="margin-bottom: 12px">
-              <div class="kpi-box">
-                <div class="kpi-label">已评估方向性信号总数</div>
-                <div class="kpi-val">{{ qualityReport.totalAlertsEvaluated }}</div>
-                <div class="kpi-sub">前瞻 H 根 Bar 客观胜率与 MFE/MAE 评估</div>
-              </div>
-              <div class="kpi-box">
-                <div class="kpi-label">整体方向胜率</div>
-                <div class="kpi-val" :style="{ color: qualityReport.overallWinRate >= 0.52 ? 'var(--apple-green)' : 'var(--apple-orange)' }">
-                  {{ (qualityReport.overallWinRate * 100).toFixed(1) }}%
-                </div>
-                <div class="kpi-sub">全部启用规则综合命中率</div>
-              </div>
-              <div class="kpi-box">
-                <div class="kpi-label">Alpharsix 顺势过滤胜率</div>
-                <div class="kpi-val" style="color: var(--apple-green)">
-                  {{ (qualityReport.overallAlignedWinRate * 100).toFixed(1) }}%
-                </div>
-                <div class="kpi-sub">与行情状态同向共振的信号胜率</div>
-              </div>
-              <div class="kpi-box">
-                <div class="kpi-label">逆势 / 未共振信号胜率</div>
-                <div class="kpi-val" style="color: var(--text-secondary)">
-                  {{ (qualityReport.overallUnalignedWinRate * 100).toFixed(1) }}%
-                </div>
-                <div class="kpi-sub">
-                  过滤增益: {{ ((qualityReport.overallAlignedWinRate - qualityReport.overallUnalignedWinRate) * 100).toFixed(1) }} pp
-                </div>
-              </div>
-            </div>
-
-            <el-table :data="qualityReport.byAlertType || []" stripe size="small" max-height="460">
-              <el-table-column prop="alertType" label="规则类型" min-width="210">
-                <template #default="{ row }"><code class="mono">{{ row.alertType }}</code></template>
-              </el-table-column>
-              <el-table-column prop="category" label="分类" width="110" />
-              <el-table-column prop="evaluatedCount" label="样本数" width="80" align="center" />
-              <el-table-column label="方向胜率" width="95" align="right">
-                <template #default="{ row }">
-                  <b class="mono" :style="{ color: row.winRate >= 0.55 ? 'var(--apple-green)' : (row.winRate < 0.45 ? 'var(--apple-red)' : 'inherit') }">
-                    {{ (row.winRate * 100).toFixed(1) }}%
-                  </b>
-                </template>
-              </el-table-column>
-              <el-table-column label="前瞻均收益 (ATR)" width="130" align="right">
-                <template #default="{ row }">
-                  <span class="mono" :style="{ color: row.avgForwardRetAtr >= 0 ? 'var(--apple-green)' : 'var(--apple-red)' }">
-                    {{ row.avgForwardRetAtr >= 0 ? '+' : '' }}{{ row.avgForwardRetAtr.toFixed(3) }}
-                  </span>
-                </template>
-              </el-table-column>
-              <el-table-column label="均值 MFE / MAE (ATR)" width="155" align="right">
-                <template #default="{ row }">
-                  <span class="mono">+{{ row.avgMfeAtr.toFixed(2) }} / -{{ row.avgMaeAtr.toFixed(2) }}</span>
-                </template>
-              </el-table-column>
-              <el-table-column label="顺势胜率 / 过滤增益" width="165" align="right">
-                <template #default="{ row }">
-                  <span class="mono">
-                    {{ row.alignedCount > 0 ? `${(row.alignedWinRate * 100).toFixed(1)}%` : '--' }}
-                    <span v-if="row.alignedCount > 0 && row.unalignedCount > 0" :style="{ color: row.alpharsixFilterLift >= 0 ? 'var(--apple-green)' : 'var(--apple-red)' }">
-                      ({{ row.alpharsixFilterLift >= 0 ? '+' : '' }}{{ (row.alpharsixFilterLift * 100).toFixed(1) }}pp)
-                    </span>
-                  </span>
-                </template>
-              </el-table-column>
-              <el-table-column label="评级" width="75" align="center">
-                <template #default="{ row }">
-                  <el-tag
-                    size="small"
-                    effect="dark"
-                    :type="row.qualityGrade === 'A' ? 'success' : (row.qualityGrade === 'B' ? 'primary' : (row.qualityGrade === 'C' ? 'warning' : (row.qualityGrade === 'D' ? 'danger' : 'info')))"
-                  >
-                    {{ row.qualityGrade }}
-                  </el-tag>
-                </template>
-              </el-table-column>
-            </el-table>
-          </template>
+          <AlertQualityTab :quality-report="qualityReport" />
         </el-tab-pane>
       </el-tabs>
     </el-card>
@@ -658,17 +318,33 @@ import { ref, reactive, computed, onMounted } from 'vue';
 import { useRouter } from 'vue-router';
 import { ElMessage } from 'element-plus';
 import { useAlpharsixStore } from '@/stores/alpharsixStore';
-import { apiRequest, TFS, tfLabel, formatBjt } from '@/api/client';
+import { apiRequest, formatBjt } from '@/api/client';
 import { useUrlTab } from '@/composables/useUrlTab';
+import type { AlertConfig, LiveAlert } from '@/types/alpharsix';
 import CustomAlertDialog from '@/components/CustomAlertDialog.vue';
+import AlertRulesConfigTab from '@/components/alerts/AlertRulesConfigTab.vue';
+import AlertHistoryLogTab from '@/components/alerts/AlertHistoryLogTab.vue';
+import AlertCustomRulesTab from '@/components/alerts/AlertCustomRulesTab.vue';
+import AlertQualityTab from '@/components/alerts/AlertQualityTab.vue';
+import {
+  assetClassLabel,
+  getAlertErrorMessage,
+  severityLabel,
+  type AlertFormState,
+  type AlertInstrumentRow,
+  type AlertQualityReport,
+  type CustomAlertRuleItem,
+  type WebhookChannelSummary
+} from '@/components/alerts/types';
 
 const router = useRouter();
 const store = useAlpharsixStore();
 
 const { activeTab } = useUrlTab(['history', 'custom', 'quality', 'symbols', 'rules'] as const, 'history');
-const webhookChannels = ref<any[]>([]);
+const webhookChannels = ref<WebhookChannelSummary[]>([]);
 const customAlertDialogRef = ref<InstanceType<typeof CustomAlertDialog> | null>(null);
-const qualityReport = computed(() => store.alertQuality);
+const qualityReport = computed<AlertQualityReport | null>(() => (store.alertQuality as AlertQualityReport | null) ?? null);
+const customAlertRulesList = computed<CustomAlertRuleItem[]>(() => store.customAlertRules as CustomAlertRuleItem[]);
 const scopeMode = ref<'all' | 'custom'>('all');
 const symSearch = ref('');
 const assetFilter = ref('ALL');
@@ -685,12 +361,12 @@ const saving = ref(false);
 const savingAndSyncing = ref(false);
 const savedSnapshot = ref('');
 
-const form = reactive({
+const form = reactive<AlertFormState>({
   enabled: true,
   cooldownSec: 300,
   minSeverity: 'INFO',
-  monitoredSymbols: [] as string[],
-  monitoredTimeframes: ['MICRO', 'M5', 'M15', 'M30', 'H1', 'H4'] as string[],
+  monitoredSymbols: [],
+  monitoredTimeframes: ['MICRO', 'M5', 'M15', 'M30', 'H1', 'H4'],
   enableEmaCross: true,
   enableMacdCross: true,
   enableRsiExtreme: true,
@@ -712,7 +388,7 @@ const form = reactive({
   webhookUrl: ''
 });
 
-function buildNormalizedPayload() {
+function buildNormalizedPayload(): AlertFormState {
   return {
     enabled: form.enabled,
     cooldownSec: Number(form.cooldownSec) || 0,
@@ -746,8 +422,8 @@ const isDirty = computed(() => {
   return JSON.stringify(buildNormalizedPayload()) !== savedSnapshot.value;
 });
 
-const allInstrumentRows = computed(() => {
-  const bySym = new Map<string, any>();
+const allInstrumentRows = computed<AlertInstrumentRow[]>(() => {
+  const bySym = new Map<string, { symbol: string; assetClass: string; profile: string }>();
   for (const inst of store.instruments) {
     if (!inst?.symbol) continue;
     const sym = String(inst.symbol).toUpperCase();
@@ -766,7 +442,7 @@ const allInstrumentRows = computed(() => {
   }
 
   const activeSet = new Set(store.activeSymbols.map((s) => s.toUpperCase()));
-  const alertsBySym = new Map<string, any[]>();
+  const alertsBySym = new Map<string, LiveAlert[]>();
   for (const a of store.liveAlerts) {
     const sym = String(a?.symbol || '').toUpperCase();
     if (!sym) continue;
@@ -841,7 +517,6 @@ function toggleSymbol(symbol: string, enabled: boolean) {
   const sym = symbol.toUpperCase();
   if (scopeMode.value === 'all') {
     if (!enabled) {
-      // Transition seamlessly from "all" to "custom" with every other symbol selected
       scopeMode.value = 'custom';
       form.monitoredSymbols = allInstrumentRows.value
         .map((r) => r.symbol)
@@ -857,11 +532,10 @@ function toggleSymbol(symbol: string, enabled: boolean) {
   }
 }
 
-function onScopeModeChange(mode: any) {
+function onScopeModeChange(mode: string | number | boolean | undefined) {
   if (mode === 'all') {
     form.monitoredSymbols = [];
   } else if (form.monitoredSymbols.length === 0) {
-    // Default custom selection to currently active data symbols (or all instruments)
     form.monitoredSymbols = store.activeSymbols.length > 0
       ? [...store.activeSymbols]
       : allInstrumentRows.value.map((r) => r.symbol);
@@ -894,19 +568,6 @@ function clearSelectedSymbols() {
   form.monitoredSymbols = [];
 }
 
-function assetClassLabel(ac: string) {
-  if (ac === 'METAL') return '贵金属';
-  if (ac === 'FX_MAJOR') return '主流直盘';
-  if (ac === 'FX_CROSS') return '交叉盘';
-  return ac || '其他';
-}
-
-function severityLabel(sev: string) {
-  if (sev === 'HIGH') return '仅高优先级 (HIGH)';
-  if (sev === 'MEDIUM') return '中及以上 (MEDIUM+)';
-  return '全部级别 (INFO+)';
-}
-
 function inspectSymbolAlerts(symbol: string) {
   logSym.value = symbol;
   if (!store.isSymbolAlertEnabled(symbol)) {
@@ -918,16 +579,16 @@ function inspectSymbolAlerts(symbol: string) {
 function openChart(sym: string, tf: string) {
   store.selectedChartSymbol = sym;
   store.selectedChartTf = tf;
-  router.push('/chart');
+  void router.push('/chart');
 }
 
-function hydrateForm(alerts: any) {
+function hydrateForm(alerts: AlertConfig | Partial<AlertFormState> | null | undefined) {
   if (!alerts) return;
   form.enabled = alerts.enabled !== false;
   form.cooldownSec = typeof alerts.cooldownSec === 'number' ? alerts.cooldownSec : 300;
   form.minSeverity = alerts.minSeverity || 'INFO';
   form.monitoredSymbols = Array.isArray(alerts.monitoredSymbols)
-    ? alerts.monitoredSymbols.map((s: string) => String(s).toUpperCase())
+    ? alerts.monitoredSymbols.map((s) => String(s).toUpperCase())
     : [];
   form.monitoredTimeframes = Array.isArray(alerts.monitoredTimeframes)
     ? [...alerts.monitoredTimeframes]
@@ -950,7 +611,7 @@ function hydrateForm(alerts: any) {
   form.quietHoursEndBjt = typeof alerts.quietHoursEndBjt === 'number' ? alerts.quietHoursEndBjt : 7;
   form.quietHoursAllowHigh = alerts.quietHoursAllowHigh !== false;
   form.webhookEnabled = Boolean(alerts.webhookEnabled);
-  form.webhookUrl = alerts.webhookUrl || '';
+  form.webhookUrl = typeof alerts.webhookUrl === 'string' ? alerts.webhookUrl : '';
 
   scopeMode.value = form.monitoredSymbols.length === 0 ? 'all' : 'custom';
   savedSnapshot.value = JSON.stringify(buildNormalizedPayload());
@@ -988,8 +649,8 @@ async function saveConfig(andSync: boolean) {
     if (andSync) {
       await store.syncFreeApiNow();
     }
-  } catch (e: any) {
-    ElMessage.error(`保存失败: ${e.message}`);
+  } catch (e: unknown) {
+    ElMessage.error(`保存失败: ${getAlertErrorMessage(e)}`);
   } finally {
     saving.value = false;
     savingAndSyncing.value = false;
@@ -998,52 +659,36 @@ async function saveConfig(andSync: boolean) {
 
 async function loadWebhookChannelsSummary() {
   try {
-    const res = await apiRequest('/external-sources/overview');
+    const res = await apiRequest<{ webhooks?: { channels?: WebhookChannelSummary[] } }>('/external-sources/overview');
     webhookChannels.value = Array.isArray(res?.webhooks?.channels) ? res.webhooks.channels : [];
   } catch {
     webhookChannels.value = [];
   }
 }
 
-function alertStateOf(alertId: string) {
-  return alertId ? store.alertStates?.[alertId] : null;
-}
-
 async function setAlertLifecycle(alertId: string, status: 'ACKNOWLEDGED' | 'DISMISSED') {
   try {
     await store.ackAlerts([alertId], status);
     ElMessage.success(status === 'ACKNOWLEDGED' ? '已确认该条提醒' : '已忽略该条提醒');
-  } catch (e: any) {
-    ElMessage.error(e.message || '状态更新失败');
+  } catch (e: unknown) {
+    ElMessage.error(getAlertErrorMessage(e, '状态更新失败'));
   }
-}
-
-function customCondLabel(type: string) {
-  const map: Record<string, string> = {
-    PRICE_ABOVE: '价格上破',
-    PRICE_BELOW: '价格跌破',
-    ALIGNMENT_ABOVE: '多头共振达标',
-    ALIGNMENT_BELOW: '空头共振达标',
-    ALPHARSIX_ENTER: '进入指定状态',
-    HALT_EXIT: '解除熔断'
-  };
-  return map[type] || type;
 }
 
 function openCreateCustomRule() {
   customAlertDialogRef.value?.open({});
 }
 
-function openEditCustomRule(row: any) {
+function openEditCustomRule(row: CustomAlertRuleItem) {
   customAlertDialogRef.value?.open(row);
 }
 
-async function toggleCustomRule(row: any, enabled: boolean) {
+async function toggleCustomRule(row: CustomAlertRuleItem, enabled: boolean) {
   try {
     await apiRequest(`/alerts/custom/${encodeURIComponent(row.id)}`, 'PUT', { ...row, enabled });
     await store.refreshCustomAlerts();
-  } catch (e: any) {
-    ElMessage.error(e.message || '切换失败');
+  } catch (e: unknown) {
+    ElMessage.error(getAlertErrorMessage(e, '切换失败'));
   }
 }
 
@@ -1052,8 +697,8 @@ async function removeCustomRule(id: string) {
     await apiRequest(`/alerts/custom/${encodeURIComponent(id)}`, 'DELETE');
     ElMessage.success('自定义预警规则已删除');
     await store.refreshCustomAlerts();
-  } catch (e: any) {
-    ElMessage.error(e.message || '删除失败');
+  } catch (e: unknown) {
+    ElMessage.error(getAlertErrorMessage(e, '删除失败'));
   }
 }
 
@@ -1105,27 +750,4 @@ onMounted(async () => {
 }
 
 .latest-brief { display: flex; align-items: center; flex-wrap: wrap; font-size: 12px; }
-
-.rules-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(420px, 1fr));
-  gap: 12px;
-}
-.sub-card { background: var(--bg-subtle) !important; }
-.channel-list { display: flex; flex-direction: column; gap: 12px; }
-.channel-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding-bottom: 10px;
-  border-bottom: 1px solid var(--border-hairline);
-}
-.channel-row:last-child { padding-bottom: 0; border-bottom: none; }
-.ch-title { font-size: 13px; font-weight: 600; color: var(--text-primary); margin-bottom: 2px; }
-
-.form-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
-.tf-checks { display: flex; flex-wrap: wrap; gap: 10px; }
-.rule-switches { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; }
-.webhook-form { display: flex; gap: 14px; align-items: flex-start; flex-wrap: wrap; }
 </style>

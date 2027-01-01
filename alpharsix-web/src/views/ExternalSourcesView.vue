@@ -105,343 +105,58 @@
 
       <!-- TAB 2: MACRO & ECONOMIC CALENDAR SOURCES -->
       <el-tab-pane label="宏观与日历源" name="macro-cal">
-        <div class="tab-body">
-          <div class="section-sub-hdr">跨资产宏观风向源</div>
-          <div class="toolbar-row">
-            <div class="toolbar-left">
-              <el-switch
-                v-model="macroPolicy.autoSwitchEnabled"
-                size="small"
-                active-text="异常自动切换"
-                inactive-text="仅手动切换"
-              />
-              <span class="lbl">缓存 TTL (秒)</span>
-              <el-input-number v-model="macroPolicy.cacheTtlSec" :min="15" :max="3600" :step="15" size="small" style="width: 110px" />
-              <el-button size="small" type="primary" :loading="savingMacroPolicy" @click="saveMacroPolicy">保存策略</el-button>
-            </div>
-            <div class="toolbar-right">
-              <el-button size="small" type="success" plain :loading="refreshingMacro" @click="refreshMacroNow">立即刷新宏观因子</el-button>
-              <el-button size="small" type="primary" @click="openMacroDialog(null)">+ 新增宏观源</el-button>
-            </div>
-          </div>
-
-          <el-table :data="macroSources" stripe size="small" row-key="id">
-            <el-table-column label="优先级" width="74" align="center">
-              <template #default="{ row }"><el-tag size="small" effect="dark" class="mono">P{{ row.priority }}</el-tag></template>
-            </el-table-column>
-            <el-table-column label="数据源名称 / ID" min-width="210">
-              <template #default="{ row }">
-                <div style="display: flex; align-items: center; gap: 6px">
-                  <b>{{ row.name }}</b>
-                  <el-tag v-if="row.active" size="small" type="success" effect="dark">当前活跃</el-tag>
-                </div>
-                <div class="sub-mono mono">{{ row.id }} · {{ row.type }}</div>
-                <div v-if="row.description" class="sub-desc">{{ row.description }}</div>
-              </template>
-            </el-table-column>
-            <el-table-column label="接口地址 / 密钥" min-width="210">
-              <template #default="{ row }">
-                <div class="mono" style="font-size: 11.5px">{{ row.baseUrl }}</div>
-                <div class="sub-desc">
-                  <el-tag v-if="row.apiKeyConfigured" size="small" type="success" effect="plain">Key: {{ row.maskedApiKey }}</el-tag>
-                  <span v-else>免 Key · 超时 {{ row.timeoutSec }}s</span>
-                </div>
-              </template>
-            </el-table-column>
-            <el-table-column label="健康状态" width="180">
-              <template #default="{ row }">
-                <el-tag size="small" effect="dark" :type="healthTagType(row.health?.status)">
-                  {{ healthText(row.health?.status) }}
-                </el-tag>
-                <span v-if="row.health?.latencyMs != null" class="mono" style="margin-left: 6px; font-size: 11.5px">
-                  {{ row.health.latencyMs }}ms
-                </span>
-                <div v-if="row.health?.message" class="sub-desc ellipsis" :title="row.health.message">
-                  {{ row.health.message }}
-                </div>
-              </template>
-            </el-table-column>
-            <el-table-column label="启用" width="68" align="center">
-              <template #default="{ row }">
-                <el-switch :model-value="row.enabled" size="small" @change="(v: any) => toggleMacroEnabled(row, Boolean(v))" />
-              </template>
-            </el-table-column>
-            <el-table-column label="操作" width="245" fixed="right">
-              <template #default="{ row }">
-                <div style="display: flex; gap: 6px">
-                  <el-button v-if="!row.active" size="small" type="primary" :disabled="!row.enabled" @click="switchMacro(row.id)">实时切换</el-button>
-                  <el-tag v-else size="small" type="success" effect="plain">使用中</el-tag>
-                  <el-button size="small" :loading="probingKey === `macro:${row.id}`" @click="probeMacro(row.id)">探测</el-button>
-                  <el-button size="small" @click="openMacroDialog(row)">编辑</el-button>
-                  <el-button size="small" type="danger" plain :disabled="row.active || macroSources.length <= 1" @click="deleteMacro(row)">删除</el-button>
-                </div>
-              </template>
-            </el-table-column>
-          </el-table>
-
-          <el-divider style="margin: 14px 0" />
-          <div class="section-sub-hdr">财经日历外部数据源</div>
-          <div class="toolbar-row">
-            <div class="toolbar-left">
-              <el-switch
-                v-model="calendarPolicy.autoSwitchEnabled"
-                size="small"
-                active-text="异常自动切换"
-                inactive-text="仅手动切换"
-              />
-              <el-switch
-                v-model="calendarPolicy.fallbackToSeedOnFailure"
-                size="small"
-                active-text="失败降级标准模板"
-                inactive-text="不自动填充"
-              />
-              <el-button size="small" type="primary" :loading="savingCalPolicy" @click="saveCalendarPolicy">保存策略</el-button>
-            </div>
-            <div class="toolbar-right">
-              <el-button size="small" type="success" plain :loading="syncingCal" @click="syncCalendarNow">立即同步日历</el-button>
-              <el-button size="small" type="primary" @click="openCalDialog(null)">+ 新增日历源</el-button>
-            </div>
-          </div>
-
-          <el-table :data="calendarSources" stripe size="small" row-key="id">
-            <el-table-column label="优先级" width="74" align="center">
-              <template #default="{ row }"><el-tag size="small" effect="dark" class="mono">P{{ row.priority }}</el-tag></template>
-            </el-table-column>
-            <el-table-column label="日历源名称 / ID" min-width="200">
-              <template #default="{ row }">
-                <div style="display: flex; align-items: center; gap: 6px">
-                  <b>{{ row.name }}</b>
-                  <el-tag v-if="row.active" size="small" type="success" effect="dark">当前活跃</el-tag>
-                </div>
-                <div class="sub-mono mono">{{ row.id }} · {{ row.type }}</div>
-                <div v-if="row.description" class="sub-desc">{{ row.description }}</div>
-              </template>
-            </el-table-column>
-            <el-table-column label="Feed URL 列表" min-width="240">
-              <template #default="{ row }">
-                <div v-for="(u, i) in row.urls" :key="i" class="mono" style="font-size: 11px; color: var(--text-secondary); word-break: break-all">{{ u }}</div>
-              </template>
-            </el-table-column>
-            <el-table-column label="健康状态" width="180">
-              <template #default="{ row }">
-                <el-tag size="small" effect="dark" :type="healthTagType(row.health?.status)">
-                  {{ healthText(row.health?.status) }}
-                </el-tag>
-                <span v-if="row.health?.latencyMs != null" class="mono" style="margin-left: 6px; font-size: 11.5px">
-                  {{ row.health.latencyMs }}ms
-                </span>
-                <div v-if="row.health?.message" class="sub-desc ellipsis" :title="row.health.message">
-                  {{ row.health.message }}
-                </div>
-              </template>
-            </el-table-column>
-            <el-table-column label="启用" width="68" align="center">
-              <template #default="{ row }">
-                <el-switch :model-value="row.enabled" size="small" @change="(v: any) => toggleCalEnabled(row, Boolean(v))" />
-              </template>
-            </el-table-column>
-            <el-table-column label="操作" width="245" fixed="right">
-              <template #default="{ row }">
-                <div style="display: flex; gap: 6px">
-                  <el-button v-if="!row.active" size="small" type="primary" :disabled="!row.enabled" @click="switchCalendar(row.id)">实时切换</el-button>
-                  <el-tag v-else size="small" type="success" effect="plain">使用中</el-tag>
-                  <el-button size="small" :loading="probingKey === `cal:${row.id}`" @click="probeCalendar(row.id)">探测</el-button>
-                  <el-button size="small" @click="openCalDialog(row)">编辑</el-button>
-                  <el-button size="small" type="danger" plain :disabled="row.active || calendarSources.length <= 1" @click="deleteCalendar(row)">删除</el-button>
-                </div>
-              </template>
-            </el-table-column>
-          </el-table>
-        </div>
+        <MacroCalendarSourcesTab
+          :macro-policy="macroPolicy"
+          :calendar-policy="calendarPolicy"
+          :macro-sources="macroSources"
+          :calendar-sources="calendarSources"
+          :saving-macro-policy="savingMacroPolicy"
+          :refreshing-macro="refreshingMacro"
+          :saving-cal-policy="savingCalPolicy"
+          :syncing-cal="syncingCal"
+          :probing-key="probingKey"
+          @save-macro-policy="saveMacroPolicy"
+          @refresh-macro="refreshMacroNow"
+          @open-macro-dialog="openMacroDialog"
+          @toggle-macro="toggleMacroEnabled"
+          @switch-macro="switchMacro"
+          @probe-macro="probeMacro"
+          @delete-macro="deleteMacro"
+          @save-calendar-policy="saveCalendarPolicy"
+          @sync-calendar="syncCalendarNow"
+          @open-calendar-dialog="openCalDialog"
+          @toggle-calendar="toggleCalEnabled"
+          @switch-calendar="switchCalendar"
+          @probe-calendar="probeCalendar"
+          @delete-calendar="deleteCalendar"
+        />
       </el-tab-pane>
 
       <!-- TAB 3: MULTI-CHANNEL WEBHOOKS -->
       <el-tab-pane label="Webhook 通道" name="webhooks">
-        <div class="tab-body">
-          <el-alert
-            v-if="overview?.notificationPersistence?.healthStatus === 'DEGRADED' && overview?.notificationPersistence?.warnings?.length"
-            type="error"
-            show-icon
-            :closable="false"
-            style="margin-bottom: 10px"
-            :title="`通知配置持久化降级警告：${overview.notificationPersistence.warnings.join('；')}`"
-          />
-          <div class="toolbar-row">
-            <div class="toolbar-left">
-              <el-switch
-                :model-value="Boolean(overview?.webhooks?.notifyOnDataSourceFailover)"
-                size="small"
-                active-text="数据源自动故障切换时推送 Webhook 告警"
-                inactive-text="关闭数据源切换告警推送"
-                @change="(v: any) => toggleFailoverWebhook(Boolean(v))"
-              />
-              <el-tag
-                v-if="overview?.notificationPersistence"
-                size="small"
-                :type="overview.notificationPersistence.durableDatabase ? 'success' : 'info'"
-                effect="plain"
-              >
-                {{ overview.notificationPersistence.durableDatabase ? 'PostgreSQL 加密持久化' : '本地 YAML 持久化' }}
-              </el-tag>
-            </div>
-            <div class="toolbar-right">
-              <el-button size="small" type="primary" @click="openWebhookDialog(null)">+ 新增 Webhook 通道</el-button>
-            </div>
-          </div>
-
-          <el-table :data="webhookChannels" stripe size="small" row-key="id">
-            <el-table-column label="通道名称 / ID" min-width="200">
-              <template #default="{ row }">
-                <div><b>{{ row.name }}</b></div>
-                <div class="sub-mono mono">{{ row.id }}</div>
-                <div v-if="row.description" class="sub-desc">{{ row.description }}</div>
-              </template>
-            </el-table-column>
-            <el-table-column label="平台" width="105">
-              <template #default="{ row }"><el-tag size="small" effect="plain">{{ row.provider }}</el-tag></template>
-            </el-table-column>
-            <el-table-column label="Webhook 地址 / 签名" min-width="220">
-              <template #default="{ row }">
-                <div class="mono" style="font-size: 11px; color: var(--text-secondary); word-break: break-all">
-                  {{ row.url || (row.urlEnv ? `环境变量: ${row.urlEnv}` : '(未配置 URL)') }}
-                </div>
-                <div class="sub-desc">
-                  <el-tag v-if="row.secretConfigured" size="small" type="success" effect="plain">加签 Secret: {{ row.maskedSecret }}</el-tag>
-                  <span v-else>未配置加签 Secret</span>
-                </div>
-              </template>
-            </el-table-column>
-            <el-table-column label="订阅事件" width="210">
-              <template #default="{ row }">
-                <div style="display: flex; gap: 4px; flex-wrap: wrap">
-                  <el-tag v-if="row.notifyAlerts" size="small" type="primary" effect="dark">指标提醒</el-tag>
-                  <el-tag v-if="row.notifyBriefings" size="small" type="success" effect="dark">三盘前瞻</el-tag>
-                  <el-tag v-if="row.notifyFailover" size="small" type="warning" effect="dark">切源故障</el-tag>
-                </div>
-              </template>
-            </el-table-column>
-            <el-table-column label="状态" width="140">
-              <template #default="{ row }">
-                <el-tag size="small" effect="dark" :type="healthTagType(row.health?.status)">
-                  {{ healthText(row.health?.status) }}
-                </el-tag>
-                <div v-if="row.health?.message" class="sub-desc ellipsis">{{ row.health.message }}</div>
-              </template>
-            </el-table-column>
-            <el-table-column label="启用" width="68" align="center">
-              <template #default="{ row }">
-                <el-switch :model-value="row.enabled" size="small" @change="(v: any) => toggleWebhookEnabled(row, Boolean(v))" />
-              </template>
-            </el-table-column>
-            <el-table-column label="操作" width="210" fixed="right">
-              <template #default="{ row }">
-                <div style="display: flex; gap: 6px">
-                  <el-button size="small" type="success" plain :loading="probingKey === `wh:${row.id}`" @click="testWebhook(row.id)">测试推送</el-button>
-                  <el-button size="small" @click="openWebhookDialog(row)">编辑</el-button>
-                  <el-button size="small" type="danger" plain @click="deleteWebhook(row)">删除</el-button>
-                </div>
-              </template>
-            </el-table-column>
-          </el-table>
-        </div>
+        <WebhookChannelsTab
+          :channels="webhookChannels"
+          :notify-on-data-source-failover="Boolean(overview?.webhooks?.notifyOnDataSourceFailover)"
+          :notification-persistence="overview?.notificationPersistence"
+          :probing-key="probingKey"
+          @toggle-failover="toggleFailoverWebhook"
+          @open-dialog="openWebhookDialog"
+          @toggle-enabled="toggleWebhookEnabled"
+          @test-channel="testWebhook"
+          @delete-channel="deleteWebhook"
+        />
       </el-tab-pane>
 
       <!-- TAB 6: GLOBAL OUTBOUND PROXY & NETWORK -->
       <el-tab-pane label="出网代理" name="proxy">
-        <div class="tab-body">
-          <div class="proxy-grid">
-            <el-form label-position="top" size="small" style="max-width: 680px">
-              <div class="form-row-2">
-                <el-form-item label="全局出网代理模式">
-                  <el-select v-model="proxyForm.mode" style="width: 100%">
-                    <el-option label="ENV（继承容器 HTTP_PROXY / HTTPS_PROXY）" value="ENV" />
-                    <el-option label="CUSTOM（使用下方自定义代理地址）" value="CUSTOM" />
-                    <el-option label="DIRECT（强制全模块直连）" value="DIRECT" />
-                  </el-select>
-                </el-form-item>
-                <el-form-item label="默认连接超时 (秒)">
-                  <el-input-number v-model="proxyForm.connectTimeoutSec" :min="2" :max="60" style="width: 100%" />
-                </el-form-item>
-              </div>
-              <el-form-item v-if="proxyForm.mode === 'CUSTOM'" label="主代理地址 (Proxy URL)">
-                <el-input v-model="proxyForm.proxyUrl" placeholder="http://127.0.0.1:7897" />
-              </el-form-item>
-              <el-form-item v-if="proxyForm.mode !== 'DIRECT'" label="多代理备选节点池 (Proxy Pool，每行一个，主节点故障自动顺延切换)">
-                <el-input
-                  v-model="proxyForm.proxyPoolText"
-                  type="textarea"
-                  :rows="3"
-                  class="mono"
-                  placeholder="http://127.0.0.1:7897&#10;http://127.0.0.1:7898&#10;http://127.0.0.1:10809"
-                />
-              </el-form-item>
-              <div v-if="proxyForm.mode !== 'DIRECT'" class="form-row-2" style="margin-bottom: 10px">
-                <el-switch
-                  v-model="proxyForm.autoFailoverProxy"
-                  size="small"
-                  active-text="代理故障自动切节点池"
-                  inactive-text="固定单代理"
-                />
-                <el-switch
-                  v-model="proxyForm.fallbackDirectOnProxyFailure"
-                  size="small"
-                  active-text="全代理失效时尝试直连"
-                  inactive-text="全代理失效即报错"
-                />
-              </div>
-              <el-form-item label="直连白名单 NO_PROXY（逗号分隔，自动始终放行 localhost / 127.0.0.1 及国内源）">
-                <el-input v-model="proxyForm.noProxyText" placeholder="localhost, 127.0.0.1, ::1, eastmoney.com, sina.com.cn" />
-              </el-form-item>
-              <el-form-item label="网络连通性探测目标 URL">
-                <el-input v-model="proxyForm.testUrl" />
-              </el-form-item>
-              <div style="display: flex; gap: 10px">
-                <el-button type="primary" :loading="savingProxy" @click="saveProxy">保存并热生效（全模块共享）</el-button>
-                <el-button type="success" plain :loading="testingProxy" @click="runProxyTest">测试代理连通性</el-button>
-              </div>
-            </el-form>
-
-            <div class="proxy-info-card">
-              <div class="proxy-info-title">当前运行时网络状态</div>
-              <el-descriptions :column="1" border size="small">
-                <el-descriptions-item label="生效模式">
-                  <el-tag size="small" effect="dark">{{ overview?.proxy?.mode || 'ENV' }}</el-tag>
-                </el-descriptions-item>
-                <el-descriptions-item label="当前生效代理">
-                  <code class="mono">{{ overview?.proxy?.effectiveProxyUrl || '(DIRECT 直连)' }}</code>
-                </el-descriptions-item>
-                <el-descriptions-item label="容器环境变量">
-                  <code class="mono">{{ overview?.proxy?.envHttpProxy || '(未设置)' }}</code>
-                </el-descriptions-item>
-                <el-descriptions-item label="代理节点池状态">
-                  <template v-if="overview?.proxy?.poolStatus?.length">
-                    <div v-for="(node, idx) in overview.proxy.poolStatus" :key="idx" style="display: flex; align-items: center; gap: 6px; margin-bottom: 4px">
-                      <el-tag size="small" :type="node.healthy ? 'success' : 'danger'" effect="dark">
-                        {{ node.active ? '当前' : (node.healthy ? '备用' : '异常') }}
-                      </el-tag>
-                      <code class="mono" style="font-size: 11px">{{ node.url }}</code>
-                      <span v-if="node.lastLatencyMs != null" class="mono" style="font-size: 11px; color: var(--text-tertiary)">{{ node.lastLatencyMs }}ms</span>
-                    </div>
-                  </template>
-                  <span v-else class="sub-desc">未配置多节点池（国内源与本机 MT5 自动直连）</span>
-                </el-descriptions-item>
-                <el-descriptions-item label="最近探测结果">
-                  <template v-if="overview?.proxy?.lastTest">
-                    <el-tag size="small" effect="dark" :type="overview.proxy.lastTest.ok ? 'success' : 'danger'">
-                      {{ overview.proxy.lastTest.ok ? '连通正常' : '连接异常' }}
-                    </el-tag>
-                    <span class="mono" style="margin-left: 6px">{{ overview.proxy.lastTest.latencyMs }}ms</span>
-                    <div class="sub-desc">{{ overview.proxy.lastTest.message }}</div>
-                  </template>
-                  <span v-else class="sub-desc">尚未探测</span>
-                </el-descriptions-item>
-              </el-descriptions>
-              <div class="sub-desc" style="margin-top: 10px">
-                修改代理模式后，K 线适配器、跨资产宏观源、财经日历源及 Webhook 推送客户端将立即共享新配置生效，无需重启 Docker 容器。
-              </div>
-            </div>
-          </div>
-        </div>
+        <ProxyConfigTab
+          :proxy-form="proxyForm"
+          :proxy-overview="overview?.proxy"
+          :saving-proxy="savingProxy"
+          :testing-proxy="testingProxy"
+          @save="saveProxy"
+          @test="runProxyTest"
+        />
       </el-tab-pane>
     </el-tabs>
 
@@ -469,126 +184,20 @@
       </el-table>
     </el-card>
 
-    <!-- DIALOG: MACRO SOURCE -->
-    <el-dialog v-model="macroDlgOpen" :title="macroEditMode ? `编辑宏观源: ${macroForm.id}` : '新增宏观风向源'" width="560px">
-      <el-form :model="macroForm" label-position="top" size="small">
-        <div class="form-row-2">
-          <el-form-item label="源 ID" required><el-input v-model="macroForm.id" :disabled="macroEditMode" placeholder="如 custom-macro" /></el-form-item>
-          <el-form-item label="显示名称" required><el-input v-model="macroForm.name" /></el-form-item>
-          <el-form-item label="类型">
-            <el-select v-model="macroForm.type" style="width: 100%">
-              <el-option label="EASTMONEY (国内免代理直连)" value="EASTMONEY" />
-              <el-option label="YAHOO_FINANCE (海外代理)" value="YAHOO_FINANCE" />
-              <el-option label="CUSTOM_HTTP" value="CUSTOM_HTTP" />
-            </el-select>
-          </el-form-item>
-          <el-form-item label="优先级"><el-input-number v-model="macroForm.priority" :min="1" :max="999" style="width: 100%" /></el-form-item>
-        </div>
-        <div class="form-row-2">
-          <el-form-item label="Base URL" required><el-input v-model="macroForm.baseUrl" placeholder="https://push2his.eastmoney.com" /></el-form-item>
-          <el-form-item label="路由策略">
-            <el-select v-model="macroForm.proxyPolicy" style="width: 100%">
-              <el-option label="DIRECT（国内直连）" value="DIRECT" />
-              <el-option label="PROXY（走代理池）" value="PROXY" />
-              <el-option label="AUTO（自动）" value="AUTO" />
-            </el-select>
-          </el-form-item>
-        </div>
-        <div class="form-row-2">
-          <el-form-item label="Bearer Token / API Key（独立落盘 secrets）">
-            <el-input v-model="macroForm.apiKey" type="password" show-password placeholder="留空保持不变" />
-          </el-form-item>
-          <el-form-item label="超时 (秒)"><el-input-number v-model="macroForm.timeoutSec" :min="2" :max="60" style="width: 100%" /></el-form-item>
-        </div>
-        <el-form-item label="备注"><el-input v-model="macroForm.description" /></el-form-item>
-        <el-form-item label="因子代码映射（可选，每行如 DXY=DX-Y.NYB）">
-          <el-input v-model="macroForm.overridesText" type="textarea" :rows="2" class="mono" />
-        </el-form-item>
-        <el-switch v-model="macroForm.enabled" active-text="启用" inactive-text="禁用" />
-      </el-form>
-      <template #footer>
-        <el-button @click="macroDlgOpen = false">取消</el-button>
-        <el-button type="primary" @click="saveMacroSource">保存</el-button>
-      </template>
-    </el-dialog>
-
-    <!-- DIALOG: CALENDAR SOURCE -->
-    <el-dialog v-model="calDlgOpen" :title="calEditMode ? `编辑财经日历源: ${calForm.id}` : '新增财经日历源'" width="560px">
-      <el-form :model="calForm" label-position="top" size="small">
-        <div class="form-row-2">
-          <el-form-item label="源 ID" required><el-input v-model="calForm.id" :disabled="calEditMode" placeholder="如 custom-calendar" /></el-form-item>
-          <el-form-item label="显示名称" required><el-input v-model="calForm.name" /></el-form-item>
-          <el-form-item label="类型">
-            <el-select v-model="calForm.type" style="width: 100%">
-              <el-option label="FOREX_FACTORY_JSON" value="FOREX_FACTORY_JSON" />
-              <el-option label="MT5_LOCAL (本机 MT5 原生日历)" value="MT5_LOCAL" />
-              <el-option label="CUSTOM_JSON" value="CUSTOM_JSON" />
-            </el-select>
-          </el-form-item>
-          <el-form-item label="优先级"><el-input-number v-model="calForm.priority" :min="1" :max="999" style="width: 100%" /></el-form-item>
-        </div>
-        <el-form-item v-if="calForm.type !== 'MT5_LOCAL'" label="Feed URL 列表（每行一个 JSON 地址）" required>
-          <el-input v-model="calForm.urlsText" type="textarea" :rows="3" class="mono" placeholder="https://..." />
-        </el-form-item>
-        <div class="form-row-2">
-          <el-form-item label="路由策略">
-            <el-select v-model="calForm.proxyPolicy" style="width: 100%">
-              <el-option label="DIRECT（本地/国内直连）" value="DIRECT" />
-              <el-option label="PROXY（走代理池）" value="PROXY" />
-              <el-option label="AUTO（自动）" value="AUTO" />
-            </el-select>
-          </el-form-item>
-          <el-form-item label="超时 (秒)"><el-input-number v-model="calForm.timeoutSec" :min="2" :max="60" style="width: 100%" /></el-form-item>
-        </div>
-        <el-form-item label="Bearer Token（可选，独立落盘 secrets）">
-          <el-input v-model="calForm.apiKey" type="password" show-password placeholder="留空保持不变" />
-        </el-form-item>
-        <el-form-item label="备注"><el-input v-model="calForm.description" /></el-form-item>
-        <el-switch v-model="calForm.enabled" active-text="启用" inactive-text="禁用" />
-      </el-form>
-      <template #footer>
-        <el-button @click="calDlgOpen = false">取消</el-button>
-        <el-button type="primary" @click="saveCalSource">保存</el-button>
-      </template>
-    </el-dialog>
-
-    <!-- DIALOG: WEBHOOK CHANNEL -->
-    <el-dialog v-model="whDlgOpen" :title="whEditMode ? `编辑 Webhook 通道: ${whForm.id}` : '新增 Webhook 推送通道'" width="560px">
-      <el-form :model="whForm" label-position="top" size="small">
-        <div class="form-row-2">
-          <el-form-item label="通道 ID" required><el-input v-model="whForm.id" :disabled="whEditMode" placeholder="如 dingtalk-ops" /></el-form-item>
-          <el-form-item label="显示名称" required><el-input v-model="whForm.name" /></el-form-item>
-          <el-form-item label="推送平台">
-            <el-select v-model="whForm.provider" style="width: 100%">
-              <el-option label="通用 JSON (GENERIC)" value="GENERIC" />
-              <el-option label="钉钉机器人 (DINGTALK)" value="DINGTALK" />
-              <el-option label="飞书机器人 (FEISHU)" value="FEISHU" />
-              <el-option label="企业微信 (WECOM)" value="WECOM" />
-              <el-option label="Telegram 机器人 (TELEGRAM)" value="TELEGRAM" />
-              <el-option label="SMTP 邮件推送 (SMTP)" value="SMTP" />
-            </el-select>
-          </el-form-item>
-          <el-form-item label="URL 环境变量兜底名"><el-input v-model="whForm.urlEnv" placeholder="可选，如 ALERT_WEBHOOK_URL" /></el-form-item>
-        </div>
-        <el-form-item label="Webhook / SMTP URL"><el-input v-model="whForm.url" placeholder="钉钉/飞书/TG URL，或 smtps://smtp.qq.com:465?from=a@qq.com&to=b@qq.com" /></el-form-item>
-        <el-form-item label="加签密钥 Secret / Telegram Chat ID / SMTP 授权码（可选，独立落盘 external-secrets.local.yaml）">
-          <el-input v-model="whForm.secret" type="password" show-password placeholder="留空保持不变" />
-        </el-form-item>
-        <el-form-item label="订阅推送范围">
-          <div style="display: flex; gap: 14px">
-            <el-checkbox v-model="whForm.notifyAlerts">技术指标提醒</el-checkbox>
-            <el-checkbox v-model="whForm.notifyBriefings">三盘 AI 前瞻</el-checkbox>
-            <el-checkbox v-model="whForm.notifyFailover">数据源故障切换告警</el-checkbox>
-          </div>
-        </el-form-item>
-        <el-form-item label="备注"><el-input v-model="whForm.description" /></el-form-item>
-        <el-switch v-model="whForm.enabled" active-text="启用" inactive-text="禁用" />
-      </el-form>
-      <template #footer>
-        <el-button @click="whDlgOpen = false">取消</el-button>
-        <el-button type="primary" @click="saveWebhookChannel">保存</el-button>
-      </template>
-    </el-dialog>
+    <ExternalSourceDialogs
+      v-model:macro-dlg-open="macroDlgOpen"
+      v-model:cal-dlg-open="calDlgOpen"
+      v-model:wh-dlg-open="whDlgOpen"
+      :macro-edit-mode="macroEditMode"
+      :macro-form="macroForm"
+      :cal-edit-mode="calEditMode"
+      :cal-form="calForm"
+      :wh-edit-mode="whEditMode"
+      :wh-form="whForm"
+      @save-macro="saveMacroSource"
+      @save-calendar="saveCalSource"
+      @save-webhook="saveWebhookChannel"
+    />
   </div>
 </template>
 
@@ -601,13 +210,31 @@ import { useAlpharsixStore } from '@/stores/alpharsixStore';
 import { useUrlTab } from '@/composables/useUrlTab';
 import KlineSourcesTab from '@/components/external-sources/KlineSourcesTab.vue';
 import NewsSourcesTab from '@/components/external-sources/NewsSourcesTab.vue';
-import { healthDotClass as dotClass, healthTagType, healthLabel as healthText } from '@/utils/healthStatus';
+import MacroCalendarSourcesTab from '@/components/external-sources/MacroCalendarSourcesTab.vue';
+import WebhookChannelsTab from '@/components/external-sources/WebhookChannelsTab.vue';
+import ProxyConfigTab from '@/components/external-sources/ProxyConfigTab.vue';
+import ExternalSourceDialogs from '@/components/external-sources/ExternalSourceDialogs.vue';
+import {
+  getErrorMessage,
+  type CalendarFormState,
+  type CalendarSourceItem,
+  type ExternalSourcesOverview,
+  type FailoverLogEntry,
+  type FullHealthCheckResult,
+  type MacroFormState,
+  type MacroSourceItem,
+  type ProbeResponse,
+  type ProxyFormState,
+  type WebhookChannelItem,
+  type WebhookFormState
+} from '@/components/external-sources/types';
+import { healthDotClass as dotClass, healthLabel as healthText } from '@/utils/healthStatus';
 
 const router = useRouter();
 const store = useAlpharsixStore();
 
 const { activeTab } = useUrlTab(['kline', 'macro-cal', 'webhooks', 'proxy', 'news'] as const, 'kline');
-const overview = ref<any>(null);
+const overview = ref<ExternalSourcesOverview | null>(null);
 const fullChecking = ref(false);
 const fullCheckResult = ref('');
 const probingKey = ref('');
@@ -621,7 +248,7 @@ const testingProxy = ref(false);
 
 const macroPolicy = reactive({ autoSwitchEnabled: true, cacheTtlSec: 180 });
 const calendarPolicy = reactive({ autoSwitchEnabled: true, fallbackToSeedOnFailure: true });
-const proxyForm = reactive({
+const proxyForm = reactive<ProxyFormState>({
   mode: 'ENV',
   proxyUrl: '',
   proxyPoolText: '',
@@ -635,28 +262,63 @@ const proxyForm = reactive({
 // Dialogs
 const macroDlgOpen = ref(false);
 const macroEditMode = ref(false);
-const macroForm = reactive({ id: '', name: '', type: 'EASTMONEY', enabled: true, priority: 10, baseUrl: '', apiKey: '', timeoutSec: 8, proxyPolicy: 'DIRECT', description: '', overridesText: '' });
+const macroForm = reactive<MacroFormState>({
+  id: '',
+  name: '',
+  type: 'EASTMONEY',
+  enabled: true,
+  priority: 10,
+  baseUrl: '',
+  apiKey: '',
+  timeoutSec: 8,
+  proxyPolicy: 'DIRECT',
+  description: '',
+  overridesText: ''
+});
 
 const calDlgOpen = ref(false);
 const calEditMode = ref(false);
-const calForm = reactive({ id: '', name: '', type: 'FOREX_FACTORY_JSON', enabled: true, priority: 10, urlsText: '', apiKey: '', timeoutSec: 10, proxyPolicy: 'AUTO', description: '' });
+const calForm = reactive<CalendarFormState>({
+  id: '',
+  name: '',
+  type: 'FOREX_FACTORY_JSON',
+  enabled: true,
+  priority: 10,
+  urlsText: '',
+  apiKey: '',
+  timeoutSec: 10,
+  proxyPolicy: 'AUTO',
+  description: ''
+});
 
 const whDlgOpen = ref(false);
 const whEditMode = ref(false);
-const whForm = reactive({ id: '', name: '', provider: 'GENERIC', enabled: true, url: '', urlEnv: '', secret: '', notifyAlerts: true, notifyBriefings: true, notifyFailover: true, description: '' });
+const whForm = reactive<WebhookFormState>({
+  id: '',
+  name: '',
+  provider: 'GENERIC',
+  enabled: true,
+  url: '',
+  urlEnv: '',
+  secret: '',
+  notifyAlerts: true,
+  notifyBriefings: true,
+  notifyFailover: true,
+  description: ''
+});
 
-const macroSources = computed<any[]>(() => overview.value?.macro?.sources || []);
+const macroSources = computed<MacroSourceItem[]>(() => overview.value?.macro?.sources || []);
 const activeMacroSource = computed(() => macroSources.value.find((s) => s.active) || macroSources.value[0]);
-const calendarSources = computed<any[]>(() => overview.value?.calendar?.sources || []);
+const calendarSources = computed<CalendarSourceItem[]>(() => overview.value?.calendar?.sources || []);
 const activeCalendarSource = computed(() => calendarSources.value.find((s) => s.active) || calendarSources.value[0]);
-const aiModels = computed<any[]>(() => overview.value?.ai?.models || []);
-const webhookChannels = computed<any[]>(() => overview.value?.webhooks?.channels || []);
+const aiModels = computed<unknown[]>(() => overview.value?.ai?.models || []);
+const webhookChannels = computed<WebhookChannelItem[]>(() => overview.value?.webhooks?.channels || []);
 const enabledWebhookCount = computed(() => webhookChannels.value.filter((c) => c.enabled).length);
-const failoverLog = computed<any[]>(() => overview.value?.failoverLog || []);
-const lastFullCheck = computed(() => overview.value?.lastFullCheck || null);
+const failoverLog = computed<FailoverLogEntry[]>(() => overview.value?.failoverLog || []);
+const lastFullCheck = computed<FullHealthCheckResult | null>(() => overview.value?.lastFullCheck || null);
 
-function applyOverview(data: any) {
-  overview.value = data;
+function applyOverview(data: ExternalSourcesOverview | null | undefined) {
+  overview.value = data ?? null;
   if (data?.kline) store.dataSourcesState = data.kline;
   if (data?.macro) {
     macroPolicy.autoSwitchEnabled = Boolean(data.macro.autoSwitchEnabled);
@@ -680,10 +342,10 @@ function applyOverview(data: any) {
 
 async function loadOverview() {
   try {
-    const res = await apiRequest('/external-sources/overview');
+    const res = await apiRequest<ExternalSourcesOverview>('/external-sources/overview');
     applyOverview(res);
-  } catch (e: any) {
-    ElMessage.error(`加载外部接口中心失败: ${e.message}`);
+  } catch (e: unknown) {
+    ElMessage.error(`加载外部接口中心失败: ${getErrorMessage(e)}`);
   }
 }
 
@@ -696,14 +358,14 @@ async function runFullCheck(allowAutoSwitch: boolean) {
         await ElMessageBox.confirm(
           '本次检查将按已保存的策略允许 K 线、宏观和财经日历切换数据源。K 线也可能在高优先级源恢复时切回。是否继续？',
           '确认检查并允许切源',
-          { type: 'warning', confirmButtonText: '允许切源并检查', cancelButtonText: '取消' },
+          { type: 'warning', confirmButtonText: '允许切源并检查', cancelButtonText: '取消' }
         );
       } catch {
         return;
       }
     }
     fullCheckResult.value = '';
-    const res = await apiRequest('/external-sources/health-check', 'POST', { allowAutoSwitch });
+    const res = await apiRequest<FullHealthCheckResult>('/external-sources/health-check', 'POST', { allowAutoSwitch });
     if (res?.overview) applyOverview(res.overview);
     const domains = [['kline', 'K 线'], ['macro', '宏观'], ['calendar', '财经日历']] as const;
     const switched = domains.flatMap(([key, label]) => {
@@ -721,11 +383,11 @@ async function runFullCheck(allowAutoSwitch: boolean) {
     } catch {
       ElMessage.warning('检查已完成，系统状态未刷新。');
     }
-  } catch (e: any) {
+  } catch (e: unknown) {
     fullCheckResult.value = allowAutoSwitch
       ? '未能确认检查结果，请先刷新全量状态核对当前数据源。'
       : '未能读取检查结果，本次未授权自动切源。';
-    ElMessage.error(`全链路自检未确认: ${e.message}`);
+    ElMessage.error(`全链路自检未确认: ${getErrorMessage(e)}`);
   } finally {
     fullChecking.value = false;
   }
@@ -738,38 +400,38 @@ async function saveMacroPolicy() {
     await apiRequest('/external-sources/macro/settings', 'PUT', { ...macroPolicy });
     await loadOverview();
     ElMessage.success('宏观数据源策略已保存');
-  } catch (e: any) { ElMessage.error(e.message); } finally { savingMacroPolicy.value = false; }
+  } catch (e: unknown) { ElMessage.error(getErrorMessage(e)); } finally { savingMacroPolicy.value = false; }
 }
 async function refreshMacroNow() {
   refreshingMacro.value = true;
   try {
-    const res = await apiRequest('/macro/refresh', 'POST');
+    const res = await apiRequest<ProbeResponse>('/macro/refresh', 'POST');
     await loadOverview();
     ElMessage.success(`宏观因子已刷新 (${res.sourceName || res.sourceId || '活跃源'})`);
-  } catch (e: any) { ElMessage.error(e.message); } finally { refreshingMacro.value = false; }
+  } catch (e: unknown) { ElMessage.error(getErrorMessage(e)); } finally { refreshingMacro.value = false; }
 }
 async function switchMacro(id: string) {
   try {
     await apiRequest('/external-sources/macro/switch', 'POST', { sourceId: id, triggerRefresh: true });
     await loadOverview();
     ElMessage.success(`已实时切换宏观风向源至 ${id}`);
-  } catch (e: any) { ElMessage.error(e.message); }
+  } catch (e: unknown) { ElMessage.error(getErrorMessage(e)); }
 }
 async function probeMacro(id: string) {
   probingKey.value = `macro:${id}`;
   try {
-    const res = await apiRequest(`/external-sources/macro/sources/${encodeURIComponent(id)}/test`, 'POST');
+    const res = await apiRequest<ProbeResponse>(`/external-sources/macro/sources/${encodeURIComponent(id)}/test`, 'POST');
     await loadOverview();
     res.ok ? ElMessage.success(`[${res.name}] ${res.message} (${res.latencyMs}ms)`) : ElMessage.warning(`[${res.name}] ${res.message}`);
-  } catch (e: any) { ElMessage.error(e.message); } finally { probingKey.value = ''; }
+  } catch (e: unknown) { ElMessage.error(getErrorMessage(e)); } finally { probingKey.value = ''; }
 }
-async function toggleMacroEnabled(row: any, enabled: boolean) {
+async function toggleMacroEnabled(row: MacroSourceItem, enabled: boolean) {
   try {
     await apiRequest(`/external-sources/macro/sources/${encodeURIComponent(row.id)}`, 'PUT', { ...row, enabled, apiKey: '' });
     await loadOverview();
-  } catch (e: any) { ElMessage.error(e.message); }
+  } catch (e: unknown) { ElMessage.error(getErrorMessage(e)); }
 }
-function openMacroDialog(row: any | null) {
+function openMacroDialog(row: MacroSourceItem | null) {
   macroEditMode.value = Boolean(row);
   macroForm.id = row?.id || '';
   macroForm.name = row?.name || '';
@@ -800,15 +462,15 @@ async function saveMacroSource() {
     macroDlgOpen.value = false;
     await loadOverview();
     ElMessage.success('宏观数据源已保存');
-  } catch (e: any) { ElMessage.error(e.message); }
+  } catch (e: unknown) { ElMessage.error(getErrorMessage(e)); }
 }
-async function deleteMacro(row: any) {
+async function deleteMacro(row: MacroSourceItem) {
   try {
     await ElMessageBox.confirm(`确认删除宏观数据源「${row.name}」？`, '删除确认', { type: 'warning' });
     await apiRequest(`/external-sources/macro/sources/${encodeURIComponent(row.id)}`, 'DELETE');
     await loadOverview();
     ElMessage.success('已删除');
-  } catch (e: any) { if (e !== 'cancel') ElMessage.error(e.message); }
+  } catch (e: unknown) { if (e !== 'cancel') ElMessage.error(getErrorMessage(e)); }
 }
 
 // --- Calendar actions ---
@@ -818,39 +480,39 @@ async function saveCalendarPolicy() {
     await apiRequest('/external-sources/calendar/settings', 'PUT', { ...calendarPolicy });
     await loadOverview();
     ElMessage.success('财经日历策略已保存');
-  } catch (e: any) { ElMessage.error(e.message); } finally { savingCalPolicy.value = false; }
+  } catch (e: unknown) { ElMessage.error(getErrorMessage(e)); } finally { savingCalPolicy.value = false; }
 }
 async function syncCalendarNow() {
   syncingCal.value = true;
   try {
-    const res = await apiRequest('/calendar/sync', 'POST', {});
+    const res = await apiRequest<ProbeResponse>('/calendar/sync', 'POST', {});
     await loadOverview();
     await store.refreshCalendarEvents();
     ElMessage.success(res.synced ? `日历同步成功 (${res.provider}, 获取 ${res.fetchedCount} 条)` : `远程未获取到事件，已处理兜底`);
-  } catch (e: any) { ElMessage.error(e.message); } finally { syncingCal.value = false; }
+  } catch (e: unknown) { ElMessage.error(getErrorMessage(e)); } finally { syncingCal.value = false; }
 }
 async function switchCalendar(id: string) {
   try {
     await apiRequest('/external-sources/calendar/switch', 'POST', { sourceId: id });
     await loadOverview();
     ElMessage.success(`已实时切换财经日历源至 ${id}`);
-  } catch (e: any) { ElMessage.error(e.message); }
+  } catch (e: unknown) { ElMessage.error(getErrorMessage(e)); }
 }
 async function probeCalendar(id: string) {
   probingKey.value = `cal:${id}`;
   try {
-    const res = await apiRequest(`/external-sources/calendar/sources/${encodeURIComponent(id)}/test`, 'POST');
+    const res = await apiRequest<ProbeResponse>(`/external-sources/calendar/sources/${encodeURIComponent(id)}/test`, 'POST');
     await loadOverview();
     res.ok ? ElMessage.success(`[${res.name}] ${res.message} (${res.latencyMs}ms)`) : ElMessage.warning(`[${res.name}] ${res.message}`);
-  } catch (e: any) { ElMessage.error(e.message); } finally { probingKey.value = ''; }
+  } catch (e: unknown) { ElMessage.error(getErrorMessage(e)); } finally { probingKey.value = ''; }
 }
-async function toggleCalEnabled(row: any, enabled: boolean) {
+async function toggleCalEnabled(row: CalendarSourceItem, enabled: boolean) {
   try {
     await apiRequest(`/external-sources/calendar/sources/${encodeURIComponent(row.id)}`, 'PUT', { ...row, enabled, apiKey: '' });
     await loadOverview();
-  } catch (e: any) { ElMessage.error(e.message); }
+  } catch (e: unknown) { ElMessage.error(getErrorMessage(e)); }
 }
-function openCalDialog(row: any | null) {
+function openCalDialog(row: CalendarSourceItem | null) {
   calEditMode.value = Boolean(row);
   calForm.id = row?.id || '';
   calForm.name = row?.name || '';
@@ -876,15 +538,15 @@ async function saveCalSource() {
     calDlgOpen.value = false;
     await loadOverview();
     ElMessage.success('财经日历源已保存');
-  } catch (e: any) { ElMessage.error(e.message); }
+  } catch (e: unknown) { ElMessage.error(getErrorMessage(e)); }
 }
-async function deleteCalendar(row: any) {
+async function deleteCalendar(row: CalendarSourceItem) {
   try {
     await ElMessageBox.confirm(`确认删除财经日历源「${row.name}」？`, '删除确认', { type: 'warning' });
     await apiRequest(`/external-sources/calendar/sources/${encodeURIComponent(row.id)}`, 'DELETE');
     await loadOverview();
     ElMessage.success('已删除');
-  } catch (e: any) { if (e !== 'cancel') ElMessage.error(e.message); }
+  } catch (e: unknown) { if (e !== 'cancel') ElMessage.error(getErrorMessage(e)); }
 }
 
 // --- Webhook actions ---
@@ -893,23 +555,23 @@ async function toggleFailoverWebhook(enabled: boolean) {
     await apiRequest('/external-sources/webhooks/settings', 'PUT', { notifyOnDataSourceFailover: enabled });
     await loadOverview();
     ElMessage.success(enabled ? '已开启数据源故障切换 Webhook 告警' : '已关闭数据源故障切换 Webhook 告警');
-  } catch (e: any) { ElMessage.error(e.message); }
+  } catch (e: unknown) { ElMessage.error(getErrorMessage(e)); }
 }
-async function toggleWebhookEnabled(row: any, enabled: boolean) {
+async function toggleWebhookEnabled(row: WebhookChannelItem, enabled: boolean) {
   try {
     await apiRequest(`/external-sources/webhooks/channels/${encodeURIComponent(row.id)}`, 'PUT', { ...row, enabled, secret: '' });
     await loadOverview();
-  } catch (e: any) { ElMessage.error(e.message); }
+  } catch (e: unknown) { ElMessage.error(getErrorMessage(e)); }
 }
 async function testWebhook(id: string) {
   probingKey.value = `wh:${id}`;
   try {
-    const res = await apiRequest(`/external-sources/webhooks/channels/${encodeURIComponent(id)}/test`, 'POST');
+    const res = await apiRequest<ProbeResponse>(`/external-sources/webhooks/channels/${encodeURIComponent(id)}/test`, 'POST');
     await loadOverview();
     res.ok ? ElMessage.success(`[${res.name}] ${res.message} (${res.latencyMs}ms)`) : ElMessage.warning(`[${res.name}] ${res.message}`);
-  } catch (e: any) { ElMessage.error(e.message); } finally { probingKey.value = ''; }
+  } catch (e: unknown) { ElMessage.error(getErrorMessage(e)); } finally { probingKey.value = ''; }
 }
-function openWebhookDialog(row: any | null) {
+function openWebhookDialog(row: WebhookChannelItem | null) {
   whEditMode.value = Boolean(row);
   whForm.id = row?.id || '';
   whForm.name = row?.name || '';
@@ -934,15 +596,15 @@ async function saveWebhookChannel() {
     whDlgOpen.value = false;
     await loadOverview();
     ElMessage.success('Webhook 通道已保存');
-  } catch (e: any) { ElMessage.error(e.message); }
+  } catch (e: unknown) { ElMessage.error(getErrorMessage(e)); }
 }
-async function deleteWebhook(row: any) {
+async function deleteWebhook(row: WebhookChannelItem) {
   try {
     await ElMessageBox.confirm(`确认删除 Webhook 通道「${row.name}」？`, '删除确认', { type: 'warning' });
     await apiRequest(`/external-sources/webhooks/channels/${encodeURIComponent(row.id)}`, 'DELETE');
     await loadOverview();
     ElMessage.success('已删除');
-  } catch (e: any) { if (e !== 'cancel') ElMessage.error(e.message); }
+  } catch (e: unknown) { if (e !== 'cancel') ElMessage.error(getErrorMessage(e)); }
 }
 
 // --- Proxy actions ---
@@ -963,17 +625,17 @@ async function saveProxy() {
     });
     await loadOverview();
     ElMessage.success('全局出网代理与节点池策略已保存并热生效');
-  } catch (e: any) { ElMessage.error(e.message); } finally { savingProxy.value = false; }
+  } catch (e: unknown) { ElMessage.error(getErrorMessage(e)); } finally { savingProxy.value = false; }
 }
 async function runProxyTest() {
   testingProxy.value = true;
   try {
-    const res = await apiRequest('/external-sources/proxy/test', 'POST', { testUrl: proxyForm.testUrl.trim() });
+    const res = await apiRequest<ProbeResponse>('/external-sources/proxy/test', 'POST', { testUrl: proxyForm.testUrl.trim() });
     await loadOverview();
     res.ok
       ? ElMessage.success(`网络连通正常 · ${res.latencyMs}ms (${res.effectiveProxy})`)
       : ElMessage.warning(`网络探测异常: ${res.message}`);
-  } catch (e: any) { ElMessage.error(e.message); } finally { testingProxy.value = false; }
+  } catch (e: unknown) { ElMessage.error(getErrorMessage(e)); } finally { testingProxy.value = false; }
 }
 
 onMounted(loadOverview);

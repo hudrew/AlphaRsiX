@@ -1,10 +1,8 @@
 import { flushPromises, mount } from '@vue/test-utils';
 import { createPinia } from 'pinia';
 import { createMemoryHistory, createRouter } from 'vue-router';
-import ElementPlus from 'element-plus';
 import { expect, it, vi } from 'vitest';
 import AdminLayout from '@/layout/AdminLayout.vue';
-import { ICON_REGISTRY } from '@/config/iconRegistry';
 import { useFavoriteMenuStore } from '@/stores/favoriteMenuStore';
 
 vi.mock('@/stores/alpharsixStore', () => ({
@@ -27,7 +25,7 @@ it('opens the favorites dialog without navigating or toggling the favorites sect
   });
   await router.push('/chart');
   const wrapper = mount(AdminLayout, {
-    global: { plugins: [pinia, router, ElementPlus], components: ICON_REGISTRY,
+    global: { plugins: [pinia, router],
       stubs: { FavoriteMenuDialog: true, CommandPalette: true } },
   });
   try {
@@ -76,7 +74,7 @@ it('gives the chart workspace the narrow viewport and still lets the user open n
   });
   await router.push('/chart');
   const wrapper = mount(AdminLayout, {
-    global: { plugins: [createPinia(), router, ElementPlus], components: ICON_REGISTRY,
+    global: { plugins: [createPinia(), router],
       stubs: { FavoriteMenuDialog: true, CommandPalette: true } },
   });
   try {
@@ -103,8 +101,7 @@ it('renders α-Rsi 自进化 as a 2-level submenu without a redundant middle bra
   await router.push({ path: '/alpha-rsi', query: { tab: 'arena' } });
   const wrapper = mount(AdminLayout, {
     global: {
-      plugins: [pinia, router, ElementPlus],
-      components: ICON_REGISTRY,
+      plugins: [pinia, router],
       stubs: { FavoriteMenuDialog: true, CommandPalette: true },
     },
   });

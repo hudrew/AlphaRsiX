@@ -84,7 +84,7 @@
               :model-value="mockEnabled"
               size="small"
               :loading="togglingMock"
-              @change="(v: any) => onToggleMock(Boolean(v))"
+              @change="(v: string | number | boolean) => onToggleMock(Boolean(v))"
             />
           </div>
         </el-tooltip>
@@ -193,118 +193,13 @@
 
           <!-- MAIN VIEW 1: STRATEGY SWITCH MATRIX -->
           <div v-show="mainView === 'matrix'" class="main-body">
-            <el-table
-              :data="filteredStrategies"
-              stripe
-              size="small"
-              height="100%"
-              class="mt5-dense-table"
-              empty-text="尚未配置 MT5 策略映射，请点击右上角「+ 新增映射」"
-            >
-              <el-table-column label="策略 / Magic" min-width="175">
-                <template #default="{ row }">
-                  <div class="strat-name-cell">
-                    <div class="strat-title">{{ row.name }}</div>
-                    <div class="strat-sub mono">
-                      #{{ row.magicNumber }} · <code>{{ row.globalVarKey }}</code>
-                    </div>
-                  </div>
-                </template>
-              </el-table-column>
-
-              <el-table-column label="品种与行情状态" min-width="180">
-                <template #default="{ row }">
-                  <div class="sym-alpharsix-cell">
-                    <div class="sym-badge-row">
-                      <b class="mono">{{ row.symbol }}</b>
-                      <el-tag v-if="row.haltAutoPause" size="small" effect="plain" type="warning">HALT护盾</el-tag>
-                    </div>
-                    <div class="alpharsix-mini-list">
-                      <template v-for="tf in ['MICRO', 'M15', 'H1']" :key="tf">
-                        <span
-                          v-if="row.symbolAlpharsixs && row.symbolAlpharsixs[tf]"
-                          class="alpharsix-mini-pill"
-                          :class="`reg-tag-${row.symbolAlpharsixs[tf].alpharsix}`"
-                        >
-                          {{ tfLabel(tf) }} {{ ALPHARSIX_CN[row.symbolAlpharsixs[tf].alpharsix] || row.symbolAlpharsixs[tf].alpharsix }}
-                          {{ DIR_ICON[row.symbolAlpharsixs[tf].direction] || '' }}
-                        </span>
-                      </template>
-                    </div>
-                  </div>
-                </template>
-              </el-table-column>
-
-              <el-table-column label="期望模式" min-width="255">
-                <template #default="{ row }">
-                  <el-radio-group
-                    :model-value="row.desiredMode"
-                    size="small"
-                    :disabled="switchingId === row.strategyId"
-                    @change="(val: any) => onStrategyModeChange(row, String(val))"
-                  >
-                    <el-radio-button value="ON">开启</el-radio-button>
-                    <el-radio-button value="PAUSE_NEW">只平</el-radio-button>
-                    <el-radio-button value="OFF">关闭</el-radio-button>
-                    <el-radio-button value="AUTO_ALPHARSIX">联动</el-radio-button>
-                  </el-radio-group>
-                  <div v-if="row.desiredMode === 'AUTO_ALPHARSIX'" class="auto-alpharsix-hint mono">
-                    {{ tfLabel(row.alpharsixTimeframe) }} ∈ {{ (row.allowedAlpharsixs || []).map((r: string) => ALPHARSIX_CN[r] || r).join('/') }}
-                  </div>
-                </template>
-              </el-table-column>
-
-              <el-table-column label="生效态 / MT5 确认" min-width="165">
-                <template #default="{ row }">
-                  <div class="eff-cell">
-                    <div class="eff-row">
-                      <el-tag :type="modeTagType(row.effectiveMode)" size="small" effect="dark">
-                        {{ modeLabel(row.effectiveMode) }}
-                      </el-tag>
-                      <span class="sync-pill" :class="`sync-${row.syncStatus}`">
-                        <span class="sync-dot" />
-                        {{ syncLabel(row.syncStatus) }}
-                      </span>
-                    </div>
-                    <div v-if="row.effectiveReason" class="eff-reason">{{ row.effectiveReason }}</div>
-                  </div>
-                </template>
-              </el-table-column>
-
-              <el-table-column label="持仓 / 浮盈" min-width="130" align="right">
-                <template #default="{ row }">
-                  <div class="mono">
-                    <div :class="pnlClass(row.floatingPnl)" class="pnl-main">
-                      {{ fmtSignedMoney(row.floatingPnl) }}
-                    </div>
-                    <div class="pnl-sub">
-                      {{ row.openPositionsCount }}单 · 净 {{ fmtSignedNum(row.netLots, 2) }}
-                    </div>
-                  </div>
-                </template>
-              </el-table-column>
-
-              <el-table-column label="今日已实现" min-width="125" align="right">
-                <template #default="{ row }">
-                  <div class="mono">
-                    <div :class="pnlClass(row.todayRealizedPnl)" class="pnl-main">
-                      {{ fmtSignedMoney(row.todayRealizedPnl) }}
-                    </div>
-                    <div class="pnl-sub">
-                      {{ row.todayTrades }}笔
-                      <span v-if="row.todayWinRate != null">· {{ row.todayWinRate }}%</span>
-                    </div>
-                  </div>
-                </template>
-              </el-table-column>
-
-              <el-table-column label="操作" width="96" fixed="right" align="right">
-                <template #default="{ row }">
-                  <el-button link type="primary" size="small" @click="openStrategyDialog(row)">编辑</el-button>
-                  <el-button link type="danger" size="small" @click="onDeleteStrategy(row)">删除</el-button>
-                </template>
-              </el-table-column>
-            </el-table>
+            <Mt5StrategyMatrixTable
+              :strategies="filteredStrategies"
+              :switching-id="switchingId"
+              @switch-mode="onStrategyModeChange"
+              @edit="openStrategyDialog"
+              @delete="onDeleteStrategy"
+            />
           </div>
 
           <!-- MAIN VIEW 2: INTRADAY EQUITY CURVE -->
@@ -319,286 +214,25 @@
 
       <!-- BOTTOM TOOLBOX CONTENT -->
       <template #bottom>
-        <!-- TOOLBOX TAB 1: TRADE (OPEN POSITIONS + MT5 CLASSIC ACCOUNT SUMMARY ROW) -->
-        <div v-if="toolboxTab === 'trade'" class="toolbox-pane">
-          <div class="toolbox-filter-bar">
-            <div class="toolbox-filter-left">
-              <span class="mono sub-info">持仓明细 {{ filteredPositions.length }} / {{ positions.length }}</span>
-              <el-tag
-                v-if="posSymbolFilter !== 'ALL'"
-                size="small"
-                closable
-                @close="posSymbolFilter = 'ALL'"
-              >
-                品种: {{ posSymbolFilter }}
-              </el-tag>
-              <el-tag
-                v-if="posStrategyFilter !== 'ALL'"
-                size="small"
-                closable
-                @close="posStrategyFilter = 'ALL'"
-              >
-                Magic: {{ posStrategyFilter }}
-              </el-tag>
-            </div>
-            <div class="toolbox-filter-right">
-              <el-select v-model="posStrategyFilter" size="small" style="width: 145px">
-                <el-option label="全部策略" value="ALL" />
-                <el-option
-                  v-for="st in strategies"
-                  :key="st.magicNumber"
-                  :label="`${st.name} (${st.magicNumber})`"
-                  :value="String(st.magicNumber)"
-                />
-              </el-select>
-              <el-select v-model="posSymbolFilter" size="small" style="width: 110px">
-                <el-option label="全部品种" value="ALL" />
-                <el-option v-for="sym in positionSymbols" :key="sym" :label="sym" :value="sym" />
-              </el-select>
-              <el-select v-model="posSideFilter" size="small" style="width: 96px">
-                <el-option label="全部方向" value="ALL" />
-                <el-option label="BUY" value="BUY" />
-                <el-option label="SELL" value="SELL" />
-              </el-select>
-            </div>
-          </div>
-
-          <div class="toolbox-table-wrap">
-            <el-table
-              :data="filteredPositions"
-              stripe
-              size="small"
-              height="100%"
-              class="mt5-dense-table"
-              empty-text="当前账户暂无持仓订单"
-            >
-              <el-table-column prop="symbol" label="品种" width="88">
-                <template #default="{ row }"><b class="mono">{{ row.symbol }}</b></template>
-              </el-table-column>
-              <el-table-column prop="ticket" label="订单号" width="98">
-                <template #default="{ row }"><code class="mono">#{{ row.ticket }}</code></template>
-              </el-table-column>
-              <el-table-column label="方向" width="66">
-                <template #default="{ row }">
-                  <span class="side-pill mono" :class="row.side === 'BUY' ? 'buy' : 'sell'">{{ row.side }}</span>
-                </template>
-              </el-table-column>
-              <el-table-column label="手数" width="68" align="right">
-                <template #default="{ row }"><span class="mono">{{ Number(row.volume).toFixed(2) }}</span></template>
-              </el-table-column>
-              <el-table-column label="开仓价 → 现价" min-width="145" align="right">
-                <template #default="{ row }">
-                  <span class="mono">{{ row.openPrice }} → <b>{{ row.currentPrice }}</b></span>
-                </template>
-              </el-table-column>
-              <el-table-column label="S / L · T / P" min-width="135" align="right">
-                <template #default="{ row }">
-                  <span class="mono pnl-sub">{{ row.sl > 0 ? row.sl : '--' }} / {{ row.tp > 0 ? row.tp : '--' }}</span>
-                </template>
-              </el-table-column>
-              <el-table-column label="策略 (Magic)" min-width="135" show-overflow-tooltip>
-                <template #default="{ row }">
-                  <span>{{ row.strategyName }}</span>
-                  <span class="pnl-sub mono"> #{{ row.magicNumber }}</span>
-                </template>
-              </el-table-column>
-              <el-table-column label="费用" width="95" align="right">
-                <template #default="{ row }">
-                  <span class="mono pnl-sub">{{ fmtSignedMoney((row.swap || 0) + (row.commission || 0)) }}</span>
-                </template>
-              </el-table-column>
-              <el-table-column label="持仓" width="76" align="right">
-                <template #default="{ row }">
-                  <span class="mono pnl-sub">{{ formatDuration(row.holdingSec) }}</span>
-                </template>
-              </el-table-column>
-              <el-table-column label="盈亏" width="125" align="right">
-                <template #default="{ row }">
-                  <span class="mono pnl-main" :class="pnlClass(row.netPnl)">
-                    {{ fmtSignedMoney(row.netPnl) }}
-                  </span>
-                  <span class="mono pnl-sub" :class="pnlClass(row.pips)" style="margin-left: 4px">
-                    ({{ fmtSignedNum(row.pips, 1) }}p)
-                  </span>
-                </template>
-              </el-table-column>
-              <el-table-column prop="comment" label="备注" min-width="95" show-overflow-tooltip />
-            </el-table>
-          </div>
-
-          <!-- MT5 CLASSIC ACCOUNT SUMMARY STRIP -->
-          <div class="mt5-summary-strip mono">
-            <div class="summary-left">
-              <span>余额: <b>{{ activeAccount ? fmtMoney(activeAccount.balance) : '--' }}</b> {{ currency }}</span>
-              <span>净值: <b>{{ activeAccount ? fmtMoney(activeAccount.equity) : '--' }}</b></span>
-              <span>保证金: <b>{{ activeAccount ? fmtMoney(activeAccount.margin) : '--' }}</b></span>
-              <span>可用保证金: <b>{{ activeAccount ? fmtMoney(activeAccount.freeMargin) : '--' }}</b></span>
-              <span>
-                保证金比例:
-                <b
-                  :class="{
-                    'pnl-neg': activeAccount && activeAccount.margin > 0 && activeAccount.marginLevel < 200,
-                    'pnl-pos': activeAccount && (activeAccount.margin <= 0 || activeAccount.marginLevel >= 500),
-                  }"
-                >
-                  {{ activeAccount ? (activeAccount.margin > 0 ? `${activeAccount.marginLevel.toFixed(1)}%` : '∞') : '--' }}
-                </b>
-              </span>
-              <span v-if="cfg.maxDailyLossUsd > 0" class="muted-text">
-                日亏红线: -{{ cfg.maxDailyLossUsd }}
-              </span>
-            </div>
-            <div class="summary-right">
-              <span>
-                浮盈:
-                <b :class="pnlClass(activeAccount?.floatingPnl)">
-                  {{ activeAccount ? fmtSignedMoney(activeAccount.floatingPnl) : '--' }}
-                </b>
-              </span>
-              <span>
-                今日已实现:
-                <b :class="pnlClass(activeAccount?.todayRealizedPnl)">
-                  {{ activeAccount ? fmtSignedMoney(activeAccount.todayRealizedPnl) : '--' }}
-                </b>
-              </span>
-            </div>
-          </div>
-        </div>
-
-        <!-- TOOLBOX TAB 2: EXPOSURE -->
-        <div v-else-if="toolboxTab === 'exposure'" class="toolbox-pane">
-          <div class="toolbox-table-wrap">
-            <el-table
-              :data="symbolExposure"
-              stripe
-              size="small"
-              height="100%"
-              class="mt5-dense-table"
-              empty-text="当前无持仓敞口"
-            >
-              <el-table-column prop="symbol" label="品种" width="110">
-                <template #default="{ row }"><b class="mono">{{ row.symbol }}</b></template>
-              </el-table-column>
-              <el-table-column label="多单手数 (BUY)" width="130" align="right">
-                <template #default="{ row }"><span class="mono pnl-pos">{{ Number(row.buyLots || 0).toFixed(2) }}</span></template>
-              </el-table-column>
-              <el-table-column label="空单手数 (SELL)" width="130" align="right">
-                <template #default="{ row }"><span class="mono pnl-neg">{{ Number(row.sellLots || 0).toFixed(2) }}</span></template>
-              </el-table-column>
-              <el-table-column label="净敞口 (Net Lots)" width="140" align="right">
-                <template #default="{ row }"><b class="mono">{{ fmtSignedNum(row.netLots, 2) }}</b></template>
-              </el-table-column>
-              <el-table-column label="浮动盈亏" min-width="140" align="right">
-                <template #default="{ row }">
-                  <b class="mono" :class="pnlClass(row.floatingPnl)">{{ fmtSignedMoney(row.floatingPnl) }}</b>
-                </template>
-              </el-table-column>
-            </el-table>
-          </div>
-        </div>
-
-        <!-- TOOLBOX TAB 3: HISTORY (TODAY CLOSED DEALS) -->
-        <div v-else-if="toolboxTab === 'history'" class="toolbox-pane">
-          <div class="toolbox-table-wrap">
-            <el-table
-              :data="closedDeals"
-              stripe
-              size="small"
-              height="100%"
-              class="mt5-dense-table"
-              empty-text="今日暂无已平仓成交记录"
-            >
-              <el-table-column label="时间 (BJT)" width="135">
-                <template #default="{ row }"><span class="mono">{{ formatBjt(row.closeTimeUtcMs) }}</span></template>
-              </el-table-column>
-              <el-table-column prop="dealTicket" label="成交号" width="98">
-                <template #default="{ row }"><code class="mono">#{{ row.dealTicket }}</code></template>
-              </el-table-column>
-              <el-table-column prop="symbol" label="品种" width="88">
-                <template #default="{ row }"><b class="mono">{{ row.symbol }}</b></template>
-              </el-table-column>
-              <el-table-column label="方向" width="66">
-                <template #default="{ row }">
-                  <span class="side-pill mono" :class="row.side === 'BUY' ? 'buy' : 'sell'">{{ row.side }}</span>
-                </template>
-              </el-table-column>
-              <el-table-column label="手数" width="68" align="right">
-                <template #default="{ row }"><span class="mono">{{ Number(row.volume).toFixed(2) }}</span></template>
-              </el-table-column>
-              <el-table-column label="平仓价" width="95" align="right">
-                <template #default="{ row }"><span class="mono">{{ row.closePrice }}</span></template>
-              </el-table-column>
-              <el-table-column label="策略 (Magic)" min-width="140" show-overflow-tooltip>
-                <template #default="{ row }">
-                  {{ row.strategyName }} <span class="mono pnl-sub">#{{ row.magicNumber }}</span>
-                </template>
-              </el-table-column>
-              <el-table-column label="净盈亏" width="120" align="right">
-                <template #default="{ row }">
-                  <b class="mono" :class="pnlClass(row.netPnl)">{{ fmtSignedMoney(row.netPnl) }}</b>
-                </template>
-              </el-table-column>
-              <el-table-column prop="comment" label="备注" min-width="105" show-overflow-tooltip />
-            </el-table>
-          </div>
-          <div class="mt5-summary-strip mono">
-            <div class="summary-left">
-              <span>今日平仓: <b>{{ activeAccount?.todayTrades ?? closedDeals.length }}</b> 笔</span>
-              <span v-if="activeAccount?.todayWinRate != null">
-                胜率: <b>{{ activeAccount.todayWinRate }}%</b> ({{ activeAccount.todayWinCount }}胜/{{ activeAccount.todayLossCount }}负)
-              </span>
-            </div>
-            <div class="summary-right">
-              <span>
-                今日已实现:
-                <b :class="pnlClass(activeAccount?.todayRealizedPnl)">
-                  {{ activeAccount ? fmtSignedMoney(activeAccount.todayRealizedPnl) : '--' }}
-                </b>
-              </span>
-              <span>
-                今日合计:
-                <b :class="pnlClass(activeAccount?.todayTotalPnl)">
-                  {{ activeAccount ? fmtSignedMoney(activeAccount.todayTotalPnl) : '--' }}
-                </b>
-              </span>
-            </div>
-          </div>
-        </div>
-
-        <!-- TOOLBOX TAB 4: JOURNAL (AUDIT LOG) -->
-        <div v-else class="toolbox-pane">
-          <div class="toolbox-table-wrap">
-            <el-table
-              :data="auditLog.slice(0, 100)"
-              stripe
-              size="small"
-              height="100%"
-              class="mt5-dense-table"
-              empty-text="暂无开关控制与风控审计记录"
-            >
-              <el-table-column label="时间 (BJT)" width="135">
-                <template #default="{ row }"><span class="mono">{{ formatBjt(row.utcMs) }}</span></template>
-              </el-table-column>
-              <el-table-column prop="actor" label="来源" width="110">
-                <template #default="{ row }">
-                  <el-tag size="small" :type="row.actor === 'SYSTEM_RISK' || row.actor === 'WATCHDOG' ? 'danger' : 'info'">
-                    {{ row.actor }}
-                  </el-tag>
-                </template>
-              </el-table-column>
-              <el-table-column prop="action" label="动作" width="140">
-                <template #default="{ row }"><code class="mono">{{ row.action }}</code></template>
-              </el-table-column>
-              <el-table-column prop="target" label="目标" min-width="150" show-overflow-tooltip />
-              <el-table-column label="状态变更" width="165">
-                <template #default="{ row }">
-                  <span class="mono">{{ row.beforeState }} → <b>{{ row.afterState }}</b></span>
-                </template>
-              </el-table-column>
-              <el-table-column prop="reason" label="说明" min-width="200" show-overflow-tooltip />
-            </el-table>
-          </div>
-        </div>
+        <Mt5ToolboxPane
+          :toolbox-tab="toolboxTab"
+          :filtered-positions="filteredPositions"
+          :total-positions-count="positions.length"
+          :strategies="strategies"
+          :position-symbols="positionSymbols"
+          :pos-strategy-filter="posStrategyFilter"
+          :pos-symbol-filter="posSymbolFilter"
+          :pos-side-filter="posSideFilter"
+          :active-account="activeAccount"
+          :currency="currency"
+          :max-daily-loss-usd="cfg.maxDailyLossUsd"
+          :symbol-exposure="symbolExposure"
+          :closed-deals="closedDeals"
+          :audit-log="auditLog"
+          @update:pos-strategy-filter="(v: string) => (posStrategyFilter = v)"
+          @update:pos-symbol-filter="(v: string) => (posSymbolFilter = v)"
+          @update:pos-side-filter="(v: string) => (posSideFilter = v)"
+        />
       </template>
 
       <!-- BOTTOM TOOLBOX TABS (MT5 STYLE AT BOTTOM) -->
@@ -655,119 +289,19 @@
       </template>
     </Mt5DockWorkspace>
 
-    <!-- DIALOG: ADD / EDIT STRATEGY MAPPING -->
-    <el-dialog
-      v-model="strategyDialogOpen"
-      :title="editingStrategyId ? '编辑 MT5 策略映射' : '新增 MT5 策略映射'"
-      width="560px"
-    >
-      <el-form :model="strategyForm" label-position="top">
-        <div class="form-row-2">
-          <el-form-item label="策略名称">
-            <el-input v-model="strategyForm.name" placeholder="例如：黄金趋势突破 EA" />
-          </el-form-item>
-          <el-form-item label="MT5 MagicNumber">
-            <el-input-number v-model="strategyForm.magicNumber" :min="1" :max="999999999" style="width: 100%" />
-          </el-form-item>
-        </div>
-
-        <div class="form-row-2">
-          <el-form-item label="绑定品种">
-            <el-select v-model="strategyForm.symbol" filterable allow-create style="width: 100%">
-              <el-option v-for="sym in availableSymbols" :key="sym" :label="sym" :value="sym" />
-            </el-select>
-          </el-form-item>
-          <el-form-item label="默认开关模式">
-            <el-select v-model="strategyForm.desiredMode" style="width: 100%">
-              <el-option label="ON — 正常开启" value="ON" />
-              <el-option label="PAUSE_NEW — 只平不开" value="PAUSE_NEW" />
-              <el-option label="OFF — 关闭策略开仓" value="OFF" />
-              <el-option label="AUTO_ALPHARSIX — 按行情状态自动放行" value="AUTO_ALPHARSIX" />
-            </el-select>
-          </el-form-item>
-        </div>
-
-        <div class="form-row-2">
-          <el-form-item label="行情联动周期 (AUTO_ALPHARSIX)">
-            <el-select v-model="strategyForm.alpharsixTimeframe" style="width: 100%">
-              <el-option v-for="tf in TFS" :key="tf" :label="tfLabel(tf)" :value="tf" />
-            </el-select>
-          </el-form-item>
-          <el-form-item label="单策略日亏上限 (USD，0=不限)">
-            <el-input-number v-model="strategyForm.dailyLossLimitUsd" :min="0" :step="50" style="width: 100%" />
-          </el-form-item>
-        </div>
-
-        <el-form-item label="AUTO_ALPHARSIX 允许开新仓的行情状态">
-          <el-checkbox-group v-model="strategyForm.allowedAlpharsixs">
-            <el-checkbox
-              v-for="code in ['HIGH_VOL_TREND', 'NORMAL_MOMENTUM', 'LOW_VOL_RANGE', 'HIGH_VOL_CHOP']"
-              :key="code"
-              :value="code"
-            >
-              {{ ALPHARSIX_CN[code] }} ({{ code }})
-            </el-checkbox>
-          </el-checkbox-group>
-        </el-form-item>
-
-        <div class="form-row-2">
-          <el-form-item label="绑定账户标识（留空=所有账户通用）">
-            <el-input v-model="strategyForm.accountId" placeholder="例如 DEMO_123456（可留空）" />
-          </el-form-item>
-          <el-form-item label="MICRO HALT 自动护盾">
-            <el-switch
-              v-model="strategyForm.haltAutoPause"
-              active-text="HALT 时自动只平不开"
-              inactive-text="忽略 HALT"
-            />
-          </el-form-item>
-        </div>
-
-        <el-form-item label="策略备注">
-          <el-input v-model="strategyForm.notes" placeholder="记录策略风格、时间框架或注意事项" />
-        </el-form-item>
-      </el-form>
-
-      <template #footer>
-        <el-button @click="strategyDialogOpen = false">取消</el-button>
-        <el-button type="primary" :loading="savingStrategy" @click="submitStrategyForm">保存映射</el-button>
-      </template>
-    </el-dialog>
-
-    <!-- DIALOG: GLOBAL RISK & BRIDGE SETTINGS -->
-    <el-dialog v-model="riskDialogOpen" title="MT5 全局风控与心跳参数设置" width="480px">
-      <el-form :model="riskForm" label-position="top">
-        <div class="form-row-2">
-          <el-form-item label="账户日亏熔断上限 (USD，0=禁用)">
-            <el-input-number v-model="riskForm.maxDailyLossUsd" :min="0" :step="50" style="width: 100%" />
-          </el-form-item>
-          <el-form-item label="账户日亏熔断比例 (%，0=禁用)">
-            <el-input-number v-model="riskForm.maxDailyLossPct" :min="0" :max="100" :step="0.5" style="width: 100%" />
-          </el-form-item>
-        </div>
-        <el-form-item label="触及日亏红线时自动动作">
-          <el-switch
-            v-model="riskForm.autoPauseOnDailyLoss"
-            active-text="自动降级为只平不开 (PAUSE_NEW)"
-            inactive-text="仅提示不干预"
-          />
-        </el-form-item>
-        <el-form-item label="MT5 心跳失联判定超时 (秒)">
-          <el-input-number v-model="riskForm.heartbeatTimeoutSec" :min="4" :max="120" style="width: 100%" />
-        </el-form-item>
-        <el-form-item label="可选 Bridge 鉴权 Token（本机 127.0.0.1 可留空）">
-          <el-input
-            v-model="riskForm.bridgeToken"
-            show-password
-            placeholder="留空不修改或禁用；设置后需与 AlpharsixBridgeEA 的 InpBridgeToken 一致"
-          />
-        </el-form-item>
-      </el-form>
-      <template #footer>
-        <el-button @click="riskDialogOpen = false">取消</el-button>
-        <el-button type="primary" :loading="savingGlobal" @click="submitRiskForm">保存风控配置</el-button>
-      </template>
-    </el-dialog>
+    <!-- DIALOGS: STRATEGY MAPPING & GLOBAL RISK -->
+    <Mt5TradingDialogs
+      v-model:strategy-dialog-open="strategyDialogOpen"
+      v-model:risk-dialog-open="riskDialogOpen"
+      :editing-strategy-id="editingStrategyId"
+      :strategy-form="strategyForm"
+      :available-symbols="availableSymbols"
+      :saving-strategy="savingStrategy"
+      :risk-form="riskForm"
+      :saving-global="savingGlobal"
+      @submit-strategy="submitStrategyForm"
+      @submit-risk="submitRiskForm"
+    />
 
     <!-- DRAWER: MQL5 ZERO-DLL INTEGRATION GUIDE -->
     <Mt5GuideDrawer v-model="guideDrawerOpen" :snippet-data="snippetData" />
@@ -781,7 +315,7 @@ import type * as echarts from '@/utils/echarts';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { useAlpharsixStore } from '@/stores/alpharsixStore';
 import { useThemeStore } from '@/stores/themeStore';
-import { apiRequest, TFS, tfLabel, ALPHARSIX_CN, DIR_ICON, formatBjt } from '@/api/client';
+import { apiRequest, formatBjt } from '@/api/client';
 import { useUrlTab } from '@/composables/useUrlTab';
 import { useECharts } from '@/composables/useECharts';
 import { usePolling } from '@/composables/usePolling';
@@ -789,6 +323,31 @@ import Mt5DockWorkspace from '@/components/mt5-terminal/Mt5DockWorkspace.vue';
 import Mt5MarketWatchPane from '@/components/mt5-terminal/Mt5MarketWatchPane.vue';
 import Mt5NavigatorPane from '@/components/mt5-terminal/Mt5NavigatorPane.vue';
 import Mt5GuideDrawer, { type Mt5SnippetData } from '@/components/mt5/Mt5GuideDrawer.vue';
+import Mt5StrategyMatrixTable from '@/components/mt5/Mt5StrategyMatrixTable.vue';
+import Mt5ToolboxPane from '@/components/mt5/Mt5ToolboxPane.vue';
+import Mt5TradingDialogs from '@/components/mt5/Mt5TradingDialogs.vue';
+import {
+  filterMt5Positions,
+  filterMt5Strategies,
+  fmtSignedMoney,
+  modeLabel,
+  pnlClass,
+  toMt5ErrorMessage
+} from '@/components/mt5/mt5Formatters';
+import type {
+  Mt5AuditEntry,
+  Mt5ClosedDeal,
+  Mt5EquityPoint,
+  Mt5OpenPosition,
+  Mt5RiskFormState,
+  Mt5StrategyFormState,
+  Mt5SymbolExposure,
+  Mt5ToolboxTab,
+  Mt5TradingAccount,
+  Mt5TradingConfig,
+  Mt5TradingOverview,
+  Mt5TradingStrategy
+} from '@/components/mt5/types';
 
 const store = useAlpharsixStore();
 const themeStore = useThemeStore();
@@ -799,7 +358,7 @@ const posSymbolFilter = ref('ALL');
 const posSideFilter = ref('ALL');
 
 const mainView = ref<'matrix' | 'chart'>('matrix');
-const toolboxTab = ref<'trade' | 'exposure' | 'history' | 'journal'>('trade');
+const toolboxTab = ref<Mt5ToolboxTab>('trade');
 
 const { activeTab } = useUrlTab(['control', 'deals', 'audit'] as const, 'control', (tab) => {
   applyUrlTab(tab);
@@ -817,7 +376,7 @@ function applyUrlTab(tab: string) {
   }
 }
 
-function selectToolboxTab(tab: 'trade' | 'exposure' | 'history' | 'journal') {
+function selectToolboxTab(tab: Mt5ToolboxTab) {
   toolboxTab.value = tab;
   if (tab === 'history') activeTab.value = 'deals';
   else if (tab === 'journal') activeTab.value = 'audit';
@@ -847,7 +406,7 @@ const snippetData = ref<Mt5SnippetData | null>(null);
 
 const curveChartEl = ref<HTMLElement | null>(null);
 
-const strategyForm = reactive({
+const strategyForm = reactive<Mt5StrategyFormState>({
   name: '',
   magicNumber: 1003,
   symbol: 'XAUUSD',
@@ -855,12 +414,12 @@ const strategyForm = reactive({
   desiredMode: 'ON',
   haltAutoPause: true,
   alpharsixTimeframe: 'H1',
-  allowedAlpharsixs: ['HIGH_VOL_TREND', 'NORMAL_MOMENTUM'] as string[],
+  allowedAlpharsixs: ['HIGH_VOL_TREND', 'NORMAL_MOMENTUM'],
   dailyLossLimitUsd: 200,
   notes: ''
 });
 
-const riskForm = reactive({
+const riskForm = reactive<Mt5RiskFormState>({
   maxDailyLossUsd: 500,
   maxDailyLossPct: 0,
   autoPauseOnDailyLoss: true,
@@ -868,21 +427,21 @@ const riskForm = reactive({
   bridgeToken: ''
 });
 
-const overview = computed(() => store.mt5Overview || {});
-const cfg = computed(() => overview.value?.config || {});
-const accounts = computed<any[]>(() => overview.value?.accounts || []);
-const activeAccount = computed(() => overview.value?.activeAccount || null);
+const overview = computed<Mt5TradingOverview>(() => (store.mt5Overview as Mt5TradingOverview | null) || {});
+const cfg = computed<Mt5TradingConfig>(() => overview.value.config || {});
+const accounts = computed<Mt5TradingAccount[]>(() => overview.value.accounts || []);
+const activeAccount = computed<Mt5TradingAccount | null>(() => overview.value.activeAccount || null);
 const selectedAccountId = computed(() => store.mt5SelectedAccountId || activeAccount.value?.accountId || '');
-const strategies = computed<any[]>(() => overview.value?.strategies || []);
-const positions = computed<any[]>(() => overview.value?.positions || []);
-const symbolExposure = computed<any[]>(() => overview.value?.symbolExposure || []);
-const closedDeals = computed<any[]>(() => overview.value?.closedDealsToday || []);
-const equityCurve = computed<any[]>(() => overview.value?.equityCurve || []);
-const auditLog = computed<any[]>(() => overview.value?.auditLog || []);
+const strategies = computed<Mt5TradingStrategy[]>(() => overview.value.strategies || []);
+const positions = computed<Mt5OpenPosition[]>(() => overview.value.positions || []);
+const symbolExposure = computed<Mt5SymbolExposure[]>(() => overview.value.symbolExposure || []);
+const closedDeals = computed<Mt5ClosedDeal[]>(() => overview.value.closedDealsToday || []);
+const equityCurve = computed<Mt5EquityPoint[]>(() => overview.value.equityCurve || []);
+const auditLog = computed<Mt5AuditEntry[]>(() => overview.value.auditLog || []);
 
 const isOnline = computed(() => Boolean(activeAccount.value?.online));
-const globalMode = computed(() => cfg.value?.globalMode || 'ON');
-const mockEnabled = computed(() => Boolean(cfg.value?.mockEnabled));
+const globalMode = computed(() => cfg.value.globalMode || 'ON');
+const mockEnabled = computed(() => Boolean(cfg.value.mockEnabled));
 const currency = computed(() => activeAccount.value?.currency || 'USD');
 
 const connStatusClass = computed(() => {
@@ -892,101 +451,32 @@ const connStatusClass = computed(() => {
 
 const connStatusLabel = computed(() => {
   if (!activeAccount.value) return '等待 Bridge';
-  const age = activeAccount.value.heartbeatAgeSec;
+  const age = activeAccount.value.heartbeatAgeSec ?? -1;
   if (isOnline.value) return `在线 · ${age >= 0 ? `${age}s` : '实时'}`;
   return `失联 · ${age >= 0 ? `${age}s` : '超时'}`;
 });
 
 const availableSymbols = computed<string[]>(() => {
-  const fromInst = (store.instruments || []).map((i: any) => i.symbol);
+  const fromInst = (store.instruments || []).map((i) => i.symbol);
   const base = fromInst.length > 0 ? fromInst : ['XAUUSD', 'XAGUSD', 'EURUSD', 'GBPUSD', 'USDJPY', 'GBPJPY'];
   return Array.from(new Set(base));
 });
 
-const filteredStrategies = computed(() => {
-  const kw = strategyKeyword.value.trim().toLowerCase();
-  if (!kw) return strategies.value;
-  return strategies.value.filter(
-    (s) =>
-      String(s.name || '').toLowerCase().includes(kw) ||
-      String(s.symbol || '').toLowerCase().includes(kw) ||
-      String(s.magicNumber || '').includes(kw)
-  );
-});
+const filteredStrategies = computed(() => filterMt5Strategies(strategies.value, strategyKeyword.value));
 
 const positionSymbols = computed<string[]>(() =>
   Array.from(new Set(positions.value.map((p) => String(p.symbol || ''))))
 );
 
 const filteredPositions = computed(() =>
-  positions.value.filter((p) => {
-    if (posStrategyFilter.value !== 'ALL' && String(p.magicNumber) !== posStrategyFilter.value) return false;
-    if (posSymbolFilter.value !== 'ALL' && p.symbol !== posSymbolFilter.value) return false;
-    if (posSideFilter.value !== 'ALL' && p.side !== posSideFilter.value) return false;
-    return true;
-  })
+  filterMt5Positions(positions.value, posStrategyFilter.value, posSymbolFilter.value, posSideFilter.value)
 );
-
-function pnlClass(v?: number): string {
-  const n = Number(v || 0);
-  if (n > 0.001) return 'pnl-pos';
-  if (n < -0.001) return 'pnl-neg';
-  return 'pnl-flat';
-}
-
-function fmtMoney(v?: number): string {
-  const n = Number(v || 0);
-  return n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-}
-
-function fmtSignedMoney(v?: number): string {
-  const n = Number(v || 0);
-  const sign = n > 0 ? '+' : '';
-  return `${sign}${n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-}
-
-function fmtSignedNum(v?: number, digits = 2): string {
-  const n = Number(v || 0);
-  const sign = n > 0 ? '+' : '';
-  return `${sign}${n.toFixed(digits)}`;
-}
-
-function formatDuration(sec?: number): string {
-  const s = Math.max(0, Number(sec || 0));
-  if (s < 60) return `${s}s`;
-  const m = Math.floor(s / 60);
-  if (m < 60) return `${m}m`;
-  const h = Math.floor(m / 60);
-  const rm = m % 60;
-  if (h < 24) return `${h}h ${rm}m`;
-  const d = Math.floor(h / 24);
-  return `${d}d ${h % 24}h`;
-}
-
-function modeLabel(mode: string): string {
-  if (mode === 'ON') return '运行中';
-  if (mode === 'PAUSE_NEW') return '只平不开';
-  return '已关闭';
-}
-
-function modeTagType(mode: string): 'success' | 'warning' | 'danger' | 'info' {
-  if (mode === 'ON') return 'success';
-  if (mode === 'PAUSE_NEW') return 'warning';
-  return 'danger';
-}
-
-function syncLabel(status: string): string {
-  if (status === 'SYNCED') return '已同步';
-  if (status === 'SYNCING') return '同步中…';
-  if (status === 'UNBOUND') return '待上报';
-  return '离线';
-}
 
 async function onSelectAccount(accountId: string) {
   await store.refreshMt5Overview(accountId, false);
 }
 
-async function onGlobalModeChange(val: any, rearm = false) {
+async function onGlobalModeChange(val: string | number | boolean | undefined, rearm = false) {
   const next = String(val);
   if (!rearm && next === globalMode.value) return;
   if (next === 'ON' || next === 'OFF') {
@@ -1009,27 +499,27 @@ async function onGlobalModeChange(val: any, rearm = false) {
       reason: rearm ? '控制台确认已同步终端重新授权开仓' : `控制台将全局总开关切换为 ${next}`
     });
     ElMessage.success(`全局开关已更新为 ${modeLabel(next)}，等待 MT5 Bridge 1~2 秒内同步`);
-  } catch (e: any) {
-    ElMessage.error(`切换失败: ${e.message}`);
+  } catch (e: unknown) {
+    ElMessage.error(`切换失败: ${toMt5ErrorMessage(e)}`);
   } finally {
     savingGlobal.value = false;
   }
 }
 
-async function onStrategyModeChange(row: any, nextMode: string) {
+async function onStrategyModeChange(row: Mt5TradingStrategy, nextMode: string) {
   if (nextMode === row.desiredMode) return;
   switchingId.value = row.strategyId;
   try {
     await store.setMt5StrategyMode(row.strategyId, nextMode, `切换 ${row.name} 为 ${nextMode}`);
     ElMessage.success(`已下发 ${row.name} (Magic ${row.magicNumber}) → ${nextMode}`);
-  } catch (e: any) {
-    ElMessage.error(`策略切换失败: ${e.message}`);
+  } catch (e: unknown) {
+    ElMessage.error(`策略切换失败: ${toMt5ErrorMessage(e)}`);
   } finally {
     switchingId.value = '';
   }
 }
 
-function openStrategyDialog(row: any | null) {
+function openStrategyDialog(row: Mt5TradingStrategy | null) {
   if (row) {
     editingStrategyId.value = row.strategyId;
     strategyForm.name = row.name || '';
@@ -1069,14 +559,14 @@ async function submitStrategyForm() {
     await store.saveMt5Strategy({ ...strategyForm }, editingStrategyId.value || undefined);
     strategyDialogOpen.value = false;
     ElMessage.success(editingStrategyId.value ? '策略映射已更新' : '策略映射已新增');
-  } catch (e: any) {
-    ElMessage.error(`保存失败: ${e.message}`);
+  } catch (e: unknown) {
+    ElMessage.error(`保存失败: ${toMt5ErrorMessage(e)}`);
   } finally {
     savingStrategy.value = false;
   }
 }
 
-async function onDeleteStrategy(row: any) {
+async function onDeleteStrategy(row: Mt5TradingStrategy) {
   try {
     await ElMessageBox.confirm(
       `确认移除策略「${row.name}」(Magic ${row.magicNumber}) 的控制映射？不会影响 MT5 上已有的真实持仓。`,
@@ -1089,16 +579,16 @@ async function onDeleteStrategy(row: any) {
   try {
     await store.deleteMt5Strategy(row.strategyId);
     ElMessage.success('策略映射已移除');
-  } catch (e: any) {
-    ElMessage.error(`移除失败: ${e.message}`);
+  } catch (e: unknown) {
+    ElMessage.error(`移除失败: ${toMt5ErrorMessage(e)}`);
   }
 }
 
 function openRiskDialog() {
-  riskForm.maxDailyLossUsd = Number(cfg.value?.maxDailyLossUsd ?? 500);
-  riskForm.maxDailyLossPct = Number(cfg.value?.maxDailyLossPct ?? 0);
-  riskForm.autoPauseOnDailyLoss = cfg.value?.autoPauseOnDailyLoss !== false;
-  riskForm.heartbeatTimeoutSec = Number(cfg.value?.heartbeatTimeoutSec ?? 12);
+  riskForm.maxDailyLossUsd = Number(cfg.value.maxDailyLossUsd ?? 500);
+  riskForm.maxDailyLossPct = Number(cfg.value.maxDailyLossPct ?? 0);
+  riskForm.autoPauseOnDailyLoss = cfg.value.autoPauseOnDailyLoss !== false;
+  riskForm.heartbeatTimeoutSec = Number(cfg.value.heartbeatTimeoutSec ?? 12);
   riskForm.bridgeToken = '';
   riskDialogOpen.value = true;
 }
@@ -1106,7 +596,7 @@ function openRiskDialog() {
 async function submitRiskForm() {
   savingGlobal.value = true;
   try {
-    const patch: Record<string, any> = {
+    const patch: Record<string, unknown> = {
       maxDailyLossUsd: riskForm.maxDailyLossUsd,
       maxDailyLossPct: riskForm.maxDailyLossPct,
       autoPauseOnDailyLoss: riskForm.autoPauseOnDailyLoss,
@@ -1119,8 +609,8 @@ async function submitRiskForm() {
     await store.updateMt5GlobalSettings(patch);
     riskDialogOpen.value = false;
     ElMessage.success('风控设置已保存并写入 mt5-strategies.yaml');
-  } catch (e: any) {
-    ElMessage.error(`保存失败: ${e.message}`);
+  } catch (e: unknown) {
+    ElMessage.error(`保存失败: ${toMt5ErrorMessage(e)}`);
   } finally {
     savingGlobal.value = false;
   }
@@ -1131,8 +621,8 @@ async function onToggleMock(enabled: boolean) {
   try {
     await store.toggleMt5Mock(enabled);
     ElMessage.success(enabled ? '已启动内置本地模拟 MT5 推流器' : '已关闭本地模拟推流器');
-  } catch (e: any) {
-    ElMessage.error(`操作失败: ${e.message}`);
+  } catch (e: unknown) {
+    ElMessage.error(`操作失败: ${toMt5ErrorMessage(e)}`);
   } finally {
     togglingMock.value = false;
   }
@@ -1389,67 +879,6 @@ onMounted(async () => {
   justify-content: center;
 }
 
-.toolbox-pane {
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-  min-height: 0;
-}
-
-.toolbox-filter-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 4px 10px;
-  background: var(--bg-subtle);
-  border-bottom: 1px solid var(--border-hairline);
-  flex-shrink: 0;
-  flex-wrap: wrap;
-}
-.toolbox-filter-left,
-.toolbox-filter-right {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.toolbox-table-wrap {
-  flex: 1;
-  min-height: 0;
-  overflow: hidden;
-}
-
-.mt5-summary-strip {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 5px 10px;
-  background: var(--bg-card-2);
-  border-top: 1px solid var(--border-strong);
-  font-size: 11.5px;
-  color: var(--text-secondary);
-  flex-shrink: 0;
-  flex-wrap: wrap;
-}
-.summary-left,
-.summary-right {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  flex-wrap: wrap;
-}
-.mt5-summary-strip b {
-  color: var(--text-primary);
-}
-.mt5-summary-strip b.pnl-pos {
-  color: var(--apple-green);
-}
-.mt5-summary-strip b.pnl-neg {
-  color: var(--apple-red);
-}
-
 .mt5-bottom-tab {
   height: 24px;
   padding: 0 11px;
@@ -1473,127 +902,6 @@ onMounted(async () => {
   font-weight: 600;
 }
 
-.mt5-dense-table :deep(.el-table__cell) {
-  padding: 4px 0;
-  font-size: 12px;
-}
-
-.strat-name-cell {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-}
-.strat-title {
-  font-weight: 600;
-  color: var(--text-primary);
-}
-.strat-sub {
-  font-size: 10.5px;
-  color: var(--text-tertiary);
-}
-
-.sym-alpharsix-cell {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-.sym-badge-row {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-}
-.alpharsix-mini-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 3px;
-}
-.alpharsix-mini-pill {
-  font-size: 10px;
-  padding: 1px 5px;
-  border-radius: 4px;
-  background: var(--bg-subtle);
-  color: var(--text-secondary);
-}
-.reg-tag-HALT {
-  background: var(--tint-red);
-  color: var(--apple-red);
-}
-.reg-tag-HIGH_VOL_TREND {
-  background: var(--tint-green);
-  color: var(--apple-green);
-}
-.reg-tag-HIGH_VOL_CHOP {
-  background: var(--tint-orange);
-  color: var(--apple-orange);
-}
-
-.auto-alpharsix-hint {
-  font-size: 10px;
-  color: var(--text-tertiary);
-  margin-top: 2px;
-}
-
-.eff-cell {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.eff-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-.eff-reason {
-  font-size: 10.5px;
-  color: var(--text-tertiary);
-}
-
-.sync-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  font-size: 11px;
-  color: var(--text-secondary);
-}
-.sync-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: currentColor;
-}
-.sync-SYNCED {
-  color: var(--apple-green);
-}
-.sync-SYNCING {
-  color: var(--apple-orange);
-}
-.sync-OFFLINE {
-  color: var(--apple-red);
-}
-
-.side-pill {
-  display: inline-block;
-  padding: 1px 6px;
-  border-radius: 4px;
-  font-size: 10.5px;
-  font-weight: 700;
-}
-.side-pill.buy {
-  background: var(--tint-green);
-  color: var(--apple-green);
-}
-.side-pill.sell {
-  background: var(--tint-red);
-  color: var(--apple-red);
-}
-
-.pnl-main {
-  font-weight: 600;
-}
-.pnl-sub {
-  font-size: 10.5px;
-  color: var(--text-tertiary);
-}
 .pnl-pos {
   color: var(--apple-green);
 }
@@ -1607,49 +915,6 @@ onMounted(async () => {
 .sub-info {
   font-size: 11.5px;
   color: var(--text-secondary);
-}
-.muted-text {
-  color: var(--text-tertiary);
-}
-
-.form-row-2 {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
-}
-
-.guide-body {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-.copy-line {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-top: 6px;
-  padding: 6px 10px;
-  border-radius: 6px;
-  background: var(--bg-code);
-  border: 1px solid var(--border-hairline);
-}
-.snippet-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: 12.5px;
-  font-weight: 600;
-}
-.snippet-code {
-  margin: 0;
-  padding: 10px 12px;
-  border-radius: 8px;
-  background: var(--bg-code);
-  border: 1px solid var(--border-hairline);
-  font-size: 11.5px;
-  overflow-x: auto;
-  white-space: pre-wrap;
 }
 
 .mono {

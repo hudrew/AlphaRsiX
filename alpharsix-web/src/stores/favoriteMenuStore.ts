@@ -2,7 +2,7 @@ import { defineStore } from 'pinia';
 import { computed, ref } from 'vue';
 import { apiRequest } from '@/api/client';
 import { flattenMenuLeaves, type FlattenedMenuItem } from '@/config/adminMenu';
-import { reportClientIssue } from '@/utils/diagnostics';
+import { getErrorMessage, reportClientIssue } from '@/utils/diagnostics';
 
 export const FAVORITE_STORAGE_KEY = 'alpharsix_favorite_menus_v1';
 export const MAX_FAVORITE_MENUS = 12;
@@ -200,10 +200,10 @@ export const useFavoriteMenuStore = defineStore('favoriteMenu', () => {
       }
       updatedAtUtc.value = res?.updatedAtUtc || '';
       return { savedToServer: true };
-    } catch (err: any) {
+    } catch (err: unknown) {
       return {
         savedToServer: false,
-        error: err?.message || '同步后端失败',
+        error: getErrorMessage(err, '同步后端失败'),
       };
     } finally {
       saving.value = false;

@@ -589,7 +589,8 @@ public final class Mt5LocalQuoteStore {
                     map.put(b.openSec(), b);
                     loaded++;
                 }
-            } catch (Exception ignored) {
+            } catch (Exception ex) {
+                log.debug("Skipping malformed cached K-line bar for {} {}: {}", sym, interval, ex.getMessage());
             }
         }
         while (map.size() > maxKeep) {

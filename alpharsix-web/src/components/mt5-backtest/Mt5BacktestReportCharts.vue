@@ -44,11 +44,42 @@ import * as echarts from '@/utils/echarts';
 import { useThemeStore } from '@/stores/themeStore';
 import { DARK_CHART_PALETTE, LIGHT_CHART_PALETTE } from '@/styles/chartTheme';
 
+interface EquityPoint {
+  utcMs?: number;
+  tradeIndex?: number;
+  balance?: number;
+  drawdownPct?: number;
+}
+
+interface DistBucketRow {
+  label: string;
+  netProfit?: number;
+  trades?: number;
+  winRatePct?: number;
+  profitFactor?: number;
+}
+
+interface BacktestDiagnosticsData {
+  bySession?: DistBucketRow[];
+  byWeekday?: DistBucketRow[];
+  byMonth?: DistBucketRow[];
+  [key: string]: unknown;
+}
+
+interface OptPassItem {
+  pass: number | string;
+  equityDdPct?: number;
+  profit?: number;
+  profitFactor?: number;
+  sharpeRatio?: number;
+  params?: Record<string, string | number | boolean>;
+}
+
 const props = defineProps<{
   initialDeposit: number;
-  equityCurve: any[];
-  diagnostics: any;
-  optimizationPasses: any[];
+  equityCurve: EquityPoint[];
+  diagnostics: BacktestDiagnosticsData;
+  optimizationPasses: OptPassItem[];
 }>();
 
 const themeStore = useThemeStore();
@@ -150,7 +181,7 @@ function renderDist() {
   if (!distChartEl.value) return;
   if (!distChart) distChart = echarts.init(distChartEl.value);
   const p = palette();
-  const rows: any[] =
+  const rows: DistBucketRow[] =
     distMode.value === 'session'
       ? props.diagnostics?.bySession || []
       : distMode.value === 'weekday'
@@ -164,10 +195,12 @@ function renderDist() {
       backgroundColor: p.tooltipBg,
       borderColor: p.tooltipBorder,
       textStyle: { color: p.tooltipText, fontSize: 12 },
-      formatter: (items: any[]) => {
-        const it = items?.[0];
-        if (!it) return '';
+      formatter: (rawItems: unknown) => {
+        const items = Array.isArray(rawItems) ? rawItems as Array<{ dataIndex?: number }> : [];
+        const it = items[0];
+        if (!it || typeof it.dataIndex !== 'number') return '';
         const row = rows[it.dataIndex];
+        if (!row) return '';
         return `<b>${row.label}</b><br/>净盈亏: $${Number(row.netProfit).toFixed(2)}<br/>交易数: ${row.trades} · 胜率: ${row.winRatePct}% · PF: ${row.profitFactor}`;
       },
     },
@@ -215,8 +248,10 @@ function renderOpt() {
       backgroundColor: p.tooltipBg,
       borderColor: p.tooltipBorder,
       textStyle: { color: p.tooltipText, fontSize: 12 },
-      formatter: (it: any) => {
-        const o = it.data.passObj;
+      formatter: (rawIt: unknown) => {
+        const it = rawIt as { data?: { passObj?: OptPassItem } };
+        const o = it?.data?.passObj;
+        if (!o) return '';
         const pStr = Object.entries(o.params || {}).map(([k, v]) => `${k}=${v}`).join(', ');
         return `<b>Pass #${o.pass}</b><br/>盈利: $${o.profit} · PF: ${o.profitFactor}<br/>回撤: ${o.equityDdPct}% · 夏普: ${o.sharpeRatio}<br/><span style="opacity:.8">${pStr}</span>`;
       },
@@ -239,10 +274,13 @@ function renderOpt() {
     series: [
       {
         type: 'scatter',
-        symbolSize: (val: any[]) => Math.max(8, Math.min(20, (val[2] || 1) * 7)),
+        symbolSize: (val: number[]) => Math.max(8, Math.min(20, (val[2] || 1) * 7)),
         data,
         itemStyle: {
-          color: (it: any) => (it.data.value[1] >= 0 ? p.accentBlue : p.down),
+          color: (rawIt: unknown) => {
+            const it = rawIt as { data?: { value?: number[] } };
+            return (it?.data?.value?.[1] ?? 0) >= 0 ? p.accentBlue : p.down;
+          },
           opacity: 0.85,
         },
       },

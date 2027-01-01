@@ -220,7 +220,7 @@
             <el-select v-model="aiCfg.fallbackModelId" clearable placeholder="不启用（失败直接降级量化）" style="width: 100%">
               <el-option label="不启用（失败直接降级纯量化）" value="" />
               <el-option
-                v-for="m in enabledModels.filter((x: any) => x.id !== aiCfg.activeModelId)"
+                v-for="m in enabledModels.filter((x) => x.id !== aiCfg.activeModelId)"
                 :key="m.id"
                 :value="m.id"
                 :label="`${m.name} (${m.modelName})`"
@@ -341,283 +341,39 @@
     </el-card>
 
     <!-- LEVEL-3 TAB 3: COGNITION AUDIT TABLE + F5 ATTRIBUTION & RAG ARCHETYPES -->
-    <template v-else>
-    <el-card shadow="never">
-      <template #header>
-        <div class="card-hdr">
-          <span class="card-hdr-title">AI 认知研判审计明细表 (Spring AI Alibaba Graph + LangChain4j)</span>
-          <div style="display: flex; gap: 8px">
-            <el-select v-model="symFilter" size="small" style="width: 120px">
-              <el-option label="全部品种" value="ALL" />
-              <el-option v-for="s in store.activeSymbols" :key="s" :label="s" :value="s" />
-            </el-select>
-            <el-select v-model="vetoFilter" size="small" style="width: 130px">
-              <el-option label="全部裁决" value="ALL" />
-              <el-option label="仅灰区否决" value="VETO" />
-              <el-option label="仅认同量化" value="AGREE" />
-            </el-select>
-          </div>
-        </div>
-      </template>
-
-      <el-table :data="auditRows.slice(0, 100)" stripe size="small" max-height="420">
-        <el-table-column label="UTC 时间" width="165">
-          <template #default="{ row }"><code class="mono">{{ formatUtc(row.utcTimestampMs) }}</code></template>
-        </el-table-column>
-        <el-table-column label="品种 / 周期" width="125">
-          <template #default="{ row }"><b>{{ row.symbol }}</b> · {{ tfLabel(row.timeframe) }}</template>
-        </el-table-column>
-        <el-table-column label="AI 判定" width="195">
-          <template #default="{ row }">{{ row.aiAlpharsix }} ({{ DIR_ICON[row.aiDirection] || '—' }} {{ Math.round(row.aiConfidence * 100) }}%)</template>
-        </el-table-column>
-        <el-table-column label="裁决" width="95">
-          <template #default="{ row }">
-            <el-tag :type="row.vetoRecommended ? 'warning' : 'success'" size="small" effect="dark">
-              {{ row.vetoRecommended ? '灰区否决' : '认同量化' }}
-            </el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column label="形态标签" min-width="190">
-          <template #default="{ row }">
-            <span v-for="p in row.keyPatterns" :key="p" class="pattern-pill">{{ p }}</span>
-          </template>
-        </el-table-column>
-        <el-table-column prop="reasoningSummary" label="中文研判理由" min-width="250" />
-        <el-table-column label="模型 / 耗时" width="185">
-          <template #default="{ row }">
-            <div class="mono" style="font-size: 11.5px; color: var(--text-primary)">{{ row.model || '--' }}</div>
-            <div class="cell-sub mono">{{ row.provider }} · {{ row.fromCache ? 'CACHE' : `${row.latencyMs}ms` }}</div>
-          </template>
-        </el-table-column>
-      </el-table>
-    </el-card>
-
-    <!-- F5: AI GRAY-ZONE VETO ATTRIBUTION & IS EMPIRICAL RAG ARCHETYPES -->
-    <el-card shadow="never">
-      <template #header>
-        <div class="card-hdr" style="flex-wrap: wrap; gap: 8px">
-          <div style="display: flex; align-items: center; gap: 8px">
-            <span class="card-hdr-title">AI 灰区否决归因审计 &amp; In-Sample 实证 RAG 原型库（F5 · 零 OOS 泄露）</span>
-            <el-tag size="small" type="success" effect="plain">
-              IS 实证原型 {{ ragState.empiricalCount }} / 总计 {{ ragState.totalCount }}
-            </el-tag>
-          </div>
-          <div style="display: flex; gap: 8px; flex-wrap: wrap">
-            <el-button size="small" type="primary" plain :loading="rebuildingRag" @click="rebuildRagNow">从本地 IS 数据重建 RAG</el-button>
-            <el-button size="small" @click="loadF5Analytics">刷新归因与 RAG</el-button>
-          </div>
-        </div>
-      </template>
-
-      <div class="ai-kpi-strip" v-if="aiAttribution" style="margin-bottom: 12px">
-        <div class="kpi-tile">
-          <div class="kpi-lbl">AI 灰区否决归因 (True / False Veto)</div>
-          <div class="kpi-val-row">
-            <b class="mono" style="color: var(--apple-green)">{{ aiAttribution.trueVetoCount }} 救险</b>
-            <span class="kpi-sub">/</span>
-            <b class="mono" style="color: var(--apple-red)">{{ aiAttribution.falseVetoCount }} 误杀</b>
-          </div>
-          <div class="kpi-sub">否决精准率: {{ (aiAttribution.vetoPrecision * 100).toFixed(1) }}% (总否决 {{ aiAttribution.vetoCount }})</div>
-        </div>
-        <div class="kpi-tile">
-          <div class="kpi-lbl">认同量化准确率</div>
-          <div class="kpi-val-row">
-            <b class="mono" style="color: var(--apple-blue)">{{ (aiAttribution.agreeAccuracy * 100).toFixed(1) }}%</b>
-          </div>
-          <div class="kpi-sub">总评估 {{ aiAttribution.evaluatedAssessments }} / {{ aiAttribution.totalAssessments }} 次</div>
-        </div>
-        <div class="kpi-tile">
-          <div class="kpi-lbl">缓存命中率 &amp; 延迟</div>
-          <div class="kpi-val-row">
-            <b class="mono">{{ (aiAttribution.cacheHitRate * 100).toFixed(1) }}%</b>
-            <span class="kpi-sub">均 {{ aiAttribution.avgLatencyMs }}ms · P95 {{ aiAttribution.p95LatencyMs }}ms</span>
-          </div>
-          <div class="kpi-sub">估算远程 Token 消耗: {{ Number(aiAttribution.estimatedTokensUsed || 0).toLocaleString() }}</div>
-        </div>
-      </div>
-
-      <el-table :data="ragState.archetypes || []" stripe size="small" max-height="300" empty-text="暂无 RAG 原型">
-        <el-table-column prop="id" label="原型 ID" width="200">
-          <template #default="{ row }"><code class="mono">{{ row.id }}</code></template>
-        </el-table-column>
-        <el-table-column label="来源" width="115">
-          <template #default="{ row }">
-            <el-tag size="small" :type="row.source === 'EMPIRICAL_IS' ? 'success' : 'info'" effect="dark">
-              {{ row.source === 'EMPIRICAL_IS' ? 'IS 实证学习' : '结构先验' }}
-            </el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column prop="labelCn" label="形态描述" min-width="210" />
-        <el-table-column prop="dominantOutcome" label="主导形态" width="145" />
-        <el-table-column label="延续 / 回归胜率" width="140" align="right">
-          <template #default="{ row }">
-            <span class="mono">{{ (row.continuationWinRate * 100).toFixed(0) }}% / {{ (row.reversionWinRate * 100).toFixed(0) }}%</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="IS 样本数" width="85" align="center">
-          <template #default="{ row }"><span class="mono">{{ row.sampleCount || '—' }}</span></template>
-        </el-table-column>
-      </el-table>
-    </el-card>
-    </template>
+    <AiAuditAttributionPane
+      v-else
+      v-model:sym-filter="symFilter"
+      v-model:veto-filter="vetoFilter"
+      :audit-rows="auditRows"
+      :active-symbols="store.activeSymbols"
+      :ai-attribution="aiAttribution"
+      :rag-state="ragState"
+      :rebuilding-rag="rebuildingRag"
+      @rebuild-rag="rebuildRagNow"
+      @refresh-analytics="loadF5Analytics"
+    />
 
     <!-- MODAL: ADD / EDIT MODEL PROFILE -->
-    <el-dialog
-      v-model="dialogOpen"
-      :title="dialogMode === 'create' ? '新增 AI 模型配置档案' : `编辑模型配置：${modelForm.name || modelForm.id}`"
-      width="740px"
-      destroy-on-close
-    >
-      <div class="preset-bar">
-        <span class="preset-lbl">快速套用厂商模板：</span>
-        <button
-          v-for="p in presets"
-          :key="p.vendor"
-          type="button"
-          class="preset-chip"
-          :class="{ active: modelForm.vendor === p.vendor }"
-          @click="applyPreset(p)"
-        >
-          {{ p.label }}
-        </button>
-      </div>
-      <div v-if="activePresetDesc" class="preset-desc">{{ activePresetDesc }}</div>
-
-      <el-form :model="modelForm" label-position="top" size="small" class="form-grid" style="margin-top: 10px">
-        <el-form-item label="配置 ID (2~48位小写字母/数字/-/_)" required>
-          <el-input
-            v-model="modelForm.id"
-            :disabled="dialogMode === 'edit'"
-            placeholder="例如 deepseek-reasoner / qwen-max"
-            class="mono"
-          />
-        </el-form-item>
-
-        <el-form-item label="显示名称" required>
-          <el-input v-model="modelForm.name" placeholder="例如 DeepSeek-R1 盘前强推理" />
-        </el-form-item>
-
-        <el-form-item label="接口协议 (protocol)">
-          <el-select v-model="modelForm.protocol" style="width: 100%">
-            <el-option value="OPENAI_COMPATIBLE" label="OPENAI_COMPATIBLE（OpenAI / DeepSeek / 智谱 / OpenRouter / 中转站）" />
-            <el-option value="DASHSCOPE" label="DASHSCOPE（阿里云百炼 / 通义千问兼容模式）" />
-            <el-option value="OLLAMA" label="OLLAMA（本地私有化 Ollama 服务）" />
-          </el-select>
-        </el-form-item>
-
-        <el-form-item label="模型名称 (modelName)" required>
-          <div style="display: flex; gap: 6px; width: 100%">
-            <el-select
-              v-model="modelForm.modelName"
-              filterable
-              allow-create
-              default-first-option
-              placeholder="选择或手填模型 ID，如 qwen-plus / deepseek-chat"
-              style="flex: 1"
-            >
-              <el-option v-for="m in candidateModelNames" :key="m" :label="m" :value="m" />
-            </el-select>
-            <el-button :loading="discovering" @click="discoverModels">拉取列表</el-button>
-          </div>
-        </el-form-item>
-
-        <el-form-item label="接口地址 (Base URL)" required class="span-2">
-          <el-input
-            v-model="modelForm.baseUrl"
-            class="mono"
-            placeholder="例如 https://api.deepseek.com/v1 或 http://127.0.0.1:11434"
-          />
-        </el-form-item>
-
-        <el-form-item v-if="modelForm.protocol === 'OLLAMA'" label="Base URL 环境变量（可选，优先于上方地址）">
-          <el-input v-model="modelForm.baseUrlEnv" class="mono" placeholder="OLLAMA_BASE_URL" />
-        </el-form-item>
-
-        <el-form-item v-if="modelForm.protocol !== 'OLLAMA'" label="API Key 环境变量名（推荐 Docker 注入）">
-          <el-input v-model="modelForm.apiKeyEnv" class="mono" placeholder="例如 DASHSCOPE_API_KEY / DEEPSEEK_API_KEY" />
-        </el-form-item>
-
-        <el-form-item v-if="modelForm.protocol !== 'OLLAMA'" label="本地直填 API Key（安全隔离存入 ai-secrets.local.yaml）">
-          <el-input
-            v-model="secretDraft.apiKeyInput"
-            type="password"
-            show-password
-            autocomplete="new-password"
-            :placeholder="secretPlaceholder"
-          />
-          <div v-if="editingStatus?.apiKeySource === 'LOCAL_SECRET'" class="secret-actions">
-            <span class="cell-sub">当前使用本地隔离密钥 <code class="mono">{{ editingStatus.maskedApiKey }}</code></span>
-            <el-checkbox v-model="secretDraft.clearExisting" size="small">保存时清空本地密钥</el-checkbox>
-          </div>
-          <div v-else-if="editingStatus?.apiKeySource === 'ENV'" class="secret-actions">
-            <span class="cell-sub">当前已命中环境变量 <code class="mono">{{ modelForm.apiKeyEnv }}</code>（{{ editingStatus.maskedApiKey }}）</span>
-          </div>
-        </el-form-item>
-
-        <el-form-item label="采样温度 (temperature)">
-          <el-input-number v-model="modelForm.temperature" :min="0" :max="2" :step="0.05" :precision="2" style="width: 100%" />
-        </el-form-item>
-
-        <el-form-item label="最大输出 Token (maxTokens)">
-          <el-input-number v-model="modelForm.maxTokens" :min="128" :max="32768" :step="256" style="width: 100%" />
-        </el-form-item>
-
-        <el-form-item label="单模型超时 (ms，0 = 继承全局)">
-          <el-input-number v-model="modelForm.timeoutMs" :min="0" :max="120000" :step="500" style="width: 100%" />
-        </el-form-item>
-
-        <el-form-item label="结构化输出模式 (responseFormat)">
-          <el-select v-model="modelForm.responseFormat" style="width: 100%">
-            <el-option value="AUTO" label="AUTO（默认，兼容绝大多数模型）" />
-            <el-option value="JSON_OBJECT" label="JSON_OBJECT（强制 JSON 对象，推荐 DeepSeek / GLM）" />
-            <el-option value="JSON_SCHEMA" label="JSON_SCHEMA（严格 Schema，推荐原生 OpenAI）" />
-            <el-option value="TEXT" label="TEXT（纯文本解析，兼容老旧中转站）" />
-          </el-select>
-        </el-form-item>
-
-        <el-form-item label="核采样 Top-P（可选）">
-          <el-input-number v-model="modelForm.topP" :min="0.05" :max="1" :step="0.05" :precision="2" style="width: 100%" />
-        </el-form-item>
-
-        <el-form-item label="启用状态 / 失败重试次数">
-          <div style="display: flex; align-items: center; gap: 14px">
-            <el-switch v-model="modelForm.enabled" active-text="启用" inactive-text="停用" />
-            <el-input-number v-model="modelForm.maxRetries" :min="0" :max="2" style="width: 110px" />
-          </div>
-        </el-form-item>
-
-        <el-form-item label="备注说明" class="span-2">
-          <el-input v-model="modelForm.notes" placeholder="用途说明，例如：用于三盘前瞻长文本综合推演" />
-        </el-form-item>
-      </el-form>
-
-      <!-- DRAFT CONNECTION TEST RESULT -->
-      <div v-if="draftTestResult" class="test-banner" :class="draftTestResult.ok ? 'ok' : 'err'">
-        <div class="test-banner-hdr">
-          <b>{{ draftTestResult.ok ? '✓ 连通性测试通过' : '✕ 连通性测试失败' }}</b>
-          <span class="mono">{{ draftTestResult.latencyMs }}ms · {{ draftTestResult.endpoint }}</span>
-        </div>
-        <div v-if="draftTestResult.ok" class="mono test-preview">
-          结构化 JSON 检查: {{ draftTestResult.structuredOutputOk ? '通过' : '返回非标准 JSON（建议改 responseFormat=JSON_OBJECT）' }}
-          | 回复预览: {{ draftTestResult.replyPreview }}
-        </div>
-        <div v-else class="test-err-msg">{{ draftTestResult.errorMessage }}</div>
-      </div>
-
-      <template #footer>
-        <div style="display: flex; justify-content: space-between; width: 100%; align-items: center">
-          <el-button type="info" plain :loading="testingDraft" @click="testDraftModel">
-            先测连通性
-          </el-button>
-          <div style="display: flex; gap: 8px">
-            <el-button @click="dialogOpen = false">取消</el-button>
-            <el-button type="primary" :loading="savingModel" @click="saveModelFromDialog">
-              保存模型配置
-            </el-button>
-          </div>
-        </div>
-      </template>
-    </el-dialog>
+    <AiModelProfileDialog
+      v-model:open="dialogOpen"
+      :mode="dialogMode"
+      :model-form="modelForm"
+      :secret-draft="secretDraft"
+      :presets="presets"
+      :active-preset-desc="activePresetDesc"
+      :candidate-model-names="candidateModelNames"
+      :editing-status="editingStatus"
+      :secret-placeholder="secretPlaceholder"
+      :discovering="discovering"
+      :testing-draft="testingDraft"
+      :saving-model="savingModel"
+      :draft-test-result="draftTestResult"
+      @apply-preset="applyPreset"
+      @discover="discoverModels"
+      @test-draft="testDraftModel"
+      @save="saveModelFromDialog"
+    />
   </div>
 </template>
 
@@ -626,16 +382,33 @@ import { reportClientIssue } from '@/utils/diagnostics';
 import { ref, reactive, computed, onMounted } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { useAlpharsixStore } from '@/stores/alpharsixStore';
-import { apiRequest, formatBytes, formatUtc, tfLabel, DIR_ICON } from '@/api/client';
+import { apiRequest, formatBytes } from '@/api/client';
 import { useUrlTab } from '@/composables/useUrlTab';
+import AiAuditAttributionPane from '@/components/ai-center/AiAuditAttributionPane.vue';
+import AiModelProfileDialog from '@/components/ai-center/AiModelProfileDialog.vue';
+import type {
+  AiAttributionStats,
+  AiAuditRow,
+  AiConfig,
+  AiConfigResponse,
+  AiModelProfile,
+  AiModelStatus,
+  AiTestResult,
+  AiVendorPreset,
+  RagState
+} from '@/components/ai-center/types';
+
+function errMsg(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
 
 const store = useAlpharsixStore();
 const { activeTab } = useUrlTab(['models', 'guardrails', 'audit'] as const, 'models');
 const loading = ref(false);
 const saving = ref(false);
 const savingYaml = ref(false);
-const aiCfg = ref<any>(null);
-const meta = ref<any>(null);
+const aiCfg = ref<AiConfig | null>(null);
+const meta = ref<AiConfigResponse | null>(null);
 const rawYamlText = ref('');
 const rightTab = ref('guardrails');
 
@@ -644,7 +417,7 @@ const vetoFilter = ref('ALL');
 
 const activatingId = ref('');
 const testingId = ref('');
-const testResults = reactive<Record<string, any>>({});
+const testResults = reactive<Record<string, AiTestResult>>({});
 
 // Dialog state
 const dialogOpen = ref(false);
@@ -653,9 +426,9 @@ const savingModel = ref(false);
 const testingDraft = ref(false);
 const discovering = ref(false);
 const discoveredModels = ref<string[]>([]);
-const draftTestResult = ref<any>(null);
+const draftTestResult = ref<AiTestResult | null>(null);
 
-const modelForm = reactive<any>({
+const modelForm = reactive<AiModelProfile>({
   id: '',
   name: '',
   protocol: 'OPENAI_COMPATIBLE',
@@ -666,7 +439,7 @@ const modelForm = reactive<any>({
   baseUrlEnv: '',
   apiKeyEnv: '',
   temperature: 0.1,
-  topP: undefined as number | undefined,
+  topP: undefined,
   maxTokens: 1024,
   timeoutMs: 0,
   maxRetries: 0,
@@ -679,26 +452,26 @@ const secretDraft = reactive({
   clearExisting: false
 });
 
-const presets = computed<any[]>(() => meta.value?.presets || []);
+const presets = computed<AiVendorPreset[]>(() => meta.value?.presets || []);
 
-const statusMap = computed<Record<string, any>>(() => {
-  const m: Record<string, any> = {};
+const statusMap = computed<Record<string, AiModelStatus>>(() => {
+  const m: Record<string, AiModelStatus> = {};
   for (const st of meta.value?.modelStatuses || []) {
     m[st.id] = st;
   }
   return m;
 });
 
-function statusOf(id: string) {
+function statusOf(id: string): AiModelStatus | undefined {
   return statusMap.value[id];
 }
 
 const activeSummary = computed(() => meta.value?.activeModelSummary || null);
 
-const enabledModels = computed(() => (aiCfg.value?.models || []).filter((m: any) => m.enabled));
+const enabledModels = computed(() => (aiCfg.value?.models || []).filter((m) => m.enabled));
 
 const readyModelCount = computed(() =>
-  (meta.value?.modelStatuses || []).filter((s: any) => s.credentialReady).length
+  (meta.value?.modelStatuses || []).filter((s) => s.credentialReady).length
 );
 
 const secretFileShort = computed(() => {
@@ -706,10 +479,12 @@ const secretFileShort = computed(() => {
   return p.length > 36 ? '...' + p.slice(-34) : p;
 });
 
-const editingStatus = computed(() => (dialogMode.value === 'edit' ? statusOf(modelForm.id) : null));
+const editingStatus = computed<AiModelStatus | null>(() =>
+  dialogMode.value === 'edit' ? (statusOf(modelForm.id) ?? null) : null
+);
 
 const activePresetDesc = computed(() => {
-  const found = presets.value.find((p: any) => p.vendor === modelForm.vendor);
+  const found = presets.value.find((p) => p.vendor === modelForm.vendor);
   return found?.description || '';
 });
 
@@ -717,7 +492,7 @@ const candidateModelNames = computed(() => {
   const set = new Set<string>();
   if (modelForm.modelName) set.add(modelForm.modelName);
   for (const m of discoveredModels.value) set.add(m);
-  const preset = presets.value.find((p: any) => p.vendor === modelForm.vendor);
+  const preset = presets.value.find((p) => p.vendor === modelForm.vendor);
   for (const m of preset?.suggestedModels || []) set.add(m);
   return Array.from(set);
 });
@@ -732,28 +507,28 @@ const secretPlaceholder = computed(() => {
   return '可选直填 sk-...（不写入共享 YAML，留空则读环境变量）';
 });
 
-function modeTagType(mode: string) {
+function modeTagType(mode: string): 'success' | 'primary' | 'warning' | 'info' {
   if (mode === 'live') return 'success';
   if (mode === 'mock') return 'primary';
   if (mode === 'cache-only') return 'warning';
   return 'info';
 }
 
-function modeDesc(mode: string) {
+function modeDesc(mode: string): string {
   if (mode === 'live') return '实时大模型推理';
   if (mode === 'mock') return '离线确定性图引擎';
   if (mode === 'cache-only') return '仅缓存回放';
   return '纯量化对照';
 }
 
-function credTagType(st: any) {
+function credTagType(st?: AiModelStatus): 'info' | 'success' | 'primary' | 'warning' {
   if (!st) return 'info';
   if (st.apiKeySource === 'LOCAL_SECRET' || st.apiKeySource === 'ENV') return 'success';
   if (st.apiKeySource === 'OPTIONAL') return 'primary';
   return 'warning';
 }
 
-function credLabel(st: any, row: any) {
+function credLabel(st: AiModelStatus | undefined, row: AiModelProfile): string {
   if (!st) return '未知';
   if (st.apiKeySource === 'LOCAL_SECRET') return '本地隔离密钥';
   if (st.apiKeySource === 'ENV') return '环境变量就绪';
@@ -761,7 +536,7 @@ function credLabel(st: any, row: any) {
   return row.protocol === 'OLLAMA' ? '免密钥' : '未配置密钥';
 }
 
-function applyResponse(res: any) {
+function applyResponse(res: AiConfigResponse) {
   meta.value = res;
   const cfg = res.config;
   if (!cfg.taskRoutes) {
@@ -777,16 +552,16 @@ function applyResponse(res: any) {
 async function loadAi() {
   loading.value = true;
   try {
-    const res = await apiRequest('/config/ai');
+    const res = await apiRequest<AiConfigResponse>('/config/ai');
     applyResponse(res);
-  } catch (e: any) {
-    ElMessage.error(`加载 AI 配置失败: ${e.message}`);
+  } catch (e: unknown) {
+    ElMessage.error(`加载 AI 配置失败: ${errMsg(e)}`);
   } finally {
     loading.value = false;
   }
 }
 
-function resetModelForm(src?: any) {
+function resetModelForm(src?: Partial<AiModelProfile>) {
   modelForm.id = src?.id || '';
   modelForm.name = src?.name || '';
   modelForm.protocol = src?.protocol || 'OPENAI_COMPATIBLE';
@@ -812,18 +587,18 @@ function resetModelForm(src?: any) {
 function openCreateModel() {
   dialogMode.value = 'create';
   resetModelForm();
-  const defPreset = presets.value.find((p: any) => p.vendor === 'deepseek') || presets.value[0];
+  const defPreset = presets.value.find((p) => p.vendor === 'deepseek') || presets.value[0];
   if (defPreset) applyPreset(defPreset);
   dialogOpen.value = true;
 }
 
-function openEditModel(row: any) {
+function openEditModel(row: AiModelProfile) {
   dialogMode.value = 'edit';
   resetModelForm(row);
   dialogOpen.value = true;
 }
 
-function duplicateModel(row: any) {
+function duplicateModel(row: AiModelProfile) {
   dialogMode.value = 'create';
   resetModelForm({
     ...row,
@@ -835,14 +610,14 @@ function duplicateModel(row: any) {
 
 function suggestUniqueId(base: string) {
   const clean = base.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'model';
-  const existing = new Set((aiCfg.value?.models || []).map((m: any) => m.id));
+  const existing = new Set((aiCfg.value?.models || []).map((m) => m.id));
   if (!existing.has(clean)) return clean;
   let i = 2;
   while (existing.has(`${clean}-${i}`)) i++;
   return `${clean}-${i}`;
 }
 
-function applyPreset(preset: any) {
+function applyPreset(preset: AiVendorPreset) {
   modelForm.vendor = preset.vendor;
   modelForm.protocol = preset.protocol;
   modelForm.baseUrl = preset.defaultBaseUrl;
@@ -868,14 +643,18 @@ async function discoverModels() {
   }
   discovering.value = true;
   try {
-    const res = await apiRequest('/ai/models/discover', 'POST', {
-      modelId: dialogMode.value === 'edit' ? modelForm.id : '',
-      protocol: modelForm.protocol,
-      baseUrl: modelForm.baseUrl,
-      baseUrlEnv: modelForm.baseUrlEnv,
-      apiKeyEnv: modelForm.apiKeyEnv,
-      apiKeyInput: secretDraft.apiKeyInput
-    });
+    const res = await apiRequest<{ ok: boolean; models?: string[]; latencyMs?: number; errorMessage?: string }>(
+      '/ai/models/discover',
+      'POST',
+      {
+        modelId: dialogMode.value === 'edit' ? modelForm.id : '',
+        protocol: modelForm.protocol,
+        baseUrl: modelForm.baseUrl,
+        baseUrlEnv: modelForm.baseUrlEnv,
+        apiKeyEnv: modelForm.apiKeyEnv,
+        apiKeyInput: secretDraft.apiKeyInput
+      }
+    );
     if (res.ok) {
       discoveredModels.value = res.models || [];
       ElMessage.success(`成功拉取 ${discoveredModels.value.length} 个可用模型 (${res.latencyMs}ms)`);
@@ -885,8 +664,8 @@ async function discoverModels() {
     } else {
       ElMessage.warning(`拉取模型列表失败: ${res.errorMessage}`);
     }
-  } catch (e: any) {
-    ElMessage.error(`拉取失败: ${e.message}`);
+  } catch (e: unknown) {
+    ElMessage.error(`拉取失败: ${errMsg(e)}`);
   } finally {
     discovering.value = false;
   }
@@ -901,7 +680,7 @@ async function testDraftModel() {
       id: modelForm.id || 'draft-probe',
       topP: modelForm.topP || null
     };
-    const res = await apiRequest('/ai/models/test', 'POST', {
+    const res = await apiRequest<AiTestResult>('/ai/models/test', 'POST', {
       profile: profilePayload,
       apiKeyInput: secretDraft.apiKeyInput
     });
@@ -914,25 +693,25 @@ async function testDraftModel() {
     } else {
       ElMessage.warning(`连通性检查未通过: ${res.errorMessage}`);
     }
-  } catch (e: any) {
-    ElMessage.error(`连通性测试异常: ${e.message}`);
+  } catch (e: unknown) {
+    ElMessage.error(`连通性测试异常: ${errMsg(e)}`);
   } finally {
     testingDraft.value = false;
   }
 }
 
-async function testSavedModel(row: any) {
+async function testSavedModel(row: AiModelProfile) {
   testingId.value = row.id;
   try {
-    const res = await apiRequest('/ai/models/test', 'POST', { modelId: row.id });
+    const res = await apiRequest<AiTestResult>('/ai/models/test', 'POST', { modelId: row.id });
     testResults[row.id] = res;
     if (res.ok) {
       ElMessage.success(`${row.name} 连通正常 (${res.latencyMs}ms)`);
     } else {
       ElMessage.warning(`${row.name} 测试失败: ${res.errorMessage}`);
     }
-  } catch (e: any) {
-    ElMessage.error(`测试异常: ${e.message}`);
+  } catch (e: unknown) {
+    ElMessage.error(`测试异常: ${errMsg(e)}`);
   } finally {
     testingId.value = '';
   }
@@ -943,16 +722,17 @@ async function saveModelFromDialog() {
     ElMessage.warning('请完整填写配置 ID、模型名称与 Base URL');
     return;
   }
+  if (!aiCfg.value) return;
   savingModel.value = true;
   try {
-    const clonedCfg = JSON.parse(JSON.stringify(aiCfg.value));
-    const list: any[] = clonedCfg.models || [];
-    const entry = {
+    const clonedCfg: AiConfig = JSON.parse(JSON.stringify(aiCfg.value));
+    const list: AiModelProfile[] = clonedCfg.models || [];
+    const entry: AiModelProfile = {
       ...modelForm,
       id: modelForm.id.trim().toLowerCase(),
       topP: modelForm.topP ? Number(modelForm.topP) : null
     };
-    const idx = list.findIndex((m: any) => m.id === entry.id);
+    const idx = list.findIndex((m) => m.id === entry.id);
     if (dialogMode.value === 'create') {
       if (idx >= 0) {
         ElMessage.error(`配置 ID "${entry.id}" 已存在，请更换其他 ID`);
@@ -973,7 +753,7 @@ async function saveModelFromDialog() {
       clearSecretIds.push(entry.id);
     }
 
-    const res = await apiRequest('/config/ai', 'PUT', {
+    const res = await apiRequest<AiConfigResponse>('/config/ai', 'PUT', {
       config: clonedCfg,
       secretUpdates,
       clearSecretIds
@@ -982,8 +762,8 @@ async function saveModelFromDialog() {
     dialogOpen.value = false;
     ElMessage.success(`模型配置「${entry.name}」已保存`);
     await store.refreshSystemStatus();
-  } catch (e: any) {
-    ElMessage.error(`保存模型失败: ${e.message}`);
+  } catch (e: unknown) {
+    ElMessage.error(`保存模型失败: ${errMsg(e)}`);
   } finally {
     savingModel.value = false;
   }
@@ -992,47 +772,48 @@ async function saveModelFromDialog() {
 async function activateModel(modelId: string) {
   activatingId.value = modelId;
   try {
-    const res = await apiRequest('/ai/models/activate', 'POST', { modelId, target: 'ACTIVE' });
+    const res = await apiRequest<AiConfigResponse>('/ai/models/activate', 'POST', { modelId, target: 'ACTIVE' });
     applyResponse(res);
     ElMessage.success(`已切换默认主模型为 ${modelId}`);
     await store.refreshSystemStatus();
-  } catch (e: any) {
-    ElMessage.error(`切换失败: ${e.message}`);
+  } catch (e: unknown) {
+    ElMessage.error(`切换失败: ${errMsg(e)}`);
   } finally {
     activatingId.value = '';
   }
 }
 
-async function deleteModel(row: any) {
+async function deleteModel(row: AiModelProfile) {
+  if (!aiCfg.value) return;
   try {
     await ElMessageBox.confirm(
       `确认删除模型配置「${row.name}」(${row.id})？关联的本地隔离密钥也将同步清除。`,
       '删除模型配置',
       { type: 'warning' }
     );
-    const clonedCfg = JSON.parse(JSON.stringify(aiCfg.value));
-    clonedCfg.models = (clonedCfg.models || []).filter((m: any) => m.id !== row.id);
-    const res = await apiRequest('/config/ai', 'PUT', {
+    const clonedCfg: AiConfig = JSON.parse(JSON.stringify(aiCfg.value));
+    clonedCfg.models = (clonedCfg.models || []).filter((m) => m.id !== row.id);
+    const res = await apiRequest<AiConfigResponse>('/config/ai', 'PUT', {
       config: clonedCfg,
       clearSecretIds: [row.id]
     });
     applyResponse(res);
     ElMessage.success(`已删除模型配置 ${row.id}`);
     await store.refreshSystemStatus();
-  } catch (e: any) {
-    if (e !== 'cancel') ElMessage.error(`删除失败: ${e.message}`);
+  } catch (e: unknown) {
+    if (e !== 'cancel') ElMessage.error(`删除失败: ${errMsg(e)}`);
   }
 }
 
 async function saveGlobalPolicy() {
   saving.value = true;
   try {
-    const res = await apiRequest('/config/ai', 'PUT', { config: aiCfg.value });
+    const res = await apiRequest<AiConfigResponse>('/config/ai', 'PUT', { config: aiCfg.value });
     applyResponse(res);
     ElMessage.success('AI 策略与场景路由已保存至 config/ai-advisor-default.yaml');
     await store.refreshSystemStatus();
-  } catch (e: any) {
-    ElMessage.error(`保存失败: ${e.message}`);
+  } catch (e: unknown) {
+    ElMessage.error(`保存失败: ${errMsg(e)}`);
   } finally {
     saving.value = false;
   }
@@ -1041,12 +822,12 @@ async function saveGlobalPolicy() {
 async function saveRawYaml() {
   savingYaml.value = true;
   try {
-    const res = await apiRequest('/config/ai', 'PUT', { rawYaml: rawYamlText.value });
+    const res = await apiRequest<AiConfigResponse>('/config/ai', 'PUT', { rawYaml: rawYamlText.value });
     applyResponse(res);
     ElMessage.success('YAML 配置校验通过并已原子落盘');
     await store.refreshSystemStatus();
-  } catch (e: any) {
-    ElMessage.error(`YAML 保存失败: ${e.message}`);
+  } catch (e: unknown) {
+    ElMessage.error(`YAML 保存失败: ${errMsg(e)}`);
   } finally {
     savingYaml.value = false;
   }
@@ -1059,33 +840,35 @@ async function clearCache() {
     ElMessage.success('已清空 SHA-256 AI 缓存');
     await loadAi();
     await store.refreshSystemStatus();
-  } catch (e: any) {
-    if (e !== 'cancel') ElMessage.error(e.message);
+  } catch (e: unknown) {
+    if (e !== 'cancel') ElMessage.error(errMsg(e));
   }
 }
 
-const auditRows = computed(() => {
-  let rows: any[] = [];
+const auditRows = computed<AiAuditRow[]>(() => {
+  let rows: AiAuditRow[] = [];
   for (const [sym, list] of Object.entries(store.allAiAssessments)) {
-    if (symFilter.value === 'ALL' || symFilter.value === sym) rows = rows.concat(list);
+    if (symFilter.value === 'ALL' || symFilter.value === sym) {
+      rows = rows.concat(list as unknown as AiAuditRow[]);
+    }
   }
   if (vetoFilter.value === 'VETO') rows = rows.filter((r) => r.vetoRecommended);
   if (vetoFilter.value === 'AGREE') rows = rows.filter((r) => r.agreeWithQuant);
   return rows.sort((a, b) => b.utcTimestampMs - a.utcTimestampMs);
 });
 
-const aiAttribution = ref<any>(null);
-const ragState = ref<any>({ totalCount: 0, empiricalCount: 0, archetypes: [] });
+const aiAttribution = ref<AiAttributionStats | null>(null);
+const ragState = ref<RagState>({ totalCount: 0, empiricalCount: 0, archetypes: [] });
 const rebuildingRag = ref(false);
 
 async function rebuildRagNow() {
   rebuildingRag.value = true;
   try {
-    const res = await apiRequest('/ai/rag/rebuild', 'POST', {});
+    const res = await apiRequest<RagState>('/ai/rag/rebuild', 'POST', {});
     ragState.value = res;
     ElMessage.success(`IS 实证 RAG 重建完成：共提取 ${res.builtCount || 0} 条实证原型（零 OOS 泄露）`);
-  } catch (e: any) {
-    ElMessage.error(`重建失败: ${e.message}`);
+  } catch (e: unknown) {
+    ElMessage.error(`重建失败: ${errMsg(e)}`);
   } finally {
     rebuildingRag.value = false;
   }
@@ -1094,8 +877,8 @@ async function rebuildRagNow() {
 async function loadF5Analytics() {
   try {
     const [attrRes, ragRes] = await Promise.all([
-      apiRequest('/ai/attribution').catch(() => null),
-      apiRequest('/ai/rag').catch(() => null)
+      apiRequest<{ attribution?: AiAttributionStats }>('/ai/attribution').catch(() => null),
+      apiRequest<RagState>('/ai/rag').catch(() => null)
     ]);
     aiAttribution.value = attrRes?.attribution || null;
     if (ragRes) ragState.value = ragRes;

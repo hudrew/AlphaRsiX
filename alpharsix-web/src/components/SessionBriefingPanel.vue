@@ -89,10 +89,12 @@ import { ref, computed, onMounted } from 'vue';
 import { ElMessage } from 'element-plus';
 import { useAlpharsixStore } from '@/stores/alpharsixStore';
 import { apiRequest } from '@/api/client';
+import { getErrorMessage, reportClientIssue } from '@/utils/diagnostics';
+import type { SessionBriefing } from '@/types/alpharsix';
 
 const store = useAlpharsixStore();
-const briefings = ref<any[]>([]);
-const activeBrief = ref<any>(null);
+const briefings = ref<SessionBriefing[]>([]);
+const activeBrief = ref<SessionBriefing | null>(null);
 const selectedSymbol = ref('XAUUSD');
 const selectedSession = ref('AUTO');
 const pushWebhook = ref(false);
@@ -103,7 +105,7 @@ const symbolList = computed(() => {
   return syms.length ? syms : ['XAUUSD', 'EURUSD', 'USDJPY', 'GBPJPY'];
 });
 
-function biasTagType(bias: string) {
+function biasTagType(bias?: string) {
   if (bias === 'BULLISH') return 'success';
   if (bias === 'BEARISH') return 'danger';
   return 'warning';
@@ -111,20 +113,20 @@ function biasTagType(bias: string) {
 
 async function loadList() {
   try {
-    const res = await apiRequest('/briefings');
+    const res = await apiRequest<{ briefings?: SessionBriefing[] }>('/briefings');
     briefings.value = res.briefings || [];
     if (briefings.value.length && !activeBrief.value) {
       activeBrief.value = briefings.value[0];
     }
-  } catch {
-    // Ignore when server not ready
+  } catch (err: unknown) {
+    reportClientIssue('SessionBriefingPanel:loadList', err);
   }
 }
 
 async function generate(force: boolean) {
   generating.value = true;
   try {
-    const rec = await apiRequest('/briefings/generate', 'POST', {
+    const rec = await apiRequest<SessionBriefing>('/briefings/generate', 'POST', {
       session: selectedSession.value,
       symbol: selectedSymbol.value,
       force,
@@ -133,8 +135,8 @@ async function generate(force: boolean) {
     activeBrief.value = rec;
     await loadList();
     ElMessage.success(rec.fromCache ? '已命中今日同盘口前瞻缓存（如需更新请点强制重算）' : '已生成最新三盘前瞻作战计划');
-  } catch (e: any) {
-    ElMessage.error(`前瞻生成失败: ${e.message}`);
+  } catch (e: unknown) {
+    ElMessage.error(`前瞻生成失败: ${getErrorMessage(e)}`);
   } finally {
     generating.value = false;
   }

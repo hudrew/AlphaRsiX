@@ -4,6 +4,7 @@ import com.quant.alpharsix.server.dto.AlphaRsiDtos;
 import com.quant.alpharsix.server.framework.config.AlpharsixServerProperties;
 import com.quant.alpharsix.server.framework.web.SseEventGateway;
 import jakarta.annotation.PreDestroy;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
@@ -21,6 +22,7 @@ import static com.quant.alpharsix.server.service.AlphaRsiPolicyGuard.asListOfMap
  * - {@link AlphaRsiCampaignOrchestrator}: 战役状态机、Dual-Loop 编排、MT5 回执推进与蒙特卡洛风控
  * - {@link AlphaRsiPromotionService}: 6 阶段人工审批晋升、一次性 HOLDOUT 槽位锁、清单防篡改与在线漂移雷达
  */
+@Slf4j
 @Service
 public class AlphaRsiService {
 
@@ -109,7 +111,8 @@ public class AlphaRsiService {
             if (overview != null) {
                 mt5Online = Boolean.TRUE.equals(overview.get("agentOnline"));
             }
-        } catch (Exception ignored) {
+        } catch (Exception ex) {
+            log.debug("Failed to probe MT5 backtest agent overview for α-Rsi health: {}", ex.getMessage());
             mt5Online = false;
         }
 

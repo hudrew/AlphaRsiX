@@ -208,7 +208,8 @@ public class NotificationConfigService {
                 log.warn("Loaded webhook channels from PostgreSQL, but YAML mirror write failed: {}", ex.getMessage());
                 try {
                     externalDataSourceHub.applyWebhooksSnapshot(payload.config(), payload.secretsByChannelId(), false);
-                } catch (IOException ignored) {
+                } catch (IOException fallbackEx) {
+                    log.warn("Failed to apply webhook snapshot in-memory fallback: {}", fallbackEx.getMessage());
                 }
             }
         } else if (Files.isRegularFile(path)) {

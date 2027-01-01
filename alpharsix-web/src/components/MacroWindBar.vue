@@ -37,13 +37,14 @@ import { computed } from 'vue';
 import { formatUtc } from '@/api/client';
 import { usePolling } from '@/composables/usePolling';
 import { useAlpharsixStore } from '@/stores/alpharsixStore';
+import type { MacroFactorItem } from '@/types/alpharsix';
 
 const store = useAlpharsixStore();
 const ctx = computed(() => store.macroContext);
 const loading = computed(() => store.macroLoading);
 
 const displayFactors = computed(() => {
-  const list: any[] = ctx.value?.factors || [];
+  const list: MacroFactorItem[] = ctx.value?.factors || [];
   return list.filter((f) => f.code !== 'GOLD_REF');
 });
 
@@ -55,7 +56,7 @@ const alpharsixToneClass = computed(() => {
   return 'neutral';
 });
 
-function formatVal(f: any) {
+function formatVal(f: MacroFactorItem) {
   const d = typeof f.decimals === 'number' ? f.decimals : 2;
   const suffix = f.unit === '%' ? '%' : '';
   return `${Number(f.price).toFixed(d)}${suffix}`;

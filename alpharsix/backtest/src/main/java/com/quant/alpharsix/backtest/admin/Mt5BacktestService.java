@@ -1235,7 +1235,9 @@ public final class Mt5BacktestService implements AutoCloseable {
         def.normalize();
         try {
             saveYamlAtomic(configYamlPath, def);
-        } catch (Exception ignored) {}
+        } catch (Exception ex) {
+            log.warn("Failed to persist default MT5 backtest config to {}: {}", configYamlPath, ex.getMessage());
+        }
         return def;
     }
 

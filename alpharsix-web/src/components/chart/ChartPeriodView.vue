@@ -34,16 +34,40 @@ import { dashboardAsset } from '@/utils/dashboardPublication';
 import { useThemeStore } from '@/stores/themeStore';
 import { getChartPalette } from '@/styles/chartTheme';
 import * as echarts from '@/utils/echarts';
-import { aggregateConfirmedD1, longPeriodStudies, markObservedStudyBreaks, selectIntradaySession } from './chartPeriods';
+import { aggregateConfirmedD1, longPeriodStudies, markObservedStudyBreaks, selectIntradaySession, type ConfirmedPeriodInputBar, type PeriodInputBar } from './chartPeriods';
 import { approvedChartClosedDateKeys } from './chartClosureCalendar';
+import type { ChartDataZoomEvent } from './chartTypes';
+import type { DashboardManifest } from '@/types/alpharsix';
 
-const props = defineProps<{ mode: 'intraday' | 'long'; symbol: string; manifest?: any; datasetVersion: number }>();
+interface ReferenceLevelItem {
+  id?: string;
+  state?: string;
+  price?: number;
+  periodEndUtcMs?: number;
+}
+
+interface PeriodSnapshotPayload {
+  runId?: string;
+  symbol?: string;
+  timeframe?: string;
+  slice?: string;
+  bars?: PeriodInputBar[];
+  referenceLevels?: {
+    sourceId?: string;
+    tradingSession?: string;
+    levels?: ReferenceLevelItem[];
+  };
+  verifiedClosureCalendar?: unknown;
+  chartCalendar?: unknown;
+}
+
+const props = defineProps<{ mode: 'intraday' | 'long'; symbol: string; manifest?: DashboardManifest | null; datasetVersion: number }>();
 const PERIODS = ['H1', 'H4', 'D1', 'W1', 'MN1'] as const;
 const period = ref<(typeof PERIODS)[number]>('H4');
 const theme = useThemeStore();
 const canvas = ref<HTMLElement>();
 type PeriodSnapshot = {
-  scope: string; asOfUtcMs: number; runId: string; slice: string; rows: any[];
+  scope: string; asOfUtcMs: number; runId: string; slice: string; rows: PeriodInputBar[];
   previousClose?: number; closedDateKeys: ReadonlySet<string>;
 };
 const raw = ref<PeriodSnapshot>();
@@ -51,20 +75,22 @@ const loading = ref(false);
 const error = ref('');
 let chart: echarts.ECharts | undefined;
 let observer: ResizeObserver | undefined;
+let resizeRafId: number | null = null;
 let request: AbortController | undefined;
 let disposed = false;
 type ZoomState = { startUtcMs: number; endUtcMs: number; bars: number; toLatest: boolean };
 let viewport: { key: string; times: number[] } | undefined;
 const zoomByView = new Map<string, ZoomState>();
-function rememberZoom(evt: any) {
+function rememberZoom(rawEvt: unknown) {
   if (!viewport?.times.length || props.mode !== 'long') return;
+  const evt = rawEvt as ChartDataZoomEvent | undefined;
   const view = viewport, batch = evt?.batch?.[0] ?? evt;
   if (!batch) return;
   const last = view.times.length - 1;
   const clamp = (i: number) => Math.max(0, Math.min(last, i));
-  const start = clamp(Number.isFinite(batch.startValue) ? Math.floor(batch.startValue)
+  const start = clamp(typeof batch.startValue === 'number' && Number.isFinite(batch.startValue) ? Math.floor(batch.startValue)
     : Math.floor((Number(batch.start) / 100) * last));
-  const end = clamp(Number.isFinite(batch.endValue) ? Math.ceil(batch.endValue)
+  const end = clamp(typeof batch.endValue === 'number' && Number.isFinite(batch.endValue) ? Math.ceil(batch.endValue)
     : Math.ceil((Number(batch.end) / 100) * last));
   if (!Number.isInteger(start) || !Number.isInteger(end) || start > end) return;
   zoomByView.set(view.key, { startUtcMs: view.times[start], endUtcMs: view.times[end], bars: end-start+1, toLatest: end >= last });
@@ -95,7 +121,7 @@ const publishedAt = computed(() => {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 && value < 8.64e15 ? value : 0;
 });
 const dateSlice = computed(() => publishedAt.value ? new Date(publishedAt.value).toISOString().slice(0, 10) : '');
-const selected = computed(() => props.manifest?.symbols?.find((symbol: any) => symbol.symbol === props.symbol));
+const selected = computed(() => props.manifest?.symbols?.find((symbol) => symbol.symbol === props.symbol));
 const utc = (value: number) => new Date(value).toISOString().slice(0, 16).replace('T', ' ');
 
 async function read() {
@@ -127,7 +153,7 @@ async function read() {
   loading.value = true;
   const timeout = window.setTimeout(() => own.abort(), 8_000);
   try {
-    const snapshot = await fetchDataJson(dashboardAsset(manifest, `${symbol}/${tf}_bars_${slice}.json`), own.signal);
+    const snapshot = await fetchDataJson<PeriodSnapshotPayload>(dashboardAsset(manifest, `${symbol}/${tf}_bars_${slice}.json`), own.signal);
     if (request !== own || disposed) return;
     if (own.signal.aborted || snapshot?.runId !== manifest.runId || snapshot.symbol !== symbol || snapshot.timeframe !== tf ||
         snapshot.slice !== slice || !Array.isArray(snapshot.bars)) throw new Error('scope mismatch');
@@ -138,9 +164,9 @@ async function read() {
       convention: snapshot.chartCalendar, asOfUtcMs,
     }) : new Set<string>();
     const pdc = levels?.tradingSession === 'UTC_00_V2' && Array.isArray(levels.levels)
-      ? levels.levels.find((value: any) => value?.id === 'PDC' && value.state === 'AVAILABLE'
-        && Number.isFinite(value.price) && value.price > 0
-        && Number.isSafeInteger(value.periodEndUtcMs)
+      ? levels.levels.find((value: ReferenceLevelItem) => value?.id === 'PDC' && value.state === 'AVAILABLE'
+        && typeof value.price === 'number' && Number.isFinite(value.price) && value.price > 0
+        && typeof value.periodEndUtcMs === 'number' && Number.isSafeInteger(value.periodEndUtcMs)
         && value.periodEndUtcMs <= Date.parse(`${slice}T00:00:00Z`))
       : undefined;
     // A malformed or incomplete replacement must not remove a drawable good snapshot.
@@ -171,10 +197,11 @@ async function read() {
 const intraday = computed(() => props.mode === 'intraday' && raw.value
   ? selectIntradaySession(raw.value.rows, raw.value.scope, raw.value.asOfUtcMs)
   : null);
-function validClosed(rows: any[], asOfUtcMs: number) {
+function validClosed(rows: PeriodInputBar[], asOfUtcMs: number): ConfirmedPeriodInputBar[] {
   let end = 0;
-  return rows.filter(bar => {
-    if (bar?.closed === false || ![bar?.t, bar?.ct, bar?.o, bar?.h, bar?.l, bar?.c].every(Number.isFinite)
+  return rows.filter((bar): bar is ConfirmedPeriodInputBar => {
+    if (bar?.closed === false || typeof bar.ct !== 'number'
+        || ![bar?.t, bar?.ct, bar?.o, bar?.h, bar?.l, bar?.c].every(Number.isFinite)
         || bar.t < end || bar.ct <= bar.t || bar.ct > asOfUtcMs
         || bar.l <= 0 || bar.l > Math.min(bar.o, bar.c) || bar.h < Math.max(bar.o, bar.c)) return false;
     end = bar.ct;
@@ -217,7 +244,17 @@ async function render() {
     chart = echarts.init(canvas.value, undefined, { renderer: 'canvas' });
     chart.on('datazoom', rememberZoom);
     if (typeof ResizeObserver !== 'undefined') {
-      observer = new ResizeObserver(() => chart?.resize());
+      observer = new ResizeObserver(() => {
+        if (typeof requestAnimationFrame === 'undefined') {
+          chart?.resize();
+          return;
+        }
+        if (resizeRafId !== null) return;
+        resizeRafId = requestAnimationFrame(() => {
+          resizeRafId = null;
+          chart?.resize();
+        });
+      });
       observer.observe(canvas.value);
     }
   }
@@ -264,6 +301,10 @@ watch(() => [props.mode, props.symbol, props.manifest?.runId, props.manifest?.ge
 watch([raw, () => props.mode, period, () => theme.chartCanvasDark], () => { void render(); }, { flush:'post' });
 onUnmounted(() => {
   disposed = true;
+  if (resizeRafId !== null && typeof cancelAnimationFrame !== 'undefined') {
+    cancelAnimationFrame(resizeRafId);
+    resizeRafId = null;
+  }
   request?.abort();
   request = undefined;
   observer?.disconnect();

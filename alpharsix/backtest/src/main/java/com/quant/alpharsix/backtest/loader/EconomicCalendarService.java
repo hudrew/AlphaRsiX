@@ -4,6 +4,8 @@ import com.quant.alpharsix.backtest.datasource.ExternalSourcesConfig;
 import com.quant.alpharsix.backtest.datasource.Mt5LocalQuoteStore;
 import com.quant.alpharsix.backtest.datasource.OutboundHttpClientFactory;
 import com.quant.alpharsix.common.model.InstrumentSpec;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -32,6 +34,7 @@ import java.util.stream.Collectors;
  * - Computes strictly causal Indicator x Calendar pre-event outlook via {@link EconomicCalendarOutlookBuilder}
  */
 public final class EconomicCalendarService {
+    private static final Logger log = LoggerFactory.getLogger(EconomicCalendarService.class);
     private static final Pattern NUMBER_PATTERN = Pattern.compile("[-+]?\\d+(?:[.,]\\d+)?");
 
     public record CalendarItem(
@@ -276,7 +279,9 @@ public final class EconomicCalendarService {
                         try {
                             onAutoSwitch.accept(candidate.getId(),
                                     "财经日历主源 " + primary.getName() + " 拉取失败，自动切换至 " + candidate.getName());
-                        } catch (Exception ignored) {}
+                        } catch (Exception ex) {
+                            log.warn("Calendar auto-switch callback to {} failed: {}", candidate.getId(), ex.getMessage());
+                        }
                     }
                 }
                 break;

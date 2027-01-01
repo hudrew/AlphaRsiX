@@ -8,12 +8,16 @@ import { useFavoriteMenuStore } from '@/stores/favoriteMenuStore';
 import { createAlertModule } from '@/stores/modules/useAlertModule';
 import { createMt5Module } from '@/stores/modules/useMt5Module';
 import { createMacroCalendarModule } from '@/stores/modules/useMacroCalendarModule';
-import { reportClientIssue } from '@/utils/diagnostics';
+import { getErrorMessage, reportClientIssue } from '@/utils/diagnostics';
 import type {
+  AlertStatus,
   BacktestTask,
+  CrossSymbolAnalytics,
   DashboardManifest,
   DataSourcesState,
+  IndicatorRadarData,
   InstrumentSpec,
+  LiveAlert,
   MatrixData,
   RunSummary,
   SystemStatus,
@@ -29,14 +33,14 @@ export const useAlpharsixStore = defineStore('alpharsix', () => {
 
   const manifest = ref<DashboardManifest | null>(null);
   const matrixData = ref<MatrixData | null>(null);
-  const indicatorRadar = ref<Record<string, any> | null>(null);
-  const crossAnalytics = ref<Record<string, any> | null>(null);
+  const indicatorRadar = ref<IndicatorRadarData | null>(null);
+  const crossAnalytics = ref<CrossSymbolAnalytics | null>(null);
 
   const runs = ref<RunSummary[]>([]);
   const tasks = ref<BacktestTask[]>([]);
   const instruments = ref<InstrumentSpec[]>([]);
-  const allAiAssessments = ref<Record<string, Array<Record<string, any>>>>({});
-  const metricsCache = ref<Record<string, any>>({});
+  const allAiAssessments = ref<Record<string, Array<Record<string, unknown>>>>({});
+  const metricsCache = ref<Record<string, Record<string, unknown>>>({});
 
   // Live monitoring & auto-refresh state
   const datasetVersion = ref(0);
@@ -135,7 +139,7 @@ export const useAlpharsixStore = defineStore('alpharsix', () => {
       const stamp = `${m.runId}_${publishedMs}_${m.generation ?? ''}`;
       if (onlyIfChanged && stamp === lastManifestStamp && !liveDatasetRefreshFailed.value) return false;
 
-      const asset = <T = any>(file: string) => fetchDataJson<T>(dashboardAsset(m, file));
+      const asset = <T = Record<string, unknown>>(file: string) => fetchDataJson<T>(dashboardAsset(m, file));
       const matrix = await asset<MatrixData>('matrix_snapshots.json');
       if (request !== liveDatasetRequest) return false;
       if (matrix?.runId !== m.runId || !Array.isArray(matrix.frames)
@@ -163,19 +167,19 @@ export const useAlpharsixStore = defineStore('alpharsix', () => {
       datasetVersion.value++;
 
       // Use API enrichments only when they match the committed batch. The fallback stays pinned.
-      const panel = (file: string, api?: string) => {
-        const pinned = () => asset(file).catch(() => null);
+      const panel = <T extends { runId?: string }>(file: string, api?: string): Promise<T | null> => {
+        const pinned = () => asset<T>(file).catch(() => null);
         if (!api || !apiOnline.value) return pinned();
-        return apiRequest(api).then((doc) => (doc?.runId === m.runId ? doc : pinned()), pinned);
+        return apiRequest<T>(api).then((doc) => (doc?.runId === m.runId ? doc : pinned()), pinned);
       };
       const [radarRes, alertRes, qualityRes, crossRes, aiEntries] = await Promise.all([
-        panel('indicators_radar.json'),
-        panel('alerts_live.json', '/alerts'),
-        panel('alert_quality.json'),
-        panel('cross_symbol_analytics.json', '/analytics/cross-symbol'),
+        panel<IndicatorRadarData>('indicators_radar.json'),
+        panel<{ runId?: string; alertStates?: Record<string, AlertStatus>; alerts?: LiveAlert[] }>('alerts_live.json', '/alerts'),
+        panel<{ runId?: string; report?: Record<string, unknown> | null }>('alert_quality.json'),
+        panel<{ runId?: string; analytics?: CrossSymbolAnalytics | null }>('cross_symbol_analytics.json', '/analytics/cross-symbol'),
         Promise.all(syms.map(async (sym) => {
           const rows = await asset<unknown>(`${sym}/ai_assessments.json`).catch(() => null);
-          return [sym, Array.isArray(rows) ? rows : []] as const;
+          return [sym, Array.isArray(rows) ? (rows as Array<Record<string, unknown>>) : []] as const;
         }))
       ]);
       // An unchanged manifest poll is not a newer commit. Let these panels finish until a
@@ -228,8 +232,8 @@ export const useAlpharsixStore = defineStore('alpharsix', () => {
       dataSourcesState.value = await apiRequest('/datasources/auto-switch', 'POST', { enabled });
       await refreshSystemStatus();
       ElMessage.success(enabled ? '已开启 K 线数据源自动故障切换' : '已关闭 K 线数据源自动故障切换');
-    } catch (e: any) {
-      ElMessage.error(`切换自动开关失败: ${e.message}`);
+    } catch (e: unknown) {
+      ElMessage.error(`切换自动开关失败: ${getErrorMessage(e)}`);
     }
   }
 
@@ -263,8 +267,8 @@ export const useAlpharsixStore = defineStore('alpharsix', () => {
         ElMessage.success(`已实时切换活跃数据源至 ${name}`);
       }
       return res;
-    } catch (e: any) {
-      ElMessage.error(`切换数据源失败: ${e.message}`);
+    } catch (e: unknown) {
+      ElMessage.error(`切换数据源失败: ${getErrorMessage(e)}`);
       throw e;
     } finally {
       switchingDataSource.value = false;
@@ -292,8 +296,8 @@ export const useAlpharsixStore = defineStore('alpharsix', () => {
         );
       }
       return res;
-    } catch (e: any) {
-      ElMessage.error(`健康排查失败: ${e.message}`);
+    } catch (e: unknown) {
+      ElMessage.error(`健康排查失败: ${getErrorMessage(e)}`);
       throw e;
     } finally {
       checkingDataSources.value = false;
@@ -343,8 +347,8 @@ export const useAlpharsixStore = defineStore('alpharsix', () => {
       } else {
         ElMessage.success(`[${srcName}] 同步完成 (${syms.length} 品种 · 拉取 ${syncMs}ms + 全周期计算 ${calcMs}ms)`);
       }
-    } catch (e: any) {
-      ElMessage.error(`免费行情同步失败: ${e.message}`);
+    } catch (e: unknown) {
+      ElMessage.error(`免费行情同步失败: ${getErrorMessage(e)}`);
     } finally {
       syncingLive.value = false;
     }
@@ -382,15 +386,15 @@ export const useAlpharsixStore = defineStore('alpharsix', () => {
         : `${target} 分周期评估报告 (${runId})`;
       reportMarkdown.value = res.markdown;
       reportDialogOpen.value = true;
-    } catch (e: any) {
-      ElMessage.error(`读取报告失败: ${e.message}`);
+    } catch (e: unknown) {
+      ElMessage.error(`读取报告失败: ${getErrorMessage(e)}`);
     }
   }
 
   async function getSymbolMetrics(symbol: string) {
     if (!metricsCache.value[symbol]) {
       const version = datasetVersion.value;
-      const metrics = await fetchDataJson(dashboardAsset(manifest.value, `${symbol}/metrics_summary.json`));
+      const metrics = await fetchDataJson<Record<string, unknown>>(dashboardAsset(manifest.value, `${symbol}/metrics_summary.json`));
       if (version !== datasetVersion.value) return null;
       metricsCache.value[symbol] = metrics;
     }
@@ -531,7 +535,8 @@ export const useAlpharsixStore = defineStore('alpharsix', () => {
         await refreshSystemStatus();
       }
       hadRunningTasks = isRunning;
-    } catch {
+    } catch (err: unknown) {
+      reportClientIssue('alpharsixStore:pollTasksOnce', err);
     } finally {
       tasksPollInFlight = false;
     }

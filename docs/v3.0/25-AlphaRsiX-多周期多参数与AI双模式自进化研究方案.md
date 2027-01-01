@@ -80,9 +80,13 @@
    - `AlphaRsiAttributionService` 透传 `researchMode`、`userPrompt`、`timeframe`、`profileId`、`eaParamNames`（未传时自动读取策略档案参数），并在本地降级模式下支持 `GUIDED` 提示词与参数关联假设。
 3. **Python AI Harness（`alpharsix-rsi-agent`）** — ✅ 已实现并补齐单测 `test_multitf_param_subset_and_dual_mode.py`：
    - `schemas.py` 与 `analyst.py` 支持 `research_mode`（`AUTO`/`GUIDED`）、`user_prompt`、`timeframe`、`ea_param_names`，将清洗后的人类研究提示注入结构化分析上下文（严禁注入任何 `HOLDOUT` 数据）。
-   - `mutators/base.py`、`l1_set_mutator.py`、`strategist.py` 与 `orchestrator.py` 强制按 `target_param_keys` 执行 Fail-Closed 子集参数变异（若子集与声明边界无交集则拒绝变异），并将 `timeframe` 与 `target_param_keys` 纳入候选实验指纹。
-4. **验证边界说明**：
-   - 当前容器仅预装 Node.js 环境，前端 `typecheck` / `vitest` / `build` 已通过；Java（`mvn -B -ntp -f alpharsix/pom.xml clean verify`）、Python（`cd alpharsix-rsi-agent && uv run pytest && uv run ruff check && uv run mypy src`）及 PostgreSQL V13 迁移集成测试需在具备完整工具链的本地或 CI 环境执行。
+   - `mutators/base.py`、`l1_set_mutator.py`、`strategist.py` 与 `orchestrator.py` 强制按 `target_param_keys` 执行 Fail-Closed 子集参数变异（若子集与声明边界无交集或仅含空白项则拒绝变异），并将 `timeframe` 与 `target_param_keys` 纳入候选实验指纹。
+4. **后端一致性与异常诊断加固** — ✅ 已同步完成：
+   - 修正 `test_multitf_param_subset_and_dual_mode.py` 中 `generation` / `mutated_set_content` / `mutated_params` 与 Pydantic 模型的字段及类型对齐；`AlphaRsiCampaignOrchestrator` 修复 `resolveFrozenProfile` 丢失周期元数据与空边界放行未知 `targetParamKeys` 的问题；`AlphaRsiAttributionService` 降级诊断 SHA-256 指纹纳入 `userPrompt` 与 `eaParamNames`。
+   - 清理 Java（`alpharsix/server`、`alpharsix/backtest`）与 Python（`analyst.py`）中多处静默吞错 `catch`/`except` 块（覆盖故障切换回调、代理 URL 配置解析、MT5 探活与状态恢复、审计日志/权益曲线落盘、日历与雷达快照读取），统一补充结构化告警/调试日志（不记录敏感凭据或 URL 查询值）。
+5. **验证边界说明**：
+   - 当前容器仅预装 Node.js 与 Python 3.11（未安装 `java`/`mvn`/`pytest`/`ruff`/`mypy`）：前端 `typecheck` / `vitest` / `build` 已通过；Python 已完成全量 `py_compile`、导入顺序与 Pydantic 字段/响应属性 AST 校验（0 错误），Java 已完成 `AlphaRsiDtos` 构造参数个数校验、`AlphaRsi*Store` 文本块 SQL 命名参数校验及全部改动文件的语法定界符检查。
+   - Java（`mvn -B -ntp -f alpharsix/pom.xml clean verify`）、Python（`cd alpharsix-rsi-agent && uv run pytest && uv run ruff check && uv run mypy src`）及 PostgreSQL V13 迁移集成测试需在具备完整工具链的本地或 CI 环境执行。
 
 ## 6. 安全与统计红线核对
 

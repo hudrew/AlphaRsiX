@@ -146,12 +146,70 @@ import { ref, onMounted } from 'vue';
 import { ElMessage } from 'element-plus';
 import { apiRequest } from '@/api/client';
 import { useAlpharsixStore } from '@/stores/alpharsixStore';
+import { getErrorMessage } from '@/utils/diagnostics';
+
+interface EngineProfileOverride {
+  h1AtrFloorAlpha?: number;
+  trendEnterPullbackMax?: number;
+  haltExitDebounceSec?: number;
+  microTrendEnterAtrRatio?: number;
+  barTrendEnterAtrRatio?: number;
+  barBulldozerEnterAtrRatio?: number;
+  barChopEnterWickRatioMin?: number;
+  barChopEnterChopMin?: number;
+  [key: string]: unknown;
+}
+
+interface EngineConfigData {
+  brokerTimeZoneMode: string;
+  brokerFixedOffsetHours?: number;
+  brokerCustomZoneId?: string;
+  dailyRolloverMode: string;
+  marketGapResetSec: number;
+  reopenGuardSec: number;
+  newsBlackoutBeforeSec: number;
+  newsBlackoutAfterSec: number;
+  inSampleRatio: number;
+  micro: {
+    h1AtrFloorAlpha: number;
+    minDwellSec: number;
+    haltExitDebounceSec: number;
+    spreadRatioHaltEnter: number;
+    trendEnterAtrRatio: number;
+    trendEnterEr30s: number;
+    trendEnterPullbackMax: number;
+    trendEnterBocpdProb: number;
+    chopEnterAtrRatio: number;
+    chopEnterEr30sMax: number;
+    chopEnterFlipRateMin: number;
+    rangeEnterAtrRatioMax: number;
+    [key: string]: unknown;
+  };
+  bar: {
+    warmupBars: number;
+    minDwellBars: number;
+    trendEnterAtrRatio: number;
+    trendEnterEr10: number;
+    bulldozerEnterAtrRatio: number;
+    bulldozerEnterEr10: number;
+    trendConfirmAdxStrong: number;
+    trendConfirmAdxAccel: number;
+    chopEnterChopMin: number;
+    chopEnterWickRatioMin: number;
+    rangeEnterAtrRatioMax: number;
+    rangeEnterAdxMax: number;
+    [key: string]: unknown;
+  };
+  profiles: Record<string, EngineProfileOverride>;
+  symbolOverrides: Record<string, EngineProfileOverride>;
+  [key: string]: unknown;
+}
 
 const store = useAlpharsixStore();
 const PROFILE_KEYS = ['HIGH_BETA_METAL', 'HIGH_BETA_CROSS', 'LIQUID_MAJOR', 'MEAN_REVERTING_CROSS'];
 
 const activeTab = ref('core');
-const cfg = ref<any>(null);
+const cfg = ref<EngineConfigData | null>(null);
 const rawYaml = ref('');
 const configHash = ref('--');
 const saving = ref(false);
@@ -159,7 +217,7 @@ const newOverrideSymbol = ref('');
 
 async function loadConfig() {
   try {
-    const res = await apiRequest('/config/engine');
+    const res = await apiRequest<{ config: EngineConfigData; rawYaml: string; configHash: string }>('/config/engine');
     const c = res.config;
     c.profiles = c.profiles || {};
     PROFILE_KEYS.forEach((k) => {
@@ -169,8 +227,8 @@ async function loadConfig() {
     cfg.value = c;
     rawYaml.value = res.rawYaml;
     configHash.value = res.configHash;
-  } catch (e: any) {
-    ElMessage.error(`加载引擎配置失败: ${e.message}`);
+  } catch (e: unknown) {
+    ElMessage.error(`加载引擎配置失败: ${getErrorMessage(e)}`);
   }
 }
 
@@ -190,12 +248,12 @@ function removeSymbolOverride(sym: string) {
 async function saveForm() {
   saving.value = true;
   try {
-    const res = await apiRequest('/config/engine', 'PUT', { config: cfg.value });
+    const res = await apiRequest<{ configHash: string }>('/config/engine', 'PUT', { config: cfg.value });
     configHash.value = res.configHash;
     ElMessage.success(`三层配置已保存 (ConfigHash: ${res.configHash.slice(0, 12)})`);
     await loadConfig();
-  } catch (e: any) {
-    ElMessage.error(`保存失败: ${e.message}`);
+  } catch (e: unknown) {
+    ElMessage.error(`保存失败: ${getErrorMessage(e)}`);
   } finally {
     saving.value = false;
   }
@@ -204,12 +262,12 @@ async function saveForm() {
 async function saveYaml() {
   saving.value = true;
   try {
-    const res = await apiRequest('/config/engine', 'PUT', { rawYaml: rawYaml.value });
+    const res = await apiRequest<{ configHash: string }>('/config/engine', 'PUT', { rawYaml: rawYaml.value });
     configHash.value = res.configHash;
     ElMessage.success(`YAML 校验通过并已保存 (ConfigHash: ${res.configHash.slice(0, 12)})`);
     await loadConfig();
-  } catch (e: any) {
-    ElMessage.error(`YAML 校验或保存失败: ${e.message}`);
+  } catch (e: unknown) {
+    ElMessage.error(`YAML 校验或保存失败: ${getErrorMessage(e)}`);
   } finally {
     saving.value = false;
   }

@@ -45,6 +45,7 @@ import { fetchDataJson, tfLabel, ALPHARSIX_CN, DIR_ICON, formatBjt } from '@/api
 import { dashboardAsset } from '@/utils/dashboardPublication';
 import { useThemeStore } from '@/stores/themeStore';
 import { getChartPalette } from '@/styles/chartTheme';
+import type { ChartBarItem, ChartPayloadDto } from '@/components/chart/chartTypes';
 
 const props = defineProps<{ symbol: string; manifest?: { runId?: string; generation?: unknown } | null }>();
 const emit = defineEmits<{ focus: [tf: string] }>();
@@ -53,7 +54,7 @@ const themeStore = useThemeStore();
 const visible = ref(false);
 const layoutMode = ref<'2' | '4'>('4');
 const loading = ref(false);
-const latestBarByTf = ref<Record<string, any>>({});
+const latestBarByTf = ref<Record<string, ChartBarItem>>({});
 
 const activeTfs = computed(() => layoutMode.value === '2' ? ['H1', 'M15'] : ['H4', 'H1', 'M15', 'M5']);
 const elMap = new Map<string, HTMLElement>();
@@ -145,16 +146,16 @@ async function loadAllPanes() {
   try {
     const tfs = activeTfs.value;
     const payloads = await Promise.all(
-      tfs.map((tf) => fetchDataJson<any>(dashboardAsset(manifest, `${symbol}/${tf}_bars_all.json`)).catch(() => null))
+      tfs.map((tf) => fetchDataJson<ChartPayloadDto>(dashboardAsset(manifest, `${symbol}/${tf}_bars_all.json`)).catch(() => null))
     );
 
     if (!visible.value || request !== requestId) return;
-    const nextLatest: Record<string, any> = {};
+    const nextLatest: Record<string, ChartBarItem> = {};
     tfs.forEach((tf, idx) => {
       const data = payloads[idx];
       const host = elMap.get(tf);
       if (!host) return;
-      const bars: any[] = (data?.runId === manifest?.runId && data?.symbol === symbol && data?.timeframe === tf && Array.isArray(data.bars))
+      const bars: ChartBarItem[] = (data?.runId === manifest?.runId && data?.symbol === symbol && data?.timeframe === tf && Array.isArray(data.bars))
         ? data.bars.slice(-120) : [];
       if (bars.length > 0) nextLatest[tf] = bars[bars.length - 1];
 

@@ -66,7 +66,7 @@ def test_l1_mutator_restricts_mutations_to_target_param_keys() -> None:
             base_set_content=base_set,
             param_bounds=bounds,
             max_mutated_params=3,
-            generation_no=2,
+            generation=2,
             timeframe="H1",
             target_param_keys=["InpRsiPeriod"],
             research_prompt="Focus only on RSI period sensitivity on H1",
@@ -74,9 +74,9 @@ def test_l1_mutator_restricts_mutations_to_target_param_keys() -> None:
         )
     )
     assert res.mutated_params, "Expected selected parameter to be mutated"
-    assert set(res.mutated_params.keys()) == {"InpRsiPeriod"}
-    assert "InpSlAtr=1.5" in res.proposed_set_content
-    assert "InpTpAtr=3.0" in res.proposed_set_content
+    assert {ch.param for ch in res.mutated_params} == {"InpRsiPeriod"}
+    assert "InpSlAtr=1.5" in res.mutated_set_content
+    assert "InpTpAtr=3.0" in res.mutated_set_content
     assert "H1" in res.rationale
 
 
@@ -91,14 +91,14 @@ def test_l1_mutator_fail_closed_when_target_param_keys_match_nothing() -> None:
             base_set_content=base_set,
             param_bounds=bounds,
             max_mutated_params=2,
-            generation_no=1,
+            generation=1,
             target_param_keys=["UnknownParam"],
             dataset_role="TRAIN_VALID",
         )
     )
-    assert res.mutated_params == {}
-    assert "InpRsiPeriod=14" in res.proposed_set_content
-    assert "InpSlAtr=1.5" in res.proposed_set_content
+    assert res.mutated_params == []
+    assert "InpRsiPeriod=14" in res.mutated_set_content
+    assert "InpSlAtr=1.5" in res.mutated_set_content
 
 
 def test_dual_loop_api_differentiates_timeframes_respects_subset_and_blocks_holdout() -> None:

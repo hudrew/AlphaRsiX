@@ -597,9 +597,15 @@ final class Mt5BacktestArchiveStore {
         if (dir == null || !Files.exists(dir)) return;
         try (var stream = Files.walk(dir)) {
             stream.sorted(Comparator.reverseOrder()).forEach(p -> {
-                try { Files.deleteIfExists(p); } catch (IOException ignored) {}
+                try {
+                    Files.deleteIfExists(p);
+                } catch (IOException ex) {
+                    log.debug("Failed to delete archive path {}: {}", p, ex.getMessage());
+                }
             });
-        } catch (IOException ignored) {}
+        } catch (IOException ex) {
+            log.debug("Failed to walk archive directory {}: {}", dir, ex.getMessage());
+        }
     }
 
     private static void addFileToZipIfExists(ZipOutputStream zos, Path file, String entryName) throws IOException {

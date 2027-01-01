@@ -96,7 +96,7 @@ def _resolve_effective_param_bounds(
         return param_bounds
     allowed = [k.strip() for k in target_param_keys if isinstance(k, str) and k.strip()]
     if not allowed:
-        return param_bounds
+        return {}
     return {k: param_bounds[k] for k in allowed if k in param_bounds}
 
 

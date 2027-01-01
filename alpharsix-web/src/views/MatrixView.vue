@@ -198,6 +198,48 @@ import { TFS, tfLabel, DIR_ICON, DIR_CN, ALPHARSIX_CN, formatBjt } from '@/api/c
 import { useUrlTab } from '@/composables/useUrlTab';
 import AdminPageHeader from '@/components/AdminPageHeader.vue';
 import CrossSymbolRadarPanel from '@/components/CrossSymbolRadarPanel.vue';
+import type { ManifestSymbolEntry } from '@/types/alpharsix';
+
+interface MatrixTfState {
+  alpharsix: string;
+  dir: string;
+  warmup?: boolean;
+  barConfirmed?: boolean;
+  atrRatio?: number;
+  volPct: number;
+  er?: number;
+  pos?: number;
+  adx?: number | null;
+  chop?: number | null;
+  extra?: number | string;
+  reason?: string;
+  conf: number;
+  sinceMs: number;
+  [key: string]: unknown;
+}
+
+interface MatrixSymbolSnapshot {
+  mid?: number;
+  utcMs?: number;
+  spreadPips?: number;
+  states?: Record<string, MatrixTfState>;
+  overallAlignmentScore?: number;
+  microAlignmentScore?: number;
+  macroAlignmentScore?: number;
+  executionHaltActive?: boolean;
+  haltReason?: string;
+  tickProvenance?: string;
+  microDegradedReason?: string;
+  summaryBadge?: string;
+  [key: string]: unknown;
+}
+
+interface MatrixFrame {
+  utcIso: string;
+  utcMs?: number;
+  symbols?: Record<string, MatrixSymbolSnapshot>;
+  [key: string]: unknown;
+}
 
 const router = useRouter();
 const store = useAlpharsixStore();
@@ -214,9 +256,11 @@ const playing = ref(false);
 const speedMs = ref(250);
 let timer: number | null = null;
 
-const frames = computed<any[]>(() => store.matrixData?.frames || []);
-const latestBySymbol = computed<Record<string, any>>(() => store.matrixData?.latestBySymbol || {});
-const symbols = computed<any[]>(() => store.manifest?.symbols || []);
+const frames = computed<MatrixFrame[]>(() => (store.matrixData?.frames || []) as MatrixFrame[]);
+const latestBySymbol = computed<Record<string, MatrixSymbolSnapshot>>(
+  () => (store.matrixData?.latestBySymbol || {}) as Record<string, MatrixSymbolSnapshot>
+);
+const symbols = computed<ManifestSymbolEntry[]>(() => store.manifest?.symbols || []);
 useCopilotPageContext('matrix', () => {
   if (viewMode.value !== 'LIVE' || activeTab.value !== 'matrix') return;
   const primary = symbols.value.find(item => item.symbol === store.selectedChartSymbol) || symbols.value[0];
@@ -259,19 +303,19 @@ function stateOf(sym: string, tf: string) {
   return snapOf(sym)?.states?.[tf];
 }
 
-function formatPrice(mid: number, pipSize: number) {
+function formatPrice(mid?: number, pipSize?: number) {
   if (mid == null) return '--';
-  return Number(mid).toFixed(pipSize >= 0.01 ? 2 : 5);
+  return Number(mid).toFixed((pipSize ?? 0.0001) >= 0.01 ? 2 : 5);
 }
 
-function formatSigned(v: number) {
+function formatSigned(v?: number) {
   if (v == null) return '0';
   return v > 0 ? `+${v}` : String(v);
 }
 
-function alignColor(v: number) {
-  if (v >= 35) return 'var(--apple-green)';
-  if (v <= -35) return 'var(--apple-red)';
+function alignColor(v?: number) {
+  if ((v ?? 0) >= 35) return 'var(--apple-green)';
+  if ((v ?? 0) <= -35) return 'var(--apple-red)';
   return 'var(--text-secondary)';
 }
 

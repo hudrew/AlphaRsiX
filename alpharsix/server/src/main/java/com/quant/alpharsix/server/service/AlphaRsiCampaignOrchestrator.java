@@ -101,7 +101,9 @@ public class AlphaRsiCampaignOrchestrator {
                 try {
                     var job = portalContext.getMt5BacktestService().getJob(c.activeMt5JobId());
                     jobStillTracked = job != null && ("QUEUED".equals(job.status) || "RUNNING".equals(job.status));
-                } catch (Exception ignored) {
+                } catch (Exception ex) {
+                    log.debug("Failed to reconcile MT5 job {} for campaign {}: {}",
+                            c.activeMt5JobId(), c.campaignId(), ex.getMessage());
                     jobStillTracked = false;
                 }
             }
@@ -456,7 +458,7 @@ public class AlphaRsiCampaignOrchestrator {
                 if (!key.matches("^[A-Za-z_][A-Za-z0-9_]{0,63}$")) {
                     throw new BizException(ErrorCode.BAD_REQUEST, "目标参数标识符非法: " + key);
                 }
-                if (!mergedBounds.isEmpty() && !mergedBounds.containsKey(key)) {
+                if (!mergedBounds.containsKey(key)) {
                     throw new BizException(ErrorCode.BAD_REQUEST,
                             "目标参数不在绑定策略版本的可调参数边界中: " + key);
                 }
@@ -747,7 +749,9 @@ public class AlphaRsiCampaignOrchestrator {
                         ver.profileId(), ver.eaName(), ver.symbol(), ver.magicNumber(),
                         ver.baseMq5Path(), ver.coreManifestSha256(), ver.coreFiles(), ver.evolvableSlots(),
                         ver.paramBounds(), ver.baseSetContent(), ver.baseSetSha256(),
-                        "ACTIVE", ver.createdAtUtcMs(), ver.createdAtUtcMs(), ver.versionId()
+                        "ACTIVE", ver.createdAtUtcMs(), ver.createdAtUtcMs(), ver.versionId(),
+                        ver.supportedTimeframes() != null ? ver.supportedTimeframes() : List.of(),
+                        ver.defaultTimeframe()
                 );
             }
         }

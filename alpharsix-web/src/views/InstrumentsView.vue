@@ -102,6 +102,7 @@ import { ref, reactive, computed, onMounted } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { useAlpharsixStore } from '@/stores/alpharsixStore';
 import { apiRequest } from '@/api/client';
+import { getErrorMessage } from '@/utils/diagnostics';
 
 const store = useAlpharsixStore();
 const search = ref('');
@@ -149,7 +150,7 @@ const form = reactive({
 const filteredRows = computed(() => {
   const q = search.value.trim().toUpperCase();
   return store.instruments
-    .map((item: any, idx: number) => ({ item, idx }))
+    .map((item, idx) => ({ item, idx }))
     .filter(({ item }) => {
       if (profileFilter.value !== 'ALL' && item.profile !== profileFilter.value) return false;
       if (q && !item.symbol.includes(q) && !(item.affectedNewsCurrencies || []).join(',').includes(q)) return false;
@@ -202,8 +203,8 @@ async function saveModal() {
     await Promise.all([store.refreshInstruments(), loadSpecHash()]);
     dialogOpen.value = false;
     ElMessage.success(`已保存品种 ${spec.symbol} 到 config/instruments.yaml`);
-  } catch (e: any) {
-    ElMessage.error(e.message);
+  } catch (e: unknown) {
+    ElMessage.error(getErrorMessage(e));
   } finally {
     saving.value = false;
   }
@@ -213,12 +214,12 @@ async function deleteInst(idx: number) {
   const sym = store.instruments[idx].symbol;
   try {
     await ElMessageBox.confirm(`确认从 instruments.yaml 删除品种 ${sym} ？`, '删除确认', { type: 'warning' });
-    const next = store.instruments.filter((_: any, i: number) => i !== idx);
+    const next = store.instruments.filter((_, i) => i !== idx);
     await apiRequest('/instruments', 'PUT', { instruments: next });
     await Promise.all([store.refreshInstruments(), loadSpecHash()]);
     ElMessage.success(`已删除品种 ${sym}`);
-  } catch (e: any) {
-    if (e !== 'cancel') ElMessage.error(e.message);
+  } catch (e: unknown) {
+    if (e !== 'cancel') ElMessage.error(getErrorMessage(e));
   }
 }
 

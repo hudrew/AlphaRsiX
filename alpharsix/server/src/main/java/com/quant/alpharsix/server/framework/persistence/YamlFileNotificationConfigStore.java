@@ -5,6 +5,8 @@ import com.quant.alpharsix.backtest.datasource.ExternalDataSourceHub;
 import com.quant.alpharsix.backtest.datasource.ExternalSourcesConfig;
 import com.quant.alpharsix.backtest.loader.IndicatorConfigLoader;
 import com.quant.alpharsix.indicator.config.IndicatorConfig;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -18,6 +20,8 @@ import java.util.Optional;
  * Local YAML-file fallback store used when PostgreSQL persistence is disabled or isolated to research mode.
  */
 public final class YamlFileNotificationConfigStore implements NotificationConfigStore {
+
+    private static final Logger log = LoggerFactory.getLogger(YamlFileNotificationConfigStore.class);
 
     private final Path indicatorConfigPath;
     private final Path externalSourcesConfigPath;
@@ -138,7 +142,8 @@ public final class YamlFileNotificationConfigStore implements NotificationConfig
             if (p != null && Files.exists(p)) {
                 try {
                     latest = Math.max(latest, Files.getLastModifiedTime(p).toMillis());
-                } catch (IOException ignored) {
+                } catch (IOException ex) {
+                    log.debug("Failed to read last modified time for {}: {}", p, ex.getMessage());
                 }
             }
         }

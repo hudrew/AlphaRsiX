@@ -387,6 +387,7 @@ const activeTrial = ref<TrialRecord | null>(null);
 const fitnessChartRef = ref<HTMLElement | null>(null);
 
 const {
+  sseConnected,
   connectionState,
   lastSyncAtUtcMs,
   pollError,

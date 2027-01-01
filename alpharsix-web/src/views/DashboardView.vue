@@ -319,13 +319,15 @@ import { computed, onMounted, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { useAlpharsixStore } from '@/stores/alpharsixStore';
 import { apiRequest, formatBjt } from '@/api/client';
+import { reportClientIssue } from '@/utils/diagnostics';
+import type { CalendarEvent, CrossSymbolOpportunity, ManifestSymbolEntry } from '@/types/alpharsix';
 import AdminPageHeader from '@/components/AdminPageHeader.vue';
 
 const router = useRouter();
 const store = useAlpharsixStore();
-const topOpportunities = ref<any[]>([]);
+const topOpportunities = ref<CrossSymbolOpportunity[]>([]);
 
-const symbols = computed<any[]>(() => store.manifest?.symbols || []);
+const symbols = computed<ManifestSymbolEntry[]>(() => store.manifest?.symbols || []);
 const activeDs = computed(() => store.dataSourcesState?.activeSource || store.sysStatus?.activeKlineSource || null);
 const activeDsName = computed(() => activeDs.value?.name || 'Yahoo Finance 主节点');
 const dsHealthStatus = computed(() => String(activeDs.value?.status || 'UNKNOWN').toUpperCase());
@@ -353,7 +355,7 @@ const highAlertCount = computed(() =>
   store.activeLiveAlerts.filter((a) => a.severity === 'HIGH').length
 );
 
-const nextEvent = computed<any>(() => store.upcomingGoldEvents[0] || null);
+const nextEvent = computed<CalendarEvent | null>(() => store.upcomingGoldEvents[0] || null);
 const nextEventCountdown = computed(() => {
   const ms = Number(nextEvent.value?.eventUtcMs || 0) - Date.now();
   if (!Number.isFinite(ms) || ms <= 0) return '即将公布';
@@ -385,14 +387,15 @@ function jumpScore(sym: string) {
 async function loadOverviewExtras() {
   await store.refreshLatestBriefing();
   try {
-    const res = await apiRequest('/analytics/cross-symbol');
+    const res = await apiRequest<{ analytics?: { opportunities?: CrossSymbolOpportunity[] } }>('/analytics/cross-symbol');
     const opps = Array.isArray(res?.analytics?.opportunities) ? res.analytics.opportunities : [];
-    topOpportunities.value = opps.slice(0, 3).map((opp: any) => ({
+    topOpportunities.value = opps.slice(0, 3).map((opp) => ({
       ...opp,
       direction: opp.forecastSynthesis?.bias ?? opp.bias,
       executionHaltActive: opp.executionHaltActive || opp.forecastSynthesis?.status === 'HALT'
     }));
-  } catch {
+  } catch (err: unknown) {
+    reportClientIssue('DashboardView:loadOverviewExtras', err);
     topOpportunities.value = [];
   }
 }

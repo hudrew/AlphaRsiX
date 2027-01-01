@@ -181,9 +181,26 @@ import { ElMessage } from 'element-plus';
 import { useAlpharsixStore } from '@/stores/alpharsixStore';
 import { apiRequest, formatBjt } from '@/api/client';
 import { useUrlTab } from '@/composables/useUrlTab';
+import { getErrorMessage, reportClientIssue } from '@/utils/diagnostics';
+import type { IndicatorRadarKeyLevelZone, IndicatorRadarSymbolKeyLevels } from '@/types/alpharsix';
 import AdminPageHeader from '@/components/AdminPageHeader.vue';
 import MacroWindBar from '@/components/MacroWindBar.vue';
 import SessionBriefingPanel from '@/components/SessionBriefingPanel.vue';
+
+interface SessionBriefingSchedMeta {
+  enabled?: boolean;
+  pushWebhook?: boolean;
+  timezone?: string;
+  asiaCron?: string;
+  londonCron?: string;
+  newYorkCron?: string;
+  symbols?: string[];
+  nextAsiaFireUtcIso?: string | null;
+  nextLondonFireUtcIso?: string | null;
+  nextNewYorkFireUtcIso?: string | null;
+  totalRuns?: number;
+  lastStatus?: string;
+}
 
 const router = useRouter();
 const store = useAlpharsixStore();
@@ -191,7 +208,7 @@ const { activeTab, setTab } = useUrlTab(['briefing', 'schedule'] as const, 'brie
 
 const loadingSched = ref(false);
 const savingSched = ref(false);
-const schedMeta = ref<any>(null);
+const schedMeta = ref<SessionBriefingSchedMeta | null>(null);
 
 const briefSched = reactive({
   enabled: true,
@@ -206,14 +223,14 @@ const briefSched = reactive({
 const symbolOptions = computed(() => {
   const s = new Set<string>(['XAUUSD', 'EURUSD', 'USDJPY', 'GBPJPY']);
   store.activeSymbols.forEach((x) => s.add(x));
-  store.instruments.forEach((i: any) => i?.symbol && s.add(i.symbol));
+  store.instruments.forEach((i) => i?.symbol && s.add(i.symbol));
   return Array.from(s);
 });
 
 const keyLevelRows = computed(() => {
-  const klMap: Record<string, any> = store.indicatorRadar?.keyLevelsBySymbol || {};
+  const klMap: Record<string, IndicatorRadarSymbolKeyLevels> = store.indicatorRadar?.keyLevelsBySymbol || {};
   return Object.entries(klMap).map(([sym, kl]) => {
-    const zones: any[] = kl?.confluenceZones || [];
+    const zones: IndicatorRadarKeyLevelZone[] = kl?.confluenceZones || [];
     const refP = Number(kl?.referencePrice || 0);
     const resists = zones
       .filter((z) => z.role === 'RESISTANCE')
@@ -234,7 +251,7 @@ const keyLevelRows = computed(() => {
 
 function fmt(symbol: string, v: number) {
   if (!Number.isFinite(v) || v <= 0) return '--';
-  const inst = store.instruments.find((i: any) => i.symbol === symbol);
+  const inst = store.instruments.find((i) => i.symbol === symbol);
   const pip = inst?.pipSize;
   const dec = pip != null ? (pip >= 0.05 ? 2 : pip >= 0.005 ? 3 : 5) : (v > 50 ? 2 : 5);
   return v.toFixed(dec);
@@ -255,7 +272,7 @@ function jumpChart(sym: string) {
 async function loadSchedStatus() {
   loadingSched.value = true;
   try {
-    const res = await apiRequest('/scheduler/status');
+    const res = await apiRequest<{ sessionBriefing?: SessionBriefingSchedMeta }>('/scheduler/status');
     const bs = res?.sessionBriefing;
     if (bs) {
       schedMeta.value = bs;
@@ -267,8 +284,8 @@ async function loadSchedStatus() {
       briefSched.newYorkCron = bs.newYorkCron || '0 0 20 * * ?';
       briefSched.symbols = Array.isArray(bs.symbols) && bs.symbols.length ? [...bs.symbols] : ['XAUUSD'];
     }
-  } catch {
-    // non-blocking
+  } catch (err: unknown) {
+    reportClientIssue('IntelBriefingView:loadSchedStatus', err);
   } finally {
     loadingSched.value = false;
   }
@@ -277,7 +294,7 @@ async function loadSchedStatus() {
 async function saveBriefSched() {
   savingSched.value = true;
   try {
-    const res = await apiRequest('/scheduler/config', 'PUT', {
+    const res = await apiRequest<{ sessionBriefing?: SessionBriefingSchedMeta }>('/scheduler/config', 'PUT', {
       sessionBriefing: {
         enabled: briefSched.enabled,
         pushWebhook: briefSched.pushWebhook,
@@ -290,8 +307,8 @@ async function saveBriefSched() {
     });
     schedMeta.value = res?.sessionBriefing || schedMeta.value;
     ElMessage.success('三盘前瞻定时调度配置已保存并热生效');
-  } catch (e: any) {
-    ElMessage.error(`保存定时配置失败: ${e.message}`);
+  } catch (e: unknown) {
+    ElMessage.error(`保存定时配置失败: ${getErrorMessage(e)}`);
   } finally {
     savingSched.value = false;
   }

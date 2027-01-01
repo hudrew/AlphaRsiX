@@ -19,11 +19,11 @@ export function readStudyLevels(value: unknown, asOf: number): StudyLevel[] {
   const output: StudyLevel[] = [];
   for (const row of levels.slice(0, 40)) {
     if (!row || typeof row !== 'object') continue;
-    const { id, state, price, periodStartUtcMs, periodEndUtcMs, source } = row as Record<string, any>;
+    const { id, state, price, periodStartUtcMs, periodEndUtcMs, source } = row as Record<string, unknown>;
     if (typeof id !== 'string' || !Object.hasOwn(definitions, id) || known.has(id)
-      || state !== 'AVAILABLE' || !Number.isFinite(price) || price <= 0
+      || state !== 'AVAILABLE' || typeof price !== 'number' || !Number.isFinite(price) || price <= 0
       || !ts(periodStartUtcMs) || !ts(periodEndUtcMs) || periodStartUtcMs >= periodEndUtcMs
-      || periodStartUtcMs >= asOfUtcMs || !['D1', 'M1'].includes(source)) continue;
+      || periodStartUtcMs >= asOfUtcMs || (source !== 'D1' && source !== 'M1')) continue;
     const [group, label] = definitions[id];
     const complete = periodEndUtcMs <= asOfUtcMs;
     if (!complete && group !== 'session') continue;

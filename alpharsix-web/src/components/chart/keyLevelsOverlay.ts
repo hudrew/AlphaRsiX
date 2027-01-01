@@ -41,8 +41,8 @@ const MONO_FONT = '"SF Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, mon
 export function appendKeyLevelsOverlay(
   kl: KeyLevelsSnapshotDto | null | undefined,
   formatP: (v: number) => string,
-  markAreas: any[],
-  mainMarkLines: any[],
+  markAreas: Array<Array<Record<string, unknown>>>,
+  mainMarkLines: Array<Record<string, unknown> | [Record<string, unknown>, Record<string, unknown>]>,
   dark = true
 ): void {
   if (!kl) return;

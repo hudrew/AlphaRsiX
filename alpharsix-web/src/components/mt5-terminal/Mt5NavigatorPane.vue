@@ -90,11 +90,12 @@
 
 <script setup lang="ts">
 import { ref } from 'vue';
+import type { Mt5TradingAccount, Mt5TradingStrategy } from '@/components/mt5/types';
 
 defineProps<{
-  accounts: any[];
+  accounts: Mt5TradingAccount[];
   selectedAccountId: string;
-  strategies: any[];
+  strategies: Mt5TradingStrategy[];
   selectedMagic: string;
   switchingId: string;
 }>();
@@ -103,8 +104,8 @@ defineEmits<{
   (e: 'select-account', accountId: string): void;
   (e: 'select-strategy', magic: string): void;
   (e: 'add-strategy'): void;
-  (e: 'edit-strategy', row: any): void;
-  (e: 'switch-mode', row: any, mode: string): void;
+  (e: 'edit-strategy', row: Mt5TradingStrategy): void;
+  (e: 'switch-mode', row: Mt5TradingStrategy, mode: string): void;
 }>();
 
 const accountsOpen = ref(true);

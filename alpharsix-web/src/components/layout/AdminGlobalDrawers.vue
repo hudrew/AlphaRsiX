@@ -202,7 +202,7 @@ const filteredAlertList = computed(() =>
 );
 
 const filteredAiList = computed(() => {
-  let rows: Array<Record<string, any>> = [];
+  let rows: Array<Record<string, unknown>> = [];
   for (const [sym, list] of Object.entries(store.allAiAssessments)) {
     if (aiFilterSym.value === 'ALL' || aiFilterSym.value === sym) {
       rows = rows.concat(list);

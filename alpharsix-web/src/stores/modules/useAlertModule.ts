@@ -32,9 +32,9 @@ function severityRank(sev?: string): number {
 
 export function createAlertModule(apiOnline: Ref<boolean>) {
   const liveAlerts = ref<LiveAlert[]>([]);
-  const alertStates = ref<Record<string, any>>({});
-  const alertQuality = ref<Record<string, any> | null>(null);
-  const customAlertRules = ref<Array<Record<string, any>>>([]);
+  const alertStates = ref<Record<string, AlertStatus>>({});
+  const alertQuality = ref<Record<string, unknown> | null>(null);
+  const customAlertRules = ref<Array<Record<string, unknown>>>([]);
   const alertConfig = ref<AlertConfig | null>(null);
   const alertPersistence = ref<AlertPersistenceInfo | null>(null);
   const indicatorEngineEnabled = ref(true);

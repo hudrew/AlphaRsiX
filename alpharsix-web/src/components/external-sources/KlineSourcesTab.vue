@@ -44,7 +44,7 @@
             size="large"
             active-text="已开启"
             inactive-text="已关闭"
-            @change="(v: any) => onToggleAutoSwitch(Boolean(v))"
+            @change="(v: string | number | boolean) => onToggleAutoSwitch(Boolean(v))"
           />
         </div>
         <div class="kpi-sub">
@@ -276,7 +276,7 @@
               :model-value="row.enabled"
               size="small"
               :disabled="row.active && enabledCount <= 1"
-              @change="(v: any) => toggleSourceEnabled(row, Boolean(v))"
+              @change="(v: string | number | boolean) => toggleSourceEnabled(row, Boolean(v))"
             />
           </template>
         </el-table-column>
@@ -460,6 +460,33 @@ import { ElMessage, ElMessageBox } from 'element-plus';
 import { apiRequest, formatBjt } from '@/api/client';
 import { healthTagType, healthLabel } from '@/utils/healthStatus';
 import { useAlpharsixStore } from '@/stores/alpharsixStore';
+import type { DataSourceItem, DataSourcesState } from '@/types/alpharsix';
+
+interface SwitchHistoryItem {
+  timestampUtcMs: number;
+  fromSourceId: string;
+  toSourceId: string;
+  mode?: string;
+  reason?: string;
+}
+
+interface SupportedSourceType {
+  type: string;
+  label: string;
+  hint?: string;
+  defaultBaseUrl?: string;
+}
+
+interface KlineTestResult {
+  ok?: boolean;
+  name?: string;
+  latencyMs?: number;
+  message?: string;
+}
+
+function getErrMsg(e: unknown): string {
+  return e instanceof Error ? e.message : String(e || '');
+}
 
 const store = useAlpharsixStore();
 
@@ -501,11 +528,11 @@ const form = reactive({
 });
 
 const dsState = computed(() => store.dataSourcesState);
-const sources = computed<any[]>(() => dsState.value?.sources || []);
+const sources = computed<DataSourceItem[]>(() => dsState.value?.sources || []);
 const activeSource = computed(() => dsState.value?.activeSource || null);
-const switchHistory = computed<any[]>(() => dsState.value?.switchHistory || []);
-const supportedTypes = computed<any[]>(() => dsState.value?.supportedTypes || []);
-const healthSched = computed(() => dsState.value?.healthCheckScheduler || null);
+const switchHistory = computed<SwitchHistoryItem[]>(() => (dsState.value?.switchHistory as SwitchHistoryItem[] | undefined) || []);
+const supportedTypes = computed<SupportedSourceType[]>(() => (dsState.value?.supportedTypes as SupportedSourceType[] | undefined) || []);
+const healthSched = computed(() => (dsState.value?.healthCheckScheduler as { totalRuns?: number } | null | undefined) || null);
 
 const enabledCount = computed(() => sources.value.filter((s) => s.enabled).length);
 const healthyCount = computed(() => sources.value.filter((s) => s.enabled && s.health?.status === 'HEALTHY').length);
@@ -514,11 +541,11 @@ const unhealthyCount = computed(() =>
 );
 const lastCheckText = computed(() => {
   const ms = dsState.value?.lastFullHealthCheckUtcMs;
-  return ms ? `${formatBjt(ms)} BJT` : '尚未全量排查';
+  return typeof ms === 'number' && ms > 0 ? `${formatBjt(ms)} BJT` : '尚未全量排查';
 });
 
 const symbolOptions = computed(() => {
-  const list = store.instruments.map((i: any) => i.symbol);
+  const list = store.instruments.map((i) => i.symbol);
   return list.length > 0 ? list : ['XAUUSD', 'XAGUSD', 'EURUSD', 'GBPUSD', 'USDJPY', 'GBPJPY'];
 });
 
@@ -527,7 +554,7 @@ const selectedTypeHint = computed(() => {
   return meta ? meta.hint : '';
 });
 
-function syncPolicyFromState(st: any) {
+function syncPolicyFromState(st: DataSourcesState | null | undefined) {
   if (!st) return;
   policyForm.autoSwitchEnabled = Boolean(st.autoSwitchEnabled);
   policyForm.autoFailbackEnabled = st.autoFailbackEnabled !== undefined ? Boolean(st.autoFailbackEnabled) : true;
@@ -565,11 +592,11 @@ async function savePolicy() {
       maxStaleSec: policyForm.maxStaleSec,
       healthCheckSymbol: policyForm.healthCheckSymbol
     });
-    store.dataSourcesState = res;
+    store.dataSourcesState = res as DataSourcesState;
     await store.refreshSystemStatus();
     ElMessage.success('自动排查与故障切换策略已保存并热生效');
-  } catch (e: any) {
-    ElMessage.error(`保存策略失败: ${e.message}`);
+  } catch (e: unknown) {
+    ElMessage.error(`保存策略失败: ${getErrMsg(e)}`);
   } finally {
     savingPolicy.value = false;
   }
@@ -586,23 +613,23 @@ async function onSwitchSource(sourceId: string) {
 async function testSingleSource(sourceId: string) {
   testingId.value = sourceId;
   try {
-    const res = await apiRequest(`/datasources/${encodeURIComponent(sourceId)}/test`, 'POST');
+    const res = await apiRequest<KlineTestResult>(`/datasources/${encodeURIComponent(sourceId)}/test`, 'POST');
     await store.refreshDataSources();
     if (res.ok) {
       ElMessage.success(`[${res.name}] 探测正常 · ${res.latencyMs}ms · ${res.message}`);
     } else {
       ElMessage.warning(`[${res.name}] 探测异常 (${res.latencyMs}ms): ${res.message}`);
     }
-  } catch (e: any) {
-    ElMessage.error(`探测失败: ${e.message}`);
+  } catch (e: unknown) {
+    ElMessage.error(`探测失败: ${getErrMsg(e)}`);
   } finally {
     testingId.value = '';
   }
 }
 
-async function toggleSourceEnabled(row: any, enabled: boolean) {
+async function toggleSourceEnabled(row: DataSourceItem, enabled: boolean) {
   try {
-    const res = await apiRequest(`/datasources/${encodeURIComponent(row.id)}`, 'PUT', {
+    const res = await apiRequest<DataSourcesState>(`/datasources/${encodeURIComponent(row.id)}`, 'PUT', {
       id: row.id,
       name: row.name,
       type: row.type,
@@ -619,8 +646,8 @@ async function toggleSourceEnabled(row: any, enabled: boolean) {
     store.dataSourcesState = res;
     await store.refreshSystemStatus();
     ElMessage.success(`已${enabled ? '启用' : '禁用'}数据源 ${row.name}`);
-  } catch (e: any) {
-    ElMessage.error(`更新状态失败: ${e.message}`);
+  } catch (e: unknown) {
+    ElMessage.error(`更新状态失败: ${getErrMsg(e)}`);
   }
 }
 
@@ -645,23 +672,23 @@ function openCreateDialog() {
   dialogOpen.value = true;
 }
 
-function openEditDialog(row: any) {
+function openEditDialog(row: DataSourceItem) {
   editMode.value = true;
   form.id = row.id;
   form.name = row.name;
   form.type = row.type;
   form.enabled = Boolean(row.enabled);
   form.priority = Number(row.priority || 10);
-  form.baseUrl = row.baseUrl || '';
+  form.baseUrl = String(row.baseUrl || '');
   form.apiKey = '';
-  form.apiKeyEnv = row.apiKeyEnv || '';
+  form.apiKeyEnv = String(row.apiKeyEnv || '');
   form.apiKeyConfigured = Boolean(row.apiKeyConfigured);
-  form.maskedApiKey = row.maskedApiKey || '';
+  form.maskedApiKey = String(row.maskedApiKey || '');
   form.clearApiKey = false;
   form.timeoutSec = Number(row.timeoutSec || 12);
-  form.proxyPolicy = row.proxyPolicy || 'AUTO';
-  form.description = row.description || '';
-  const ov = row.symbolOverrides || {};
+  form.proxyPolicy = String(row.proxyPolicy || 'AUTO');
+  form.description = String(row.description || '');
+  const ov = (row.symbolOverrides as Record<string, string> | undefined) || {};
   form.symbolOverridesText = Object.entries(ov)
     .map(([k, v]) => `${k}=${v}`)
     .join('\n');
@@ -716,28 +743,28 @@ async function saveSource() {
       symbolOverrides: parseOverrides(form.symbolOverridesText)
     };
     const res = editMode.value
-      ? await apiRequest(`/datasources/${encodeURIComponent(payload.id)}`, 'PUT', payload)
-      : await apiRequest('/datasources', 'POST', payload);
+      ? await apiRequest<DataSourcesState>(`/datasources/${encodeURIComponent(payload.id)}`, 'PUT', payload)
+      : await apiRequest<DataSourcesState>('/datasources', 'POST', payload);
     store.dataSourcesState = res;
     await store.refreshSystemStatus();
     dialogOpen.value = false;
     ElMessage.success(editMode.value ? `已更新数据源 ${payload.name}` : `已新增数据源 ${payload.name}`);
-  } catch (e: any) {
-    ElMessage.error(`保存失败: ${e.message}`);
+  } catch (e: unknown) {
+    ElMessage.error(`保存失败: ${getErrMsg(e)}`);
   } finally {
     savingSource.value = false;
   }
 }
 
-async function deleteSource(row: any) {
+async function deleteSource(row: DataSourceItem) {
   try {
     await ElMessageBox.confirm(`确认删除 K 线数据源「${row.name} (${row.id})」？`, '删除确认', { type: 'warning' });
-    const res = await apiRequest(`/datasources/${encodeURIComponent(row.id)}`, 'DELETE');
+    const res = await apiRequest<DataSourcesState>(`/datasources/${encodeURIComponent(row.id)}`, 'DELETE');
     store.dataSourcesState = res;
     await store.refreshSystemStatus();
     ElMessage.success(`已删除数据源 ${row.name}`);
-  } catch (e: any) {
-    if (e !== 'cancel') ElMessage.error(e.message || '删除失败');
+  } catch (e: unknown) {
+    if (e !== 'cancel') ElMessage.error(getErrMsg(e) || '删除失败');
   }
 }
 

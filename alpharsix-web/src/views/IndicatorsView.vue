@@ -229,14 +229,42 @@
 </template>
 
 <script setup lang="ts">
-import { reportClientIssue } from '@/utils/diagnostics';
+import { getErrorMessage, reportClientIssue } from '@/utils/diagnostics';
 import { ref, computed, onMounted } from 'vue';
 import { useRouter } from 'vue-router';
 import { ElMessage } from 'element-plus';
 import { useAlpharsixStore } from '@/stores/alpharsixStore';
 import { apiRequest, TFS, tfLabel } from '@/api/client';
 import { useUrlTab } from '@/composables/useUrlTab';
+import type { IndicatorRadarCell } from '@/types/alpharsix';
 import AdminPageHeader from '@/components/AdminPageHeader.vue';
+
+interface IndicatorEngineConfig {
+  enabled: boolean;
+  ema: { fastPeriod: number; midPeriod: number; slowPeriod: number; trendPeriod: number };
+  macd: { fastPeriod: number; slowPeriod: number; signalPeriod: number };
+  boll: { period: number; stdDevMultiplier: number };
+  rsi: { period: number; overbought: number; oversold: number };
+  kdj: { period: number; overbought: number; oversold: number };
+  volumeProfile: { lookbackBars: number; binCount: number; volumeSpikeRatio: number };
+  keyLevels?: {
+    enabled: boolean;
+    clusterAtrFraction: number;
+    sweepToleranceAtrFraction: number;
+    swingLookbackBars: number;
+    maxDisplayDistanceAtr: number;
+  };
+  orderFlow?: {
+    enabled: boolean;
+    bombVolumeRatio: number;
+    bombRangeAtrRatio: number;
+    bombMinBodyRatio: number;
+    absorptionWickRatio: number;
+    maxStoredAlerts: number;
+  };
+  alerts?: Record<string, unknown>;
+  [key: string]: unknown;
+}
 
 const router = useRouter();
 const store = useAlpharsixStore();
@@ -244,14 +272,14 @@ const store = useAlpharsixStore();
 const { activeTab, setTab } = useUrlTab(['radar', 'config'] as const, 'radar');
 const radarMetric = ref<'ALL' | 'OSC' | 'TREND' | 'VOL'>('ALL');
 
-const cfg = ref<any>(null);
+const cfg = ref<IndicatorEngineConfig | null>(null);
 const savingCfg = ref(false);
 
-const radarMap = computed<Record<string, Record<string, any>>>(() => store.indicatorRadar?.symbols || {});
+const radarMap = computed<Record<string, Record<string, IndicatorRadarCell>>>(() => store.indicatorRadar?.symbols || {});
 const radarSymbols = computed(() => Object.keys(radarMap.value));
 
 const allRadarCells = computed(() => {
-  const list: any[] = [];
+  const list: IndicatorRadarCell[] = [];
   for (const sym of radarSymbols.value) {
     for (const tf of TFS) {
       const c = radarMap.value[sym]?.[tf];
@@ -295,7 +323,7 @@ function alignCls(a: string) {
   return 'c-flat';
 }
 
-function cellTone(c: any) {
+function cellTone(c: IndicatorRadarCell) {
   if (c.rsi14 >= 70) return 'tone-ob';
   if (c.rsi14 <= 30) return 'tone-os';
   if (c.emaAlignment === 'BULL_ALIGNED' && c.macdHist > 0) return 'tone-bull';
@@ -303,7 +331,7 @@ function cellTone(c: any) {
   return '';
 }
 
-function pocDiffText(c: any) {
+function pocDiffText(c: IndicatorRadarCell) {
   if (!c.pocPrice || !c.close) return '--';
   const pct = ((c.close - c.pocPrice) / c.pocPrice) * 100;
   return `${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%`;
@@ -317,8 +345,8 @@ function openChart(sym: string, tf: string) {
 
 async function loadConfig() {
   try {
-    const res = await apiRequest('/indicators/config');
-    const c = res.config || {};
+    const res = await apiRequest<{ config?: IndicatorEngineConfig }>('/indicators/config');
+    const c = (res.config || {}) as IndicatorEngineConfig;
     if (!c.keyLevels) {
       c.keyLevels = { enabled: true, clusterAtrFraction: 0.22, sweepToleranceAtrFraction: 0.16, swingLookbackBars: 48, maxDisplayDistanceAtr: 6.0 };
     }
@@ -336,7 +364,7 @@ async function saveConfig() {
   savingCfg.value = true;
   try {
     // Keep the latest alert rules managed by AlertsView intact
-    const latest = await apiRequest('/indicators/config').catch(() => null);
+    const latest = await apiRequest<{ config?: { alerts?: Record<string, unknown> } }>('/indicators/config').catch(() => null);
     const merged = {
       ...cfg.value,
       alerts: latest?.config?.alerts || cfg.value.alerts
@@ -344,8 +372,8 @@ async function saveConfig() {
     await apiRequest('/indicators/config', 'PUT', { config: merged });
     await store.refreshAlertConfig();
     ElMessage.success('技术指标计算参数已保存到 config/indicators-default.yaml，下次实时同步立即生效');
-  } catch (e: any) {
-    ElMessage.error(`保存失败: ${e.message}`);
+  } catch (e: unknown) {
+    ElMessage.error(`保存失败: ${getErrorMessage(e)}`);
   } finally {
     savingCfg.value = false;
   }

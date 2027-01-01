@@ -74,8 +74,8 @@ const hmEChart = useECharts(heatmapRef, {
         backgroundColor: palette.tooltipBg,
         borderColor: palette.tooltipBorder,
         textStyle: { color: palette.tooltipText },
-        formatter: (params: any) => {
-          const c = params?.data?.cell;
+        formatter: (params: unknown) => {
+          const c = (params as { data?: { cell?: HeatmapResponse['cells'][number] } } | null)?.data?.cell;
           if (!c) return '';
           const warn = c.lowSample
             ? `<div style="color:#f59e0b;margin-top:4px;">⚠ 样本不足 (n=${c.count} &lt; ${hm.lowSampleThreshold})，不具统计意义</div>`
@@ -121,7 +121,10 @@ const hmEChart = useECharts(heatmapRef, {
           label: {
             show: true,
             fontSize: 11,
-            formatter: (p: any) => formatHeatmapCellLabel(p.data.cell, hm.metric)
+            formatter: (p: unknown) => {
+              const cell = (p as { data?: { cell?: HeatmapResponse['cells'][number] } } | null)?.data?.cell;
+              return cell ? formatHeatmapCellLabel(cell, hm.metric) : '';
+            }
           },
           emphasis: { itemStyle: { shadowBlur: 8, shadowColor: 'rgba(0,0,0,0.28)' } }
         }

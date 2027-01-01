@@ -365,7 +365,10 @@ public class AlphaRsiAttributionService {
         }
 
         String sha = sha256Hex(symbol + "|" + summary.executedCount() + "|" + summary.netProfitUsd()
-                + "|" + xFactor + "|" + yFactor + "|" + researchMode + "|" + (timeframe != null ? timeframe : ""));
+                + "|" + xFactor + "|" + yFactor + "|" + researchMode
+                + "|" + (timeframe != null ? timeframe : "")
+                + "|" + (userPrompt != null ? userPrompt : "")
+                + "|" + String.join(",", eaParamNames));
         AlphaRsiDtos.DiagnosisRecord rec = new AlphaRsiDtos.DiagnosisRecord(
                 "diag_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12),
                 profileId,

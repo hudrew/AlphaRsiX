@@ -106,7 +106,8 @@ public class ResilientMarketOpsService {
                             String fromId = extCfg.getCalendar().getActiveSourceId();
                             ctx.getExternalDataSourceHub().switchCalendarSource(toId, "AUTO_SYNC_FAILOVER", reason);
                             ctx.getExternalDataSourceHub().notifyDataSourceFailoverAsync("CALENDAR", fromId, toId, "AUTO_SYNC_FAILOVER", reason);
-                        } catch (Exception ignored) {
+                        } catch (Exception ex) {
+                            log.warn("Automatic calendar failover to {} failed: {}", toId, ex.getMessage());
                         }
                     }
                 }

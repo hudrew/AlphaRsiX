@@ -7,6 +7,8 @@ import com.quant.alpharsix.backtest.metrics.DirectionalForecastSynthesizer;
 import com.quant.alpharsix.common.enums.AssetClass;
 import com.quant.alpharsix.common.enums.MarketDirection;
 import com.quant.alpharsix.common.model.InstrumentSpec;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -28,6 +30,7 @@ import java.util.Map;
  */
 final class EconomicCalendarOutlookBuilder {
 
+    private static final Logger log = LoggerFactory.getLogger(EconomicCalendarOutlookBuilder.class);
     private static final ObjectMapper MAPPER = JsonYamlMappers.json();
 
     private EconomicCalendarOutlookBuilder() {}
@@ -433,7 +436,8 @@ final class EconomicCalendarOutlookBuilder {
             if (syms instanceof Map<?, ?> sm && sm.get(symbol) instanceof Map<?, ?> tfMap) {
                 return (Map<String, Map<String, Object>>) tfMap;
             }
-        } catch (Exception ignored) {
+        } catch (Exception ex) {
+            log.debug("Failed to read indicator radar snapshot {}: {}", radarFile, ex.getMessage());
         }
         return Map.of();
     }
@@ -449,7 +453,8 @@ final class EconomicCalendarOutlookBuilder {
             if (latest instanceof Map<?, ?> lm && lm.get(symbol) instanceof Map<?, ?> snap) {
                 return (Map<String, Object>) snap;
             }
-        } catch (Exception ignored) {
+        } catch (Exception ex) {
+            log.debug("Failed to read matrix snapshot {}: {}", matFile, ex.getMessage());
         }
         return null;
     }

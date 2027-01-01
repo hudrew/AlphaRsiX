@@ -111,7 +111,8 @@ final class Mt5StrategyControlPersistence {
                     Mt5StrategyControlService.AuditEntry e =
                             COMPACT_JSON.readValue(line, Mt5StrategyControlService.AuditEntry.class);
                     target.addFirst(e);
-                } catch (Exception ignored) {
+                } catch (Exception ex) {
+                    log.debug("Skipping malformed MT5 audit history line: {}", ex.getMessage());
                 }
             }
         } catch (Exception ex) {
@@ -218,7 +219,8 @@ final class Mt5StrategyControlPersistence {
             Path tmp = equityCurvePath.resolveSibling(equityCurvePath.getFileName() + ".tmp");
             COMPACT_JSON.writeValue(tmp.toFile(), toSave);
             Files.move(tmp, equityCurvePath, StandardCopyOption.REPLACE_EXISTING);
-        } catch (Exception ignored) {
+        } catch (Exception ex) {
+            log.warn("Failed to persist MT5 equity curves to {}: {}", equityCurvePath, ex.getMessage());
         }
     }
 

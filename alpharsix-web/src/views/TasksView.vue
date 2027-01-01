@@ -88,7 +88,7 @@
         </el-table-column>
         <el-table-column prop="aiMode" label="AI 模式" width="90" />
         <el-table-column label="涵盖品种" min-width="180">
-          <template #default="{ row }">{{ (row.symbols || []).map((s: any) => s.symbol).join(', ') }}</template>
+          <template #default="{ row }">{{ (row.symbols || []).map((s: { symbol: string }) => s.symbol).join(', ') }}</template>
         </el-table-column>
         <el-table-column label="创建时间 (UTC)" width="175">
           <template #default="{ row }"><span class="mono">{{ formatUtc(row.createdAtUtcMs) }}</span></template>
@@ -242,6 +242,82 @@ import { useECharts } from '@/composables/useECharts';
 import { useUrlTab } from '@/composables/useUrlTab';
 import AdminPageHeader from '@/components/AdminPageHeader.vue';
 
+interface RunCompareSummary {
+  totalPairs: number;
+  improvedCount: number;
+  degradedCount: number;
+  baseGatesPassed: number;
+  targetGatesPassed: number;
+  gatesDelta: number;
+}
+
+interface RunConfigDiffItem {
+  path: string;
+  baseValue: unknown;
+  targetValue: unknown;
+}
+
+interface RunCompareDeltaRow {
+  symbol: string;
+  timeframe: string;
+  baseTrendPrec: number;
+  targetTrendPrec: number;
+  deltaTrendPrec: number;
+  baseDeltaTc: number;
+  targetDeltaTc: number;
+  deltaTcDiff: number;
+  baseExpNormal: number;
+  targetExpNormal: number;
+  expNormalDiff: number;
+  basePassed: boolean;
+  targetPassed: boolean;
+}
+
+interface RunCompareResult {
+  summary?: RunCompareSummary;
+  configDiffs?: RunConfigDiffItem[];
+  deltas?: RunCompareDeltaRow[];
+}
+
+interface TunableParamOption {
+  key: string;
+  label: string;
+  defaultValues?: Array<number | string>;
+}
+
+interface GridScanCell {
+  xi: number;
+  yi: number;
+  xValue: number | string;
+  yValue?: number | string;
+  deltaTcAtr: number;
+  trendPrecision: number;
+  netExpectancyNormal: number;
+}
+
+interface GridScanResult {
+  symbol: string;
+  timeframe: string;
+  sourceMode?: string;
+  xParam: string;
+  yParam?: string;
+  xValues?: Array<number | string>;
+  yValues?: Array<number | string>;
+  plateauRatio?: number;
+  bestCell?: GridScanCell;
+  elapsedMs?: number;
+  cells?: GridScanCell[];
+}
+
+function toErrorMessage(err: unknown, fallback = '操作失败'): string {
+  if (err instanceof Error && err.message) return err.message;
+  if (typeof err === 'object' && err !== null && 'message' in err) {
+    const msg = (err as { message?: unknown }).message;
+    if (typeof msg === 'string' && msg) return msg;
+  }
+  return fallback;
+}
+
 const store = useAlpharsixStore();
 const themeStore = useThemeStore();
 
@@ -250,9 +326,9 @@ const labTab = ref<'diff' | 'grid'>('diff');
 const diffBase = ref('active');
 const diffTarget = ref('active');
 const comparing = ref(false);
-const diffResult = ref<any>(null);
+const diffResult = ref<RunCompareResult | null>(null);
 
-const tunableParams = ref<any[]>([]);
+const tunableParams = ref<TunableParamOption[]>([]);
 const gridForm = reactive({
   symbol: 'XAUUSD',
   timeframe: 'M15',
@@ -263,7 +339,7 @@ const gridForm = reactive({
 });
 const gridMetric = ref<'deltaTcAtr' | 'trendPrecision' | 'netExpectancyNormal'>('deltaTcAtr');
 const runningGrid = ref(false);
-const gridResult = ref<any>(null);
+const gridResult = ref<GridScanResult | null>(null);
 const gridChartRef = ref<HTMLElement | null>(null);
 
 const symbolOptions = computed(() => {
@@ -284,11 +360,11 @@ function onParamChange(axis: 'x' | 'y') {
 async function runCompare() {
   comparing.value = true;
   try {
-    diffResult.value = await apiRequest(
+    diffResult.value = await apiRequest<RunCompareResult>(
       `/runs/compare?base=${encodeURIComponent(diffBase.value)}&target=${encodeURIComponent(diffTarget.value)}`
     );
-  } catch (e: any) {
-    ElMessage.error(`对比失败: ${e.message}`);
+  } catch (e: unknown) {
+    ElMessage.error(`对比失败: ${toErrorMessage(e, '未知错误')}`);
   } finally {
     comparing.value = false;
   }
@@ -297,7 +373,7 @@ async function runCompare() {
 async function runGridScan() {
   runningGrid.value = true;
   try {
-    gridResult.value = await apiRequest('/experiments/grid', 'POST', {
+    gridResult.value = await apiRequest<GridScanResult>('/experiments/grid', 'POST', {
       symbol: gridForm.symbol,
       timeframe: gridForm.timeframe,
       xParam: gridForm.xParam,
@@ -310,8 +386,8 @@ async function runGridScan() {
     ElMessage.success(`2D 参数扫描完成 (${(gridResult.value.cells || []).length} 组)`);
     await nextTick();
     renderGridHeatmap();
-  } catch (e: any) {
-    ElMessage.error(`扫描失败: ${e.message}`);
+  } catch (e: unknown) {
+    ElMessage.error(`扫描失败: ${toErrorMessage(e, '未知错误')}`);
   } finally {
     runningGrid.value = false;
   }
@@ -319,12 +395,13 @@ async function runGridScan() {
 
 const { render: renderGridHeatmap } = useECharts(gridChartRef, {
   onRender(chart) {
-    if (!gridResult.value || !(gridResult.value.cells || []).length) return;
+    const currentGrid = gridResult.value;
+    if (!currentGrid || !(currentGrid.cells || []).length) return;
     const pal = getChartPalette(themeStore.isDark);
-    const xLabels = (gridResult.value.xValues || []).map(String);
-    const yLabels = (gridResult.value.yValues || []).length ? gridResult.value.yValues.map(String) : ['1D'];
-    const cells: any[] = gridResult.value.cells || [];
-    const data = cells.map((c) => [c.xi, c.yi, Number(c[gridMetric.value] ?? 0)]);
+    const xLabels = (currentGrid.xValues || []).map(String);
+    const yLabels = (currentGrid.yValues || []).length ? (currentGrid.yValues || []).map(String) : ['1D'];
+    const cells = currentGrid.cells || [];
+    const data = cells.map((c) => [c.xi, c.yi, Number(c[gridMetric.value] ?? 0)] as [number, number, number]);
     const vals = data.map((d) => d[2]);
     const minV = Math.min(...vals);
     const maxV = Math.max(...vals, minV + 0.01);
@@ -334,16 +411,18 @@ const { render: renderGridHeatmap } = useECharts(gridChartRef, {
       backgroundColor: 'transparent',
       tooltip: {
         position: 'top',
-        formatter: (p: any) => {
-          const c = cells.find((item) => item.xi === p.value[0] && item.yi === p.value[1]);
+        formatter: (p: { value?: [number, number, number] }) => {
+          const val = p.value;
+          if (!val) return '';
+          const c = cells.find((item) => item.xi === val[0] && item.yi === val[1]);
           if (!c) return '';
-          return `${gridResult.value.xParam}=${c.xValue}<br/>${gridResult.value.yParam || 'Y'}=${c.yValue ?? '-'}<br/>`
+          return `${currentGrid.xParam}=${c.xValue}<br/>${currentGrid.yParam || 'Y'}=${c.yValue ?? '-'}<br/>`
             + `Δ_TC: ${c.deltaTcAtr} ATR<br/>TREND Prec: ${(c.trendPrecision * 100).toFixed(1)}%<br/>`
             + `常态期望: $${c.netExpectancyNormal}`;
         }
       },
       grid: { left: 72, right: 24, top: 20, bottom: 44 },
-      xAxis: { type: 'category', name: gridResult.value.xParam, nameLocation: 'middle', nameGap: 26, data: xLabels, axisLabel: { color: pal.axisLabel } },
+      xAxis: { type: 'category', name: currentGrid.xParam, nameLocation: 'middle', nameGap: 26, data: xLabels, axisLabel: { color: pal.axisLabel } },
       yAxis: { type: 'category', data: yLabels, axisLabel: { color: pal.axisLabel } },
       visualMap: { min: minV, max: maxV, show: false, inRange: { color: ['#ef4444', '#f59e0b', '#22c55e'] } },
       series: [{
@@ -353,7 +432,10 @@ const { render: renderGridHeatmap } = useECharts(gridChartRef, {
           show: true,
           color: '#fff',
           fontWeight: 600,
-          formatter: (p: any) => gridMetric.value === 'trendPrecision' ? `${(p.value[2] * 100).toFixed(1)}%` : Number(p.value[2]).toFixed(2)
+          formatter: (p: { value?: [number, number, number] }) => {
+            const v = p.value?.[2] ?? 0;
+            return gridMetric.value === 'trendPrecision' ? `${(v * 100).toFixed(1)}%` : Number(v).toFixed(2);
+          }
         },
         itemStyle: { borderRadius: 4, borderWidth: 2, borderColor: pal.dark ? '#1c1c1e' : '#ffffff' }
       }]
@@ -367,8 +449,8 @@ async function deleteRun(runId: string) {
     await apiRequest(`/runs/${encodeURIComponent(runId)}`, 'DELETE');
     ElMessage.success(`已删除归档批次 ${runId}`);
     await store.refreshRunsAndTasks();
-  } catch (e: any) {
-    if (e !== 'cancel') ElMessage.error(e.message || '删除失败');
+  } catch (e: unknown) {
+    if (e !== 'cancel') ElMessage.error(toErrorMessage(e, '删除失败'));
   }
 }
 
@@ -380,8 +462,8 @@ onMounted(async () => {
   }
   try {
     const [pRes, gRes] = await Promise.all([
-      apiRequest('/experiments/params').catch(() => ({ params: [] })),
-      apiRequest('/experiments/grid').catch(() => null)
+      apiRequest<{ params?: TunableParamOption[] }>('/experiments/params').catch(() => ({ params: [] })),
+      apiRequest<GridScanResult | null>('/experiments/grid').catch(() => null)
     ]);
     tunableParams.value = pRes?.params || [];
     if (gRes && Array.isArray(gRes.cells) && gRes.cells.length > 0) {

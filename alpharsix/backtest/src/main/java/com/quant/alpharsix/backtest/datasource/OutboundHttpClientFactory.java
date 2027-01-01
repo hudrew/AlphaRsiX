@@ -136,7 +136,8 @@ public final class OutboundHttpClientFactory {
                         .proxy(ProxySelector.of(new InetSocketAddress(uri.getHost(), uri.getPort())))
                         .build();
             }
-        } catch (Exception ignored) {
+        } catch (Exception ex) {
+            log.warn("Invalid outbound proxy configuration ignored (falling back without proxy): {}", ex.getMessage());
         }
         return null;
     }

@@ -51,6 +51,7 @@ import { computed, reactive, ref } from 'vue';
 import { ElMessage } from 'element-plus';
 import { apiRequest, ALPHARSIX_CN, TFS, tfLabel } from '@/api/client';
 import { useAlpharsixStore } from '@/stores/alpharsixStore';
+import { getErrorMessage } from '@/utils/diagnostics';
 
 const emit = defineEmits<{ saved: [] }>();
 const store = useAlpharsixStore();
@@ -72,7 +73,7 @@ const defaults = {
 };
 const form = reactive({ ...defaults });
 const symbols = computed(() => [...new Set([
-  ...store.instruments.map((item: any) => item.symbol), ...store.activeSymbols, form.symbol
+  ...store.instruments.map((item) => item.symbol), ...store.activeSymbols, form.symbol
 ].filter(Boolean))].sort());
 
 function open(rule: Partial<typeof defaults> & { id?: string } = {}) {
@@ -96,8 +97,8 @@ async function save() {
     visible.value = false;
     ElMessage.success('预警规则已保存');
     emit('saved');
-  } catch (error: any) {
-    ElMessage.error(error.message);
+  } catch (error: unknown) {
+    ElMessage.error(getErrorMessage(error));
   } finally {
     saving.value = false;
   }

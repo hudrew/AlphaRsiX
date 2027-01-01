@@ -183,40 +183,129 @@
 <script setup lang="ts">
 import { reportClientIssue } from '@/utils/diagnostics';
 import ForecastAccuracyPanel from '@/components/ForecastAccuracyPanel.vue';
-import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue';
-import * as echarts from '@/utils/echarts';
+import { ref, computed, watch, onMounted, nextTick } from 'vue';
 import { useAlpharsixStore } from '@/stores/alpharsixStore';
 import { useThemeStore } from '@/stores/themeStore';
 import { getChartPalette } from '@/styles/chartTheme';
 import { apiRequest, TFS, tfLabel, ALPHARSIX_CN } from '@/api/client';
+import { useECharts } from '@/composables/useECharts';
 import { useUrlTab } from '@/composables/useUrlTab';
 import { ElMessage } from 'element-plus';
+
+interface SignalProbeStats {
+  trades: number;
+  winRate: number;
+  netExpectancyUsd: number;
+  profitFactor: number;
+}
+
+interface SessionProbeEntry {
+  netExpectancyUsd?: number;
+}
+
+interface ReturnInferenceStats {
+  rawA: number;
+  rawB: number;
+  effectiveA: number;
+  effectiveB: number;
+}
+
+interface ScorecardGateItem {
+  name: string;
+  passed: boolean;
+  actual: string | number;
+  threshold: string | number;
+}
+
+interface ScorecardOosMetrics {
+  sampleCount: number;
+  diagnosticOnly?: boolean;
+  allGatesPassed?: boolean;
+  trendPrecision: number;
+  chopPrecision: number;
+  directionalTrendPrecision: number;
+  directionalTrendHits: number;
+  directionalTrendPredictions: number;
+  trendOppFalseRate: number;
+  chopOppFalseRate: number;
+  flipRate: number;
+  trendEpisodes: { meanLag: number; p90Lag: number };
+  separation: {
+    trendMeanFwdReturnAtr: number;
+    chopMeanFwdReturnAtr: number;
+    deltaTcAtr: number;
+    deltaTcPValue: number;
+    alignedWithH1ReturnAtr: number;
+    conflictWithH1ReturnAtr: number;
+    returnInference?: ReturnInferenceStats;
+  };
+  quantSignalProbe: {
+    fixedZero: SignalProbeStats;
+    fixedNormal: SignalProbeStats;
+    fixedStress: SignalProbeStats;
+    barrierNormal: SignalProbeStats;
+    sessions?: Record<string, SessionProbeEntry | undefined>;
+  };
+  aiSignalProbe: {
+    fixedNormal: SignalProbeStats;
+  };
+  baseline: {
+    unconditionalNormal: SignalProbeStats;
+    staticActiveSessionNormal: SignalProbeStats;
+  };
+  confusionLabels?: string[];
+  confusionMatrix?: number[][];
+  gates?: ScorecardGateItem[];
+}
+
+interface WalkForwardFold {
+  label: string;
+  sampleCount: number;
+  trendPrecision: number;
+  chopPrecision: number;
+  deltaTcAtr: number;
+  netExpectancyNormal: number;
+  profitFactor: number;
+  allGatesPassed?: boolean;
+}
+
+interface WalkForwardResult {
+  stabilityRating?: string;
+  positiveDeltaTcFolds?: number;
+  foldsRequested?: number;
+  folds?: WalkForwardFold[];
+}
+
+function toErrorMessage(err: unknown, fallback = '操作失败'): string {
+  if (err instanceof Error && err.message) return err.message;
+  if (typeof err === 'object' && err !== null && 'message' in err) {
+    const msg = (err as { message?: unknown }).message;
+    if (typeof msg === 'string' && msg) return msg;
+  }
+  return fallback;
+}
 
 const store = useAlpharsixStore();
 const themeStore = useThemeStore();
 const { activeTab } = useUrlTab(['overview', 'walkforward'] as const, 'overview');
-const m = ref<any>(null);
-const productionEvidenceReason = ref("");
+const m = ref<ScorecardOosMetrics | null>(null);
+const productionEvidenceReason = ref('');
 
 const cmChartRef = ref<HTMLElement | null>(null);
 const sepChartRef = ref<HTMLElement | null>(null);
 const sessChartRef = ref<HTMLElement | null>(null);
 const wfChartRef = ref<HTMLElement | null>(null);
-let cmChart: echarts.ECharts | null = null;
-let sepChart: echarts.ECharts | null = null;
-let sessChart: echarts.ECharts | null = null;
-let wfChart: echarts.ECharts | null = null;
 
 const wfFolds = ref(3);
 const runningWf = ref(false);
-const wfResult = ref<any>(null);
+const wfResult = ref<WalkForwardResult | null>(null);
 
 const slippageRows = computed(() => {
   if (!m.value) return [];
   const q = m.value.quantSignalProbe;
   const a = m.value.aiSignalProbe;
   const b = m.value.baseline;
-  const row = (name: string, s: any) => ({
+  const row = (name: string, s: SignalProbeStats) => ({
     name,
     trades: s.trades,
     winRate: `${(s.winRate * 100).toFixed(1)}%`,
@@ -234,13 +323,132 @@ const slippageRows = computed(() => {
   ];
 });
 
+function buildTooltipStyle() {
+  const pal = getChartPalette(themeStore.isDark);
+  return {
+    pal,
+    tooltipStyle: {
+      backgroundColor: pal.tooltipBg,
+      borderColor: pal.tooltipBorder,
+      borderWidth: 1,
+      textStyle: { color: pal.tooltipText, fontSize: 12 },
+    }
+  };
+}
+
+const cmChart = useECharts(cmChartRef, {
+  onRender(chart) {
+    if (!m.value) return;
+    const { pal, tooltipStyle } = buildTooltipStyle();
+    const labels = (m.value.confusionLabels || []).map((l) => ALPHARSIX_CN[l] || l);
+    const mat: number[][] = m.value.confusionMatrix || [];
+    const data: Array<[number, number, number]> = [];
+    let maxV = 1;
+    mat.forEach((row, r) => row.forEach((val, c) => {
+      if (val > maxV) maxV = val;
+      data.push([c, r, val]);
+    }));
+    chart.setOption({
+      animation: false,
+      backgroundColor: 'transparent',
+      tooltip: { position: 'top', ...tooltipStyle },
+      grid: { left: 74, right: 16, top: 14, bottom: 42 },
+      xAxis: { type: 'category', data: labels, axisLine: { lineStyle: { color: pal.axisLine } }, axisLabel: { color: pal.axisLabel, fontSize: 10.5 } },
+      yAxis: { type: 'category', data: labels, inverse: true, axisLine: { lineStyle: { color: pal.axisLine } }, axisLabel: { color: pal.axisLabel, fontSize: 10.5 } },
+      visualMap: { min: 0, max: maxV, show: false, inRange: { color: pal.heatmapRange } },
+      series: [{ type: 'heatmap', data, itemStyle: { borderRadius: 4, borderWidth: 2, borderColor: pal.dark ? '#1c1c1e' : '#ffffff' }, label: { show: true, color: pal.heatmapText, fontSize: 11, fontWeight: 600 } }]
+    }, true);
+  }
+});
+
+const sepChart = useECharts(sepChartRef, {
+  onRender(chart) {
+    if (!m.value) return;
+    const { pal, tooltipStyle } = buildTooltipStyle();
+    const sep = m.value.separation;
+    const vals = [
+      { value: sep.trendMeanFwdReturnAtr, itemStyle: { color: pal.up, borderRadius: [6, 6, 0, 0] } },
+      { value: sep.chopMeanFwdReturnAtr, itemStyle: { color: pal.accentOrange, borderRadius: [6, 6, 0, 0] } },
+      { value: sep.deltaTcAtr, itemStyle: { color: pal.accentBlue, borderRadius: [6, 6, 0, 0] } },
+      { value: sep.alignedWithH1ReturnAtr, itemStyle: { color: pal.accentPurple, borderRadius: [6, 6, 0, 0] } },
+      { value: sep.conflictWithH1ReturnAtr, itemStyle: { color: pal.accentGray, borderRadius: [6, 6, 0, 0] } }
+    ];
+    chart.setOption({
+      animation: false,
+      backgroundColor: 'transparent',
+      tooltip: { trigger: 'axis', ...tooltipStyle },
+      grid: { left: 48, right: 16, top: 26, bottom: 32 },
+      xAxis: { type: 'category', data: ['TREND延续', 'CHOP偏离', 'Δ_TC分离', 'H1顺风', 'H1逆风'], axisLine: { lineStyle: { color: pal.axisLine } }, axisLabel: { color: pal.axisLabel, fontSize: 11 } },
+      yAxis: { type: 'value', splitLine: { lineStyle: { color: pal.splitLine } }, axisLabel: { color: pal.axisLabel, fontSize: 10 } },
+      series: [{ type: 'bar', barWidth: 34, data: vals, label: { show: true, position: 'top', color: pal.tooltipText, fontSize: 11, formatter: (p: { value?: unknown }) => Number(p.value).toFixed(2) } }]
+    }, true);
+  }
+});
+
+const sessChart = useECharts(sessChartRef, {
+  onRender(chart) {
+    if (!m.value) return;
+    const { pal, tooltipStyle } = buildTooltipStyle();
+    const sess = m.value.quantSignalProbe.sessions || {};
+    const v = [
+      sess.ASIA_00_07?.netExpectancyUsd || 0,
+      sess.LONDON_07_12?.netExpectancyUsd || 0,
+      sess.OVERLAP_12_16?.netExpectancyUsd || 0,
+      sess.NY_PM_16_21?.netExpectancyUsd || 0
+    ];
+    chart.setOption({
+      animation: false,
+      backgroundColor: 'transparent',
+      tooltip: { trigger: 'axis', ...tooltipStyle },
+      grid: { left: 48, right: 16, top: 18, bottom: 26 },
+      xAxis: { type: 'category', data: ['亚盘 00-07', '欧盘 07-12', '欧美重叠', '美盘 16-21'], axisLine: { lineStyle: { color: pal.axisLine } }, axisLabel: { color: pal.axisLabel, fontSize: 11 } },
+      yAxis: { type: 'value', splitLine: { lineStyle: { color: pal.splitLine } }, axisLabel: { color: pal.axisLabel, fontSize: 10 } },
+      series: [{ type: 'bar', barWidth: 32, data: v.map((x) => ({ value: x, itemStyle: { color: x >= 0 ? pal.up : pal.down, borderRadius: x >= 0 ? [5, 5, 0, 0] : [0, 0, 5, 5] } })) }]
+    }, true);
+  }
+});
+
+const wfChart = useECharts(wfChartRef, {
+  onRender(chart) {
+    if (!wfResult.value?.folds?.length) return;
+    const pal = getChartPalette(themeStore.isDark);
+    const folds = wfResult.value.folds;
+    chart.setOption({
+      animation: false,
+      backgroundColor: 'transparent',
+      tooltip: { trigger: 'axis' },
+      legend: { top: 0, textStyle: { color: pal.axisLabel, fontSize: 11 } },
+      grid: { left: 48, right: 48, top: 30, bottom: 26 },
+      xAxis: { type: 'category', data: folds.map((f) => f.label), axisLabel: { color: pal.axisLabel } },
+      yAxis: [
+        { type: 'value', name: 'Δ_TC (ATR)', axisLabel: { color: pal.axisLabel }, splitLine: { lineStyle: { color: pal.splitLine } } },
+        { type: 'value', name: 'Prec %', max: 100, axisLabel: { color: pal.axisLabel }, splitLine: { show: false } }
+      ],
+      series: [
+        { name: 'Δ_TC (ATR)', type: 'bar', barWidth: 28, data: folds.map((f) => f.deltaTcAtr), itemStyle: { color: pal.accentBlue, borderRadius: [4, 4, 0, 0] } },
+        { name: 'TREND Prec %', type: 'line', yAxisIndex: 1, smooth: true, data: folds.map((f) => Number((f.trendPrecision * 100).toFixed(1))), lineStyle: { color: pal.up, width: 2 } }
+      ]
+    }, true);
+  }
+});
+
+function renderCharts() {
+  if (!m.value) return;
+  cmChart.render();
+  sepChart.render();
+  sessChart.render();
+}
+
 async function loadMetrics() {
   const { selectedScoreSymbol: symbol, selectedScoreTf: tf, datasetVersion: version } = store;
   if (!symbol) return;
   const isCurrent = () => store.selectedScoreSymbol === symbol && store.selectedScoreTf === tf
     && store.datasetVersion === version;
   try {
-    const summary = await store.getSymbolMetrics(symbol);
+    const summary = await store.getSymbolMetrics(symbol) as {
+      oos?: Record<string, ScorecardOosMetrics>;
+      productionEvidence?: { reason?: string };
+    } | null;
     if (!isCurrent()) return;
     m.value = summary?.oos?.[tf] || null;
     productionEvidenceReason.value = summary?.productionEvidence?.reason
@@ -252,87 +460,10 @@ async function loadMetrics() {
   }
 }
 
-function renderCharts() {
-  if (!m.value) return;
-  const pal = getChartPalette(themeStore.isDark);
-  const tooltipStyle = {
-    backgroundColor: pal.tooltipBg,
-    borderColor: pal.tooltipBorder,
-    borderWidth: 1,
-    textStyle: { color: pal.tooltipText, fontSize: 12 },
-  };
-
-  // 1. 5x5 Confusion Matrix Heatmap
-  if (cmChartRef.value) {
-    if (!cmChart) cmChart = echarts.init(cmChartRef.value);
-    const labels = (m.value.confusionLabels || []).map((l: string) => ALPHARSIX_CN[l] || l);
-    const mat: number[][] = m.value.confusionMatrix || [];
-    const data: any[] = [];
-    let maxV = 1;
-    mat.forEach((row, r) => row.forEach((val, c) => {
-      if (val > maxV) maxV = val;
-      data.push([c, r, val]);
-    }));
-    cmChart.setOption({
-      animation: false,
-      backgroundColor: 'transparent',
-      tooltip: { position: 'top', ...tooltipStyle },
-      grid: { left: 74, right: 16, top: 14, bottom: 42 },
-      xAxis: { type: 'category', data: labels, axisLine: { lineStyle: { color: pal.axisLine } }, axisLabel: { color: pal.axisLabel, fontSize: 10.5 } },
-      yAxis: { type: 'category', data: labels, inverse: true, axisLine: { lineStyle: { color: pal.axisLine } }, axisLabel: { color: pal.axisLabel, fontSize: 10.5 } },
-      visualMap: { min: 0, max: maxV, show: false, inRange: { color: pal.heatmapRange } },
-      series: [{ type: 'heatmap', data, itemStyle: { borderRadius: 4, borderWidth: 2, borderColor: pal.dark ? '#1c1c1e' : '#ffffff' }, label: { show: true, color: pal.heatmapText, fontSize: 11, fontWeight: 600 } }]
-    }, true);
-  }
-
-  // 2. Delta_TC & MTF Separation Bar Chart
-  if (sepChartRef.value) {
-    if (!sepChart) sepChart = echarts.init(sepChartRef.value);
-    const sep = m.value.separation;
-    const vals = [
-      { value: sep.trendMeanFwdReturnAtr, itemStyle: { color: pal.up, borderRadius: [6, 6, 0, 0] } },
-      { value: sep.chopMeanFwdReturnAtr, itemStyle: { color: pal.accentOrange, borderRadius: [6, 6, 0, 0] } },
-      { value: sep.deltaTcAtr, itemStyle: { color: pal.accentBlue, borderRadius: [6, 6, 0, 0] } },
-      { value: sep.alignedWithH1ReturnAtr, itemStyle: { color: pal.accentPurple, borderRadius: [6, 6, 0, 0] } },
-      { value: sep.conflictWithH1ReturnAtr, itemStyle: { color: pal.accentGray, borderRadius: [6, 6, 0, 0] } }
-    ];
-    sepChart.setOption({
-      animation: false,
-      backgroundColor: 'transparent',
-      tooltip: { trigger: 'axis', ...tooltipStyle },
-      grid: { left: 48, right: 16, top: 26, bottom: 32 },
-      xAxis: { type: 'category', data: ['TREND延续', 'CHOP偏离', 'Δ_TC分离', 'H1顺风', 'H1逆风'], axisLine: { lineStyle: { color: pal.axisLine } }, axisLabel: { color: pal.axisLabel, fontSize: 11 } },
-      yAxis: { type: 'value', splitLine: { lineStyle: { color: pal.splitLine } }, axisLabel: { color: pal.axisLabel, fontSize: 10 } },
-      series: [{ type: 'bar', barWidth: 34, data: vals, label: { show: true, position: 'top', color: pal.tooltipText, fontSize: 11, formatter: (p: any) => Number(p.value).toFixed(2) } }]
-    }, true);
-  }
-
-  // 3. UTC 4 Sessions Bar Chart
-  if (sessChartRef.value) {
-    if (!sessChart) sessChart = echarts.init(sessChartRef.value);
-    const sess = m.value.quantSignalProbe.sessions || {};
-    const v = [
-      sess.ASIA_00_07?.netExpectancyUsd || 0,
-      sess.LONDON_07_12?.netExpectancyUsd || 0,
-      sess.OVERLAP_12_16?.netExpectancyUsd || 0,
-      sess.NY_PM_16_21?.netExpectancyUsd || 0
-    ];
-    sessChart.setOption({
-      animation: false,
-      backgroundColor: 'transparent',
-      tooltip: { trigger: 'axis', ...tooltipStyle },
-      grid: { left: 48, right: 16, top: 18, bottom: 26 },
-      xAxis: { type: 'category', data: ['亚盘 00-07', '欧盘 07-12', '欧美重叠', '美盘 16-21'], axisLine: { lineStyle: { color: pal.axisLine } }, axisLabel: { color: pal.axisLabel, fontSize: 11 } },
-      yAxis: { type: 'value', splitLine: { lineStyle: { color: pal.splitLine } }, axisLabel: { color: pal.axisLabel, fontSize: 10 } },
-      series: [{ type: 'bar', barWidth: 32, data: v.map((x) => ({ value: x, itemStyle: { color: x >= 0 ? pal.up : pal.down, borderRadius: x >= 0 ? [5, 5, 0, 0] : [0, 0, 5, 5] } })) }]
-    }, true);
-  }
-}
-
 async function runWalkForward() {
   runningWf.value = true;
   try {
-    wfResult.value = await apiRequest('/experiments/walk-forward', 'POST', {
+    wfResult.value = await apiRequest<WalkForwardResult>('/experiments/walk-forward', 'POST', {
       symbol: store.selectedScoreSymbol,
       timeframe: store.selectedScoreTf,
       folds: wfFolds.value,
@@ -341,78 +472,40 @@ async function runWalkForward() {
     });
     ElMessage.success(`Walk-Forward ${wfFolds.value} 折验证完成`);
     await nextTick();
-    renderWfChart();
-  } catch (e: any) {
-    ElMessage.error(`Walk-Forward 失败: ${e.message}`);
+    wfChart.render();
+  } catch (e: unknown) {
+    ElMessage.error(`Walk-Forward 失败: ${toErrorMessage(e, '未知错误')}`);
   } finally {
     runningWf.value = false;
   }
 }
 
-function renderWfChart() {
-  if (!wfChartRef.value || !wfResult.value || !(wfResult.value.folds || []).length) return;
-  if (!wfChart) wfChart = echarts.init(wfChartRef.value);
-  const pal = getChartPalette(themeStore.isDark);
-  const folds: any[] = wfResult.value.folds;
-  wfChart.setOption({
-    animation: false,
-    backgroundColor: 'transparent',
-    tooltip: { trigger: 'axis' },
-    legend: { top: 0, textStyle: { color: pal.axisLabel, fontSize: 11 } },
-    grid: { left: 48, right: 48, top: 30, bottom: 26 },
-    xAxis: { type: 'category', data: folds.map((f) => f.label), axisLabel: { color: pal.axisLabel } },
-    yAxis: [
-      { type: 'value', name: 'Δ_TC (ATR)', axisLabel: { color: pal.axisLabel }, splitLine: { lineStyle: { color: pal.splitLine } } },
-      { type: 'value', name: 'Prec %', max: 100, axisLabel: { color: pal.axisLabel }, splitLine: { show: false } }
-    ],
-    series: [
-      { name: 'Δ_TC (ATR)', type: 'bar', barWidth: 28, data: folds.map((f) => f.deltaTcAtr), itemStyle: { color: pal.accentBlue, borderRadius: [4, 4, 0, 0] } },
-      { name: 'TREND Prec %', type: 'line', yAxisIndex: 1, smooth: true, data: folds.map((f) => Number((f.trendPrecision * 100).toFixed(1))), lineStyle: { color: pal.up, width: 2 } }
-    ]
-  }, true);
-}
-
-const onResize = () => {
-  cmChart?.resize();
-  sepChart?.resize();
-  sessChart?.resize();
-  wfChart?.resize();
-};
-
-watch(() => store.manifest, () => loadMetrics());
-watch(() => themeStore.isDark, () => { renderCharts(); renderWfChart(); });
+watch(() => store.manifest, () => { void loadMetrics(); });
 watch(activeTab, async (tab) => {
   await nextTick();
   if (tab === 'overview') {
-    cmChart?.dispose(); cmChart = null;
-    sepChart?.dispose(); sepChart = null;
-    sessChart?.dispose(); sessChart = null;
+    cmChart.dispose();
+    sepChart.dispose();
+    sessChart.dispose();
     renderCharts();
   } else {
-    wfChart?.dispose(); wfChart = null;
-    renderWfChart();
+    wfChart.dispose();
+    wfChart.render();
   }
 });
+
 onMounted(async () => {
-  window.addEventListener('resize', onResize);
-  loadMetrics();
+  void loadMetrics();
   try {
-    const saved = await apiRequest('/experiments/walk-forward');
+    const saved = await apiRequest<WalkForwardResult>('/experiments/walk-forward');
     if (saved && Array.isArray(saved.folds) && saved.folds.length > 0) {
       wfResult.value = saved;
       await nextTick();
-      renderWfChart();
+      wfChart.render();
     }
   } catch (err: unknown) {
     reportClientIssue('ScorecardView:loadWalkForward', err);
   }
-});
-onUnmounted(() => {
-  window.removeEventListener('resize', onResize);
-  cmChart?.dispose();
-  sepChart?.dispose();
-  sessChart?.dispose();
-  wfChart?.dispose();
 });
 </script>
 
@@ -420,7 +513,7 @@ onUnmounted(() => {
 .toolbar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .tool-grp { display: flex; align-items: center; gap: 6px; }
 .lbl { font-size: 12px; color: var(--text-secondary); font-weight: 500; }
-.grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(460px, 1fr)); gap: 14px; }
+.grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(460px, 100%), 1fr)); gap: 14px; }
 .gate-list { display: flex; flex-direction: column; gap: 6px; }
 .gate-row {
   display: flex;

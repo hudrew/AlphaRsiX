@@ -48,10 +48,11 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import { ALPHARSIX_CN } from '@/api/client';
+import type { Mt5SymbolExposure, Mt5TradingStrategy } from '@/components/mt5/types';
 
 const props = defineProps<{
-  strategies: any[];
-  symbolExposure: any[];
+  strategies: Mt5TradingStrategy[];
+  symbolExposure: Mt5SymbolExposure[];
   selectedSymbol: string;
 }>();
 

@@ -1,4 +1,5 @@
 import { flushPromises, mount } from '@vue/test-utils';
+import { createPinia } from 'pinia';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import WhatIf from './Mt5WhatIfSimulatorPanel.vue';
 import Portfolio from './Mt5PortfolioCorrelationPanel.vue';
@@ -13,7 +14,7 @@ describe('offline MT5 diagnostics panels', () => {
     const metric = {tradeCount: 2,netProfitUsd: 10,maxDrawdownUsd: 5,curve:[]};
     vi.mocked(apiRequest).mockResolvedValue({disposition:'HUMAN_REVIEW_ONLY',baseline:metric,
       scenario:{...metric, tradeCount:1},excludedTradeCount:1});
-    const w=mount(WhatIf,{props:{jobs:[{jobId:'job / 1'}]}});
+    const w=mount(WhatIf,{props:{jobs:[{jobId:'job / 1'}]},global:{plugins:[createPinia()]}});
     expect(w.get('button').attributes('disabled')).toBeDefined();
     await w.get('select').setValue('job / 1');
     await w.findAll('select')[2].setValue(['1','3']);
@@ -29,7 +30,7 @@ describe('offline MT5 diagnostics panels', () => {
 
   it('reports backend errors without reporting zero as a result', async () => {
     vi.mocked(apiRequest).mockRejectedValue(new Error('缺少归档成交记录'));
-    const w=mount(WhatIf,{props:{jobs:[{jobId:'x'}]}});
+    const w=mount(WhatIf,{props:{jobs:[{jobId:'x'}]},global:{plugins:[createPinia()]}});
     await w.get('select').setValue('x');
     await w.get('form').trigger('submit');
     await flushPromises();
@@ -44,7 +45,7 @@ describe('offline MT5 diagnostics panels', () => {
     const writeText=vi.fn().mockResolvedValue(undefined);
     const spy=vi.spyOn(navigator,'clipboard','get').mockReturnValue({writeText} as unknown as Clipboard);
     try {
-      const w=mount(Portfolio,{props:{archives:[{archiveId:'a'},{archiveId:'b'}]}});
+      const w=mount(Portfolio,{props:{archives:[{archiveId:'a'},{archiveId:'b'}]},global:{plugins:[createPinia()]}});
       await w.get('select').setValue(['a','b']);
       await w.get('form').trigger('submit');
       await flushPromises();
@@ -63,7 +64,7 @@ describe('scenario archive normalization', () => {
     const w = mount(WhatIf, {props:{
       jobs:[{jobId:'legacy-job',archiveId:'old'},{jobId:'new-job',archiveId:'new'}],
       archives:[{archiveId:'old',formatDetected:'MT5_HTML'},{archiveId:'new',formatDetected:'MQL5_JSON'}]
-    }});
+    }, global:{plugins:[createPinia()]}});
     expect(w.text()).toContain('旧格式，需规范化');
     expect(w.text()).toContain('JSON，待校验');
     expect(w.get('details').attributes('open')).toBeUndefined();
@@ -80,7 +81,7 @@ describe('scenario archive normalization', () => {
   it('expands normalization requirements on authoritative rejection but not generic request errors', async () => {
     const w = mount(Portfolio,{props:{archives:[
       {archiveId:'a',formatDetected:'MQL5_JSON'},{archiveId:'b'}
-    ]}});
+    ]}, global:{plugins:[createPinia()]}});
     await w.get('select').setValue(['a','b']);
     vi.mocked(apiRequest).mockRejectedValueOnce(new Error('HTTP 503'));
     await w.get('form').trigger('submit');

@@ -1,6 +1,7 @@
 import { ref, watch, type ComputedRef, type Ref } from 'vue';
 import { ElMessage } from 'element-plus';
 import { apiRequest } from '@/api/client';
+import { toChartErrorMessage, type ChartNoteRecord } from '@/components/chart/chartTypes';
 import { createLatestRequestGuard } from '@/composables/latestRequest';
 
 // ECharts custom tooltip formatters return HTML. Keep review-note text out
@@ -27,7 +28,7 @@ export interface UseChartNotesOptions {
 
 export function useChartNotes(options: UseChartNotesOptions) {
   const notesDrawerOpen = ref(false);
-  const chartNotes: Ref<any[]> = ref([]);
+  const chartNotes: Ref<ChartNoteRecord[]> = ref([]);
   const newNoteTag = ref('复盘笔记');
   const newNoteContent = ref('');
   const savingNote = ref(false);
@@ -46,7 +47,7 @@ export function useChartNotes(options: UseChartNotesOptions) {
     try {
       const res = await apiRequest(
         `/chart/notes?symbol=${encodeURIComponent(sym)}&timeframe=${encodeURIComponent(options.timeframe())}`
-      );
+      ) as { notes?: ChartNoteRecord[] } | null;
       if (!current()) return;
       chartNotes.value = Array.isArray(res?.notes) ? res.notes : [];
       options.onChanged();
@@ -73,14 +74,14 @@ export function useChartNotes(options: UseChartNotesOptions) {
         price: anchor.c,
         tag: newNoteTag.value,
         content: newNoteContent.value.trim()
-      });
+      }) as { notes?: ChartNoteRecord[] } | null;
       if (!current()) return;
       chartNotes.value = Array.isArray(res?.notes) ? res.notes : chartNotes.value;
       newNoteContent.value = '';
       options.onChanged();
       ElMessage.success('复盘标注已保存并钉在主图 K 线上');
-    } catch (e: any) {
-      if (current()) ElMessage.error(e.message || '保存失败');
+    } catch (e: unknown) {
+      if (current()) ElMessage.error(toChartErrorMessage(e, '保存失败'));
     } finally {
       if (current()) savingNote.value = false;
     }
@@ -95,8 +96,8 @@ export function useChartNotes(options: UseChartNotesOptions) {
       if (!current()) return;
       chartNotes.value = chartNotes.value.filter((n) => n.id !== id);
       options.onChanged();
-    } catch (e: any) {
-      if (current()) ElMessage.error(e.message || '删除失败');
+    } catch (e: unknown) {
+      if (current()) ElMessage.error(toChartErrorMessage(e, '删除失败'));
     } finally {
       if (current()) savingNote.value = false;
     }

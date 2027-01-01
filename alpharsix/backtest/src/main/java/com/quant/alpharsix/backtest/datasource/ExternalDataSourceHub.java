@@ -729,7 +729,9 @@ public final class ExternalDataSourceHub {
                     switchMacroSource(backup.getId(), "AUTO_HEALTH_CHECK", reason);
                     notifyDataSourceFailoverAsync("MACRO", activeId, backup.getId(), "AUTO_HEALTH_CHECK", reason);
                     autoSwitched = true;
-                } catch (Exception ignored) {}
+                } catch (Exception ex) {
+                    log.warn("Auto failover of macro source {} -> {} failed: {}", activeId, backup.getId(), ex.getMessage());
+                }
             }
         }
         Map<String, Object> out = new LinkedHashMap<>();
@@ -773,7 +775,9 @@ public final class ExternalDataSourceHub {
                     switchCalendarSource(backup.getId(), "AUTO_HEALTH_CHECK", reason);
                     notifyDataSourceFailoverAsync("CALENDAR", activeId, backup.getId(), "AUTO_HEALTH_CHECK", reason);
                     autoSwitched = true;
-                } catch (Exception ignored) {}
+                } catch (Exception ex) {
+                    log.warn("Auto failover of calendar source {} -> {} failed: {}", activeId, backup.getId(), ex.getMessage());
+                }
             }
         }
         Map<String, Object> out = new LinkedHashMap<>();

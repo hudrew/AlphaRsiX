@@ -237,7 +237,10 @@ const { render, dispose } = useECharts(chartEl, {
           show: true,
           color: p.heatmapText,
           fontSize: 11,
-          formatter: (param: any) => Number((param.value as number[])[2]).toFixed(2),
+          formatter: (param: unknown) => {
+            const val = (param as { value?: number[] } | null)?.value;
+            return Array.isArray(val) ? Number(val[2]).toFixed(2) : '';
+          },
         },
       }],
     }, true);

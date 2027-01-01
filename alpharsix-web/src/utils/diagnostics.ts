@@ -8,14 +8,23 @@ export interface ClientDiagnosticEntry {
 const MAX_DIAGNOSTIC_ENTRIES = 60;
 const recentIssues: ClientDiagnosticEntry[] = [];
 
-function normalizeErrorMessage(error: unknown): string {
-  if (error instanceof Error) return error.message || error.name;
-  if (typeof error === 'string') return error;
-  try {
-    return JSON.stringify(error);
-  } catch {
-    return String(error);
+export function getErrorMessage(error: unknown, fallback = '未知错误'): string {
+  if (error instanceof Error) return error.message || error.name || fallback;
+  if (typeof error === 'string') return error || fallback;
+  if (error && typeof error === 'object' && 'message' in error) {
+    const msg = (error as { message?: unknown }).message;
+    if (typeof msg === 'string' && msg) return msg;
   }
+  try {
+    const s = JSON.stringify(error);
+    return s && s !== '{}' ? s : fallback;
+  } catch {
+    return String(error) || fallback;
+  }
+}
+
+function normalizeErrorMessage(error: unknown): string {
+  return getErrorMessage(error);
 }
 
 /**

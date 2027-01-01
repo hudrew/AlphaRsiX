@@ -2,7 +2,7 @@ import { formatBjt } from '@/api/client';
 import type { ChartPalette } from '@/styles/chartTheme';
 import { assessmentMarkerAnchor } from '@/utils/assessmentMarker';
 import { drawingSegments, type ChartDrawing } from '@/utils/chartDrawings';
-import { appendKeyLevelsOverlay } from '@/components/chart/keyLevelsOverlay';
+import { appendKeyLevelsOverlay, type KeyLevelsSnapshotDto } from '@/components/chart/keyLevelsOverlay';
 import { buildCapitalBombSeries, buildOrderFlowSubSeries } from '@/components/chart/orderFlowLayer';
 import type { PriceActionKind } from '@/components/chart/priceAction';
 import { escapeChartNoteText } from '@/composables/useChartNotes';
@@ -23,10 +23,126 @@ const STUDY_LABELS: Record<PriceActionKind, string> = {
   VOLUME_PROXY_DIVERGENCE: '相对量代理背离'
 };
 
+export interface ChartBarPoint {
+  t: number;
+  ct?: number;
+  o: number;
+  h: number;
+  l: number;
+  c: number;
+  vol?: number | null;
+  alpharsix?: string;
+  dir?: string;
+  ema9?: number | null;
+  ema21?: number | null;
+  ema55?: number | null;
+  ema200?: number | null;
+  bollUp?: number | null;
+  bollMid?: number | null;
+  bollLow?: number | null;
+  vwap?: number | null;
+  macd?: number | null;
+  macdSig?: number | null;
+  macdHist?: number | null;
+  rsi?: number | null;
+  kdjK?: number | null;
+  kdjD?: number | null;
+  kdjJ?: number | null;
+  atr14?: number | null;
+  atrRatio?: number | null;
+  er?: number | null;
+  adx?: number | null;
+  chop?: number | null;
+  [key: string]: unknown;
+}
+
+export interface ChartAiAssessment {
+  utcTimestampMs: number;
+  vetoRecommended?: boolean;
+  [key: string]: unknown;
+}
+
+export interface ChartPayloadLike {
+  aiAssessments?: ChartAiAssessment[];
+  [key: string]: unknown;
+}
+
+export interface ChartVpBin {
+  low: number;
+  high: number;
+  buy?: number;
+  sell?: number;
+  total?: number;
+}
+
+export interface ChartVpData {
+  pocPrice?: number;
+  bins?: ChartVpBin[];
+  [key: string]: unknown;
+}
+
+export interface ChartNoteItem {
+  barUtcMs?: number;
+  price?: number;
+  tag?: string;
+  content?: string;
+  [key: string]: unknown;
+}
+
+export interface ChartPatternMark {
+  timeUtcMs: number;
+  availableAtUtcMs: number;
+  price: number;
+  direction?: string;
+  kind: PriceActionKind | string;
+}
+
+export interface ChartStudyLevelRow {
+  price: number;
+  label: string;
+  group?: string;
+  state?: string;
+}
+
+export interface ChartAnchoredVwap {
+  status?: string;
+  points: Array<{ t: number; value: number }>;
+}
+
+export interface ChartRangeProfile {
+  status?: string;
+  bins: Array<{ low: number; high: number; volume: number }>;
+}
+
+export interface ChartTrendStudyRow {
+  supertrend?: number | null;
+  keltnerMid?: number | null;
+  keltnerUpper?: number | null;
+  keltnerLower?: number | null;
+  [key: string]: number | null | undefined;
+}
+
+export interface ChartCalendarMarker {
+  eventUtcMs: number;
+  importance?: string;
+  category?: string;
+  eventName?: string;
+  actual?: string;
+}
+
+interface CustomSeriesRenderParams {
+  coordSys: { x: number; y: number; width: number; height: number };
+}
+
+interface CustomSeriesRenderApi {
+  value: (dim: number) => number;
+  coord: (val: [number, number]) => [number, number];
+}
+
 export interface UnifiedChartOptionInput {
   symbol: string;
-  bars: any[];
-  payload: any;
+  bars: ChartBarPoint[];
+  payload: ChartPayloadLike;
   palette: ChartPalette;
   isDarkCanvas: boolean;
   priceDecimals: number;
@@ -36,26 +152,45 @@ export interface UnifiedChartOptionInput {
   subMode: SubMode;
   zoomStartIdx: number;
   zoomEndIdx: number;
-  vpData: any;
-  keyLevelsData: any;
-  chartNotes: any[];
-  patternMarks: any[];
-  shownStudyLevels: any[];
+  vpData: ChartVpData | null | undefined;
+  keyLevelsData: KeyLevelsSnapshotDto | null | undefined;
+  chartNotes: ChartNoteItem[];
+  patternMarks: ChartPatternMark[];
+  shownStudyLevels: ChartStudyLevelRow[];
   drawings: ChartDrawing[];
-  selectedVwap: any;
-  selectedProfile: any;
-  trendStudies: any[];
+  selectedVwap: ChartAnchoredVwap | null | undefined;
+  selectedProfile: ChartRangeProfile | null | undefined;
+  trendStudies: ChartTrendStudyRow[];
   trendLineStudy: boolean;
   keltnerStudy: boolean;
-  calendarMarkers: any[];
+  calendarMarkers: ChartCalendarMarker[];
   formatP: (v: number) => string;
+}
+
+export interface UnifiedChartSeriesItem {
+  name?: string;
+  type?: string;
+  markPoint?: { data: Array<{ name?: string; tooltip?: { formatter: () => string }; [key: string]: unknown }>; [key: string]: unknown };
+  [key: string]: unknown;
+}
+
+export interface UnifiedChartYAxisItem {
+  min?: number | ((v: { min: number; max: number }) => number);
+  max?: number | ((v: { min: number; max: number }) => number);
+  [key: string]: unknown;
+}
+
+export interface UnifiedChartOption {
+  series: UnifiedChartSeriesItem[];
+  yAxis: UnifiedChartYAxisItem[];
+  [key: string]: unknown;
 }
 
 /**
  * Pure ECharts option builder extracted from ChartView.vue (Architecture Refactoring Plan P1-C).
  * Preserves exact series ordering, z-layers, causal markers, HTML escaping, and dark/light theme styling.
  */
-export function buildUnifiedChartOption(input: UnifiedChartOptionInput): Record<string, any> {
+export function buildUnifiedChartOption(input: UnifiedChartOptionInput): UnifiedChartOption {
   const {
     symbol,
     bars: list,
@@ -90,12 +225,12 @@ export function buildUnifiedChartOption(input: UnifiedChartOptionInput): Record<
   const lastIsUp = last.c >= last.o;
 
   // Alpharsix background bands
-  const markAreas: any[] = [];
+  const markAreas: Array<[Record<string, unknown>, Record<string, unknown>]> = [];
   if (visibleOverlays.bands) {
     let spanStart = 0;
     for (let i = 1; i <= list.length; i++) {
       if (i === list.length || list[i].alpharsix !== list[spanStart].alpharsix) {
-        const reg = list[spanStart].alpharsix;
+        const reg = list[spanStart].alpharsix || '';
         markAreas.push([
           { xAxis: spanStart, itemStyle: { color: p.alpharsixBands[reg] || 'transparent' } },
           { xAxis: i - 1 }
@@ -106,7 +241,7 @@ export function buildUnifiedChartOption(input: UnifiedChartOptionInput): Record<
   }
 
   // Transition & AI markers
-  const markPoints: any[] = [];
+  const markPoints: Array<Record<string, unknown>> = [];
   if (visibleOverlays.signals) {
     for (let i = 1; i < list.length; i++) {
       if (
@@ -128,10 +263,11 @@ export function buildUnifiedChartOption(input: UnifiedChartOptionInput): Record<
         }
       }
     }
-    const aiNotes: any[] = payload.aiAssessments || [];
-    const perBar = new Map<number, any>();
+    const aiNotes: ChartAiAssessment[] = payload.aiAssessments || [];
+    const candleTimes = list.map((b) => ({ t: b.t, ct: typeof b.ct === 'number' ? b.ct : Number.NaN }));
+    const perBar = new Map<number, ChartAiAssessment>();
     for (const assessment of aiNotes) {
-      const index = assessmentMarkerAnchor(list, assessment.utcTimestampMs);
+      const index = assessmentMarkerAnchor(candleTimes, assessment.utcTimestampMs);
       if (index < 0) continue;
       const previous = perBar.get(index);
       if (
@@ -191,7 +327,7 @@ export function buildUnifiedChartOption(input: UnifiedChartOptionInput): Record<
   }
 
   // Live price line + optional VPVR POC horizontal reference line
-  const mainMarkLines: any[] = [
+  const mainMarkLines: Array<Record<string, unknown> | [Record<string, unknown>, Record<string, unknown>]> = [
     {
       yAxis: last.c,
       lineStyle: { color: lastIsUp ? p.up : p.down, type: 'dashed', width: 1 },
@@ -279,7 +415,7 @@ export function buildUnifiedChartOption(input: UnifiedChartOptionInput): Record<
 
   // Economic Calendar vertical markers
   if (visibleOverlays.calendar && list.length > 0) {
-    calendarMarkers.forEach((ev: any) => {
+    calendarMarkers.forEach((ev: ChartCalendarMarker) => {
       let bestIdx = 0;
       let bestDist = Infinity;
       for (let i = 0; i < list.length; i++) {
@@ -314,7 +450,7 @@ export function buildUnifiedChartOption(input: UnifiedChartOptionInput): Record<
     });
   }
 
-  const series: any[] = [
+  const series: Array<Record<string, unknown>> = [
     {
       name: symbol,
       type: 'candlestick',
@@ -340,9 +476,9 @@ export function buildUnifiedChartOption(input: UnifiedChartOptionInput): Record<
 
   // Right-anchored VPVR Volume Profile horizontal bars
   if (visibleOverlays.vpvr && vpData?.bins?.length) {
-    const bins: any[] = vpData.bins;
+    const bins: ChartVpBin[] = vpData.bins;
     const maxTot = Math.max(...bins.map((b) => b.total || 0), 1);
-    const vpSeriesData = bins.map((b) => [0, b.low, b.high, b.buy, b.sell, b.total]);
+    const vpSeriesData = bins.map((b) => [0, b.low, b.high, b.buy ?? 0, b.sell ?? 0, b.total ?? 0]);
     series.push({
       name: 'VPVR',
       type: 'custom',
@@ -351,7 +487,7 @@ export function buildUnifiedChartOption(input: UnifiedChartOptionInput): Record<
       z: 2,
       silent: true,
       clip: true,
-      renderItem: (params: any, api: any) => {
+      renderItem: (params: CustomSeriesRenderParams, api: CustomSeriesRenderApi) => {
         const pLow = api.value(1);
         const pHigh = api.value(2);
         const buyV = api.value(3);
@@ -421,7 +557,7 @@ export function buildUnifiedChartOption(input: UnifiedChartOptionInput): Record<
   }
 
   if (!cleanChart && selectedVwap?.status === 'READY') {
-    const match = new Map(selectedVwap.points.map((point: any) => [point.t, point.value]));
+    const match = new Map(selectedVwap.points.map((point) => [point.t, point.value]));
     series.push({
       name: '锚定 VWAP',
       type: 'line',
@@ -434,7 +570,7 @@ export function buildUnifiedChartOption(input: UnifiedChartOptionInput): Record<
     });
   }
   if (!cleanChart && selectedProfile?.status === 'READY') {
-    const rows: any[] = selectedProfile.bins;
+    const rows = selectedProfile.bins;
     const max = Math.max(1, ...rows.map((row) => row.volume));
     series.push({
       name: '区间近似筹码',
@@ -445,7 +581,7 @@ export function buildUnifiedChartOption(input: UnifiedChartOptionInput): Record<
       silent: true,
       clip: true,
       data: rows.map((row) => [0, row.low, row.high, row.volume]),
-      renderItem: (params: any, api: any) => {
+      renderItem: (params: CustomSeriesRenderParams, api: CustomSeriesRenderApi) => {
         const a = api.coord([0, api.value(1)])[1];
         const b = api.coord([0, api.value(2)])[1];
         const width = (api.value(3) / max) * params.coordSys.width * 0.18;

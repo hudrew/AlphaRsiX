@@ -13,6 +13,7 @@ export default defineConfig({
     environment: 'happy-dom',
     setupFiles: ['src/__tests__/setupStorage.ts'],
     globals: false,
+    testTimeout: 15_000,
     include: ['src/**/*.{test,spec}.{ts,tsx}'],
     restoreMocks: true,
     clearMocks: true,

@@ -9,6 +9,63 @@ export interface JobOriginal {
   size: number;
 }
 
+export interface Mt5RunnerParameter {
+  name: string;
+  value: string;
+  start: string;
+  step: string;
+  stop: string;
+  optimize: boolean;
+}
+
+export interface Mt5RunnerJobForm {
+  name: string;
+  eaPath: string;
+  strategyId: string;
+  symbols: string[];
+  timeframes: string[];
+  fromDate: string;
+  toDate: string;
+  model: number;
+  executionMode: number;
+  spread: number;
+  deposit: number;
+  currency: string;
+  leverage: string;
+  forwardMode: number;
+  forwardDate: string;
+  optimization: number;
+  optimizationCriterion: number;
+  visual: boolean;
+  mockRun: boolean;
+  liveCurve: boolean;
+  archiveMode: string;
+  parentArchiveId: string;
+  notes: string;
+  parameters: Mt5RunnerParameter[];
+}
+
+export interface Mt5BacktestJob {
+  jobId: string;
+  name?: string;
+  symbol?: string;
+  timeframe?: string;
+  status: string;
+  liveCurve?: boolean;
+  archiveId?: string;
+  createdAtUtcMs?: number;
+  [key: string]: unknown;
+}
+
+function toErrorMessage(err: unknown, fallback: string): string {
+  if (err instanceof Error && err.message) return err.message;
+  if (typeof err === 'object' && err !== null && 'message' in err) {
+    const msg = (err as { message?: unknown }).message;
+    if (typeof msg === 'string' && msg) return msg;
+  }
+  return fallback;
+}
+
 export function readFileAsBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -18,7 +75,7 @@ export function readFileAsBase64(file: File): Promise<string> {
   });
 }
 
-export function serializeRunnerSetContent(parameters: any[]): string {
+export function serializeRunnerSetContent(parameters: Mt5RunnerParameter[]): string {
   const lines = ['; Exported from Market Alpharsix MT5 Backtest Workbench'];
   for (const p of parameters || []) {
     if (!p?.name) continue;
@@ -40,7 +97,7 @@ export interface UseMt5BacktestRunnerOptions {
  * extracted from Mt5BacktestView.vue (Architecture Refactoring Plan P1-D).
  */
 export function useMt5BacktestRunner(options: UseMt5BacktestRunnerOptions) {
-  const jobs = ref<any[]>([]);
+  const jobs = ref<Mt5BacktestJob[]>([]);
   const jobDrawerVisible = ref(false);
   const jobDrawerMode = ref<'curve' | 'files'>('curve');
   const copilotJobId = ref('');
@@ -56,7 +113,7 @@ export function useMt5BacktestRunner(options: UseMt5BacktestRunnerOptions) {
   const todayIso = new Date().toISOString().slice(0, 10);
   const sixMonthsAgoIso = new Date(Date.now() - 180 * 86400_000).toISOString().slice(0, 10);
 
-  const jobForm = reactive<any>({
+  const jobForm = reactive<Mt5RunnerJobForm>({
     name: '',
     eaPath: 'MyTrendBreakoutEA.ex5',
     strategyId: '',
@@ -110,11 +167,11 @@ export function useMt5BacktestRunner(options: UseMt5BacktestRunnerOptions) {
     if (!file) return;
     try {
       const b64 = await readFileAsBase64(file);
-      const res = await apiRequest('/mt5/backtest/set/parse', 'POST', { base64: b64 });
+      const res = await apiRequest<{ parameters?: Mt5RunnerParameter[]; count?: number }>('/mt5/backtest/set/parse', 'POST', { base64: b64 });
       jobForm.parameters = res.parameters || [];
-      ElMessage.success(`已解析 ${res.count} 个 .set 参数`);
-    } catch (e: any) {
-      ElMessage.error(`解析 .set 失败: ${e.message}`);
+      ElMessage.success(`已解析 ${res.count ?? jobForm.parameters.length} 个 .set 参数`);
+    } catch (e: unknown) {
+      ElMessage.error(`解析 .set 失败: ${toErrorMessage(e, '未知错误')}`);
     } finally {
       input.value = '';
     }
@@ -128,7 +185,7 @@ export function useMt5BacktestRunner(options: UseMt5BacktestRunnerOptions) {
   }
 
   async function loadJobs() {
-    const res = await apiRequest('/mt5/backtest/jobs');
+    const res = await apiRequest<{ jobs?: Mt5BacktestJob[] }>('/mt5/backtest/jobs');
     jobs.value = res.jobs || [];
   }
 
@@ -140,14 +197,14 @@ export function useMt5BacktestRunner(options: UseMt5BacktestRunnerOptions) {
     }
     submittingJob.value = true;
     try {
-      const res = await apiRequest('/mt5/backtest/jobs', 'POST', {
+      const res = await apiRequest<{ count?: number }>('/mt5/backtest/jobs', 'POST', {
         ...jobForm,
         liveCurve: canStreamCurve.value && jobForm.liveCurve
       });
-      ElMessage.success(`已提交 ${res.count} 个 MT5 回测任务`);
+      ElMessage.success(`已提交 ${res.count ?? 1} 个 MT5 回测任务`);
       await options.onAfterSubmit();
-    } catch (e: any) {
-      ElMessage.error(`提交失败: ${e.message}`);
+    } catch (e: unknown) {
+      ElMessage.error(`提交失败: ${toErrorMessage(e, '未知错误')}`);
     } finally {
       submittingJob.value = false;
     }
@@ -155,16 +212,20 @@ export function useMt5BacktestRunner(options: UseMt5BacktestRunnerOptions) {
 
   async function cancelJob(jobId: string) {
     try {
-      const result = await apiRequest(`/mt5/backtest/jobs/${encodeURIComponent(jobId)}/cancel`, 'POST', {});
+      const result = await apiRequest<{ job?: { status?: string }; status?: string }>(
+        `/mt5/backtest/jobs/${encodeURIComponent(jobId)}/cancel`,
+        'POST',
+        {}
+      );
       if ((result.job ?? result).status === 'CANCELLED') ElMessage.success('已取消回测任务');
       else ElMessage.info('任务已进入归档或结束');
       await loadJobs();
-    } catch (e: any) {
-      ElMessage.error(e.message);
+    } catch (e: unknown) {
+      ElMessage.error(toErrorMessage(e, '取消任务失败'));
     }
   }
 
-  function openJobDrawer(job: any, mode: 'curve' | 'files') {
+  function openJobDrawer(job: Pick<Mt5BacktestJob, 'jobId'>, mode: 'curve' | 'files') {
     selectedJobId.value = job.jobId;
     jobDrawerMode.value = mode;
     jobDrawerVisible.value = true;
@@ -180,8 +241,8 @@ export function useMt5BacktestRunner(options: UseMt5BacktestRunnerOptions) {
       jobFileError.value = '';
       jobFiles.value = [];
       try {
-        const result = await apiRequest(`/mt5/backtest/jobs/${encodeURIComponent(String(id))}/files`);
-        if (active) jobFiles.value = result.files;
+        const result = await apiRequest<{ files?: JobOriginal[] }>(`/mt5/backtest/jobs/${encodeURIComponent(String(id))}/files`);
+        if (active) jobFiles.value = result.files || [];
       } catch {
         if (active) jobFileError.value = '读取原始文件失败，请重新打开文件列表。';
       } finally {
@@ -196,8 +257,8 @@ export function useMt5BacktestRunner(options: UseMt5BacktestRunnerOptions) {
         `/mt5/backtest/jobs/${encodeURIComponent(selectedJobId.value)}/files/${encodeURIComponent(file.id)}`,
         file.filename
       );
-    } catch (error) {
-      ElMessage.error(error instanceof Error ? error.message : '下载原件失败');
+    } catch (error: unknown) {
+      ElMessage.error(toErrorMessage(error, '下载原件失败'));
     }
   }
 

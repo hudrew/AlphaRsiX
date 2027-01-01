@@ -55,7 +55,7 @@
                 <el-checkbox
                   :model-value="draftKeySet.has(leaf.key)"
                   :disabled="!draftKeySet.has(leaf.key) && isLimitReached"
-                  @change="(checked: any) => toggleLeaf(leaf.key, Boolean(checked))"
+                  @change="(checked: unknown) => toggleLeaf(leaf.key, Boolean(checked))"
                 />
                 <el-icon class="fav-leaf-icon"><component :is="leaf.icon" /></el-icon>
                 <span class="fav-leaf-label">{{ leaf.label }}</span>
@@ -81,7 +81,7 @@
                   <el-checkbox
                     :model-value="draftKeySet.has(leaf.key)"
                     :disabled="!draftKeySet.has(leaf.key) && isLimitReached"
-                    @change="(checked: any) => toggleLeaf(leaf.key, Boolean(checked))"
+                    @change="(checked: unknown) => toggleLeaf(leaf.key, Boolean(checked))"
                   />
                   <el-icon class="fav-leaf-icon"><component :is="leaf.icon" /></el-icon>
                   <span class="fav-leaf-label">{{ leaf.label }}</span>

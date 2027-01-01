@@ -8,155 +8,24 @@
     />
 
     <!-- Primary & Collapsible Advanced Filter Bar -->
-    <el-card shadow="never" class="filter-bar-card">
-      <div class="filter-row">
-        <el-select
-          v-model="filters.profileId"
-          size="small"
-          clearable
-          placeholder="绑定策略档案（可选）"
-          style="width: 190px"
-          @change="onProfileChange"
-        >
-          <el-option
-            v-for="p in profiles"
-            :key="p.profileId"
-            :label="`${p.eaName} (${p.symbol})`"
-            :value="p.profileId"
-          />
-        </el-select>
-
-        <el-select v-model="filters.runMode" size="small" style="width: 145px" @change="refreshAll">
-          <el-option label="全部模式" value="ALL" />
-          <el-option label="实盘 (LIVE)" value="LIVE" />
-          <el-option label="模拟 (DEMO)" value="DEMO" />
-          <el-option label="回测 (BACKTEST)" value="BACKTEST" />
-          <el-option label="实盘 vs 回测对照" value="COMPARE" />
-        </el-select>
-
-        <el-input v-model="filters.symbol" size="small" style="width: 96px" placeholder="品种" @change="refreshAll" />
-
-        <el-select v-model="filters.timeframe" size="small" style="width: 88px">
-          <el-option v-for="tf in TIMEFRAME_OPTIONS" :key="tf" :label="tf" :value="tf" />
-        </el-select>
-
-        <el-button size="small" link type="primary" @click="showAdvancedFilters = !showAdvancedFilters">
-          {{ showAdvancedFilters ? '收起高级筛选' : '高级筛选（时段/Magic/热力图轴）' }}
-        </el-button>
-
-        <div class="filter-spacer" />
-
-        <el-button size="small" :loading="refreshing" @click="refreshAll">刷新</el-button>
-
-        <el-dropdown trigger="click" @command="handleImportCommand">
-          <el-button size="small" :disabled="!isAdmin" :loading="loadingSample">
-            导入数据 ▾
-          </el-button>
-          <template #dropdown>
-            <el-dropdown-menu>
-              <el-dropdown-item command="mt5-archive">从 MT5 回测存档一键导入（推荐）</el-dropdown-item>
-              <el-dropdown-item command="csv-jsonl">上传 / 粘贴 CSV 或 JSONL 快照</el-dropdown-item>
-              <el-dropdown-item command="fixture" divided>加载合成测试夹具（体验流程）</el-dropdown-item>
-            </el-dropdown-menu>
-          </template>
-        </el-dropdown>
-      </div>
-
-      <div v-if="showAdvancedFilters" class="advanced-filter-row">
-        <el-input-number
-          v-model="filters.magicNumber"
-          size="small"
-          :controls="false"
-          placeholder="Magic 槽位"
-          style="width: 110px"
-          @change="refreshAll"
-        />
-
-        <el-date-picker
-          v-model="filters.timeRange"
-          type="datetimerange"
-          size="small"
-          value-format="YYYY-MM-DD HH:mm:ss"
-          range-separator="至"
-          start-placeholder="开始时间"
-          end-placeholder="结束时间"
-          style="width: 280px"
-          @change="refreshAll"
-        />
-
-        <el-radio-group v-model="filters.tzMode" size="small" @change="refreshAll">
-          <el-radio-button value="UTC">UTC</el-radio-button>
-          <el-radio-button value="BJT">北京时间</el-radio-button>
-        </el-radio-group>
-
-        <el-select v-model="filters.signalAction" size="small" style="width: 130px" @change="refreshAll">
-          <el-option label="已成交 (EXECUTED)" value="EXECUTED" />
-          <el-option label="被过滤 (FILTERED)" value="FILTERED_BY_SLOT" />
-          <el-option label="全部信号" value="ALL" />
-        </el-select>
-
-        <el-select v-model="heatmapParams.xFactor" size="small" style="width: 155px" @change="loadHeatmap">
-          <el-option v-for="f in factorOptions" :key="f.value" :label="`X: ${f.label}`" :value="f.value" />
-        </el-select>
-
-        <el-select v-model="heatmapParams.yFactor" size="small" style="width: 155px" @change="loadHeatmap">
-          <el-option v-for="f in factorOptions" :key="f.value" :label="`Y: ${f.label}`" :value="f.value" />
-        </el-select>
-
-        <el-select v-model="heatmapParams.metric" size="small" style="width: 130px" @change="loadHeatmap">
-          <el-option label="净期望 (R)" value="expectancy_r" />
-          <el-option label="净期望 ($)" value="expectancy_usd" />
-          <el-option label="Profit Factor" value="profit_factor" />
-          <el-option label="胜率 (%)" value="win_rate" />
-          <el-option label="样本量 (n)" value="count" />
-        </el-select>
-      </div>
-
-      <div class="preset-row">
-        <span class="preset-label">快捷热力图组合：</span>
-        <el-button
-          v-for="p in heatmapPresets"
-          :key="p.label"
-          size="small"
-          link
-          type="primary"
-          @click="applyPreset(p.x, p.y)"
-        >
-          {{ p.label }}
-        </el-button>
-      </div>
-
-      <!-- COMPARE Mode Controls -->
-      <div v-if="filters.runMode === 'COMPARE'" class="compare-bar">
-        <el-tag size="small" type="primary" effect="plain">实盘 vs 回测逐单对照</el-tag>
-        <el-input
-          v-model="compareParams.liveSourceRefId"
-          size="small"
-          clearable
-          placeholder="实盘 sourceRefId（留空匹配全部 LIVE）"
-          style="width: 210px"
-          @change="loadReconcile"
-        />
-        <el-input
-          v-model="compareParams.backtestSourceRefId"
-          size="small"
-          clearable
-          placeholder="回测 sourceRefId（留空匹配全部 BACKTEST）"
-          style="width: 225px"
-          @change="loadReconcile"
-        />
-        <span class="preset-label">时间容差 (秒):</span>
-        <el-input-number
-          v-model="compareParams.toleranceSec"
-          size="small"
-          :min="1"
-          :max="60"
-          style="width: 90px"
-          @change="loadReconcile"
-        />
-        <el-button size="small" type="primary" plain @click="loadReconcile">执行对照</el-button>
-      </div>
-    </el-card>
+    <AlphaRsiAttributionFilterBar
+      :filters="filters"
+      :heatmap-params="heatmapParams"
+      :compare-params="compareParams"
+      :profiles="profiles"
+      :timeframe-options="TIMEFRAME_OPTIONS"
+      :factor-options="factorOptions"
+      :heatmap-presets="heatmapPresets"
+      :refreshing="refreshing"
+      :loading-sample="loadingSample"
+      :is-admin="isAdmin"
+      @profile-change="onProfileChange"
+      @refresh="refreshAll"
+      @import-command="handleImportCommand"
+      @load-heatmap="loadHeatmap"
+      @apply-preset="applyPreset"
+      @load-reconcile="loadReconcile"
+    />
 
     <el-alert
       v-if="filters.signalAction === 'FILTERED_BY_SLOT'"
@@ -281,98 +150,20 @@
       </el-table>
     </el-card>
 
-    <!-- Import from Existing MT5 Archive Dialog (Zero EA Code Modification) -->
-    <el-dialog v-model="mt5ArchiveDialogVisible" title="从已有 MT5 回测存档一键导入归因（免改 EA 源码）" width="560px">
-      <el-alert
-        title="直接复用「MT5 策略回测」的已存档成交明细，立即生成时段、持仓时长、星期与财经日历距离归因；微结构因子（ATR 分位、5s 波动、点差）需后续嵌入埋点头文件获取。"
-        type="info"
-        show-icon
-        :closable="false"
-        style="margin-bottom: 12px"
-      />
-      <el-form label-width="96px" size="small">
-        <el-form-item label="回测存档">
-          <el-select
-            v-model="archiveImportForm.archiveId"
-            :loading="loadingArchives"
-            filterable
-            style="width: 100%"
-            placeholder="选择已有的 MT5 回测存档"
-          >
-            <el-option
-              v-for="a in mt5Archives"
-              :key="a.archiveId"
-              :label="`${a.name || a.eaName || a.archiveId} (${a.symbol || '--'} · ${a.totalTrades ?? '?'}笔 · PF ${a.profitFactor != null ? a.profitFactor.toFixed(2) : '--'})`"
-              :value="a.archiveId"
-            />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="数据角色">
-          <el-select v-model="archiveImportForm.datasetRole" style="width: 220px">
-            <el-option label="TRAIN (训练区)" value="TRAIN" />
-            <el-option label="VALID (验证区)" value="VALID" />
-            <el-option label="UNASSIGNED (未分配)" value="UNASSIGNED" />
-          </el-select>
-          <span class="role-hint">物理禁止导入 HOLDOUT 盲测集</span>
-        </el-form-item>
-        <el-form-item label="Magic 槽位">
-          <el-input-number v-model="archiveImportForm.magicNumber" :min="0" :controls="false" style="width: 160px" />
-        </el-form-item>
-      </el-form>
-      <template #footer>
-        <el-button size="small" @click="mt5ArchiveDialogVisible = false">取消</el-button>
-        <el-button size="small" type="primary" :loading="importingArchive" @click="submitImportFromArchive">
-          确认导入
-        </el-button>
-      </template>
-    </el-dialog>
-
-    <!-- Import Dialog -->
-    <el-dialog v-model="importDialogVisible" title="导入特征快照 (CSV / JSONL)" width="620px">
-      <el-form label-width="100px" size="small">
-        <el-form-item label="运行模式">
-          <el-radio-group v-model="importForm.runMode">
-            <el-radio-button value="BACKTEST">回测 (BACKTEST)</el-radio-button>
-            <el-radio-button value="LIVE">实盘 (LIVE)</el-radio-button>
-            <el-radio-button value="DEMO">模拟 (DEMO)</el-radio-button>
-          </el-radio-group>
-        </el-form-item>
-        <el-form-item label="数据角色">
-          <el-select v-model="importForm.datasetRole" style="width: 220px">
-            <el-option label="TRAIN (训练区)" value="TRAIN" />
-            <el-option label="VALID (验证区)" value="VALID" />
-            <el-option label="LIVE_OBS (实盘观察)" value="LIVE_OBS" />
-            <el-option label="UNASSIGNED (未分配)" value="UNASSIGNED" />
-          </el-select>
-          <span class="role-hint">物理禁止导入 HOLDOUT 盲测集</span>
-        </el-form-item>
-        <el-form-item label="来源标识">
-          <el-input v-model="importForm.sourceRefId" placeholder="例如 account_12345 或 archive_id" />
-        </el-form-item>
-        <el-form-item label="快照内容">
-          <div style="width: 100%; display: flex; flex-direction: column; gap: 6px">
-            <div style="display: flex; align-items: center; gap: 8px">
-              <input
-                type="file"
-                accept=".csv,.jsonl,.txt"
-                @change="onSnapshotFileSelected"
-              />
-              <span class="role-hint">支持自动识别 UTF-8 / UTF-16 LE BOM 文件上传或下方粘贴</span>
-            </div>
-            <el-input
-              v-model="importForm.content"
-              type="textarea"
-              :rows="8"
-              placeholder="粘贴 FeatureSnapshotLogger.mqh 导出的 CSV 或 JSONL 内容..."
-            />
-          </div>
-        </el-form-item>
-      </el-form>
-      <template #footer>
-        <el-button size="small" @click="importDialogVisible = false">取消</el-button>
-        <el-button size="small" type="primary" :loading="importing" @click="submitImport">确认导入</el-button>
-      </template>
-    </el-dialog>
+    <!-- MT5 Archive & CSV/JSONL Import Dialogs -->
+    <AlphaRsiImportDialogs
+      v-model:mt5-archive-dialog-visible="mt5ArchiveDialogVisible"
+      v-model:import-dialog-visible="importDialogVisible"
+      :loading-archives="loadingArchives"
+      :importing-archive="importingArchive"
+      :mt5-archives="mt5Archives"
+      :archive-import-form="archiveImportForm"
+      :importing="importing"
+      :import-form="importForm"
+      @submit-archive-import="submitImportFromArchive"
+      @snapshot-file-selected="onSnapshotFileSelected"
+      @submit-import="submitImport"
+    />
 
     <AttributionAiDrawer
       v-model:visible="drawerVisible"
@@ -419,6 +210,8 @@ import type {
 } from '@/types/alphaRsi';
 import { readTextFileAutoEncoding } from '@/utils/fileEncoding';
 import AiPatternCopilotCard, { type AiCopilotRunPayload } from './AiPatternCopilotCard.vue';
+import AlphaRsiAttributionFilterBar from './AlphaRsiAttributionFilterBar.vue';
+import AlphaRsiImportDialogs from './AlphaRsiImportDialogs.vue';
 import FactorHeatmapCard from './FactorHeatmapCard.vue';
 import FactorMiningCard from './FactorMiningCard.vue';
 import ExitDiagnosticsCard from './ExitDiagnosticsCard.vue';
@@ -433,7 +226,6 @@ const alphaStore = useAlphaRsiStore();
 const isAdmin = computed(() => alphaStore.isAdmin);
 const effectiveRunMode = computed(() => (filters.runMode === 'COMPARE' ? 'ALL' : filters.runMode));
 const TIMEFRAME_OPTIONS = ['M1', 'M5', 'M10', 'M15', 'M30', 'H1', 'H4', 'D1'];
-const showAdvancedFilters = ref(false);
 const profiles = ref<EaProfileRecord[]>([]);
 
 const DEFAULT_FACTOR_OPTIONS = [
@@ -950,47 +742,6 @@ onMounted(() => {
   flex-direction: column;
   gap: 12px;
 }
-.filter-bar-card :deep(.el-card__body) {
-  padding: 10px 14px;
-}
-.advanced-filter-row {
-  margin-top: 8px;
-  padding-top: 8px;
-  border-top: 1px dashed var(--border-hairline);
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-}
-.preset-row {
-  margin-top: 8px;
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-.compare-bar {
-  margin-top: 10px;
-  padding-top: 10px;
-  border-top: 1px dashed var(--border-hairline);
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-.preset-label {
-  font-size: 12px;
-  color: var(--el-text-color-secondary);
-}
-.filter-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-}
-.filter-spacer {
-  flex: 1;
-}
 .kpi-grid {
   display: grid;
   grid-template-columns: repeat(6, minmax(0, 1fr));
@@ -1020,11 +771,6 @@ onMounted(() => {
 .kpi-value.pos { color: #10b981; }
 .kpi-value.neg { color: #ef4444; }
 .kpi-sub {
-  font-size: 11px;
-  color: var(--text-tertiary);
-}
-.role-hint {
-  margin-left: 10px;
   font-size: 11px;
   color: var(--text-tertiary);
 }

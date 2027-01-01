@@ -101,8 +101,10 @@
 </template>
 
 <script setup lang="ts">
+import type { Mt5BacktestConfigForm } from '@/types/alpharsix';
+
 defineProps<{
-  cfgForm: any;
+  cfgForm: Mt5BacktestConfigForm | null;
   saving: boolean;
 }>();
 

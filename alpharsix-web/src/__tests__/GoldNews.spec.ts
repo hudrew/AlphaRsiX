@@ -28,7 +28,7 @@ async function mountPanel() {
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/calendar', component: page }, { path: '/external-sources', component: page }] });
   await router.push('/calendar?tab=news');
   return { router, wrapper: mount(GoldNewsPanel, {
-    global: { plugins: [router], directives: { loading: () => {} }, stubs: {
+    global: { plugins: [router], stubs: {
       'el-card': Plain, 'el-button': Button, 'el-select': Plain, 'el-option': Plain, 'el-input': Input,
       'el-link': Link, 'el-tabs': Tabs, 'el-tab-pane': Pane, 'el-tag': Plain, 'el-empty': Empty, 'el-alert': Alert, 'el-drawer': Drawer,
     } },

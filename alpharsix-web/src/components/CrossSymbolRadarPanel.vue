@@ -160,6 +160,7 @@ import { ref, computed } from 'vue';
 import { useRouter } from 'vue-router';
 import { useAlpharsixStore } from '@/stores/alpharsixStore';
 import { tfLabel, ALPHARSIX_CN, DIR_CN, DIR_ICON } from '@/api/client';
+import type { CrossSymbolOpportunity, CurrencyStrengthRow, HighCorrelationPair } from '@/types/alpharsix';
 
 const props = withDefaults(defineProps<{
   compact?: boolean;
@@ -174,9 +175,9 @@ const store = useAlpharsixStore();
 const strengthTf = ref<'M15' | 'H1' | 'H4'>('H1');
 
 const analytics = computed(() => store.crossAnalytics);
-const shownOpps = computed<any[]>(() => {
+const shownOpps = computed<CrossSymbolOpportunity[]>(() => {
   const list = analytics.value?.opportunities || [];
-  return list.slice(0, props.maxOpportunities).map((item: any) => {
+  return list.slice(0, props.maxOpportunities).map((item) => {
     const forecast = item.forecastSynthesis;
     if (!forecast) return item;
     return {
@@ -190,13 +191,13 @@ const shownOpps = computed<any[]>(() => {
     };
   });
 });
-const strengthRows = computed<any[]>(() => {
+const strengthRows = computed<CurrencyStrengthRow[]>(() => {
   const map = analytics.value?.currencyStrengthByTf || {};
   return map[strengthTf.value] || map['H1'] || [];
 });
 const corrSymbols = computed<string[]>(() => analytics.value?.correlationMatrix?.symbols || []);
 const corrMatrix = computed<number[][]>(() => analytics.value?.correlationMatrix?.matrix || []);
-const highCorrPairs = computed<any[]>(() => analytics.value?.correlationMatrix?.highCorrelationPairs || []);
+const highCorrPairs = computed<HighCorrelationPair[]>(() => analytics.value?.correlationMatrix?.highCorrelationPairs || []);
 
 function scoreColor(score: number, halt: boolean) {
   if (halt) return 'var(--apple-red)';

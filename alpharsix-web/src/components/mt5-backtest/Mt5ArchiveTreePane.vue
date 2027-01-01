@@ -98,7 +98,7 @@
           <el-checkbox
             :model-value="archiveFilter.starredOnly"
             size="small"
-            @change="(v: any) => { archiveFilter.starredOnly = Boolean(v); $emit('reload-archives'); }"
+            @change="(v: string | number | boolean) => { archiveFilter.starredOnly = Boolean(v); $emit('reload-archives'); }"
           >
             ★
           </el-checkbox>
@@ -157,11 +157,14 @@
 </template>
 
 <script setup lang="ts">
+import type { Mt5BacktestArchiveSummary } from '@/composables/useMt5BacktestArchives';
+import type { Mt5BacktestJob } from '@/composables/useMt5BacktestRunner';
+
 defineProps<{
-  jobs: any[];
+  jobs: Mt5BacktestJob[];
   selectedJobId: string;
   jobStatusLabels: Record<string, string>;
-  archives: any[];
+  archives: Mt5BacktestArchiveSummary[];
   activeArchiveId: string;
   selectedCompareIds: string[];
   archiveFilter: {
@@ -176,14 +179,14 @@ defineProps<{
 
 defineEmits<{
   (e: 'refresh-jobs'): void;
-  (e: 'select-job', job: any): void;
-  (e: 'open-job-curve', job: any): void;
+  (e: 'select-job', job: Mt5BacktestJob): void;
+  (e: 'open-job-curve', job: Mt5BacktestJob): void;
   (e: 'cancel-job', jobId: string): void;
   (e: 'reload-archives'): void;
   (e: 'select-archive', archiveId: string): void;
   (e: 'toggle-compare', archiveId: string): void;
   (e: 'go-compare'): void;
-  (e: 'toggle-star', row: any): void;
+  (e: 'toggle-star', row: Mt5BacktestArchiveSummary): void;
   (e: 'open-ai', archiveId: string): void;
 }>();
 
@@ -194,7 +197,7 @@ function jobDotClass(status: string): string {
   return 'run';
 }
 
-function fmtUsd(v: any): string {
+function fmtUsd(v: number | string | null | undefined): string {
   const n = Number(v || 0);
   return `${n >= 0 ? '+' : '-'}$${Math.abs(n).toFixed(0)}`;
 }

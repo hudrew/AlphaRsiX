@@ -62,9 +62,10 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import { formatBjt, formatBytes } from '@/api/client';
+import type { SystemStatus } from '@/types/alpharsix';
 
 const props = defineProps<{
-  status: any;
+  status: SystemStatus | null;
   current: boolean;
   manifest: { generation?: string; runId?: string } | null;
   datasetRefreshFailed: boolean;

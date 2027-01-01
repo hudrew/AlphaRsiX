@@ -18,7 +18,7 @@
             {{ detail.summary.archiveMode === 'MANUAL' ? '手动存档' : '自动存档' }} · {{ detail.summary.source }}
           </el-tag>
         </div>
-        <el-radio-group :model-value="mode" size="small" @change="(v: any) => $emit('update:mode', v)">
+        <el-radio-group :model-value="mode" size="small" @change="(v: string | number | boolean | undefined) => $emit('update:mode', v === 'ai' ? 'ai' : 'report')">
           <el-radio-button value="report">深度复盘报告</el-radio-button>
           <el-radio-button value="ai">AI 诊断与修改建议</el-radio-button>
         </el-radio-group>
@@ -314,7 +314,7 @@
             :data="activeAiReview.review.parameterSuggestions || []"
             size="small"
             stripe
-            @selection-change="(rows: any[]) => $emit('update:selectedAiParamNames', rows.map((r) => r.paramName))"
+            @selection-change="(rows: Mt5BacktestAiParamSuggestion[]) => $emit('update:selectedAiParamNames', rows.map((r) => r.paramName))"
           >
             <el-table-column type="selection" width="42" />
             <el-table-column label="优先级" width="76" align="center">
@@ -382,7 +382,7 @@
                 </el-select>
                 <el-checkbox
                   :model-value="shieldSwitchToAuto"
-                  @update:model-value="(v: any) => $emit('update:shieldSwitchToAuto', Boolean(v))"
+                  @update:model-value="(v: string | number | boolean) => $emit('update:shieldSwitchToAuto', Boolean(v))"
                 >
                   同时切换为 AUTO_ALPHARSIX
                 </el-checkbox>
@@ -418,18 +418,30 @@
 import { computed } from 'vue';
 import { ALPHARSIX_CN, formatBjt, formatUtc } from '@/api/client';
 import Mt5BacktestReportCharts from '@/components/mt5-backtest/Mt5BacktestReportCharts.vue';
+import type {
+  Mt5BacktestAiParamSuggestion,
+  Mt5BacktestArchiveDetail,
+  Mt5BacktestTradesPage,
+} from '@/composables/useMt5BacktestArchives';
+import type { Mt5StrategyItem } from '@/types/alpharsix';
+
+interface AiModelOption {
+  id: string;
+  name: string;
+  modelName?: string;
+}
 
 const props = defineProps<{
   visible: boolean;
   mode: 'report' | 'ai';
-  detail: any;
-  tradesPage: any;
+  detail: Mt5BacktestArchiveDetail | null;
+  tradesPage: Mt5BacktestTradesPage;
   tradesFilter: { side: string; outcome: string };
-  aiModels: any[];
+  aiModels: AiModelOption[];
   aiReq: { modelId: string; customFocus: string };
   runningAi: boolean;
   selectedReviewIdx: number;
-  mt5LiveStrategies: any[];
+  mt5LiveStrategies: Mt5StrategyItem[];
   shieldSyncStrategyId: string;
   shieldSwitchToAuto: boolean;
   syncingShield: boolean;
@@ -460,12 +472,12 @@ const alpharsixAttributionRows = computed(() => {
   return Object.values(byReg);
 });
 
-function fmtUsd(v: any): string {
+function fmtUsd(v: number | string | null | undefined): string {
   const n = Number(v || 0);
   return `${n >= 0 ? '+' : '-'}$${Math.abs(n).toFixed(2)}`;
 }
 
-function gradeTagType(g: string): any {
+function gradeTagType(g: string): 'success' | 'warning' | 'danger' {
   if (g === 'A' || g === 'B') return 'success';
   if (g === 'C') return 'warning';
   return 'danger';

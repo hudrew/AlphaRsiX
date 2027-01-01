@@ -180,7 +180,39 @@ import { ElMessage } from 'element-plus';
 import { apiRequest, formatBytes } from '@/api/client';
 import { useAlpharsixStore } from '@/stores/alpharsixStore';
 import { useUrlTab } from '@/composables/useUrlTab';
+import { getErrorMessage } from '@/utils/diagnostics';
 import AdminPageHeader from '@/components/AdminPageHeader.vue';
+
+interface DataFileEntry {
+  name: string;
+  inferredSymbol: string;
+  sizeBytes: number;
+  lastModifiedUtc: string;
+}
+
+interface CsvInspectReport {
+  fileName?: string;
+  healthStatus?: 'HEALTHY' | 'WARN' | 'ERROR' | string;
+  detectedFormat?: string;
+  delimiter?: string;
+  validRows?: number;
+  malformedRows?: number;
+  outOfOrderRows?: number;
+  tradingDaysCount?: number;
+  spanHours?: number;
+  gapCount?: number;
+  spreadMedianPips?: number;
+  spreadMaxPips?: number;
+  spreadP95Pips?: number;
+  inferredRawTickSize?: number;
+  recommendations?: string[];
+  firstUtcIso?: string;
+  lastUtcIso?: string;
+  brokerTimeZoneMode?: string;
+  topGaps?: Array<{ fromUtcIso: string; durationMin: number }>;
+  topSpreadSpikes?: Array<{ utcIso: string; spreadPips: number }>;
+  previewLines?: string[];
+}
 
 const router = useRouter();
 const store = useAlpharsixStore();
@@ -188,8 +220,8 @@ const { activeTab } = useUrlTab(['tick', 'warmup'] as const, 'tick');
 
 const tickDir = ref('--');
 const warmupDir = ref('--');
-const tickFiles = ref<any[]>([]);
-const warmupFiles = ref<any[]>([]);
+const tickFiles = ref<DataFileEntry[]>([]);
+const warmupFiles = ref<DataFileEntry[]>([]);
 
 const uploadDialogOpen = ref(false);
 const uploadKind = ref<'tick' | 'warmup'>('tick');
@@ -200,17 +232,22 @@ const fileInputRef = ref<HTMLInputElement | null>(null);
 
 const inspectDialogOpen = ref(false);
 const inspectingFile = ref('');
-const inspectReport = ref<any>(null);
+const inspectReport = ref<CsvInspectReport | null>(null);
 
 async function loadFiles() {
   try {
-    const res = await apiRequest('/data/files');
-    tickDir.value = res.tickDir;
-    warmupDir.value = res.warmupDir;
+    const res = await apiRequest<{
+      tickDir?: string;
+      warmupDir?: string;
+      tickFiles?: DataFileEntry[];
+      warmupFiles?: DataFileEntry[];
+    }>('/data/files');
+    tickDir.value = res.tickDir || '--';
+    warmupDir.value = res.warmupDir || '--';
     tickFiles.value = res.tickFiles || [];
     warmupFiles.value = res.warmupFiles || [];
-  } catch (e: any) {
-    ElMessage.error(`扫描数据目录失败: ${e.message}`);
+  } catch (e: unknown) {
+    ElMessage.error(`扫描数据目录失败: ${getErrorMessage(e)}`);
   }
 }
 
@@ -244,12 +281,12 @@ async function submitUpload() {
     payload.set('file', selectedFile.value);
     payload.set('kind', uploadKind.value);
     payload.set('filename', fname);
-    const data = await apiRequest('/data/upload', 'POST', payload);
+    const data = await apiRequest<{ fileName: string; sizeBytes: number }>('/data/upload', 'POST', payload);
     ElMessage.success(`上传成功: ${data.fileName} (${formatBytes(data.sizeBytes)})`);
     uploadDialogOpen.value = false;
     await loadFiles();
-  } catch (e: any) {
-    ElMessage.error(`上传失败: ${e.message}`);
+  } catch (e: unknown) {
+    ElMessage.error(`上传失败: ${getErrorMessage(e)}`);
   } finally {
     uploading.value = false;
   }
@@ -258,10 +295,10 @@ async function submitUpload() {
 async function inspectFile(kind: 'tick' | 'warmup', filename: string) {
   inspectingFile.value = filename;
   try {
-    inspectReport.value = await apiRequest('/data/inspect', 'POST', { kind, filename });
+    inspectReport.value = await apiRequest<CsvInspectReport>('/data/inspect', 'POST', { kind, filename });
     inspectDialogOpen.value = true;
-  } catch (e: any) {
-    ElMessage.error(`体检失败: ${e.message}`);
+  } catch (e: unknown) {
+    ElMessage.error(`体检失败: ${getErrorMessage(e)}`);
   } finally {
     inspectingFile.value = '';
   }
@@ -275,8 +312,8 @@ async function quickRunCsv(sym: string) {
     ElMessage.success(`已提交 ${sym} CSV 回测任务`);
     store.markTasksSubmitted();
     router.push('/tasks');
-  } catch (e: any) {
-    ElMessage.error(e.message);
+  } catch (e: unknown) {
+    ElMessage.error(getErrorMessage(e));
   }
 }
 

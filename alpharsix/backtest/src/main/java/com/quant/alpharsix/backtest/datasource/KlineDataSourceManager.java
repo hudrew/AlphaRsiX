@@ -716,7 +716,8 @@ public final class KlineDataSourceManager {
         if (listener != null) {
             try {
                 listener.accept(getMarketDataFreshness());
-            } catch (Exception ignored) {
+            } catch (Exception ex) {
+                log.debug("Market data freshness listener failed: {}", ex.getMessage());
             }
         }
     }
@@ -768,8 +769,9 @@ public final class KlineDataSourceManager {
         if (listener != null) {
             try {
                 listener.onSwitch(fromId, toId, mode == null ? "MANUAL" : mode, reason == null ? "" : reason);
-            } catch (Exception ignored) {
+            } catch (Exception ex) {
                 // Never break switching on notification failure
+                log.debug("Data source switch listener failed ({} -> {}): {}", fromId, toId, ex.getMessage());
             }
         }
     }

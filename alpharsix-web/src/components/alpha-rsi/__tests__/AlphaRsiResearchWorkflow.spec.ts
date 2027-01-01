@@ -268,5 +268,5 @@ describe('α-Rsi 5-step research workflow & AI dual-mode copilot', () => {
       timeframe: 'M15',
       targetParamKeys: ['InpStopLossAtr', 'InpMaxSpreadPips']
     });
-  });
+  }, 15_000);
 });

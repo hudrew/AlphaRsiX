@@ -14,198 +14,63 @@
 
     <!-- 1. APPLE STOCKS PRO TOP TICKER BAR -->
     <div v-show="workspace === 'candles'" class="terminal-shell">
-    <div class="ticker-bar">
-      <div class="ticker-left">
-        <el-select
-          v-model="store.selectedChartSymbol"
-          size="small"
-          class="sym-select"
-          style="width: 118px"
-        >
-          <el-option v-for="s in store.activeSymbols" :key="s" :label="s" :value="s" />
-        </el-select>
+      <ChartTickerBar
+        :symbol="store.selectedChartSymbol"
+        :active-symbols="store.activeSymbols"
+        :latest-bar="latestBar"
+        :pinned-bar="pinnedBar"
+        :price-change-pct="priceChangePct"
+        :price-change-class="priceChangeClass"
+        :loaded-range="loadedRange"
+        :session-high="sessionHigh"
+        :session-low="sessionLow"
+        :vp-poc-price="vpData?.pocPrice ?? null"
+        :overall-alignment-score="liveSnap?.overallAlignmentScore ?? null"
+        :price-decimals="priceDecimals"
+        :accent-gold="pal.accentGold"
+        :rsi-color="rsiColor(latestBar?.rsi ?? undefined)"
+        :align-color="alignColor(liveSnap?.overallAlignmentScore)"
+        :is-gold-chart="isGoldChart"
+        :is-fullscreen="isFullscreen"
+        :show-cross-assets="showCrossAssets"
+        :show-macro-bar="showMacroBar"
+        :api-online="store.apiOnline"
+        :notes-count="chartNotes.length"
+        :picking-alert-price="pickingAlertPrice"
+        :chart-batch-current="chartBatchCurrent"
+        :diagnosing="diagnosing"
+        :chart-canvas-dark="themeStore.chartCanvasDark"
+        @update:symbol="(v) => (store.selectedChartSymbol = v)"
+        @toggle-cross-assets="showCrossAssets = !showCrossAssets"
+        @toggle-macro-bar="showMacroBar = !showMacroBar"
+        @open-multi-tf="multiTfModalRef?.open()"
+        @open-notes="openNotesDrawer"
+        @toggle-alert-pick="toggleAlertPricePick"
+        @run-diagnose="runOnDemandDiagnose"
+        @toggle-canvas-dark="themeStore.toggleChartCanvasDark()"
+        @export-png="exportChartPng"
+        @toggle-fullscreen="toggleFullscreen"
+      />
 
-        <div class="price-block mono">
-          <span class="big-price" :class="priceChangeClass">
-            {{ Number.isFinite(latestBar?.c) ? formatP(latestBar.c) : '—' }}
-          </span>
-          <div class="range-move">
-            <span class="pct-pill" :class="priceChangeClass">
-              已加载区间 {{ priceChangePct == null ? '—' : (priceChangePct >= 0 ? '+' : '') + priceChangePct.toFixed(2) + '%' }}
-            </span>
-            <span v-if="loadedRange" class="range-time">{{ loadedRange }}</span>
-          </div>
-        </div>
-
-        <div class="ticker-stats mono">
-          <div class="stat-item">
-            <span class="st-lbl">区间最高</span>
-            <span class="st-val">{{ sessionHigh != null ? formatP(sessionHigh) : '--' }}</span>
-          </div>
-          <div class="stat-item">
-            <span class="st-lbl">区间最低</span>
-            <span class="st-val">{{ sessionLow != null ? formatP(sessionLow) : '--' }}</span>
-          </div>
-          <div class="stat-item">
-            <span class="st-lbl">筹码 POC</span>
-            <span class="st-val" :style="{ color: pal.accentGold }">{{ vpData ? formatP(vpData.pocPrice) : '--' }}</span>
-          </div>
-          <div class="stat-item">
-            <span class="st-lbl">RSI(14)</span>
-            <span class="st-val" :style="{ color: rsiColor(latestBar?.rsi) }">
-              {{ latestBar?.rsi != null ? latestBar.rsi.toFixed(1) : '--' }}
-            </span>
-          </div>
-          <div class="stat-item">
-            <span class="st-lbl">当前状态</span>
-            <span v-if="latestBar" class="st-badge" :class="`reg-tag-${latestBar.alpharsix}`">
-              {{ DIR_ICON[latestBar.dir] }} {{ ALPHARSIX_CN[latestBar.alpharsix] || latestBar.alpharsix }}
-            </span>
-            <span v-else class="st-val">--</span>
-          </div>
-          <div class="stat-item">
-            <span class="st-lbl">8周期共振</span>
-            <span class="st-val" :style="{ color: alignColor(liveSnap?.overallAlignmentScore) }">
-              {{ liveSnap ? (liveSnap.overallAlignmentScore > 0 ? `+${liveSnap.overallAlignmentScore}` : liveSnap.overallAlignmentScore) : '--' }}
-            </span>
-          </div>
-        </div>
-      </div>
-
-      <div class="ticker-right">
-        <button
-          v-if="isGoldChart && !isFullscreen"
-          class="ct-btn"
-          :class="{ active: showCrossAssets }"
-          :aria-expanded="showCrossAssets"
-          title="展开或折叠黄金关联行情"
-          @click="showCrossAssets = !showCrossAssets"
-        >
-          {{ showCrossAssets ? '收起关联行情' : '黄金关联行情' }}
-        </button>
-        <button
-          v-if="!isFullscreen"
-          class="ct-btn"
-          :class="{ active: showMacroBar }"
-          :aria-expanded="showMacroBar"
-          title="展开或折叠跨资产宏观风向条"
-          @click="showMacroBar = !showMacroBar"
-        >
-          {{ showMacroBar ? '收起宏观' : '宏观风向' }}
-        </button>
-        <el-button size="small" @click="multiTfModalRef?.open()">多周期同屏</el-button>
-        <el-button v-if="store.apiOnline" size="small" @click="openNotesDrawer">
-          复盘标注{{ chartNotes.length ? ` (${chartNotes.length})` : '' }}
-        </el-button>
-        <el-button v-if="store.apiOnline" size="small" :type="pickingAlertPrice ? 'primary' : 'default'"
-          :disabled="!latestBar || !chartBatchCurrent" @click="toggleAlertPricePick()">
-          {{ pickingAlertPrice ? '点击主图选择价格' : '设置价位预警' }}
-        </el-button>
-        <el-button
-          size="small"
-          class="apple-ai-btn"
-          :loading="diagnosing"
-          :disabled="!chartBatchCurrent"
-          @click="runOnDemandDiagnose"
-        >
-          ✦ AI 诊断{{ pinnedBar ? ` (${formatBjtShort(pinnedBar.t)})` : '' }}
-        </el-button>
-        <button
-          class="ct-btn"
-          :title="themeStore.chartCanvasDark ? '切换 K 线画布为霜白浅色' : '恢复 K 线画布为深空黑'"
-          @click="themeStore.toggleChartCanvasDark()"
-        >
-          {{ themeStore.chartCanvasDark ? '深空黑' : '霜白图' }}
-        </button>
-        <button class="ct-btn" title="导出当前 K 线复盘高清 PNG 图" @click="exportChartPng">
-          导出PNG
-        </button>
-        <button class="ct-btn" @click="toggleFullscreen">
-          {{ isFullscreen ? '退出全屏' : '全屏' }}
-        </button>
-      </div>
-    </div>
-
-    <!-- 2. TIMEFRAME, OVERLAY & SUB-CHART INDICATOR BAR (BINANCE / OKX STYLE) -->
-    <div class="tf-bar">
-      <div class="tf-tabs">
-        <button
-          v-for="tf in TFS"
-          :key="tf"
-          class="tf-tab"
-          :class="{ active: store.selectedChartTf === tf }"
-          @click="selectTf(tf)"
-        >
-          {{ tfLabel(tf) }}
-        </button>
-      </div>
-
-      <div v-if="store.selectedChartTf === 'MICRO' && microSlices.length > 1" class="sep-grp">
-        <el-select v-model="selectedSlice" size="small" style="width: 118px" @change="loadChartData">
-          <el-option v-for="sl in microSlices" :key="sl" :label="sl" :value="sl" />
-        </el-select>
-      </div>
-
-      <div class="divider-v" />
-
-      <!-- Main chart overlay toggles -->
-      <div class="toggle-grp">
-        <span class="grp-lbl">主图:</span>
-        <button
-          v-for="item in OVERLAY_ITEMS"
-          :key="item.key"
-          type="button"
-          class="pill-toggle"
-          :class="{ on: visibleOverlays[item.key] }"
-          :aria-pressed="visibleOverlays[item.key]"
-          :disabled="cleanChart"
-          @click="toggleOverlay(item.key)"
-        >{{ item.label }}</button>
-      </div>
-
-      <div class="divider-v" />
-
-      <!-- Sub-chart Binance/OKX mode tabs -->
-      <div class="toggle-grp">
-        <span class="grp-lbl">副图:</span>
-        <button
-          v-for="tab in SUB_TABS"
-          :key="tab.key"
-          class="pill-toggle sub"
-          :class="{ on: subMode === tab.key }"
-          :aria-pressed="subMode === tab.key"
-          @click="selectSubMode(tab.key)"
-        >
-          {{ tab.label }}
-        </button>
-      </div>
-
-      <!-- Zoom quick range presets -->
-      <div class="zoom-presets">
-        <button
-          v-for="option in CANDLE_WINDOW_OPTIONS"
-          :key="option.value"
-          type="button"
-          class="range-btn"
-          @click="selectWindowCount(option.value)"
-        >{{ option.label }}</button>
-        <button type="button" class="range-btn" :class="{ active: cleanChart }" :aria-pressed="cleanChart"
-          title="临时隐藏主图指标和标注，不修改默认配置" @click="toggleCleanChart">净图</button>
-        <button type="button" class="range-btn reset" title="双击图表也可复位" @click="resetView">复位</button>
-        <div class="divider-v" aria-hidden="true" />
-        <button
-          type="button"
-          class="range-btn defaults-btn"
-          :class="{ configured: chartPrefs.configured }"
-          :title="chartPrefs.configured ? '编辑已保存的默认指标和根数' : '设置重启后使用的默认指标和根数'"
-          aria-haspopup="dialog"
-          @click="indicatorDefaultsOpen = true"
-        >
-          <el-icon aria-hidden="true"><Setting /></el-icon>
-          默认指标
-        </button>
-      </div>
-    </div>
+      <!-- 2. TIMEFRAME, OVERLAY & SUB-CHART INDICATOR BAR -->
+      <ChartTimeframeBar
+        :selected-tf="store.selectedChartTf"
+        :selected-slice="selectedSlice"
+        :micro-slices="microSlices"
+        :visible-overlays="visibleOverlays"
+        :clean-chart="cleanChart"
+        :sub-mode="subMode"
+        :defaults-configured="chartPrefs.configured"
+        @select-tf="selectTf"
+        @update:selected-slice="(v) => (selectedSlice = v)"
+        @slice-change="loadChartData"
+        @toggle-overlay="toggleOverlay"
+        @select-sub-mode="selectSubMode"
+        @select-window="selectWindowCount"
+        @toggle-clean-chart="toggleCleanChart"
+        @reset-view="resetView"
+        @open-defaults="indicatorDefaultsOpen = true"
+      />
 
     <ChartIndicatorDefaultsDialog
       v-model="indicatorDefaultsOpen"
@@ -238,81 +103,41 @@
 
     <MarketFeedBadge :quote="displayMarketFeed" :threshold="displayMarketThreshold" :now-ms="feedClock"
       :candle-utc-ms="latestBar?.ct || latestBar?.t" />
-    <div class="chart-tools">
-      <button class="ct-btn" type="button" :aria-expanded="studyToolsOpen" @click="studyToolsOpen = !studyToolsOpen">研究图层与绘图</button>
-      <div v-show="studyToolsOpen" class="chart-tools-panel">
-        <div class="study-actions">
-          <span>关键价位</span>
-          <button v-for="item in levelChoices" :key="item.key" type="button" class="pill-toggle" :class="{ on: levelGroups[item.key] }"
-            :aria-pressed="levelGroups[item.key]" :disabled="cleanChart" @click="levelGroups[item.key] = !levelGroups[item.key]">{{ item.label }}</button>
-          <button class="pill-toggle" type="button" :aria-pressed="showConfluence" :disabled="cleanChart" @click="showConfluence = !showConfluence">共振依据</button>
-          <button class="pill-toggle" type="button" @click="applyShortStudy">应用黄金短线（不保存）</button>
-        </div>
-        <div v-if="levelChoices.some(item => levelGroups[item.key])" class="study-meta">
-          <span v-if="!shownStudyLevels.length">当前批次暂无所选的有效参考价位。</span>
-          <template v-else>
-            <span>该批次已知价位（按已观测 K 线统计），仅作当前参考</span>
-            <span v-for="row in shownStudyLevels" :key="row.id"
-              :title="row.source + ' · ' + formatBjt(row.periodStartUtcMs) + ' 至 ' + formatBjt(row.periodEndUtcMs) + ' BJT'">
-              {{ row.label }} {{ formatP(row.price) }}{{ row.state === 'IN_PROGRESS' ? '（进行中）' : '' }}
-              <template v-if="latestBar && Number.isFinite(latestBar.c)"> · 距 {{ formatP(Math.abs(row.price - latestBar.c)) }}</template>
-            </span>
-          </template>
-        </div>
-        <div v-if="showConfluence" class="study-meta">
-          共振区依据（该批次）
-          <span v-if="!confluenceDetails.length">—</span>
-          <span v-for="(zone, i) in confluenceDetails" :key="i">{{ zone }}</span>
-        </div>
-        <div class="study-actions">
-          <span>收盘形态</span>
-          <button v-for="item in patternChoices" :key="item.key" type="button" class="pill-toggle" :class="{ on: patternGroups[item.key] }"
-            :aria-pressed="patternGroups[item.key]" :disabled="cleanChart" @click="patternGroups[item.key] = !patternGroups[item.key]">{{ item.label }}</button>
-          <button type="button" class="pill-toggle" :aria-pressed="trendLineStudy" :disabled="cleanChart" @click="trendLineStudy = !trendLineStudy">Supertrend</button>
-          <button type="button" class="pill-toggle" :aria-pressed="keltnerStudy" :disabled="cleanChart" @click="keltnerStudy = !keltnerStudy">肯特纳通道</button>
-        </div>
-        <p v-if="patternChoices.some(item => patternGroups[item.key])" class="study-meta" role="status">
-          只按已收盘数据确认，图上最多显示最近 24 处。形态、结构和背离不是交易信号。
-        </p>
-        <div class="study-actions">
-          <label>量价来源
-            <select v-model="weightBasis" aria-label="量价来源">
-              <option value="REAL_VOLUME">核验成交量</option><option value="TICK_PROXY">核验报价次数（代理）</option>
-            </select>
-          </label>
-          <label>筹码分布
-            <select v-model="profileScope" aria-label="筹码分布范围">
-              <option value="none">不叠加</option><option value="visible">可见区域</option><option value="selected">手选区间</option>
-            </select>
-          </label>
-          <template v-if="profileScope === 'selected'">
-            <button type="button" class="pill-toggle" :disabled="!pinnedBar || !chartBatchCurrent" @click="selectProfilePoint('from')">选中 K 线为起点</button>
-            <button type="button" class="pill-toggle" :disabled="!pinnedBar || !chartBatchCurrent" @click="selectProfilePoint('to')">选中 K 线为终点</button>
-          </template>
-          <label>锚定均价
-            <select v-model="vwapAnchorKind" aria-label="锚定均价">
-              <option value="none">不叠加</option><option value="WEEKLY">UTC 周初</option><option value="MONTHLY">UTC 月初</option><option value="MANUAL">手选锚点</option>
-            </select>
-          </label>
-          <button v-if="vwapAnchorKind === 'MANUAL'" type="button" class="pill-toggle" :disabled="!pinnedBar || !chartBatchCurrent"
-            @click="manualVwapAt = pinnedBar.t">选中 K 线为锚点</button>
-          <button type="button" class="pill-toggle" :aria-pressed="showActivity" @click="showActivity = !showActivity">量能活动</button>
-        </div>
-        <div class="study-meta">
-          <span v-if="profileScope !== 'none'">区间筹码：{{ selectedProfile?.status === 'READY'
-            ? '近似 POC ' + formatP(selectedProfile.poc) + ' · VAL ' + formatP(selectedProfile.val) + ' · VAH ' + formatP(selectedProfile.vah)
-            : volumeReason(selectedProfile?.reason, profileScope === 'selected' ? '请在图上选起点、终点' : '未取得可用区间') }}</span>
-          <span v-if="vwapAnchorKind !== 'none'">锚定均价：{{ selectedVwap?.status === 'READY' && selectedVwap.anchorUtcMs != null
-            ? formatBjt(selectedVwap.anchorUtcMs) + ' BJT 起算 · ' + (weightBasis === 'TICK_PROXY' ? '报价次数加权代理' : '成交量加权')
-            : volumeReason(selectedVwap?.reason, '请先选锚点或等待合格数据') }}</span>
-          <span v-if="showActivity">量能活动：{{ selectedActivity?.status === 'READY' && selectedActivity.ratio != null
-            ? selectedActivity.ratio.toFixed(2) + '× 前 20 根中位数（不是主力资金流）' : volumeReason(selectedActivity?.reason, '无合格来源') }}</span>
-        </div>
-        <ChartDrawingToolbar ref="drawingToolbar" :symbol="store.selectedChartSymbol" :timeframe="store.selectedChartTf"
-          :disabled="!chartBatchCurrent || cleanChart || workspace !== 'candles'" @change="setDrawings" @capture="captureDrawing" />
-        <div v-if="isGoldChart" class="study-meta">原生双边报价：{{ nativeState.status === 'UNAVAILABLE' ? '未接入可验证的实时来源' : '不可用' }} · 点差 — · 5 秒位移 — · 10 秒位移 —</div>
-      </div>
-    </div>
+    <ChartStudyToolsPanel
+      ref="studyToolsPanelRef"
+      v-model:open="studyToolsOpen"
+      v-model:show-confluence="showConfluence"
+      v-model:trend-line-study="trendLineStudy"
+      v-model:keltner-study="keltnerStudy"
+      v-model:weight-basis="weightBasis"
+      v-model:profile-scope="profileScope"
+      v-model:vwap-anchor-kind="vwapAnchorKind"
+      v-model:show-activity="showActivity"
+      :clean-chart="cleanChart"
+      :chart-batch-current="chartBatchCurrent"
+      :drawing-disabled="!chartBatchCurrent || cleanChart || workspace !== 'candles'"
+      :symbol="store.selectedChartSymbol"
+      :timeframe="store.selectedChartTf"
+      :is-gold-chart="isGoldChart"
+      :price-decimals="priceDecimals"
+      :latest-bar="latestBar"
+      :pinned-bar="pinnedBar"
+      :level-groups="levelGroups"
+      :shown-study-levels="shownStudyLevels"
+      :confluence-details="confluenceDetails"
+      :pattern-groups="patternGroups"
+      :selected-profile="selectedProfile"
+      :selected-vwap="selectedVwap"
+      :selected-activity="selectedActivity"
+      :native-state="nativeState"
+      @toggle-level="toggleLevelGroup"
+      @apply-short-study="applyShortStudy"
+      @toggle-pattern="togglePatternGroup"
+      @select-profile-point="selectProfilePoint"
+      @set-manual-vwap="(utcMs: number) => (manualVwapAt = utcMs)"
+      @drawings-change="setDrawings"
+      @drawing-capture="captureDrawing"
+    />
     <div v-if="chartRefreshWarning" class="chart-refresh">
       <el-alert :title="chartRefreshWarning" type="warning" :closable="false" />
       <button v-if="publication && store.selectedChartSymbol && (store.selectedChartTf !== 'MICRO' || microSlices.length)"
@@ -339,105 +164,17 @@
         </div>
       </div>
 
-      <!-- Fixed Top-Left Live OHLC + Overlay HUD -->
-      <div v-if="displayBar" class="ohlc-hud mono" :style="{ top: visibleOverlays.ribbon ? '48px' : '10px' }">
-        <div class="hud-line">
-          <span class="hud-time">{{ formatBjt(displayBar.t) }} BJT</span>
-          <span>开 <b :class="barDirClass(displayBar)">{{ formatP(displayBar.o) }}</b></span>
-          <span>高 <b :class="barDirClass(displayBar)">{{ formatP(displayBar.h) }}</b></span>
-          <span>低 <b :class="barDirClass(displayBar)">{{ formatP(displayBar.l) }}</b></span>
-          <span>收 <b :class="barDirClass(displayBar)">{{ formatP(displayBar.c) }}</b></span>
-          <span>涨跌 <b :class="barDirClass(displayBar)">{{ formatBarDelta(displayBar) }}</b></span>
-          <span>振幅 <b class="hud-dim">{{ formatBarAmp(displayBar) }}</b></span>
-          <span class="hud-reg" :style="{ color: pal.alpharsixSolid[displayBar.alpharsix] || pal.axisLabel }">
-            {{ DIR_ICON[displayBar.dir] }} {{ ALPHARSIX_CN[displayBar.alpharsix] || displayBar.alpharsix }} {{ Math.round(displayBar.conf * 100) }}%
-          </span>
-        </div>
-
-        <div class="hud-line sub-hud">
-          <template v-if="visibleOverlays.ema">
-            <span :style="{ color: pal.accentGold }">EMA9: {{ formatOpt(displayBar.ema9) }}</span>
-            <span :style="{ color: pal.accentPurple }">EMA21: {{ formatOpt(displayBar.ema21) }}</span>
-            <span :style="{ color: pal.accentBlue }">EMA55: {{ formatOpt(displayBar.ema55) }}</span>
-            <span :style="{ color: pal.accentGray }">EMA200: {{ formatOpt(displayBar.ema200) }}</span>
-          </template>
-          <template v-if="visibleOverlays.boll">
-            <span class="hud-sep">|</span>
-            <span :style="{ color: pal.accentOrange }">BOLL UP: {{ formatOpt(displayBar.bollUp) }}</span>
-            <span :style="{ color: pal.accentGold }">MID: {{ formatOpt(displayBar.bollMid) }}</span>
-            <span :style="{ color: pal.accentOrange }">DN: {{ formatOpt(displayBar.bollLow) }}</span>
-          </template>
-          <template v-if="visibleOverlays.vwap">
-            <span class="hud-sep">|</span>
-            <span :style="{ color: pal.accentTeal }">VWAP: {{ formatOpt(displayBar.vwap) }}</span>
-          </template>
-          <template v-if="visibleOverlays.vpvr && vpData">
-            <span class="hud-sep">|</span>
-            <span :style="{ color: pal.accentGold }">POC: {{ formatP(vpData.pocPrice) }}</span>
-            <span :style="{ color: pal.accentGray }">VA: [{{ formatP(vpData.valPrice) }}, {{ formatP(vpData.vahPrice) }}]</span>
-          </template>
-          <template v-if="visibleOverlays.keyLevels && keyLevelsData?.bullBearPivot">
-            <span class="hud-sep">|</span>
-            <span :style="{ color: pal.accentPurple }">分水岭: {{ formatP(keyLevelsData.bullBearPivot) }}</span>
-          </template>
-          <template v-if="displayBar.bombDir && displayBar.bombDir !== 'NONE'">
-            <span class="hud-sep">|</span>
-            <span :style="{ color: displayBar.bombDir === 'BULLISH' ? pal.up : pal.down, fontWeight: 700 }">
-              ⚡{{ displayBar.bombReason }}
-            </span>
-          </template>
-          <span class="hud-hint">滚轮缩放 · 拖拽平移 · 双击复位 · 单击锁K线</span>
-        </div>
-      </div>
-
-      <!-- Sub-Chart Floating Label Strip -->
-      <div v-if="displayBar" class="sub-hud-bar mono">
-        <template v-if="subMode === 'MACD'">
-          <span class="sub-title">MACD(12,26,9)</span>
-          <span :style="{ color: pal.accentGold }">DIF: {{ formatDec(displayBar.macd, 5) }}</span>
-          <span :style="{ color: pal.accentPurple }">DEA: {{ formatDec(displayBar.macdSig, 5) }}</span>
-          <span :style="{ color: (displayBar.macdHist ?? 0) >= 0 ? pal.up : pal.down }">
-            HIST: {{ formatDec(displayBar.macdHist, 5) }}
-          </span>
-        </template>
-        <template v-else-if="subMode === 'RSI'">
-          <span class="sub-title">RSI(14)</span>
-          <span :style="{ color: rsiColor(displayBar.rsi) }">RSI14: {{ formatDec(displayBar.rsi, 2) }}</span>
-          <span :style="{ color: pal.down }">超买 &gt; 70</span>
-          <span :style="{ color: pal.up }">超卖 &lt; 30</span>
-        </template>
-        <template v-else-if="subMode === 'KDJ'">
-          <span class="sub-title">KDJ(9,3,3)</span>
-          <span :style="{ color: pal.accentGold }">K: {{ formatDec(displayBar.kdjK, 2) }}</span>
-          <span :style="{ color: pal.accentBlue }">D: {{ formatDec(displayBar.kdjD, 2) }}</span>
-          <span :style="{ color: pal.accentPurple }">J: {{ formatDec(displayBar.kdjJ, 2) }}</span>
-        </template>
-        <template v-else-if="subMode === 'VOL'">
-          <span class="sub-title">VOL 成交量</span>
-          <span :class="barDirClass(displayBar)">量: {{ formatDec(displayBar.vol, 1) }}</span>
-          <span :style="{ color: pal.accentGold }">量比: {{ formatDec(displayBar.volRatio, 2) }}x</span>
-        </template>
-        <template v-else-if="subMode === 'ORDERFLOW'">
-          <span class="sub-title">近似订单流 ({{ displayBar.ofMode || 'BAR_PROXY' }})</span>
-          <span :style="{ color: (displayBar.ofDelta ?? 0) >= 0 ? pal.up : pal.down }">
-            Delta: {{ formatDec(displayBar.ofDelta, 1) }}
-          </span>
-          <span :style="{ color: pal.accentGold }">日内 CVD: {{ formatDec(displayBar.ofCvd, 1) }}</span>
-          <span :style="{ color: pal.accentBlue }">买压比: {{ displayBar.ofBuyRatio != null ? (displayBar.ofBuyRatio * 100).toFixed(0) + '%' : '--' }}</span>
-        </template>
-        <template v-else-if="subMode === 'ATR'">
-          <span class="sub-title">Wilder ATR(14)</span>
-          <span>{{ formatDec(displayBar.atr14, 2) }} {{ isGoldChart ? 'USD／盎司' : '报价单位' }} · 当前已载入区间预热</span>
-        </template>
-        <template v-else>
-          <span class="sub-title">量化状态特征</span>
-          <span :style="{ color: pal.accentBlue }">R_ATR: {{ displayBar.atrRatio }}</span>
-          <span :style="{ color: pal.up }">ER: {{ displayBar.er }}</span>
-          <span :style="{ color: pal.accentGold }">ADX: {{ displayBar.adx ?? '--' }}</span>
-          <span :style="{ color: pal.accentOrange }">CHOP: {{ displayBar.chop ?? '--' }}</span>
-          <span :style="{ color: pal.accentPurple }">{{ store.selectedChartTf === 'MICRO' ? 'BOCPD' : 'Wick' }}: {{ displayBar.extra }}</span>
-        </template>
-      </div>
+      <ChartOhlcHud
+        :display-bar="displayBar"
+        :visible-overlays="visibleOverlays"
+        :sub-mode="subMode"
+        :palette="pal"
+        :price-decimals="priceDecimals"
+        :vp-data="vpData"
+        :key-levels-data="keyLevelsData"
+        :is-gold-chart="isGoldChart"
+        :selected-timeframe="store.selectedChartTf"
+      />
 
       <!-- Unified Single-Instance Multi-Grid ECharts Canvas (Main + VPVR + Sub 100% Locked) -->
       <div ref="chartRef" class="echarts-host" :style="{ height: chartHeight }" />
@@ -447,44 +184,20 @@
     <MultiTfSplitModal ref="multiTfModalRef" :symbol="store.selectedChartSymbol" :manifest="store.manifest" @focus="selectTf" />
 
     <!-- F7: CHART REVIEW NOTES DRAWER -->
-    <el-drawer v-model="notesDrawerOpen" :title="`📝 复盘标注 · ${store.selectedChartSymbol} ${tfLabel(store.selectedChartTf)}`" size="420px">
-      <div style="display: flex; flex-direction: column; gap: 10px">
-        <div class="mono" style="font-size: 12px; color: var(--text-secondary)">
-          锚定 K 线: {{ pinnedBar ? `${formatBjt(pinnedBar.t)} BJT · 价 ${formatP(pinnedBar.c)}` : (latestBar ? `最新 K 线 ${formatBjt(latestBar.t)} · 价 ${formatP(latestBar.c)}` : '--') }}
-        </div>
-        <div style="display: flex; gap: 8px">
-          <el-select v-model="newNoteTag" size="small" style="width: 130px">
-            <el-option label="突破确认" value="突破确认" />
-            <el-option label="扫损反转" value="扫损反转" />
-            <el-option label="假信号复盘" value="假信号复盘" />
-            <el-option label="资金炸弹" value="资金炸弹" />
-            <el-option label="复盘笔记" value="复盘笔记" />
-          </el-select>
-          <el-input v-model="newNoteContent" size="small" placeholder="输入复盘观察与结论..." @keyup.enter="submitChartNote" />
-          <el-button size="small" type="primary" :loading="savingNote" @click="submitChartNote">保存</el-button>
-        </div>
-
-        <el-empty v-if="!chartNotes.length" description="当前品种周期暂无复盘标注" />
-        <div v-else style="display: flex; flex-direction: column; gap: 8px; margin-top: 4px">
-          <div
-            v-for="n in chartNotes"
-            :key="n.id"
-            style="border: 1px solid var(--border-hairline); border-radius: 8px; padding: 8px 10px; background: var(--bg-subtle)"
-          >
-            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px">
-              <div style="display: flex; align-items: center; gap: 6px">
-                <el-tag size="small" effect="plain">{{ n.tag }}</el-tag>
-                <span class="mono" style="font-size: 11px; color: var(--text-secondary)">
-                  {{ formatBjt(n.barUtcMs) }} · {{ n.price }}
-                </span>
-              </div>
-              <el-button link type="danger" size="small" @click="deleteChartNote(n.id)">删除</el-button>
-            </div>
-            <div style="font-size: 12.5px; color: var(--text-primary); line-height: 1.5">{{ n.content }}</div>
-          </div>
-        </div>
-      </div>
-    </el-drawer>
+    <ChartNotesDrawer
+      v-model="notesDrawerOpen"
+      v-model:new-note-tag="newNoteTag"
+      v-model:new-note-content="newNoteContent"
+      :symbol="store.selectedChartSymbol"
+      :timeframe="store.selectedChartTf"
+      :pinned-bar="pinnedBar"
+      :latest-bar="latestBar"
+      :chart-notes="chartNotes"
+      :saving-note="savingNote"
+      :price-decimals="priceDecimals"
+      @submit="submitChartNote"
+      @delete="deleteChartNote"
+    />
   </div>
 </template>
 
@@ -499,18 +212,32 @@ import { useChartData } from '@/composables/useChartData';
 import { buildUnifiedChartOption } from '@/components/chart/buildUnifiedChartOption';
 import * as echarts from '@/utils/echarts';
 import { ElMessage } from 'element-plus';
-import { Setting } from '@element-plus/icons-vue';
 import { useAlpharsixStore } from '@/stores/alpharsixStore';
 import { useThemeStore } from '@/stores/themeStore';
 import { getChartPalette } from '@/styles/chartTheme';
-import { apiRequest, TFS, tfLabel, ALPHARSIX_CN, DIR_ICON, DIR_CN, formatBjt } from '@/api/client';
+import { apiRequest, tfLabel, ALPHARSIX_CN, DIR_ICON, DIR_CN, formatBjt } from '@/api/client';
 import MacroWindBar from '@/components/MacroWindBar.vue';
 import GoldCrossAssetBar from '@/components/GoldCrossAssetBar.vue';
 import { isGoldChartSymbol } from '@/api/crossAssets';
 import CustomAlertDialog from '@/components/CustomAlertDialog.vue';
 import MultiTfSplitModal from '@/components/MultiTfSplitModal.vue';
 
-import ChartDrawingToolbar from '@/components/chart/ChartDrawingToolbar.vue';
+import ChartTickerBar from '@/components/chart/ChartTickerBar.vue';
+import ChartTimeframeBar from '@/components/chart/ChartTimeframeBar.vue';
+import ChartStudyToolsPanel from '@/components/chart/ChartStudyToolsPanel.vue';
+import ChartOhlcHud from '@/components/chart/ChartOhlcHud.vue';
+import ChartNotesDrawer from '@/components/chart/ChartNotesDrawer.vue';
+import type { ChartCalendarMarker, ChartVpData } from '@/components/chart/buildUnifiedChartOption';
+import {
+  toChartErrorMessage,
+  type ChartAxisPointerEvent,
+  type ChartBarItem,
+  type ChartClickEvent,
+  type ChartDataZoomEvent,
+  type ChartDiagResult,
+  type ChartRibbonBlock
+} from '@/components/chart/chartTypes';
+import type { KeyLevelsSnapshotDto } from '@/components/chart/keyLevelsOverlay';
 import type { ChartDrawing } from '@/utils/chartDrawings';
 import { analyzePriceAction, type PriceActionCategory } from '@/components/chart/priceAction';
 import { readStudyLevels, type StudyLevelGroup } from '@/components/chart/referenceStudyLevels';
@@ -518,21 +245,14 @@ import { trendStudyLayers } from '@/components/chart/trendStudyLayers';
 import { activityRatio, anchoredVwap, rangeVolumeProfile, type VolumeBasis, type VwapAnchor } from '@/utils/chartVolumeTools';
 import { evaluateNativeQuoteDiagnostics } from '@/components/chart/nativeQuoteDiagnostics';
 import {
-  barDirectionClass,
-  formatBarAmplitude,
-  formatBarDeltaValue,
-  formatBjtShort,
-  formatDecimal,
-  formatOptionalPrice,
   formatPrice,
   resolveAlignColor,
-  resolveRsiColor,
-  type ChartOhlcBar
+  resolveRsiColor
 } from '@/components/chart/chartViewHelpers';
 import ChartPeriodView from '@/components/chart/ChartPeriodView.vue';
 import ChartIndicatorDefaultsDialog from '@/components/chart/ChartIndicatorDefaultsDialog.vue';
 import { useChartIndicatorPrefStore } from '@/stores/chartIndicatorPrefStore';
-import { OVERLAY_ITEMS, SUB_TABS, CANDLE_WINDOW_OPTIONS } from '@/config/chartIndicators';
+import { OVERLAY_ITEMS, CANDLE_WINDOW_OPTIONS } from '@/config/chartIndicators';
 import type { OverlayKey, SubMode, CandleWindow, ChartIndicatorPrefs } from '@/config/chartIndicators';
 
 const store = useAlpharsixStore();
@@ -542,54 +262,52 @@ useCopilotPageContext('chart', () => ({
 const themeStore = useThemeStore();
 const chartRef = ref<HTMLElement | null>(null);
 const pal = computed(() => getChartPalette(themeStore.chartCanvasDark));
-const MONO_FONT = '"SF Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
 const showMacroBar = ref(false);
 const showCrossAssets = ref(true);
 const isGoldChart = computed(() => isGoldChartSymbol(store.selectedChartSymbol));
 const selectedSlice = ref('');
 const pickingAlertPrice = ref(false);
 const studyToolsOpen = ref(false);
-const drawingToolbar = ref<InstanceType<typeof ChartDrawingToolbar> | null>(null);
+const studyToolsPanelRef = ref<InstanceType<typeof ChartStudyToolsPanel> | null>(null);
 const drawings = ref<ChartDrawing[]>([]);
 const drawingCapture = ref(false);
-const levelChoices = [
-  {key: 'day', label: '前日高低收'}, {key: 'week', label: '前周／前月'}, {key: 'session', label: '亚欧美盘'},
-] as const;
-const patternChoices = [
-  {key: 'candles', label: 'Pin Bar／孕线／吞没'},
-  {key: 'structure', label: '结构突破／扫回'},
-  {key: 'breakout', label: '突破回踩'},
-  {key: 'divergence', label: 'RSI／MACD 背离'},
-] as const;
-const levelGroups = reactive<Record<StudyLevelGroup, boolean>>({day:false,week:false,session:false});
-const patternGroups = reactive<Record<PriceActionCategory, boolean>>({candles:false,structure:false,breakout:false,divergence:false});
+const PATTERN_CATEGORIES: readonly PriceActionCategory[] = ['candles', 'structure', 'breakout', 'divergence'];
+const levelGroups = reactive<Record<StudyLevelGroup, boolean>>({ day: false, week: false, session: false });
+const patternGroups = reactive<Record<PriceActionCategory, boolean>>({
+  candles: false,
+  structure: false,
+  breakout: false,
+  divergence: false
+});
 const trendLineStudy = ref(false);
 const keltnerStudy = ref(false);
 const showConfluence = ref(false);
 const weightBasis = ref<VolumeBasis>('REAL_VOLUME');
-const profileScope = ref<'none'|'visible'|'selected'>('none');
+const profileScope = ref<'none' | 'visible' | 'selected'>('none');
 const profileFrom = ref<number>();
 const profileTo = ref<number>();
-const vwapAnchorKind = ref<VwapAnchor['kind']|'none'>('none');
+const vwapAnchorKind = ref<VwapAnchor['kind'] | 'none'>('none');
 const manualVwapAt = ref<number>();
 const showActivity = ref(false);
-function selectProfilePoint(which: 'from'|'to') {
+
+function toggleLevelGroup(group: StudyLevelGroup) {
+  levelGroups[group] = !levelGroups[group];
+}
+
+function togglePatternGroup(category: PriceActionCategory) {
+  patternGroups[category] = !patternGroups[category];
+}
+
+function selectProfilePoint(which: 'from' | 'to') {
   const time = pinnedBar.value?.t;
   if (!Number.isSafeInteger(time) || !chartBatchCurrent.value) return;
   if (which === 'from') profileFrom.value = time;
   else profileTo.value = time;
 }
-function volumeReason(reason: string | null | undefined, fallback: string) {
-  if (!reason) return fallback;
-  if (['UNKNOWN_VOLUME_PROVENANCE','VOLUME_MODE_MISMATCH','MIXED_VOLUME_MODES','INVALID_VOLUME'].includes(reason)) return '暂无所选口径的核验量；不使用原有估算量代替';
-  if (reason === 'ANCHOR_NOT_COVERED') return '数据未覆盖锚点';
-  if (reason === 'INSUFFICIENT_BASELINE') return '预热样本不足';
-  if (reason === 'INVALID_ANCHOR') return '请先选一根有效 K 线';
-  return '当前区间数据不足或无法核验';
-}
+
 const nativeState = evaluateNativeQuoteDiagnostics(null, null, Date.now());
 function toggleAlertPricePick() {
-  if (drawingCapture.value) drawingToolbar.value?.cancel();
+  if (drawingCapture.value) studyToolsPanelRef.value?.cancelDrawing();
   pickingAlertPrice.value = !pickingAlertPrice.value;
 }
 function captureDrawing(value: boolean) {
@@ -622,8 +340,8 @@ function exportChartPng() {
     a.click();
     document.body.removeChild(a);
     ElMessage.success('高清复盘图表 PNG 已开始下载');
-  } catch (e: any) {
-    ElMessage.error(`导出失败: ${e.message}`);
+  } catch (e: unknown) {
+    ElMessage.error(`导出失败: ${toChartErrorMessage(e)}`);
   }
 }
 
@@ -653,13 +371,13 @@ const zoomEndIdx = ref(0);
 const hoverIdx = ref(-1);
 const selectedBarIdx = ref(-1);
 const diagnosing = ref(false);
-const diagResult = ref<any>(null);
+const diagResult = ref<ChartDiagResult | null>(null);
 
 let chart: echarts.ECharts | null = null;
 let pinnedToRight = true;
 
 const microSlices = computed<string[]>(() => {
-  const m = (store.manifest?.symbols || []).find((s: any) => s.symbol === store.selectedChartSymbol);
+  const m = (store.manifest?.symbols || []).find((s) => s.symbol === store.selectedChartSymbol);
   return m?.microSlices || [];
 });
 
@@ -729,26 +447,31 @@ const chartCutoff = computed(() => {
 const shownStudyLevels = computed(() => readStudyLevels(payload.value?.referenceLevels, chartCutoff.value)
   .filter(level => levelGroups[level.group]));
 const patternMarks = computed(() => {
-  const categories = patternChoices.map(option => option.key).filter(key => patternGroups[key]);
+  const categories = PATTERN_CATEGORIES.filter((key) => patternGroups[key]);
   if (!chartCutoff.value || !categories.length || cleanChart.value) return [];
-  const minutes: Record<string, number> = { MICRO:1, M5:5, M10:10, M15:15, M30:30, H1:60, H4:240, D1:1440 };
-  return analyzePriceAction(bars.value.slice(-2000), {categories, asOfUtcMs: chartCutoff.value,
-    maxGapMs: (minutes[store.selectedChartTf] ?? 1) * 60_000 * 2});
+  const minutes: Record<string, number> = { MICRO: 1, M5: 5, M10: 10, M15: 15, M30: 30, H1: 60, H4: 240, D1: 1440 };
+  return analyzePriceAction(bars.value.slice(-2000), {
+    categories,
+    asOfUtcMs: chartCutoff.value,
+    maxGapMs: (minutes[store.selectedChartTf] ?? 1) * 60_000 * 2
+  });
 });
 const trendStudies = computed(() => {
   if (!chartCutoff.value || cleanChart.value || (!trendLineStudy.value && !keltnerStudy.value)) return [];
-  const minutes: Record<string, number> = { MICRO:1, M5:5, M10:10, M15:15, M30:30, H1:60, H4:240, D1:1440 };
+  const minutes: Record<string, number> = { MICRO: 1, M5: 5, M10: 10, M15: 15, M30: 30, H1: 60, H4: 240, D1: 1440 };
   return trendStudyLayers(bars.value, chartCutoff.value, (minutes[store.selectedChartTf] ?? 1) * 120_000);
 });
 const confluenceDetails = computed(() => {
   const data = payload.value?.keyLevels;
-  if (!chartCutoff.value || !Number.isSafeInteger(data?.utcMs) || data.utcMs > chartCutoff.value
+  if (!chartCutoff.value || !Number.isSafeInteger(data?.utcMs) || (data?.utcMs ?? 0) > chartCutoff.value
       || !Array.isArray(data?.confluenceZones)) return [];
-  return data.confluenceZones.slice(0, 6).filter((zone: any) => Number.isFinite(zone.centerPrice))
-    .map((zone: any) => `${formatP(zone.centerPrice)}：${typeof zone.summary === 'string' ? zone.summary.slice(0, 120) : '已聚合关键价位'}`);
+  return data.confluenceZones
+    .slice(0, 6)
+    .filter((zone) => Number.isFinite(zone.centerPrice))
+    .map((zone) => `${formatP(zone.centerPrice)}：${typeof zone.summary === 'string' ? zone.summary.slice(0, 120) : '已聚合关键价位'}`);
 });
 
-const bars = computed<any[]>(() => payload.value?.bars || []);
+const bars = computed<ChartBarItem[]>(() => payload.value?.bars || []);
 const currentIndicatorPrefs = computed<ChartIndicatorPrefs>(() => {
   const visible = Math.max(1, zoomEndIdx.value - zoomStartIdx.value + 1);
   const closest = CANDLE_WINDOW_OPTIONS
@@ -760,27 +483,27 @@ const currentIndicatorPrefs = computed<ChartIndicatorPrefs>(() => {
     candleWindow: windowPreset.value ?? (visible >= bars.value.length ? 0 : closest.value),
   };
 });
-const vpData = computed<any>(() => payload.value?.volumeProfile || null);
-const keyLevelsData = computed<any>(() => payload.value?.keyLevels || null);
+const vpData = computed<ChartVpData | null>(() => payload.value?.volumeProfile || null);
+const keyLevelsData = computed<KeyLevelsSnapshotDto | null>(() => payload.value?.keyLevels || null);
 const selectedProfile = computed(() => {
   if (!chartCutoff.value || profileScope.value === 'none' || !bars.value.length) return null;
-  let fromIndex = zoomStartIdx.value, toIndexExclusive = zoomEndIdx.value+1;
+  let fromIndex = zoomStartIdx.value, toIndexExclusive = zoomEndIdx.value + 1;
   if (profileScope.value === 'selected') {
-    const a = bars.value.findIndex(b=>b.t===profileFrom.value), b = bars.value.findIndex(b=>b.t===profileTo.value);
+    const a = bars.value.findIndex((b) => b.t === profileFrom.value), b = bars.value.findIndex((b) => b.t === profileTo.value);
     if (a < 0 || b < 0) return null;
-    fromIndex = Math.min(a,b); toIndexExclusive = Math.max(a,b)+1;
+    fromIndex = Math.min(a, b); toIndexExclusive = Math.max(a, b) + 1;
   }
-  return rangeVolumeProfile(bars.value,{fromIndex,toIndexExclusive},chartCutoff.value,weightBasis.value);
+  return rangeVolumeProfile(bars.value, { fromIndex, toIndexExclusive }, chartCutoff.value, weightBasis.value);
 });
 const selectedVwap = computed(() => vwapAnchorKind.value === 'none' || chartCutoff.value === 0 ? null
-  : anchoredVwap(bars.value,{kind:vwapAnchorKind.value,utcMs:manualVwapAt.value},chartCutoff.value,weightBasis.value));
+  : anchoredVwap(bars.value, { kind: vwapAnchorKind.value, utcMs: manualVwapAt.value }, chartCutoff.value, weightBasis.value));
 const selectedActivity = computed(() => showActivity.value && chartCutoff.value
-  ? activityRatio(bars.value,chartCutoff.value,weightBasis.value) : null);
+  ? activityRatio(bars.value, chartCutoff.value, weightBasis.value) : null);
 watch([selectedProfile, selectedVwap], () => { if (chart && !cleanChart.value) void nextTick(renderUnifiedChart); });
 watch(() => [noteScope.value, chartSlice.value], () => { profileFrom.value = profileTo.value = manualVwapAt.value = undefined; });
 
 const priceDecimals = computed(() => {
-  const symMeta = (store.manifest?.symbols || []).find((s: any) => s.symbol === store.selectedChartSymbol);
+  const symMeta = (store.manifest?.symbols || []).find((s) => s.symbol === store.selectedChartSymbol);
   if (symMeta?.pipSize != null) {
     if (symMeta.pipSize >= 0.1) return 2;
     if (symMeta.pipSize >= 0.01) return 3;
@@ -845,12 +568,7 @@ const diagnosisScope = computed(() => chartBatchCurrent.value
 const chartHeight = computed(() => (isFullscreen.value ? 'calc(100vh - 188px)' : 'calc(100vh - 245px)'));
 
 const formatP = (v: number) => formatPrice(v, priceDecimals.value);
-const formatOpt = (v: number | null | undefined) => formatOptionalPrice(v, priceDecimals.value);
-const formatDec = (v: number | null | undefined, d: number) => formatDecimal(v, d);
-const barDirClass = (b: ChartOhlcBar) => barDirectionClass(b);
 const rsiColor = (v: number | undefined) => resolveRsiColor(v, pal.value);
-const formatBarDelta = (b: ChartOhlcBar) => formatBarDeltaValue(b, priceDecimals.value);
-const formatBarAmp = (b: ChartOhlcBar) => formatBarAmplitude(b);
 const alignColor = (v: number | undefined) => resolveAlignColor(v, pal.value);
 
 function selectTf(tf: string) {
@@ -947,7 +665,7 @@ function updateViewportForData(sameView: boolean, n: number, previousSize: numbe
       || selectedBarIdx.value >= n) selectedBarIdx.value = n - 1;
 }
 
-function computeRibbonBlocks(htf: string) {
+function computeRibbonBlocks(htf: string): ChartRibbonBlock[] {
   const list = bars.value;
   const segs = payload.value?.higherTfRibbon?.[htf] || [];
   if (!list.length || !segs.length) return [];
@@ -956,13 +674,13 @@ function computeRibbonBlocks(htf: string) {
   const tMin = list[iStart].t;
   const tMax = Math.max(list[iEnd].ct || list[iEnd].t + 60000, tMin + 1);
   return segs
-    .filter((s: any) => s.endUtcMs >= tMin && s.startUtcMs <= tMax)
-    .map((s: any) => {
+    .filter((s) => s.endUtcMs >= tMin && s.startUtcMs <= tMax)
+    .map((s) => {
       const l = Math.max(0, ((s.startUtcMs - tMin) / (tMax - tMin)) * 100);
       const r = Math.min(100, ((s.endUtcMs - tMin) / (tMax - tMin)) * 100);
       return { ...s, leftPct: l, widthPct: Math.max(0.4, r - l) };
     })
-    .filter((b: any) => b.widthPct > 0);
+    .filter((b) => b.widthPct > 0);
 }
 
 async function runOnDemandDiagnose() {
@@ -996,12 +714,12 @@ async function runOnDemandDiagnose() {
       intradayAlignmentScore: liveSnap.value?.intradayAlignmentScore ?? 0,
       macroAlignmentScore: liveSnap.value?.macroAlignmentScore ?? 0,
       overallAlignmentScore: liveSnap.value?.overallAlignmentScore ?? 0
-    });
+    }) as ChartDiagResult;
     if (!isCurrent()) return;
     diagResult.value = result;
     ElMessage.success(`已完成 ${store.selectedChartSymbol} ${tfLabel(store.selectedChartTf)} (${formatBjt(b.t)} BJT) AI 诊断`);
-  } catch (e: any) {
-    if (isCurrent()) ElMessage.error(`按需诊断失败: ${e.message}`);
+  } catch (e: unknown) {
+    if (isCurrent()) ElMessage.error(`按需诊断失败: ${toChartErrorMessage(e)}`);
   } finally {
     if (isCurrent()) diagnosing.value = false;
   }
@@ -1012,9 +730,10 @@ function renderUnifiedChart() {
   if (!chart) {
     chart = echarts.init(chartRef.value, undefined, { renderer: 'canvas' });
 
-    chart.on('datazoom', (evt: any) => {
+    chart.on('datazoom', (rawEvt: unknown) => {
       const n = bars.value.length;
       if (!n) return;
+      const evt = (rawEvt || {}) as ChartDataZoomEvent;
       const batch = evt.batch?.[0] ?? evt;
       let sIdx = zoomStartIdx.value;
       let eIdx = zoomEndIdx.value;
@@ -1031,7 +750,8 @@ function renderUnifiedChart() {
       setViewport(sIdx, eIdx, n);
     });
 
-    chart.on('updateAxisPointer', (evt: any) => {
+    chart.on('updateAxisPointer', (rawEvt: unknown) => {
+      const evt = rawEvt as ChartAxisPointerEvent | undefined;
       const axInfo = evt?.axesInfo?.[0];
       if (axInfo && typeof axInfo.value === 'number') {
         hoverIdx.value = axInfo.value;
@@ -1045,13 +765,14 @@ function renderUnifiedChart() {
     chart.getZr().on('click', (event) => {
       if (drawingCapture.value) {
         if (!chartBatchCurrent.value || cleanChart.value || workspace.value !== 'candles' || !chart) return;
-        const pixel = [event.offsetX,event.offsetY];
+        const pixel = [event.offsetX, event.offsetY];
         if (!chart.containPixel({ gridIndex: 0 }, pixel)) return;
-        const x = Number(chart.convertFromPixel({xAxisIndex:0}, event.offsetX));
-        const price = Number(chart.convertFromPixel({yAxisIndex:0}, event.offsetY));
+        const x = Number(chart.convertFromPixel({ xAxisIndex: 0 }, event.offsetX));
+        const price = Number(chart.convertFromPixel({ yAxisIndex: 0 }, event.offsetY));
         const timeMs = bars.value[Math.round(x)]?.t;
-        if (Number.isSafeInteger(timeMs) && Number.isFinite(price) && price > 0)
-          drawingToolbar.value?.addPoint({timeMs,price:Number(price.toFixed(priceDecimals.value))});
+        if (Number.isSafeInteger(timeMs) && Number.isFinite(price) && price > 0) {
+          studyToolsPanelRef.value?.addDrawingPoint({ timeMs, price: Number(price.toFixed(priceDecimals.value)) });
+        }
         return;
       }
       if (!pickingAlertPrice.value || !chartBatchCurrent.value || !chart) return;
@@ -1063,11 +784,12 @@ function renderUnifiedChart() {
         symbol: store.selectedChartSymbol,
         timeframe: store.selectedChartTf,
         threshold: Number(price.toFixed(priceDecimals.value)),
-        conditionType: price >= latestBar.value?.c ? 'PRICE_ABOVE' : 'PRICE_BELOW'
+        conditionType: price >= (latestBar.value?.c ?? 0) ? 'PRICE_ABOVE' : 'PRICE_BELOW'
       });
     });
 
-    chart.on('click', (params: any) => {
+    chart.on('click', (rawParams: unknown) => {
+      const params = rawParams as ChartClickEvent | undefined;
       if (params && typeof params.dataIndex === 'number') {
         selectedBarIdx.value = params.dataIndex;
       }
@@ -1112,8 +834,17 @@ function renderUnifiedChart() {
   );
 }
 
+let resizeRafId: number | null = null;
 const onResize = () => {
-  chart?.resize();
+  if (typeof requestAnimationFrame === 'undefined') {
+    chart?.resize();
+    return;
+  }
+  if (resizeRafId !== null) return;
+  resizeRafId = requestAnimationFrame(() => {
+    resizeRafId = null;
+    chart?.resize();
+  });
 };
 
 const onKeyDown = (e: KeyboardEvent) => {
@@ -1135,22 +866,24 @@ watch(diagnosisScope, () => {
   diagnosing.value = false;
 }, { flush: 'sync' });
 
-const calendarMarkers = computed(() => {
+const calendarMarkers = computed<ChartCalendarMarker[]>(() => {
   const list = bars.value;
   if (!visibleOverlays.value.calendar || !list.length) return [];
   const tMin = list[0].t;
   const last = list[list.length - 1];
-  return (store.calendarEvents || []).filter((event: any) =>
-    event.affectedSymbols?.includes(store.selectedChartSymbol)
-    && event.eventUtcMs >= tMin && event.eventUtcMs <= (last.ct ?? last.t)
-  ).slice(0, 24);
+  return ((store.calendarEvents || []) as Array<ChartCalendarMarker & { affectedSymbols?: string[]; eventId?: string }>)
+    .filter((event) =>
+      event.affectedSymbols?.includes(store.selectedChartSymbol)
+      && event.eventUtcMs >= tMin && event.eventUtcMs <= (last.ct ?? last.t)
+    )
+    .slice(0, 24);
 });
 const calendarMarkersKey = computed(() => {
-  const list = calendarMarkers.value;
+  const list = calendarMarkers.value as Array<ChartCalendarMarker & { eventId?: string }>;
   if (!list.length) return '';
   let key = `${list.length}`;
   for (let i = 0; i < list.length; i++) {
-    const event = list[i] as any;
+    const event = list[i];
     key += `|${event.eventId ?? ''}:${event.eventUtcMs ?? ''}:${event.importance ?? ''}:${event.category ?? ''}:${event.eventName ?? ''}:${event.actual ?? ''}`;
   }
   return key;
@@ -1183,6 +916,10 @@ onMounted(() => {
 
 onUnmounted(() => {
   mounted = false;
+  if (resizeRafId !== null && typeof cancelAnimationFrame !== 'undefined') {
+    cancelAnimationFrame(resizeRafId);
+    resizeRafId = null;
+  }
   cancelChartRequest();
   invalidateNoteRequests();
   diagnosisRequests.invalidate();
@@ -1239,13 +976,6 @@ onUnmounted(() => {
   --ct-hud-bg: rgba(255, 255, 255, 0.78);
 }
 
-.chart-tools { padding: 7px 12px; border-top: 1px solid var(--ct-border); color: var(--ct-text); }
-.chart-tools-panel { margin-top: 8px; display: grid; gap: 8px; }
-.study-actions, .study-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 9px; }
-.study-actions label { font-size: 11px; color: var(--ct-muted); }
-.study-actions select { background: var(--ct-bar); color: var(--ct-text); border: 1px solid var(--ct-border); padding: 4px; border-radius: 4px; }
-.study-actions > span { color: var(--ct-muted); font-size: 11px; }
-.study-meta { color: var(--ct-dim); font-size: 11px; margin: 0; }
 .chart-workspace-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-block: 8px; }
 .chart-workspace-tabs .active { outline: 1px solid var(--ct-accent); }
 .terminal-shell {
@@ -1281,38 +1011,8 @@ onUnmounted(() => {
   height: 100%;
 }
 
-.ticker-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 10px 14px;
-  background: var(--ct-bar);
-  border-bottom: 1px solid var(--ct-border);
-  flex-wrap: wrap;
-}
-.ticker-left { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
-.ticker-right { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; min-width: 0; }
-
-.price-block { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.range-move { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; }
-.range-time { color: var(--ct-muted); font-size: 10.5px; line-height: 1.35; }
 .chart-refresh { display: flex; align-items: center; gap: 8px; }
 .chart-refresh .range-btn { flex-shrink: 0; }
-.pill-toggle:disabled { opacity: .55; cursor: default; }
-.range-btn.active { border-color: var(--ct-accent-border); color: var(--ct-accent); background: var(--ct-accent-bg); }
-.big-price { font-size: 21px; font-weight: 700; letter-spacing: -0.02em; }
-.pct-pill { font-size: 11.5px; font-weight: 600; padding: 2px 7px; border-radius: 6px; }
-.up { color: var(--ct-up); }
-.down { color: var(--ct-down); }
-.pct-pill.up { background: var(--ct-up-bg); }
-.pct-pill.down { background: var(--ct-down-bg); }
-
-.ticker-stats { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
-.stat-item { display: flex; flex-direction: column; gap: 1px; }
-.st-lbl { font-size: 10.5px; color: var(--ct-muted); }
-.st-val { font-size: 12.5px; color: var(--ct-text); font-weight: 600; }
-.st-badge { font-size: 11px; padding: 1px 7px; border-radius: 6px; font-weight: 600; }
 
 .ct-btn {
   height: 26px;
@@ -1331,71 +1031,6 @@ onUnmounted(() => {
   color: var(--ct-text);
 }
 
-.tf-bar {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  padding: 7px 14px;
-  background: var(--ct-bar);
-  border-bottom: 1px solid var(--ct-border);
-  flex-wrap: wrap;
-}
-.tf-tabs {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 2px;
-  border-radius: 9px;
-  background: var(--ct-surface);
-}
-.tf-tab {
-  background: transparent;
-  border: none;
-  color: var(--ct-muted);
-  font-size: 11.5px;
-  font-weight: 600;
-  padding: 4px 8px;
-  border-radius: 7px;
-  cursor: pointer;
-  transition: all 0.14s ease;
-}
-.tf-tab:hover { color: var(--ct-text); }
-.tf-tab.active {
-  color: #ffffff;
-  background: var(--ct-accent);
-  box-shadow: 0 1px 3px rgba(0, 122, 255, 0.30);
-}
-
-.divider-v { width: 1px; height: 16px; background: var(--ct-border); }
-.toggle-grp { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
-.grp-lbl { font-size: 11px; color: var(--ct-muted); font-weight: 500; }
-
-.pill-toggle {
-  background: var(--ct-surface);
-  border: 1px solid transparent;
-  color: var(--ct-muted);
-  font-size: 11px;
-  font-weight: 500;
-  padding: 3px 8px;
-  border-radius: 7px;
-  cursor: pointer;
-  transition: all 0.14s ease;
-}
-.pill-toggle:hover { background: var(--ct-surface-hover); color: var(--ct-text); }
-.pill-toggle.on {
-  background: var(--ct-gold-bg);
-  border-color: var(--ct-gold-border);
-  color: var(--ct-gold);
-  font-weight: 600;
-}
-.pill-toggle.sub.on {
-  background: var(--ct-accent-bg);
-  border-color: var(--ct-accent-border);
-  color: var(--ct-accent);
-  font-weight: 600;
-}
-
-.zoom-presets { margin-left: auto; display: flex; align-items: center; justify-content: flex-end; gap: 4px; flex-wrap: wrap; }
 .range-btn {
   background: var(--ct-surface);
   border: 1px solid var(--ct-border);
@@ -1407,9 +1042,6 @@ onUnmounted(() => {
   transition: all 0.14s ease;
 }
 .range-btn:hover { color: var(--ct-text); background: var(--ct-surface-hover); }
-.range-btn.reset { color: var(--ct-dim); }
-.defaults-btn { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
-.defaults-btn.configured { color: var(--ct-accent); border-color: var(--ct-accent-border); }
 
 .diag-banner {
   padding: 11px 14px;
@@ -1456,65 +1088,9 @@ onUnmounted(() => {
 }
 .ribbon-seg { position: absolute; top: 0; bottom: 0; opacity: 0.88; }
 
-.ohlc-hud {
-  position: absolute;
-  left: 14px;
-  right: 84px;
-  z-index: 10;
-  pointer-events: none;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-.hud-line {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-  font-size: 11.5px;
-  color: var(--ct-muted);
-  background: var(--ct-hud-bg);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
-  padding: 2px 8px;
-  border-radius: 6px;
-  width: fit-content;
-  max-width: 100%;
-}
-.hud-time { color: var(--ct-text); font-weight: 600; }
-.hud-dim { color: var(--ct-dim); }
-.hud-reg { font-weight: 700; }
-.sub-hud { font-size: 11px; }
-.hud-sep { color: var(--ct-border); }
-.hud-hint { margin-left: 8px; font-size: 10.5px; color: var(--ct-muted); opacity: 0.78; }
-
-.sub-hud-bar {
-  position: absolute;
-  left: 14px;
-  top: 72%;
-  z-index: 10;
-  pointer-events: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 12px;
-  font-size: 11px;
-  color: var(--ct-muted);
-  background: var(--ct-hud-bg);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
-  padding: 2px 8px;
-  border-radius: 6px;
-}
-.sub-title { color: var(--ct-text); font-weight: 600; }
-
 .echarts-host {
   width: 100%;
   min-height: 520px;
   background: var(--ct-bg);
-}
-@media (max-width: 700px) {
-  .ticker-bar, .tf-bar { padding-inline: 8px; }
-  .tf-tabs { flex-wrap: wrap; min-width: 0; }
-  .ticker-right :deep(.el-button + .el-button) { margin-left: 0; }
 }
 </style>

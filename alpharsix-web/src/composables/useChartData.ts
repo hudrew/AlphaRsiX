@@ -1,14 +1,26 @@
 import { computed, nextTick, ref, type ComputedRef, type Ref } from 'vue';
 import { fetchDataJson } from '@/api/client';
+import type { ChartPayloadDto } from '@/components/chart/chartTypes';
 import { dashboardAsset } from '@/utils/dashboardPublication';
 import type { MarketFeedQuote } from '@/utils/marketFeed';
+
+export interface ChartManifestLike {
+  runId?: string;
+  generation?: string;
+  updatedAtUtcMs?: number;
+  createdAtUtcMs?: number;
+  marketDataBySymbol?: Record<string, MarketFeedQuote>;
+  marketDataMaxStaleSec?: number;
+  symbols?: Array<{ symbol: string; microSlices?: string[]; pipSize?: number; [key: string]: unknown }>;
+  [key: string]: unknown;
+}
 
 export interface UseChartDataOptions {
   symbol: () => string;
   timeframe: () => string;
   selectedSlice: Ref<string>;
   microSlices: ComputedRef<string[]>;
-  manifest: () => any;
+  manifest: () => ChartManifestLike | null | undefined;
   datasetVersion: () => number;
   onNewSelectionKey: () => void;
   onClearChart: () => void;
@@ -17,7 +29,7 @@ export interface UseChartDataOptions {
 }
 
 export function useChartData(options: UseChartDataOptions) {
-  const payload = ref<any>(null);
+  const payload = ref<ChartPayloadDto | null>(null);
   const displayMarketFeed = ref<MarketFeedQuote>();
   const displayMarketThreshold = ref<number>();
   const feedClock = ref(Date.now());
@@ -88,14 +100,17 @@ export function useChartData(options: UseChartDataOptions) {
       && tf === options.timeframe()
       && slice === chartSlice.value;
     const signal = request.controller.signal;
-    const matches = (next: any) =>
-      next?.runId === runId
-      && next.symbol === sym
-      && next.timeframe === tf
-      && next.slice === slice
-      && Array.isArray(next.bars);
+    const matches = (next: unknown): next is ChartPayloadDto & { bars: NonNullable<ChartPayloadDto['bars']> } => {
+      if (!next || typeof next !== 'object') return false;
+      const candidate = next as ChartPayloadDto;
+      return candidate.runId === runId
+        && candidate.symbol === sym
+        && candidate.timeframe === tf
+        && candidate.slice === slice
+        && Array.isArray(candidate.bars);
+    };
     try {
-      let next = await fetchDataJson(file, signal);
+      let next: unknown = await fetchDataJson(file, signal);
       if (!isCurrent()) return;
       if (!matches(next)) {
         chartRefreshWarning.value = 'K 线与行情批次不一致，正在重试。';

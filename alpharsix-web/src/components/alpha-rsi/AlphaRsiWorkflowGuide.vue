@@ -41,11 +41,13 @@
         <div class="step-head">
           <span class="step-num">{{ step.num }}</span>
           <span class="step-label">{{ step.label }}</span>
+        </div>
+        <div class="step-desc">{{ step.desc }}</div>
+        <div class="step-foot">
           <el-tag size="small" :type="step.badgeType" effect="plain" class="step-badge">
             {{ step.statusText }}
           </el-tag>
         </div>
-        <div class="step-desc">{{ step.desc }}</div>
       </button>
     </div>
 
@@ -270,7 +272,6 @@ const nextAction = computed<{
   display: flex;
   align-items: center;
   gap: 6px;
-  flex-wrap: wrap;
 }
 .step-num {
   width: 18px;
@@ -294,14 +295,23 @@ const nextAction = computed<{
   font-size: 12px;
   font-weight: 600;
   color: var(--el-text-color-primary);
-}
-.step-badge {
-  margin-left: auto;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .step-desc {
   font-size: 11px;
   color: var(--el-text-color-secondary);
   line-height: 1.45;
+  flex: 1;
+}
+.step-foot {
+  margin-top: 2px;
+  display: flex;
+  align-items: center;
+}
+.step-badge {
+  max-width: 100%;
 }
 .glossary-grid {
   margin-top: 10px;

@@ -1,5 +1,8 @@
 package com.quant.alpharsix.backtest.loader;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
 import java.io.IOException;
@@ -28,6 +31,7 @@ import java.util.Locale;
  * fields so they are never mistaken for real published events.</p>
  */
 final class EconomicCalendarCsvStore {
+    private static final Logger log = LoggerFactory.getLogger(EconomicCalendarCsvStore.class);
 
     private static final ZoneId NY_ZONE = ZoneId.of("America/New_York");
     private static final DateTimeFormatter UTC_DAY_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd").withZone(ZoneOffset.UTC);
@@ -77,7 +81,8 @@ final class EconomicCalendarCsvStore {
 
                     list.add(service.buildItem(id, utcMs, currency, country, importance, name,
                             actual, forecast, previous, category, goldMode, source, notes, registry));
-                } catch (Exception ignored) {
+                } catch (Exception ex) {
+                    log.debug("Skipping malformed calendar CSV row: {}", ex.getMessage());
                 }
             }
         }

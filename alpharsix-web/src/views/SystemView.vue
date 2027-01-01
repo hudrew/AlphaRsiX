@@ -248,32 +248,85 @@ import { useUrlTab } from '@/composables/useUrlTab';
 import { usePolling } from '@/composables/usePolling';
 import SystemMonitoringPanel from '@/components/SystemMonitoringPanel.vue';
 
+interface DbProbeTableRow {
+  table: string;
+  exists: boolean;
+  rowCount?: number;
+}
+
+interface DbProbeResult {
+  connected: boolean;
+  message: string;
+  tables?: DbProbeTableRow[];
+}
+
+interface ConfigSnapshotItem {
+  snapshotId: string;
+  configKey?: string;
+  fileName: string;
+  lastModifiedUtcMs?: number;
+  sha256Short?: string;
+  reason?: string;
+  sizeBytes?: number;
+}
+
+interface ConfigDiffLine {
+  line: number;
+  snapshot: string;
+  current: string;
+}
+
+interface ConfigSnapshotDiff {
+  snapshotId: string;
+  fileName: string;
+  identical: boolean;
+  changedLineCount?: number;
+  changedLines?: ConfigDiffLine[];
+}
+
+interface SystemLogEntry {
+  ts: number;
+  level: string;
+  logger: string;
+  message: string;
+}
+
+type SystemLogCounts = Record<string, number>;
+
+function toErrorMessage(err: unknown, fallback = '操作失败'): string {
+  if (err instanceof Error && err.message) return err.message;
+  if (typeof err === 'object' && err !== null && 'message' in err) {
+    const msg = (err as { message?: unknown }).message;
+    if (typeof msg === 'string' && msg) return msg;
+  }
+  return fallback;
+}
+
 const store = useAlpharsixStore();
 const { activeTab } = useUrlTab(['env', 'history', 'logs'] as const, 'env', (tab) => onTabChange(tab));
 const sqlText = ref('加载中...');
 
 const probingDb = ref(false);
-const dbProbe = ref<any>(null);
+const dbProbe = ref<DbProbeResult | null>(null);
 const dbForm = reactive({ dbUrl: '', dbUser: '', dbPassword: '' });
 
 const historyKeyFilter = ref('ALL');
 const managedConfigs = ref<Record<string, string>>({});
-const snapshots = ref<any[]>([]);
+const snapshots = ref<ConfigSnapshotItem[]>([]);
 const loadingHistory = ref(false);
 const diffDialogOpen = ref(false);
-const diffData = ref<any>(null);
+const diffData = ref<ConfigSnapshotDiff | null>(null);
 
 const logLevel = ref('ALL');
 const logKeyword = ref('');
-const logRows = ref<any[]>([]);
-const liveLogCounts = ref<any>(null);
+const logRows = ref<SystemLogEntry[]>([]);
+const liveLogCounts = ref<SystemLogCounts | null>(null);
 const loadingLogs = ref(false);
 const logsError = ref('');
 const logsCheckedAt = ref<number | null>(null);
 let logRequest = 0;
 let sysLogAbort: AbortController | undefined;
 const now = ref(Date.now());
-let monitorMounted = false;
 const statusCurrent = computed(() => store.systemStatusState === 'REACHABLE' &&
   store.systemStatusCheckedAt != null && now.value - store.systemStatusCheckedAt <= 45000);
 const timeText = (stamp: number | null) => stamp == null ? '未取得' : formatBjt(stamp);
@@ -286,12 +339,12 @@ const statusNotice = computed(() => {
   }
 });
 
-const logCounts = computed(() => liveLogCounts.value || store.sysStatus?.logCounts || { INFO: 0, WARN: 0, ERROR: 0, TOTAL: 0 });
+const logCounts = computed<SystemLogCounts>(() => liveLogCounts.value || store.sysStatus?.logCounts || { INFO: 0, WARN: 0, ERROR: 0, TOTAL: 0 });
 
 async function refreshEnv() {
   await store.refreshSystemStatus();
   try {
-    const res = await apiRequest('/system/schema');
+    const res = await apiRequest<{ sql: string }>('/system/schema');
     sqlText.value = res.sql;
   } catch {
     sqlText.value = '-- 无法加载 schema.sql';
@@ -301,9 +354,9 @@ async function refreshEnv() {
 async function probeDb() {
   probingDb.value = true;
   try {
-    dbProbe.value = await apiRequest('/system/db-probe', 'POST', { ...dbForm });
-  } catch (e: any) {
-    ElMessage.error(`探测失败: ${e.message}`);
+    dbProbe.value = await apiRequest<DbProbeResult>('/system/db-probe', 'POST', { ...dbForm });
+  } catch (e: unknown) {
+    ElMessage.error(`探测失败: ${toErrorMessage(e, '未知错误')}`);
   } finally {
     probingDb.value = false;
   }
@@ -312,11 +365,13 @@ async function probeDb() {
 async function loadConfigHistory() {
   loadingHistory.value = true;
   try {
-    const res = await apiRequest(`/system/config-history?configKey=${encodeURIComponent(historyKeyFilter.value)}`);
+    const res = await apiRequest<{ managedConfigs?: Record<string, string>; snapshots?: ConfigSnapshotItem[] }>(
+      `/system/config-history?configKey=${encodeURIComponent(historyKeyFilter.value)}`
+    );
     managedConfigs.value = res.managedConfigs || {};
     snapshots.value = res.snapshots || [];
-  } catch (e: any) {
-    ElMessage.error(`读取配置历史失败: ${e.message}`);
+  } catch (e: unknown) {
+    ElMessage.error(`读取配置历史失败: ${toErrorMessage(e, '未知错误')}`);
   } finally {
     loadingHistory.value = false;
   }
@@ -324,26 +379,32 @@ async function loadConfigHistory() {
 
 async function inspectSnapshotDiff(snapshotId: string) {
   try {
-    diffData.value = await apiRequest(`/system/config-history/diff?snapshotId=${encodeURIComponent(snapshotId)}`);
+    diffData.value = await apiRequest<ConfigSnapshotDiff>(
+      `/system/config-history/diff?snapshotId=${encodeURIComponent(snapshotId)}`
+    );
     diffDialogOpen.value = true;
-  } catch (e: any) {
-    ElMessage.error(`读取差异失败: ${e.message}`);
+  } catch (e: unknown) {
+    ElMessage.error(`读取差异失败: ${toErrorMessage(e, '未知错误')}`);
   }
 }
 
-async function rollbackSnapshot(row: any) {
+async function rollbackSnapshot(row: Pick<ConfigSnapshotItem, 'snapshotId' | 'fileName'>) {
   try {
     await ElMessageBox.confirm(
       `确认将 ${row.fileName} 回滚至快照 ${row.snapshotId}？（回滚前会自动备份当前配置，随时可再次恢复）`,
       '配置回滚确认',
       { type: 'warning' }
     );
-    const res = await apiRequest('/system/config-history/rollback', 'POST', { snapshotId: row.snapshotId });
+    const res = await apiRequest<{ fileName: string; safetyBackupId: string }>(
+      '/system/config-history/rollback',
+      'POST',
+      { snapshotId: row.snapshotId }
+    );
     ElMessage.success(`配置 ${res.fileName} 已成功回滚（已自动留存回滚前快照 ${res.safetyBackupId}）`);
     diffDialogOpen.value = false;
     await Promise.all([loadConfigHistory(), store.refreshSystemStatus(), store.refreshAlertConfig()]);
-  } catch (e: any) {
-    if (e !== 'cancel') ElMessage.error(`回滚失败: ${e.message}`);
+  } catch (e: unknown) {
+    if (e !== 'cancel') ElMessage.error(`回滚失败: ${toErrorMessage(e, '未知错误')}`);
   }
 }
 
@@ -355,7 +416,7 @@ async function loadLogs() {
   const timeout = window.setTimeout(() => abort.abort(), 5000);
   loadingLogs.value = true;
   try {
-    const res = await apiRequest(
+    const res = await apiRequest<{ counts?: SystemLogCounts; logs?: SystemLogEntry[] }>(
       `/system/logs?level=${encodeURIComponent(logLevel.value)}&keyword=${encodeURIComponent(logKeyword.value)}&limit=250`,
       'GET', undefined, undefined, abort.signal
     );
@@ -364,7 +425,7 @@ async function loadLogs() {
     logRows.value = res.logs || [];
     logsError.value = '';
     logsCheckedAt.value = Date.now();
-  } catch (e) {
+  } catch (e: unknown) {
     if (request !== logRequest) return;
     const status = (e as { status?: number } | null)?.status;
     if (status === 401 || status === 403) {
@@ -381,9 +442,9 @@ async function loadLogs() {
   }
 }
 
-function onTabChange(name: any) {
-  if (name === 'history') loadConfigHistory();
-  if (name === 'logs') loadLogs();
+function onTabChange(name: 'env' | 'history' | 'logs') {
+  if (name === 'history') void loadConfigHistory();
+  if (name === 'logs') void loadLogs();
 }
 
 async function refreshVisibleMonitoring() {
@@ -394,14 +455,12 @@ async function refreshVisibleMonitoring() {
 }
 const onVisibility = () => { void refreshVisibleMonitoring(); };
 onMounted(() => {
-  monitorMounted = true;
   document.addEventListener('visibilitychange', onVisibility);
   void refreshEnv();
   onTabChange(activeTab.value);
 });
 usePolling(refreshVisibleMonitoring, 15000, { immediate: false });
 onUnmounted(() => {
-  monitorMounted = false;
   document.removeEventListener('visibilitychange', onVisibility);
   logRequest++;
   sysLogAbort?.abort();
@@ -409,7 +468,7 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
-.grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(460px, 1fr)); gap: 14px; }
+.grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(460px, 100%), 1fr)); gap: 14px; }
 .sub-card { background: var(--bg-subtle) !important; }
 .db-bar { display: flex; gap: 8px; flex-wrap: wrap; }
 .ops-bar { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }

@@ -354,7 +354,8 @@ public final class WebhookAlertNotifier implements AlertNotifier {
                     return URLDecoder.decode(pair.substring(eq + 1), StandardCharsets.UTF_8).trim();
                 }
             }
-        } catch (Exception ignored) {
+        } catch (Exception ex) {
+            log.debug("Failed to parse query parameter '{}' from webhook URL: {}", key, ex.getClass().getSimpleName());
         }
         return "";
     }
