@@ -90,8 +90,8 @@
      - Python 协处理器（`alpharsix-rsi-agent`）：修复 `news_event_pilot.py` 的 `ruff`（2 处 `RUF007`）与 `mypy`（3 处 `dict` 泛型）报错后，`pytest`（82 passed）、`ruff check`（0 错）、`mypy src`（48 文件 0 错）全绿。
      - Java 核心与控制面（`alpharsix`）：JDK 25 + Maven 全模块编译通过，`common`/`engine`/`indicator`/`extensions`/`server`（114 tests）全绿；`backtest` 103/104 通过（唯一失败 `KlineDataSourceManagerTest` 系本机未提交 `config/kline-datasources.yaml` 切至 `local-csv` 所致）；隔离 PostgreSQL 16 容器实跑 `AlphaRsiStorePgIT` 通过（验证 Flyway V1→V13 迁移、V13 字段读写往返与 `chk_rsi_campaign_research_mode` 负例拦截）。
      - MT5 Tester Agent（`scripts/mt5-tester-agent`）：`pytest`（21 passed），修复了回执 UTF-8 `artifactSha256` 与 Java 冻结候选哈希对齐、`.mq5 → .ex5` 路径规范化、独立 EA `eaRoot` 解析、券商带后缀品种（如 `XAUUSD.s`）大小写保留、Java `alphaRsiLoopbackClient` 强制 `HTTP/1.1` 规避 `uvicorn` `h2c` 400 拒绝，以及中文 MT5 Build 6410 报告标签（`交易总计`/`总净盈利`/`预期收益`/`毛利`/`毛损`）解析。
-   - **Doc 24 P0-C 最小 2 轮真实 Portable MT5 闭环已实测通过**（全隔离临时栈：临时 PG 16 + Python Sidecar + Java Server + `C:\MT5-Tester-Portable\terminal64.exe /portable` `Model=4`，研究 EA `AlphaRsiX-Tester-SmaCross`，`XAUUSD.s` `M15`，`2026-12-01..2026-12-28`）：2 轮真实候选（`8/26` → 继承后 `6/34`，偏离基线 `10/30`）均生成真实 `100%真实报价` 报告并落库（单轮耗时 ~35–37s，其中 >95% 在 Portable MT5 执行），且 `HOLDOUT` 战役 `403`、重复回执幂等与篡改 `coreManifestSha256` `403` 均通过。
-   - **仍待完成的下一阶段**：Doc 24 P2（基于实测 Profiling 的指纹缓存、受控多实例并发与阶段耗时可观测性）、合规长样本准入下的一次性 `HOLDOUT` 盲测与 `DEMO_OBSERVE` 人工签发、以及黄金新闻试点第 2–6 阶段。
+   - **Doc 24 P0-C 最小 2 轮真实 Portable MT5 闭环与 P2 实测基准已通过**（全隔离临时栈：临时 PG 16 + Python Sidecar + Java Server + `C:\MT5-Tester-Portable\terminal64.exe /portable` `Model=4`，研究 EA `AlphaRsiX-Tester-SmaCross`，`XAUUSD.s` `M15`，`2026-12-01..2026-12-28`）：2 轮真实候选（`8/26` → 继承后 `6/34`，偏离基线 `10/30`）均生成真实 `100%真实报价` 报告并落库（单轮 `durationMs` 33.9s / 34.9s，其中 IS ~22.5s、OOS ~11.5s、解析 ~12ms）；`PortableWorkerPool` 1 vs 2 隔离 Portable 实例实测总耗时由 `74.2s` 降至 `45.2s`（加速比 **`1.642x`**，吞吐 `97.0 → 159.4 trials/h`，5 项 KPI 逐位一致）；且 `HOLDOUT` 战役 `403`、重复回执幂等与篡改 `coreManifestSha256` `403` 均通过。
+   - **仍待完成的下一阶段**：合规长样本准入下的一次性 `HOLDOUT` 盲测与 `DEMO_OBSERVE` 人工签发、黄金新闻试点真实模拟账户事件样本统计、以及独立探活与生产运维现场验收。
 
 ## 6. 安全与统计红线核对
 
