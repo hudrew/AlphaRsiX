@@ -2,13 +2,16 @@ package com.quant.alpharsix.server.service;
 
 import com.quant.alpharsix.server.dto.AlphaRsiDtos;
 import org.flywaydb.core.Flyway;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.jdbc.datasource.init.ScriptUtils;
 import org.springframework.transaction.support.TransactionOperations;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -30,31 +33,57 @@ import static org.mockito.Mockito.when;
  * V12 immutable strategy version isolation, V13 multi-timeframe/param-subset/dual-mode persistence,
  * and concurrent CAS protection on single-use HOLDOUT slots.
  *
- * <p>Activated only when {@code ALPHARSIX_PG_TEST_URL} is configured (env var or JVM prop).</p>
+ * <p>Activated only when {@code ALPHARSIX_PG_TEST_URL} is configured (env var or JVM prop).
+ * When the URL is unset, Failsafe still discovers this class during {@code verify}, then
+ * this fixture skips and prints why. On an empty schema the fixture applies
+ * {@code db/schema.sql} (the same V1 baseline as {@code PostgresConfig.V1__CoreSchema})
+ * and then runs Flyway from baseline 1, matching the other isolated PostgreSQL tests.</p>
  */
 class AlphaRsiStorePgIT {
 
     private static AlphaRsiStore store;
     private static JdbcClient jdbc;
+    private static DriverManagerDataSource adminDs;
+    private static String isolatedSchema;
 
     @BeforeAll
-    static void initPgIfAvailable() {
+    static void initPgIfAvailable() throws Exception {
         String url = System.getProperty("ALPHARSIX_PG_TEST_URL", System.getenv("ALPHARSIX_PG_TEST_URL"));
-        Assumptions.assumeTrue(url != null && !url.isBlank(),
-                "Skipping AlphaRsiStorePgIT: ALPHARSIX_PG_TEST_URL is not configured");
+        if (url == null || url.isBlank()) {
+            String reason = "Skipping AlphaRsiStorePgIT: ALPHARSIX_PG_TEST_URL is not configured. "
+                    + "Set the environment variable or JVM property to a PostgreSQL JDBC URL to run this integration test.";
+            System.out.println(reason);
+            Assumptions.assumeTrue(false, reason);
+        }
         String user = System.getProperty("ALPHARSIX_PG_TEST_USER",
                 System.getenv().getOrDefault("ALPHARSIX_PG_TEST_USER", "postgres"));
         String pass = System.getProperty("ALPHARSIX_PG_TEST_PASS",
                 System.getenv().getOrDefault("ALPHARSIX_PG_TEST_PASS", "postgres"));
 
-        DriverManagerDataSource ds = new DriverManagerDataSource(url, user, pass);
-        Flyway.configure()
+        isolatedSchema = "rsi_it_" + UUID.randomUUID().toString().replace("-", "");
+        adminDs = new DriverManagerDataSource(url, user, pass);
+        try (var conn = adminDs.getConnection(); var stmt = conn.createStatement()) {
+            stmt.execute("CREATE SCHEMA " + isolatedSchema);
+        }
+        String schemaUrl = url + (url.contains("?") ? "&" : "?") + "currentSchema=" + isolatedSchema;
+        DriverManagerDataSource ds = new DriverManagerDataSource(schemaUrl, user, pass);
+        try (var conn = ds.getConnection()) {
+            ScriptUtils.executeSqlScript(conn, new ClassPathResource("db/schema.sql"));
+        }
+        Flyway flyway = Flyway.configure()
                 .dataSource(ds)
+                .defaultSchema(isolatedSchema)
                 .locations("classpath:db/migration")
                 .baselineOnMigrate(true)
                 .baselineVersion("1")
-                .load()
-                .migrate();
+                .load();
+        flyway.migrate();
+        String latest = FlywayMigrationVersions.latestVersion();
+        String current = flyway.info().current().getVersion().getVersion();
+        if (!latest.equals(current)) {
+            throw new IllegalStateException("Flyway current version " + current
+                    + " does not match latest migration file version " + latest);
+        }
 
         jdbc = JdbcClient.create(ds);
         TransactionTemplate txTemplate = new TransactionTemplate(new DataSourceTransactionManager(ds));
@@ -67,6 +96,16 @@ class AlphaRsiStorePgIT {
         when(txProvider.getIfAvailable()).thenReturn(txTemplate);
 
         store = new AlphaRsiStore(jdbcProvider, txProvider);
+    }
+
+    @AfterAll
+    static void dropIsolatedSchema() throws Exception {
+        if (adminDs == null || isolatedSchema == null) {
+            return;
+        }
+        try (var conn = adminDs.getConnection(); var stmt = conn.createStatement()) {
+            stmt.execute("DROP SCHEMA IF EXISTS " + isolatedSchema + " CASCADE");
+        }
     }
 
     @Test
