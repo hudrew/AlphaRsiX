@@ -95,6 +95,13 @@
       <el-empty v-else description="暂无进化战役，请先在「① 策略资产与选参」登记 EA 策略并识别参数后点击「新建战役」" />
     </el-card>
 
+    <!-- Multi-Timeframe Comparison of Sibling Campaigns for Same Frozen Version -->
+    <MultiTfComparisonCard
+      :campaigns="store.campaigns"
+      :selected-campaign="selectedCampaign"
+      @select="selectCampaignById"
+    />
+
     <!-- Frozen Policy & Split Snapshot of Selected Campaign -->
     <el-card v-if="selectedCampaign" shadow="never">
       <template #header>
@@ -333,6 +340,7 @@ import type {
 } from '@/types/alphaRsi';
 import CreateCampaignDialog from './CreateCampaignDialog.vue';
 import HarnessPipelineStepper from './HarnessPipelineStepper.vue';
+import MultiTfComparisonCard from './MultiTfComparisonCard.vue';
 import TrialDiffDrawer from './TrialDiffDrawer.vue';
 
 const props = defineProps<{
@@ -683,6 +691,11 @@ function onSelectCampaign(row: CampaignRecord | null): void {
     trials.value = [];
     memories.value = [];
   }
+}
+
+function selectCampaignById(campaignId: string): void {
+  const found = store.campaigns.find((c) => c.campaignId === campaignId) ?? null;
+  onSelectCampaign(found);
 }
 
 function openCreateDialog(): void {
