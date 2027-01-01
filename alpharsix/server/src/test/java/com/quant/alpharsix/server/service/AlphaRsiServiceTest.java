@@ -732,7 +732,12 @@ class AlphaRsiServiceTest {
                 org.mockito.ArgumentMatchers.anyList(),
                 org.mockito.ArgumentMatchers.eq(gen1Set),
                 org.mockito.ArgumentMatchers.eq(""),
-                org.mockito.ArgumentMatchers.eq("")
+                org.mockito.ArgumentMatchers.eq(""),
+                org.mockito.ArgumentMatchers.eq(camp.timeframe()),
+                org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any()
         );
         orch.shutdownOrchestrator();
     }
@@ -1110,7 +1115,12 @@ class AlphaRsiServiceTest {
                 org.mockito.ArgumentMatchers.anyList(),
                 org.mockito.ArgumentMatchers.eq(validArt),
                 org.mockito.ArgumentMatchers.eq(""),
-                org.mockito.ArgumentMatchers.eq("")
+                org.mockito.ArgumentMatchers.eq(""),
+                org.mockito.ArgumentMatchers.eq(campA.timeframe()),
+                org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any()
         );
 
         // 10. LEGACY_UNVERIFIED campaign must fail-closed on execution (read-only audit only)

@@ -85,6 +85,11 @@ public class AlphaRsiPromotionService {
             AlphaRsiDtos.CandidatePromotionRecord promo = store.getPromotion(trimmedPromoId);
             AlphaRsiDtos.EaProfileRecord dispatchProfile = null;
             AlphaRsiDtos.TrialRecord dispatchTrial = null;
+            String holdoutTimeframe = null;
+            Integer holdoutExecutionMode = null;
+            Integer holdoutSpread = null;
+            Double holdoutDeposit = null;
+            String holdoutLeverage = null;
             boolean shouldDispatchMt5 = promo != null
                     && portalContext != null
                     && portalContext.getMt5BacktestService() != null;
@@ -123,6 +128,14 @@ public class AlphaRsiPromotionService {
                         throw new BizException(ErrorCode.BAD_REQUEST,
                                 "红线拦截：EA Profile 品种 (" + dispatchProfile.symbol() + ") 与候选策略品种 (" + promo.symbol() + ") 不一致，拒绝消耗 HOLDOUT 槽位");
                     }
+                    AlphaRsiDtos.CampaignRecord dispatchCampaign = dispatchTrial.campaignId() != null
+                            ? store.getCampaign(dispatchTrial.campaignId()) : null;
+                    holdoutTimeframe = resolveFrozenHoldoutTimeframe(dispatchCampaign, dispatchProfile);
+                    var frozenExec = resolveFrozenHoldoutExecution(dispatchCampaign);
+                    holdoutExecutionMode = frozenExec.executionMode();
+                    holdoutSpread = frozenExec.spread();
+                    holdoutDeposit = frozenExec.deposit();
+                    holdoutLeverage = frozenExec.leverage();
                 }
             }
             AlphaRsiDtos.HoldoutSlotRecord consumed = store.consumeHoldoutSlot(trimmedSlotId, trimmedPromoId, now);
@@ -163,7 +176,12 @@ public class AlphaRsiPromotionService {
                             dispatchProfile.coreFiles(),
                             holdoutSetContent,
                             holdoutSlotRel,
-                            holdoutSlotSource
+                            holdoutSlotSource,
+                            holdoutTimeframe,
+                            holdoutExecutionMode,
+                            holdoutSpread,
+                            holdoutDeposit,
+                            holdoutLeverage
                     );
                 }
             }
@@ -398,6 +416,12 @@ public class AlphaRsiPromotionService {
                     ? store.getStrategyVersion(profile.activeVersionId())
                     : null;
             Map<String, Object> frozenSnap = ver != null ? AlphaRsiPolicyGuard.buildFrozenProfileSnapshot(ver) : null;
+            String retrainTimeframe = ver != null && ver.defaultTimeframe() != null && !ver.defaultTimeframe().isBlank()
+                    ? ver.defaultTimeframe() : "M15";
+            if (frozenSnap != null) {
+                frozenSnap.put("timeframe", retrainTimeframe);
+                freezeTesterExecutionSettings(frozenSnap);
+            }
             AlphaRsiDtos.CampaignRecord queued = new AlphaRsiDtos.CampaignRecord(
                     campId,
                     "[Auto-Retrain] " + promo.symbol() + " (" + drift.driftId() + ")",
@@ -434,7 +458,11 @@ public class AlphaRsiPromotionService {
                     ver != null ? ver.baseSetSha256() : null,
                     ver != null ? ver.searchSpaceSha256() : null,
                     null,
-                    false
+                    false,
+                    retrainTimeframe,
+                    List.of(),
+                    null,
+                    "AUTO"
             );
             store.upsertCampaign(queued);
             log.info("Queued offline α-Rsi retrain campaign {} for profile {} after RETIRE_SUGGESTED drift {}",
@@ -720,5 +748,104 @@ public class AlphaRsiPromotionService {
         );
     }
 
+    private String resolveFrozenHoldoutTimeframe(
+            AlphaRsiDtos.CampaignRecord campaign,
+            AlphaRsiDtos.EaProfileRecord profile) {
+        String timeframe = firstNonBlank(
+                campaign != null ? campaign.timeframe() : null,
+                snapshotString(campaign, "timeframe"),
+                snapshotString(campaign, "defaultTimeframe"),
+                profile != null ? profile.defaultTimeframe() : null
+        );
+        if (timeframe == null) {
+            throw new BizException(ErrorCode.BAD_REQUEST,
+                    "红线拦截：冻结战役缺少周期，拒绝派发 HOLDOUT 盲测，禁止回退到写死的 M1");
+        }
+        return AlphaRsiPolicyGuard.normalizeTimeframe(timeframe, null);
+    }
 
+    private HoldoutExecutionSettings resolveFrozenHoldoutExecution(AlphaRsiDtos.CampaignRecord campaign) {
+        Integer executionMode = snapshotInt(campaign, "testerExecutionMode");
+        Integer spread = snapshotInt(campaign, "testerSpread");
+        Double deposit = snapshotDouble(campaign, "testerDeposit");
+        String leverage = snapshotString(campaign, "testerLeverage");
+        if (executionMode != null && spread != null && deposit != null && leverage != null && !leverage.isBlank()) {
+            return new HoldoutExecutionSettings(executionMode, spread, deposit, leverage);
+        }
+        var mt5 = portalContext != null ? portalContext.getMt5BacktestService() : null;
+        var defaults = mt5 != null && mt5.getConfig() != null ? mt5.getConfig().getDefaults() : null;
+        if (defaults != null) {
+            return new HoldoutExecutionSettings(
+                    executionMode != null ? executionMode : defaults.getExecutionMode(),
+                    spread != null ? spread : defaults.getSpread(),
+                    deposit != null ? deposit : defaults.getDeposit(),
+                    leverage != null && !leverage.isBlank() ? leverage : defaults.getLeverage()
+            );
+        }
+        return new HoldoutExecutionSettings(executionMode, spread, deposit, leverage);
+    }
+
+    private void freezeTesterExecutionSettings(Map<String, Object> frozenSnapshot) {
+        if (frozenSnapshot == null || portalContext == null || portalContext.getMt5BacktestService() == null) {
+            return;
+        }
+        var cfg = portalContext.getMt5BacktestService().getConfig();
+        if (cfg == null || cfg.getDefaults() == null) {
+            return;
+        }
+        var defaults = cfg.getDefaults();
+        frozenSnapshot.put("testerExecutionMode", defaults.getExecutionMode());
+        frozenSnapshot.put("testerSpread", defaults.getSpread());
+        frozenSnapshot.put("testerDeposit", defaults.getDeposit());
+        frozenSnapshot.put("testerLeverage", defaults.getLeverage());
+    }
+
+    private static String snapshotString(AlphaRsiDtos.CampaignRecord campaign, String key) {
+        if (campaign == null || campaign.frozenProfileSnapshot() == null) {
+            return null;
+        }
+        Object value = campaign.frozenProfileSnapshot().get(key);
+        return value instanceof String s && !s.isBlank() ? s : null;
+    }
+
+    private static Integer snapshotInt(AlphaRsiDtos.CampaignRecord campaign, String key) {
+        if (campaign == null || campaign.frozenProfileSnapshot() == null) {
+            return null;
+        }
+        Object value = campaign.frozenProfileSnapshot().get(key);
+        if (value instanceof Number n) {
+            return n.intValue();
+        }
+        return null;
+    }
+
+    private static Double snapshotDouble(AlphaRsiDtos.CampaignRecord campaign, String key) {
+        if (campaign == null || campaign.frozenProfileSnapshot() == null) {
+            return null;
+        }
+        Object value = campaign.frozenProfileSnapshot().get(key);
+        if (value instanceof Number n) {
+            return n.doubleValue();
+        }
+        return null;
+    }
+
+    private static String firstNonBlank(String... values) {
+        if (values == null) {
+            return null;
+        }
+        for (String value : values) {
+            if (value != null && !value.isBlank()) {
+                return value.trim();
+            }
+        }
+        return null;
+    }
+
+    private record HoldoutExecutionSettings(
+            Integer executionMode,
+            Integer spread,
+            Double deposit,
+            String leverage
+    ) {}
 }
