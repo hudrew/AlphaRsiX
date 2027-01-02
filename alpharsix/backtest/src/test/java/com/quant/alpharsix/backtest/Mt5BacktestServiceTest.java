@@ -327,7 +327,7 @@ class Mt5BacktestServiceTest {
     }
 
     @Test
-    void alphaRsiEvolutionAcceptsCompletedProgressAndHoldoutPreservesTimeframe(@TempDir Path dir) {
+    void alphaRsiEvolutionAcceptsCompletedProgressAndHoldoutPreservesTimeframe(@TempDir Path dir) throws Exception {
         try (var service = new Mt5BacktestService(dir.resolve("mt5.yaml"), dir.resolve("output"), null, null)) {
             var evo = service.enqueueAlphaRsiJob(
                     "camp_1", "TestEA", "AlphaRsi/Core/AlphaRsiMain.mq5", "XAUUSD",
@@ -345,6 +345,16 @@ class Mt5BacktestServiceTest {
                     "InpA=1\n", "", "", "H1");
             assertEquals("H1", ho.timeframe);
             assertTrue(ho.name.contains("H1"));
+            assertTrue(ho.jobId.startsWith("mt5ho_"));
+
+            service.pollNextJobForAgent("agent-ho");
+            var hoComplete = service.completeJobFromAgent(ho.jobId, Map.of(
+                    "agentId", "agent-ho",
+                    "files", List.of(original("REPORT", "holdout.htm", SAMPLE_EN_HTML.getBytes(StandardCharsets.UTF_8)))));
+            assertEquals(true, hoComplete.get("ok"));
+            assertEquals("COMPLETED", ho.status);
+            assertNotNull(ho.archiveId);
+            assertFalse(ho.archiveId.isBlank());
         }
     }
 }

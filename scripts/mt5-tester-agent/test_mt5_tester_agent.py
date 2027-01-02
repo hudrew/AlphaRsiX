@@ -383,6 +383,66 @@ class AlphaRsiP0CContractTest(unittest.TestCase):
             self.assertEqual("FAILED", body["status"])
             self.assertIn("Receipt upload failed", body["error"])
 
+    def test_alpha_rsi_holdout_uses_ex5_and_portable_flag(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tester_dir = root / "portable"
+            dropbox_dir = root / "dropbox"
+            ea_root = tester_dir / "MQL5" / "Experts" / "AlphaRsi"
+            (ea_root / "Core").mkdir(parents=True)
+            terminal = tester_dir / "terminal64.exe"
+            terminal.touch()
+            (ea_root / "Core" / "AlphaRsiMain.mq5").write_text("// core\n", encoding="utf-8")
+
+            report_file = tester_dir / "mr_bt_ho-1.htm"
+            report_file.write_text("<html>ok</html>", encoding="utf-8")
+
+            captured_cmd = []
+            captured_ini = []
+
+            class FakeProc:
+                returncode = 0
+
+                def poll(self):
+                    return 0
+
+            def fake_popen(cmd, *args, **kwargs):
+                captured_cmd.append(list(cmd))
+                for arg in cmd:
+                    if arg.startswith("/config:"):
+                        ini_p = agent.from_user_path(arg[len("/config:"):])
+                        if ini_p.is_file():
+                            captured_ini.append(ini_p.read_text(encoding="utf-8"))
+                return FakeProc()
+
+            api = Mock()
+            api.post_json.return_value = {"status": "RUNNING", "ok": True}
+            job = {
+                "jobId": "ho-1",
+                "jobType": "ALPHA_RSI_HOLDOUT",
+                "agentId": "agent-ho",
+                "eaPath": "AlphaRsi/Core/AlphaRsiMain.mq5",
+                "coreFiles": ["Core/AlphaRsiMain.mq5"],
+                "symbol": "XAUUSD.s",
+                "timeframe": "M15",
+                "fromDate": "2026.12.26",
+                "toDate": "2026.12.30",
+                "model": 4,
+            }
+            with (
+                patch.object(agent, "get_default_dropbox_dir", return_value=dropbox_dir),
+                patch.object(agent.subprocess, "Popen", side_effect=fake_popen),
+                patch.object(agent, "log"),
+            ):
+                agent.run_mt5_backtest_job(api, job, "InpFastPeriod=10\n", terminal, tester_dir)
+
+            terminal_cmds = [c for c in captured_cmd if c and c[0] == str(terminal)]
+            self.assertEqual(1, len(terminal_cmds))
+            self.assertIn("/portable", terminal_cmds[0])
+            self.assertEqual(1, len(captured_ini))
+            self.assertIn("Expert=AlphaRsi\\Core\\AlphaRsiMain.ex5", captured_ini[0])
+            self.assertNotIn("Expert=AlphaRsi\\Core\\AlphaRsiMain.mq5", captured_ini[0])
+
 
 if __name__ == "__main__":
     unittest.main()

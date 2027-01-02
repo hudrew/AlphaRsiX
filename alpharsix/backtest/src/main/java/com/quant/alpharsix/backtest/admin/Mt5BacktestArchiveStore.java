@@ -557,7 +557,7 @@ final class Mt5BacktestArchiveStore {
     }
 
     void removeUnreferencedJobFiles(String jobId) {
-        if (jobId != null && jobId.matches("mt5bt_[a-z0-9]+_[a-f0-9]{4}") && !isJobTracked.test(jobId)
+        if (jobId != null && jobId.matches("mt5(?:bt|ho)_[a-z0-9]+_[a-f0-9]{4}") && !isJobTracked.test(jobId)
                 && archiveIndex.values().stream().noneMatch(archive -> jobId.equals(archive.jobId))) {
             deleteDirectoryQuietly(jobFiles.directory(jobId));
         }

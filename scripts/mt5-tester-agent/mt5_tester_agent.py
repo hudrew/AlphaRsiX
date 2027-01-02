@@ -619,6 +619,8 @@ def run_mt5_backtest_job(
         ea_path = str(job.get("eaPath") or job.get("eaName") or "").replace("/", "\\")
         if ea_path.lower().startswith("experts\\"):
             ea_path = ea_path[len("experts\\"):]
+        if ea_path.lower().endswith(".mq5"):
+            ea_path = ea_path[:-4] + ".ex5"
 
         ini_lines = [
             "[Tester]",
@@ -662,7 +664,16 @@ def run_mt5_backtest_job(
             cleanup = True
             return
 
-        proc = subprocess.Popen([str(terminal_path), f"/config:{win_ini_arg}"])
+        is_portable_mode = (
+            job_type == "ALPHA_RSI_HOLDOUT"
+            or bool(job.get("portableTesterDir"))
+            or (data_dir is not None and data_dir.resolve() == terminal_path.parent.resolve())
+        )
+        cmd = [str(terminal_path)]
+        if is_portable_mode:
+            cmd.append("/portable")
+        cmd.append(f"/config:{win_ini_arg}")
+        proc = subprocess.Popen(cmd)
         progress_due = 0.0
         while proc.poll() is None:
             now = time.monotonic()

@@ -37,7 +37,7 @@ final class Mt5BacktestJobFiles {
     }
 
     Path directory(String jobId) {
-        if (!jobId.matches("mt5bt_[a-z0-9]+_[a-f0-9]{4}")) {
+        if (jobId == null || !jobId.matches("mt5(?:bt|ho)_[a-z0-9]+_[a-f0-9]{4}")) {
             throw new IllegalArgumentException("无效回测任务 ID");
         }
         return root.resolve(jobId);
