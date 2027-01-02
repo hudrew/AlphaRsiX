@@ -304,8 +304,11 @@ export const useAlpharsixStore = defineStore('alpharsix', () => {
     }
   }
 
+  let ssePollTick = 0;
+
   function setLivePollSec(sec: number) {
     livePollSec.value = sec;
+    ssePollTick = 0;
     if (liveTimer !== null) {
       clearInterval(liveTimer);
       liveTimer = null;
@@ -313,6 +316,13 @@ export const useAlpharsixStore = defineStore('alpharsix', () => {
     if (sec > 0) {
       liveTimer = window.setInterval(() => {
         if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+        // Throttle redundant manifest polls while SSE is healthy (4x interval heartbeat).
+        if (sseConnected.value && !liveDatasetRefreshFailed.value) {
+          ssePollTick = (ssePollTick + 1) % 4;
+          if (ssePollTick !== 0) return;
+        } else {
+          ssePollTick = 0;
+        }
         checkLiveUpdatesSilently();
       }, sec * 1000);
     }
@@ -552,9 +562,8 @@ export const useAlpharsixStore = defineStore('alpharsix', () => {
 
   async function bootstrap() {
     await refreshSystemStatus();
-    await alertModule.refreshAlertConfig();
     await Promise.all([
-      refreshActiveDataset(),
+      alertModule.refreshAlertConfig().then(() => refreshActiveDataset()),
       refreshRunsAndTasks(),
       refreshInstruments(),
       macroCalendarModule.refreshCalendarEvents(),

@@ -207,7 +207,9 @@ class ControlPlaneIntegrationTest {
                 Set<String> expected = lines.lines().collect(Collectors.toCollection(TreeSet::new));
                 expected.addAll(Set.of(
                         "GET /api/runs/{runId}/replay",
-                        "GET /api/ui/preferences", "PUT /api/ui/preferences", "GET /api/forecast/accuracy",
+                        "GET /api/ui/preferences", "PUT /api/ui/preferences",
+                        "GET /api/chart/drawings", "PUT /api/chart/drawings",
+                        "GET /api/forecast/accuracy",
                         "POST /api/mt5/backtest/jobs/{jobId}/what-if", "POST /api/mt5/backtest/portfolio-analysis",
                         "GET /api/news/items", "GET /api/news/sources", "PUT /api/news/sources/{id}",
                         "DELETE /api/news/sources/{id}", "POST /api/news/sources/{id}/test",
@@ -1281,6 +1283,7 @@ class ControlPlaneIntegrationTest {
         JsonNode firstChart = saved.path("chartIndicators");
         assertEquals(10, firstChart.path("overlays").size());
         assertFalse(firstChart.path("overlays").path("ema").asBoolean(true));
+        assertFalse(firstChart.path("overlays").path("vpvr").asBoolean(true));
         assertTrue(firstChart.path("overlays").path("boll").asBoolean());
         assertEquals("ATR", firstChart.path("subMode").asText());
         assertEquals(120, firstChart.path("candleWindow").asInt());
@@ -1294,7 +1297,7 @@ class ControlPlaneIntegrationTest {
         assertTrue(updated.path("configured").asBoolean());
         assertEquals("/matrix", updated.path("favoriteMenus").get(0).asText());
         assertEquals(0, updated.path("chartIndicators").path("candleWindow").asInt(-1));
-        assertEquals("MACD", updated.path("chartIndicators").path("subMode").asText());
+        assertEquals("NONE", updated.path("chartIndicators").path("subMode").asText());
 
         String beforeInvalidUpdate = Files.readString(file);
         for (String invalid : List.of("{}", "[]", "{\"favoriteMenus\":null,\"chartIndicators\":null}",
@@ -1303,7 +1306,14 @@ class ControlPlaneIntegrationTest {
                 "{\"chartIndicators\":{\"subMode\":\"UNKNOWN\"}}",
                 "{\"chartIndicators\":{\"candleWindow\":999}}",
                 "{\"chartIndicators\":{\"candleWindow\":\"60\"}}",
-                "{\"chartIndicators\":{\"candleWindow\":60.5}}")) {
+                "{\"chartIndicators\":{\"candleWindow\":60.5}}",
+                "{\"chartPresets\":\"bad\"}",
+                "{\"chartPresets\":[{\"id\":\"\",\"name\":\"x\",\"prefs\":{}}]}",
+                "{\"chartPresets\":[{\"id\":\"p1\",\"name\":\" \",\"prefs\":{}}]}",
+                "{\"chartPresets\":[{\"id\":\"p1\",\"name\":\"bad\",\"prefs\":{\"subMode\":\"INVALID\"}}]}",
+                "{\"chartPresets\":[" + java.util.stream.IntStream.rangeClosed(1, 9)
+                        .mapToObj(i -> "{\"id\":\"p" + i + "\",\"name\":\"T" + i + "\",\"prefs\":{}}")
+                        .collect(Collectors.joining(",")) + "]}")) {
             HttpResponse<String> bad = putUiPreferences(invalid);
             assertEquals(400, bad.statusCode(), bad.body());
             assertEquals(20002, json(bad).path("code").asInt(), bad.body());
@@ -1322,6 +1332,16 @@ class ControlPlaneIntegrationTest {
         HttpResponse<String> read = http.send(request("/api/ui/preferences").GET().build(),
                 HttpResponse.BodyHandlers.ofString());
         assertEquals(firstChart, json(read).path("data").path("chartIndicators"), read.body());
+
+        HttpResponse<String> presetsSaved = putUiPreferences("""
+                {"chartPresets":[{"id":"gold-scalp","name":"黄金短线","prefs":{"overlays":{"vpvr":true,"keyLevels":true},"subMode":"ATR","candleWindow":60}}]}
+                """);
+        assertEquals(200, presetsSaved.statusCode(), presetsSaved.body());
+        var presetsData = json(presetsSaved).path("data").path("chartPresets");
+        assertEquals(1, presetsData.size());
+        assertEquals("gold-scalp", presetsData.get(0).path("id").asText());
+        assertEquals("ATR", presetsData.get(0).path("prefs").path("subMode").asText());
+        assertEquals(firstChart, json(presetsSaved).path("data").path("chartIndicators"));
 
         var favorites = http.sendAsync(uiPreferencesUpdate("{\"favoriteMenus\":[] ," +
                 "\"chartIndicators\":null}"), HttpResponse.BodyHandlers.ofString());
@@ -1344,6 +1364,66 @@ class ControlPlaneIntegrationTest {
     private HttpRequest uiPreferencesUpdate(String body) {
         return request("/api/ui/preferences").header("Content-Type", "application/json")
                 .PUT(HttpRequest.BodyPublishers.ofString(body)).build();
+    }
+
+    @Test
+    void chartDrawingsPersistValidateAndFallbackToJsonFile() throws Exception {
+        HttpResponse<String> initial = http.send(
+                request("/api/chart/drawings?symbol=XAUUSD.s&timeframe=H1").GET().build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, initial.statusCode(), initial.body());
+        var initialData = json(initial).path("data");
+        assertEquals("JSON_FILE", initialData.path("storageBackend").asText());
+        assertTrue(initialData.path("drawings").isEmpty());
+
+        String validBody = """
+                {
+                  "symbol": "XAUUSD.s",
+                  "timeframe": "H1",
+                  "drawings": [
+                    {
+                      "id": "trend-1",
+                      "kind": "trend",
+                      "from": {"timeMs": 1700000000000, "price": 2650.5},
+                      "to": {"timeMs": 1700000060000, "price": 2660.0}
+                    },
+                    {
+                      "id": "fib-1",
+                      "kind": "fib",
+                      "from": {"timeMs": 1700000000000, "price": 2640.0},
+                      "to": {"timeMs": 1700000060000, "price": 2680.0},
+                      "levels": [0, 0.5, 0.618, 1]
+                    }
+                  ]
+                }
+                """;
+        HttpResponse<String> saved = http.send(
+                request("/api/chart/drawings").header("Content-Type", "application/json")
+                        .PUT(HttpRequest.BodyPublishers.ofString(validBody)).build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, saved.statusCode(), saved.body());
+        assertTrue(json(saved).path("data").path("saved").asBoolean());
+        assertEquals(2, json(saved).path("data").path("drawings").size());
+
+        HttpResponse<String> reloaded = http.send(
+                request("/api/chart/drawings?symbol=XAUUSD.s&timeframe=H1").GET().build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, reloaded.statusCode(), reloaded.body());
+        assertEquals(2, json(reloaded).path("data").path("drawings").size());
+        assertEquals("fib-1", json(reloaded).path("data").path("drawings").get(1).path("id").asText());
+
+        for (String invalid : List.of(
+                "[]",
+                "{\"symbol\":\"bad/sym\",\"timeframe\":\"H1\",\"drawings\":[]}",
+                "{\"symbol\":\"XAUUSD.s\",\"timeframe\":\"H1\",\"drawings\":[{\"id\":\"dup\",\"kind\":\"trend\",\"from\":{\"timeMs\":1000,\"price\":10},\"to\":{\"timeMs\":2000,\"price\":11}},{\"id\":\"dup\",\"kind\":\"trend\",\"from\":{\"timeMs\":1000,\"price\":10},\"to\":{\"timeMs\":2000,\"price\":12}}]}",
+                "{\"symbol\":\"XAUUSD.s\",\"timeframe\":\"H1\",\"drawings\":[{\"id\":\"f1\",\"kind\":\"fib\",\"from\":{\"timeMs\":1000,\"price\":10},\"to\":{\"timeMs\":2000,\"price\":10},\"levels\":[0.5]}]}")) {
+            HttpResponse<String> bad = http.send(
+                    request("/api/chart/drawings").header("Content-Type", "application/json")
+                            .PUT(HttpRequest.BodyPublishers.ofString(invalid)).build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertEquals(400, bad.statusCode(), bad.body());
+            assertEquals(20002, json(bad).path("code").asInt(), bad.body());
+        }
     }
 
 }

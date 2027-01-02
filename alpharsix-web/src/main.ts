@@ -1,8 +1,8 @@
 import { createApp } from 'vue';
 import { createPinia } from 'pinia';
-import ElementPlus from 'element-plus';
 import 'element-plus/dist/index.css';
 import 'element-plus/theme-chalk/dark/css-vars.css';
+import { installElementPlus } from './config/elementPlusRegistry';
 import { ICON_REGISTRY } from './config/iconRegistry';
 import App from './App.vue';
 import router from './router';
@@ -17,5 +17,5 @@ for (const [key, component] of Object.entries(ICON_REGISTRY)) {
 }
 app.use(createPinia());
 app.use(router);
-app.use(ElementPlus);
+installElementPlus(app);
 app.mount('#app');

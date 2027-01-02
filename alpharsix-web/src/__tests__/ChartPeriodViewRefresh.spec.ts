@@ -52,7 +52,7 @@ it('keeps the same-scope chart and honest batch label through failed refresh; re
   expect(wrapper.get('[role=status]').text()).toContain('仍显示上次');
 
   m.fetch.mockResolvedValueOnce(payload('b',candles(15,2010,1)));
-  await wrapper.find('button').trigger('click');
+  await wrapper.findAll('button').find(b => b.text() === '重新读取')!.trigger('click');
   await flushPromises();
   expect(wrapper.get('.period-details').text()).toContain('2010.00');
   expect(wrapper.text()).toContain('2026-01-07 10:00');
@@ -82,6 +82,20 @@ it('rejects a closure calendar with unknown publication, symbol, source or sessi
     {kind:'NEWS_EVENT'},{availableAtUtcMs:t+1},{closedDateKeys:['2025-02-29']},{calendarVersion:''}]) {
     expect(approvedChartClosedDateKeys({...calendar,...bad},scope).size).toBe(0);
   }
+});
+
+it('defaults to 0 overlay series and only computes/adds lines when toggled on', async () => {
+  m.fetch.mockResolvedValueOnce(payload('one', candles(25, 2000)));
+  wrapper = open('one');
+  await flushPromises();
+  expect(m.set.mock.lastCall?.[0].series.map((s: { type: string }) => s.type)).toEqual(['candlestick']);
+
+  const emaBtn = wrapper.findAll('button').find((b) => b.text().includes('EMA 20/50/200'))!;
+  await emaBtn.trigger('click');
+  await flushPromises();
+  const names = m.set.mock.lastCall?.[0].series.map((s: { name: string }) => s.name);
+  expect(names).toContain('EMA20');
+  expect(names).not.toContain('Donchian 20 上沿');
 });
 
 it('only completes a holiday week with a same-batch full-session closure declaration', async () => {

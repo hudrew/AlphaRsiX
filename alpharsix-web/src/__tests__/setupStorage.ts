@@ -1,6 +1,6 @@
 import { config } from '@vue/test-utils';
 import type { App, Plugin } from 'vue';
-import ElementPlus from 'element-plus';
+import { installElementPlus } from '@/config/elementPlusRegistry';
 import { ICON_REGISTRY } from '@/config/iconRegistry';
 
 function createMemoryStorage(): Storage {
@@ -35,9 +35,7 @@ if (typeof window !== 'undefined' && typeof window.localStorage?.clear !== 'func
 
 const elementPlusOncePlugin: Plugin = {
   install(app: App) {
-    if (!app.component('ElButton')) {
-      ElementPlus.install?.(app);
-    }
+    installElementPlus(app);
     for (const [name, comp] of Object.entries(ICON_REGISTRY)) {
       if (!app.component(name)) {
         app.component(name, comp);

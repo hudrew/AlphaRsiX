@@ -32,9 +32,9 @@ describe('stores/favoriteMenuStore', () => {
     expect(store.favoriteLeaves.map((l) => l.label)).toEqual([
       'K 线复盘',
       '状态矩阵',
-      '策略与持仓',
-      '实时消息流',
-      '回测存档库',
+      '实盘终端',
+      '预警中心',
+      '策略回测',
     ]);
   });
 
@@ -120,6 +120,24 @@ describe('stores/favoriteMenuStore', () => {
       keys: ['/indicators?tab=radar', '/chart'],
     });
 
+    // Legacy server keys normalize cleanly to canonical leaf keys
+    fetchMock.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          code: 0,
+          message: 'ok',
+          timestamp: Date.now(),
+          data: {
+            configured: true,
+            favoriteMenus: ['/mt5-trading?tab=control', '/alerts?tab=history', '/indicators?tab=radar'],
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+    expect(await store.loadFromServer()).toBe(true);
+    expect(store.favoriteKeys).toEqual(['/mt5-trading', '/alerts', '/indicators?tab=radar']);
+
     // Respect intentional empty list once configured on server
     fetchMock.mockResolvedValueOnce(
       new Response(
@@ -162,15 +180,15 @@ describe('stores/favoriteMenuStore', () => {
       '/api/ui/preferences',
       expect.objectContaining({
         method: 'PUT',
-        body: JSON.stringify({ favoriteMenus: ['/chart', '/alerts?tab=history'] }),
+        body: JSON.stringify({ favoriteMenus: ['/chart', '/alerts'] }),
       })
     );
-    expect(store.favoriteKeys).toEqual(['/chart', '/alerts?tab=history']);
+    expect(store.favoriteKeys).toEqual(['/chart', '/alerts']);
 
     fetchMock.mockRejectedValueOnce(new Error('Network offline'));
     const errRes = await store.saveFavorites(['/matrix?tab=matrix']);
     expect(errRes.savedToServer).toBe(false);
     expect(errRes.error).toContain('Network offline');
-    expect(store.favoriteKeys).toEqual(['/matrix?tab=matrix']);
+    expect(store.favoriteKeys).toEqual(['/matrix']);
   });
 });

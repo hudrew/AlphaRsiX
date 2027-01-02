@@ -12,17 +12,6 @@
       </div>
     </div>
 
-    <div v-if="!collapsed" class="aside-search">
-      <el-input
-        :model-value="menuFilter"
-        size="small"
-        clearable
-        placeholder="筛选菜单..."
-        prefix-icon="Search"
-        @update:model-value="(v: string) => $emit('update:menuFilter', v)"
-      />
-    </div>
-
     <div class="aside-nav" :class="{ 'has-fav-gear': showFavoriteGear }" aria-label="主导航">
       <button
         v-if="showFavoriteGear"
@@ -45,7 +34,6 @@
       >
         <!-- TOP-LEVEL FAVORITES SUB-MENU (ABOVE OVERVIEW) -->
         <el-sub-menu
-          v-if="!menuFilter.trim()"
           :index="FAV_SUBMENU_INDEX"
           popper-class="fav-menu-popper"
           class="fav-sub-menu"
@@ -71,11 +59,11 @@
             <el-icon class="fav-leaf-icon"><component :is="leaf.icon" /></el-icon>
             <span class="menu-item-text">{{ leaf.label }}</span>
             <span
-              v-if="leaf.badgeKey && getBadge(leaf.badgeKey) > 0"
+              v-if="getLeafBadgeCount(leaf) > 0"
               class="menu-badge mono"
-              :class="leaf.badgeTone || 'primary'"
+              :class="getLeafBadgeTone(leaf)"
             >
-              {{ formatBadge(getBadge(leaf.badgeKey)) }}
+              {{ formatBadge(getLeafBadgeCount(leaf)) }}
             </span>
           </el-menu-item>
 
@@ -84,12 +72,19 @@
           </div>
         </el-sub-menu>
 
-        <template v-for="domain in filteredMenuTree" :key="domain.key">
-          <!-- Single-level direct entry (Overview) -->
+        <template v-for="domain in menuTree" :key="domain.key">
+          <!-- Level 1: Direct entry (Overview, α-Rsi 自进化, 预警中心) -->
           <el-menu-item v-if="domain.leaf" :index="domain.leaf.key">
             <el-icon><component :is="domain.leaf.icon" /></el-icon>
             <template #title>
               <span class="menu-item-text">{{ domain.leaf.label }}</span>
+              <span
+                v-if="!collapsed && getLeafBadgeCount(domain.leaf) > 0"
+                class="menu-badge mono"
+                :class="getLeafBadgeTone(domain.leaf)"
+              >
+                {{ formatBadge(getLeafBadgeCount(domain.leaf)) }}
+              </span>
             </template>
           </el-menu-item>
 
@@ -116,15 +111,15 @@
               <el-icon class="branch-icon"><component :is="leaf.icon" /></el-icon>
               <span class="menu-item-text">{{ leaf.label }}</span>
               <span
-                v-if="leaf.badgeKey && getBadge(leaf.badgeKey) > 0"
+                v-if="getLeafBadgeCount(leaf) > 0"
                 class="menu-badge mono"
-                :class="leaf.badgeTone || 'primary'"
+                :class="getLeafBadgeTone(leaf)"
               >
-                {{ formatBadge(getBadge(leaf.badgeKey)) }}
+                {{ formatBadge(getLeafBadgeCount(leaf)) }}
               </span>
             </el-menu-item>
 
-            <!-- Level 2: Functional Module -->
+            <!-- Level 2: Functional Module (3-level domain only: 系统设置) -->
             <el-sub-menu
               v-for="branch in domain.branches || []"
               :key="branch.key"
@@ -144,11 +139,11 @@
                 <span class="leaf-dot" />
                 <span class="menu-item-text">{{ leaf.label }}</span>
                 <span
-                  v-if="leaf.badgeKey && getBadge(leaf.badgeKey) > 0"
+                  v-if="getLeafBadgeCount(leaf) > 0"
                   class="menu-badge mono"
-                  :class="leaf.badgeTone || 'primary'"
+                  :class="getLeafBadgeTone(leaf)"
                 >
-                  {{ formatBadge(getBadge(leaf.badgeKey)) }}
+                  {{ formatBadge(getLeafBadgeCount(leaf)) }}
                 </span>
               </el-menu-item>
             </el-sub-menu>
@@ -164,7 +159,7 @@
           {{ apiOnline ? `API 在线 · Java ${javaVersion}` : '离线静态模式' }}
         </span>
       </div>
-      <div v-if="!collapsed" class="aside-clock mono">{{ utcClock }}</div>
+      <UtcClock v-if="!collapsed" :override-text="utcClock" />
     </div>
   </el-aside>
 </template>
@@ -173,58 +168,79 @@
 import { computed } from 'vue';
 import { FAV_SUBMENU_INDEX, toFavMenuIndex } from '@/stores/favoriteMenuStore';
 import type { MenuBadgeKey, MenuDomain, MenuLeaf } from '@/config/adminMenu';
+import UtcClock from '@/components/layout/UtcClock.vue';
 
 const props = defineProps<{
   collapsed: boolean;
-  menuFilter: string;
   activeMenuKey: string;
   openMenuKeys: string[];
-  filteredMenuTree: MenuDomain[];
+  menuTree: MenuDomain[];
   favoriteLeaves: MenuLeaf[];
   badges: Record<MenuBadgeKey, number>;
   apiOnline: boolean;
   javaVersion: string | number;
-  utcClock: string;
+  utcClock?: string;
 }>();
 
 defineEmits<{
-  'update:menuFilter': [value: string];
   'open-favorites': [];
   'go-home': [];
   select: [index: string];
 }>();
 
-const showFavoriteGear = computed(() => !props.collapsed && !props.menuFilter.trim());
+const showFavoriteGear = computed(() => !props.collapsed);
 
 function getBadge(key?: MenuBadgeKey): number {
   if (!key) return 0;
   return props.badges[key] ?? 0;
 }
 
+function getLeafBadges(leaf: MenuLeaf): Array<{ key: MenuBadgeKey; tone: 'danger' | 'primary' }> {
+  const list: Array<{ key: MenuBadgeKey; tone: 'danger' | 'primary' }> = [];
+  if (leaf.badgeKey) {
+    list.push({ key: leaf.badgeKey, tone: leaf.badgeTone || 'primary' });
+  }
+  for (const extra of leaf.extraBadgeKeys || []) {
+    list.push({ key: extra.key, tone: extra.tone || 'primary' });
+  }
+  return list;
+}
+
+function getLeafBadgeCount(leaf: MenuLeaf): number {
+  return getLeafBadges(leaf).reduce((sum, item) => sum + getBadge(item.key), 0);
+}
+
+function getLeafBadgeTone(leaf: MenuLeaf): 'danger' | 'primary' {
+  return getLeafBadges(leaf).some((item) => item.tone === 'danger' && getBadge(item.key) > 0)
+    ? 'danger'
+    : 'primary';
+}
+
 function getDomainLeaves(domain: MenuDomain): MenuLeaf[] {
   return [
+    ...(domain.leaf ? [domain.leaf] : []),
     ...(domain.children || []),
     ...(domain.branches || []).flatMap((b) => b.children)
   ];
 }
 
 function getDomainBadge(domain: MenuDomain): number {
-  return getDomainLeaves(domain).reduce((total, leaf) => total + getBadge(leaf.badgeKey), 0);
+  return getDomainLeaves(domain).reduce((total, leaf) => total + getLeafBadgeCount(leaf), 0);
 }
 
 function getDomainBadgeTone(domain: MenuDomain): 'danger' | 'primary' {
   for (const leaf of getDomainLeaves(domain)) {
-    if (leaf.badgeTone === 'danger' && getBadge(leaf.badgeKey) > 0) return 'danger';
+    if (getLeafBadgeTone(leaf) === 'danger' && getLeafBadgeCount(leaf) > 0) return 'danger';
   }
   return 'primary';
 }
 
 const favoriteBadgeCount = computed(() =>
-  props.favoriteLeaves.reduce((acc, leaf) => acc + getBadge(leaf.badgeKey), 0)
+  props.favoriteLeaves.reduce((acc, leaf) => acc + getLeafBadgeCount(leaf), 0)
 );
 
 const favoriteBadgeTone = computed<'danger' | 'primary'>(() =>
-  props.favoriteLeaves.some((leaf) => leaf.badgeTone === 'danger' && getBadge(leaf.badgeKey) > 0)
+  props.favoriteLeaves.some((leaf) => getLeafBadgeTone(leaf) === 'danger' && getLeafBadgeCount(leaf) > 0)
     ? 'danger'
     : 'primary'
 );
@@ -286,11 +302,6 @@ function formatBadge(n: number): string {
   color: var(--text-tertiary);
   white-space: nowrap;
   margin-top: 1px;
-}
-
-.aside-search {
-  padding: 8px 10px 4px;
-  flex-shrink: 0;
 }
 
 .aside-nav {
@@ -460,11 +471,6 @@ function formatBadge(n: number): string {
   gap: 8px;
   font-size: 11.5px;
   color: var(--text-secondary);
-}
-.aside-clock {
-  font-size: 11px;
-  color: var(--text-tertiary);
-  padding-left: 16px;
 }
 .api-dot {
   width: 8px;

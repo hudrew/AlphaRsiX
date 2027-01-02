@@ -103,6 +103,16 @@ public class AlpharsixPortalContext {
     @Getter private final ConfigHistoryService configHistoryService;
     @Getter private final HotStateStore hotStateStore;
     @Getter private final NotificationConfigService notificationConfigService;
+    private volatile MarketDataPersistenceService marketDataPersistenceService;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setMarketDataPersistenceService(MarketDataPersistenceService marketDataPersistenceService) {
+        this.marketDataPersistenceService = marketDataPersistenceService;
+    }
+
+    public MarketDataPersistenceService getMarketDataPersistenceService() {
+        return marketDataPersistenceService;
+    }
 
     public AlpharsixPortalContext(
             AlpharsixServerProperties properties,
@@ -201,6 +211,11 @@ public class AlpharsixPortalContext {
     private void wireKlineListeners() {
         this.klineDataSourceManager.setSwitchListener((from, to, mode, reason) -> {
             externalDataSourceHub.notifyDataSourceFailoverAsync("KLINE", from, to, mode, reason);
+            if (marketDataPersistenceService != null) {
+                marketDataPersistenceService.recordDataSourceHealth(
+                        "KLINE", to, "FAILOVER_" + (mode == null ? "AUTO" : mode), true, null,
+                        "Switched from " + from + " to " + to + (reason == null || reason.isBlank() ? "" : ": " + reason));
+            }
             publishEvent("DATA_SOURCE_FAILOVER", Map.of(
                     "domain", "KLINE", "from", from, "to", to, "mode", mode, "reason", reason == null ? "" : reason
             ));

@@ -1,19 +1,22 @@
 <template>
   <el-container class="admin-container" :class="{ 'compact-workspace-shell': compactWorkspace }">
-    <!-- 3-LEVEL COLLAPSIBLE ENTERPRISE ADMIN SIDEBAR -->
+    <!-- 1/2/3-LEVEL ADAPTIVE ENTERPRISE ADMIN SIDEBAR -->
+    <div
+      v-if="compactWorkspace && !collapsed"
+      class="mobile-aside-backdrop"
+      aria-hidden="true"
+      @click="collapsed = true"
+    />
     <AdminSidebar
       v-show="!compactWorkspace || !collapsed"
       :collapsed="collapsed"
-      :menu-filter="menuFilter"
       :active-menu-key="activeMenuKey"
       :open-menu-keys="openMenuKeys"
-      :filtered-menu-tree="filteredMenuTree"
+      :menu-tree="ADMIN_MENU_TREE"
       :favorite-leaves="favoriteStore.favoriteLeaves"
       :badges="sidebarBadges"
       :api-online="Boolean(store.apiOnline)"
       :java-version="store.sysStatus?.javaVersion || 25"
-      :utc-clock="utcClock"
-      @update:menu-filter="(v) => (menuFilter = v)"
       @open-favorites="favoriteStore.openDialog()"
       @go-home="router.push('/dashboard')"
       @select="onMenuSelect"
@@ -51,16 +54,20 @@
 
       <el-main class="admin-main">
         <AppErrorBoundary :reset-key="route.fullPath">
-          <router-view />
+          <router-view v-slot="{ Component }">
+            <KeepAlive :include="CACHED_VIEWS" :max="5">
+              <component :is="Component" />
+            </KeepAlive>
+          </router-view>
         </AppErrorBoundary>
       </el-main>
     </el-container>
 
-    <!-- CTRL+K COMMAND PALETTE -->
-    <CommandPalette v-model="cmdOpen" />
+    <!-- CTRL+K COMMAND PALETTE (lazy-mounted on first open) -->
+    <CommandPalette v-if="cmdMounted" v-model="cmdOpen" />
 
-    <!-- FAVORITE MENU CONFIGURATION MODAL -->
-    <FavoriteMenuDialog v-model="favoriteStore.dialogOpen" />
+    <!-- FAVORITE MENU CONFIGURATION MODAL (lazy-mounted on first open) -->
+    <FavoriteMenuDialog v-if="favMounted" v-model="favoriteStore.dialogOpen" />
 
     <!-- GLOBAL MODALS & DRAWERS -->
     <AdminGlobalDrawers />
@@ -68,7 +75,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, onMounted, onUnmounted } from 'vue';
+import { ref, computed, defineAsyncComponent, watch, onMounted, onUnmounted } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useAlpharsixStore } from '@/stores/alpharsixStore';
 import { useAlphaRsiStore } from '@/stores/alphaRsiStore';
@@ -85,15 +92,16 @@ import {
   flattenMenuLeaves,
   resolveActiveMenu,
   type MenuBadgeKey,
-  type MenuDomain,
 } from '@/config/adminMenu';
-import CommandPalette from '@/components/CommandPalette.vue';
-import FavoriteMenuDialog from '@/components/FavoriteMenuDialog.vue';
 import AppErrorBoundary from '@/components/AppErrorBoundary.vue';
 import AdminSidebar from '@/components/layout/AdminSidebar.vue';
 import AdminTopHeader from '@/components/layout/AdminTopHeader.vue';
 import AdminTagsBar, { type VisitedTab } from '@/components/layout/AdminTagsBar.vue';
 import AdminGlobalDrawers from '@/components/layout/AdminGlobalDrawers.vue';
+
+const CommandPalette = defineAsyncComponent(() => import('@/components/CommandPalette.vue'));
+const FavoriteMenuDialog = defineAsyncComponent(() => import('@/components/FavoriteMenuDialog.vue'));
+const CACHED_VIEWS = ['DashboardView', 'ChartView', 'MatrixView', 'Mt5TradingView', 'AlphaRsiView'];
 
 const route = useRoute();
 const router = useRouter();
@@ -118,14 +126,24 @@ const collapsed = computed({
 function onWorkspaceViewportChange(event: MediaQueryListEvent) {
   narrowViewport.value = event.matches;
 }
+function onWindowResize() {
+  narrowViewport.value = mobileMedia ? mobileMedia.matches : window.innerWidth <= 700;
+}
 watch(() => route.fullPath, () => {
   mobileWorkspaceCollapsed.value = true;
 });
 
-const menuFilter = ref('');
 const cmdOpen = ref(false);
+const cmdMounted = ref(false);
+const favMounted = ref(false);
 const activeFromFavKey = ref<string | null>(null);
-const utcClock = ref('--:--:-- UTC');
+
+watch(cmdOpen, (open) => {
+  if (open) cmdMounted.value = true;
+});
+watch(() => favoriteStore.dialogOpen, (open) => {
+  if (open) favMounted.value = true;
+});
 
 const leafIndexMap = new Map(flattenMenuLeaves().map((leaf) => [leaf.key, leaf]));
 
@@ -137,14 +155,13 @@ const rawQueryTab = computed(() => {
 const resolvedMenu = computed(() => resolveActiveMenu(route.path, rawQueryTab.value));
 
 const resolvedLeafKey = computed(() => {
-  if (route.name === 'run-replay') return '/tasks?tab=queue';
+  if (route.name === 'run-replay') return '/tasks';
   return resolvedMenu.value?.leaf.key || '/dashboard';
 });
 
 const activeMenuKey = computed(() => {
   const leafKey = resolvedLeafKey.value;
   if (
-    !menuFilter.value.trim() &&
     activeFromFavKey.value === leafKey &&
     favoriteStore.isFavorite(leafKey)
   ) {
@@ -165,56 +182,24 @@ watch([resolvedLeafKey, () => favoriteStore.favoriteKeys], () => {
 
 const breadcrumbs = computed<string[]>(() => {
   if (route.name === 'run-replay') {
-    return ['量化研究', '引擎评估', `历史回放 (${String(route.params.runId || '')})`];
+    return ['量化研究', '任务与批次', `历史回放 (${String(route.params.runId || '')})`];
   }
   const m = resolvedMenu.value;
   if (!m) return [String(route.meta.group || '工作台'), String(route.meta.title || '总览')];
-  return m.branch ? [m.domain.label, m.branch.label, m.leaf.label] : [m.domain.label, m.leaf.label];
-});
-
-const filteredMenuTree = computed<MenuDomain[]>(() => {
-  const q = menuFilter.value.trim().toLowerCase();
-  if (!q) return ADMIN_MENU_TREE;
-  const out: MenuDomain[] = [];
-  for (const domain of ADMIN_MENU_TREE) {
-    if (domain.leaf) {
-      const hay = `${domain.label} ${domain.leaf.label} ${(domain.leaf.keywords || []).join(' ')}`.toLowerCase();
-      if (hay.includes(q)) out.push(domain);
-      continue;
-    }
-    const directChildren = (domain.children || []).filter((leaf) => {
-      const hay = `${domain.label} ${leaf.label} ${(leaf.keywords || []).join(' ')}`.toLowerCase();
-      return hay.includes(q);
-    });
-    const branches = (domain.branches || [])
-      .map((branch) => {
-        const children = branch.children.filter((leaf) => {
-          const hay = `${domain.label} ${branch.label} ${leaf.label} ${(leaf.keywords || []).join(' ')}`.toLowerCase();
-          return hay.includes(q);
-        });
-        return children.length ? { ...branch, children } : null;
-      })
-      .filter((b): b is NonNullable<typeof b> => Boolean(b));
-    if (directChildren.length || branches.length) {
-      out.push({
-        ...domain,
-        children: directChildren.length ? directChildren : undefined,
-        branches: branches.length ? branches : undefined,
-      });
-    }
+  if (m.branch) {
+    return m.tabLabel
+      ? [m.domain.label, m.branch.label, m.leaf.label, m.tabLabel]
+      : [m.domain.label, m.branch.label, m.leaf.label];
   }
-  return out;
+  if (m.domain.leaf) {
+    return m.tabLabel ? [m.leaf.label, m.tabLabel] : [m.leaf.label];
+  }
+  return m.tabLabel
+    ? [m.domain.label, m.leaf.label, m.tabLabel]
+    : [m.domain.label, m.leaf.label];
 });
 
 const openMenuKeys = computed<string[]>(() => {
-  if (menuFilter.value.trim()) {
-    const keys: string[] = [];
-    for (const d of filteredMenuTree.value) {
-      if (!d.leaf) keys.push(d.key);
-      for (const b of d.branches || []) keys.push(b.key);
-    }
-    return keys;
-  }
   const keys: string[] = [FAV_SUBMENU_INDEX];
   const m = resolvedMenu.value;
   if (m && !m.domain.leaf && activeFromFavKey.value !== m.leaf.key) {
@@ -276,15 +261,19 @@ function recordCurrentTab() {
   const m = resolvedMenu.value;
   if (!m) return;
   const leaf = m.leaf;
-  if (!visitedTabs.value.some((t) => t.key === leaf.key)) {
-    visitedTabs.value.push({
-      key: leaf.key,
-      label: leaf.label,
-      path: leaf.path,
-      tab: leaf.tab,
-      pinned: leaf.pinned,
-    });
+  const activeTab = leaf.tab ?? (rawQueryTab.value || undefined);
+  const existing = visitedTabs.value.find((t) => t.key === leaf.key);
+  if (existing) {
+    existing.tab = activeTab;
+    return;
   }
+  visitedTabs.value.push({
+    key: leaf.key,
+    label: leaf.label,
+    path: leaf.path,
+    tab: activeTab,
+    pinned: leaf.pinned,
+  });
 }
 
 watch(() => [route.path, route.query.tab, route.params.runId], recordCurrentTab, { immediate: true });
@@ -331,7 +320,6 @@ function onGlobalKeydown(e: KeyboardEvent) {
   }
 }
 
-let clockTimer: number | null = null;
 let rsiHealthTimer: number | null = null;
 const refreshRsiBadgeHealth = () => {
   if (typeof document !== 'undefined' && document.hidden) return;
@@ -351,22 +339,18 @@ onMounted(() => {
   if (typeof document !== 'undefined') {
     document.addEventListener('visibilitychange', onVisibilityChange);
   }
-  const updateClock = () => {
-    utcClock.value = new Date().toISOString().slice(11, 19) + ' UTC';
-  };
-  updateClock();
-  clockTimer = window.setInterval(updateClock, 1000);
   window.addEventListener('keydown', onGlobalKeydown);
+  window.addEventListener('resize', onWindowResize);
   mobileMedia?.addEventListener('change', onWorkspaceViewportChange);
 });
 
 onUnmounted(() => {
-  if (clockTimer) clearInterval(clockTimer);
   if (rsiHealthTimer) clearInterval(rsiHealthTimer);
   if (typeof document !== 'undefined') {
     document.removeEventListener('visibilitychange', onVisibilityChange);
   }
   window.removeEventListener('keydown', onGlobalKeydown);
+  window.removeEventListener('resize', onWindowResize);
   mobileMedia?.removeEventListener('change', onWorkspaceViewportChange);
   store.dispose();
 });
@@ -393,15 +377,33 @@ onUnmounted(() => {
   overflow-y: auto;
 }
 
+.mobile-aside-backdrop {
+  position: fixed;
+  inset: 52px 0 0 0;
+  z-index: 20;
+  background: rgba(0, 0, 0, 0.36);
+}
+
+.compact-workspace-shell .right-shell {
+  width: 100%;
+  max-width: 100vw;
+  overflow: hidden;
+}
 .compact-workspace-shell :deep(.admin-aside) {
   position: fixed;
   inset: 52px auto 0 0;
-  z-index: 21;
+  z-index: 22;
   max-width: calc(100vw - 36px);
   box-shadow: var(--shadow-card);
 }
 .compact-workspace-shell .admin-main { padding: 10px; }
-.compact-workspace-shell :deep(.admin-header) { padding: 0 8px; gap: 6px; }
+.compact-workspace-shell :deep(.admin-header) {
+  padding: 0 8px;
+  gap: 6px;
+  width: 100%;
+  max-width: 100vw;
+  box-sizing: border-box;
+}
 .compact-workspace-shell :deep(.hdr-left),
 .compact-workspace-shell :deep(.hdr-right) { gap: 4px; }
 .compact-workspace-shell :deep(.status-cluster),

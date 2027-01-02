@@ -53,9 +53,6 @@ it('opens the favorites dialog without navigating or toggling the favorites sect
     await wrapper.get('button[title="收起侧边栏"]').trigger('click');
     expect(gear().exists()).toBe(false);
     await wrapper.get('button[title="展开侧边栏"]').trigger('click');
-    await wrapper.get('input[placeholder="筛选菜单..."]').setValue('图表');
-    expect(gear().exists()).toBe(false);
-    await wrapper.get('input[placeholder="筛选菜单..."]').setValue('');
     favorites.favoriteKeys = [];
     await flushPromises();
     expect(gear().exists()).toBe(true);
@@ -91,7 +88,7 @@ it('gives the chart workspace the narrow viewport and still lets the user open n
   }
 }, 15_000);
 
-it('renders α-Rsi 自进化 as a 2-level submenu without a redundant middle branch', async () => {
+it('renders α-Rsi 自进化 as a 1-level direct menu entry with tab breadcrumb', async () => {
   localStorage.clear();
   const pinia = createPinia();
   const router = createRouter({
@@ -107,18 +104,11 @@ it('renders α-Rsi 自进化 as a 2-level submenu without a redundant middle bra
   });
   try {
     await flushPromises();
+    const alphaItem = wrapper.findAll('.el-menu-item').find((node) => node.text().includes('α-Rsi 自进化'));
+    expect(alphaItem).toBeDefined();
+    expect(alphaItem!.classes()).toContain('is-active');
     const alphaSubmenu = wrapper.findAll('.el-sub-menu').find((node) => node.text().includes('α-Rsi 自进化'));
-    expect(alphaSubmenu).toBeDefined();
-    expect(alphaSubmenu!.classes()).toContain('is-opened');
-    expect(alphaSubmenu!.findAll('.el-sub-menu')).toHaveLength(0);
-    expect(alphaSubmenu!.text()).not.toContain('策略自进化');
-    expect(alphaSubmenu!.findAll('.el-menu-item').map((n) => n.text())).toEqual([
-      '策略资产与选参',
-      '数据归因与找规律',
-      '自进化实验场',
-      '盲测晋升与导出',
-      '门禁与模型配置',
-    ]);
+    expect(alphaSubmenu).toBeUndefined();
     expect(wrapper.findAll('.el-breadcrumb__inner').map((n) => n.text())).toEqual(['α-Rsi 自进化', '自进化实验场']);
   } finally {
     wrapper.unmount();

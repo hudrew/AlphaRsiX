@@ -15,7 +15,10 @@ function makeGlobalMountOptions() {
     plugins: [pinia],
     stubs: {
       AdminDataSourcePopover: { template: '<div data-test="ds-popover-stub" />' },
-      ElTooltip: { template: '<div><slot /></div>' }
+      ElTooltip: { template: '<div><slot /></div>' },
+      ElDropdown: { template: '<div><slot /><slot name="dropdown" /></div>' },
+      ElDropdownMenu: { template: '<div><slot /></div>' },
+      ElDropdownItem: { template: '<div><slot /></div>' }
     }
   };
 }
@@ -44,6 +47,20 @@ const sampleTree: MenuDomain[] = [
     }
   },
   {
+    key: 'domain-alpha-rsi',
+    label: 'α-Rsi 自进化',
+    icon: 'MagicStick',
+    leaf: {
+      key: '/alpha-rsi',
+      label: 'α-Rsi 自进化',
+      path: '/alpha-rsi',
+      icon: 'MagicStick',
+      badgeKey: 'rsiRunning',
+      badgeTone: 'primary',
+      extraBadgeKeys: [{ key: 'rsiPendingApprove', tone: 'danger' }]
+    }
+  },
+  {
     key: 'domain-monitor',
     label: '监控预警',
     icon: 'Monitor',
@@ -57,20 +74,19 @@ const sampleBadges: Record<MenuBadgeKey, number> = {
   mt5BtRunning: 0,
   imminentGold: 1,
   mt5Positions: 3,
-  rsiRunning: 0,
+  rsiRunning: 2,
   rsiPendingApprove: 1
 };
 
 describe('AdminSidebar', () => {
-  it('renders navigation tree, capped badges, favorite gear and emits actions', async () => {
+  it('renders navigation tree, capped badges, extraBadgeKeys danger precedence, favorite gear and emits actions', async () => {
     const wrapper = mount(AdminSidebar, {
       global: makeGlobalMountOptions(),
       props: {
         collapsed: false,
-        menuFilter: '',
         activeMenuKey: '/dashboard',
         openMenuKeys: ['domain-favorites', 'domain-monitor'],
-        filteredMenuTree: sampleTree,
+        menuTree: sampleTree,
         favoriteLeaves: [sampleLeaf],
         badges: sampleBadges,
         apiOnline: true,
@@ -84,6 +100,12 @@ describe('AdminSidebar', () => {
     expect(wrapper.text()).toContain('API 在线 · Java 21');
     expect(wrapper.text()).toContain('2026-06-01 12:00:00 UTC');
     expect(wrapper.text()).toContain('99+');
+    expect(wrapper.find('input[placeholder="筛选菜单..."]').exists()).toBe(false);
+
+    const alphaItem = wrapper.findAll('.el-menu-item').find((n) => n.text().includes('α-Rsi 自进化'));
+    expect(alphaItem).toBeDefined();
+    expect(alphaItem!.get('.menu-badge').text()).toBe('3');
+    expect(alphaItem!.get('.menu-badge').classes()).toContain('danger');
 
     const favGear = wrapper.find('button[aria-label="配置常用菜单"]');
     expect(favGear.exists()).toBe(true);
@@ -94,15 +116,14 @@ describe('AdminSidebar', () => {
     expect(wrapper.emitted('go-home')).toHaveLength(1);
   });
 
-  it('hides search input, favorite gear and clock when collapsed', () => {
+  it('hides favorite gear and clock when collapsed', () => {
     const wrapper = mount(AdminSidebar, {
       global: makeGlobalMountOptions(),
       props: {
         collapsed: true,
-        menuFilter: '',
         activeMenuKey: '/dashboard',
         openMenuKeys: [],
-        filteredMenuTree: sampleTree,
+        menuTree: sampleTree,
         favoriteLeaves: [],
         badges: sampleBadges,
         apiOnline: false,
@@ -111,7 +132,6 @@ describe('AdminSidebar', () => {
       }
     });
 
-    expect(wrapper.find('input[placeholder="筛选菜单..."]').exists()).toBe(false);
     expect(wrapper.find('button[aria-label="配置常用菜单"]').exists()).toBe(false);
     expect(wrapper.find('.aside-clock').exists()).toBe(false);
   });
@@ -244,7 +264,7 @@ describe('ChartTimeframeBar', () => {
     calendar: false
   };
 
-  it('emits timeframe, overlay, sub-mode, clean-chart, reset and defaults events', async () => {
+  it('renders unified fx indicator trigger, active removable chips, presets, reset and defaults events', async () => {
     const wrapper = mount(ChartTimeframeBar, {
       global: makeGlobalMountOptions(),
       props: {
@@ -263,14 +283,20 @@ describe('ChartTimeframeBar', () => {
     await tfButtons[0].trigger('click');
     expect(wrapper.emitted('select-tf')).toBeTruthy();
 
-    const overlayButtons = wrapper.findAll('.pill-toggle:not(.sub)');
-    expect(overlayButtons.length).toBeGreaterThan(0);
-    await overlayButtons[0].trigger('click');
+    const fxBtn = wrapper.find('.fx-btn');
+    expect(fxBtn.text()).toContain('指标 (5)');
+    await fxBtn.trigger('click');
+    expect(wrapper.emitted('open-picker')).toHaveLength(1);
+
+    const overlayChips = wrapper.findAll('.active-chip:not(.sub)');
+    expect(overlayChips).toHaveLength(4);
+    await overlayChips[0].trigger('click');
     expect(wrapper.emitted('toggle-overlay')).toHaveLength(1);
 
-    const subButtons = wrapper.findAll('.pill-toggle.sub');
-    await subButtons[1].trigger('click');
-    expect(wrapper.emitted('select-sub-mode')).toHaveLength(1);
+    const subChip = wrapper.find('.active-chip.sub');
+    expect(subChip.text()).toContain('VOL');
+    await subChip.trigger('click');
+    expect(wrapper.emitted('select-sub-mode')?.[0]).toEqual(['NONE']);
 
     await wrapper.find('.range-btn.reset').trigger('click');
     expect(wrapper.emitted('reset-view')).toHaveLength(1);
@@ -279,7 +305,7 @@ describe('ChartTimeframeBar', () => {
     expect(wrapper.emitted('open-defaults')).toHaveLength(1);
   });
 
-  it('disables main overlay toggles when cleanChart is active', () => {
+  it('hides active indicator chips when cleanChart is active', () => {
     const wrapper = mount(ChartTimeframeBar, {
       global: makeGlobalMountOptions(),
       props: {
@@ -293,7 +319,7 @@ describe('ChartTimeframeBar', () => {
       }
     });
 
-    const firstOverlay = wrapper.find('.pill-toggle:not(.sub)');
-    expect(firstOverlay.attributes('disabled')).toBeDefined();
+    expect(wrapper.findAll('.active-chip')).toHaveLength(0);
+    expect(wrapper.find('.fx-btn').exists()).toBe(true);
   });
 });

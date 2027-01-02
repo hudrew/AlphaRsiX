@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia';
 import { computed, ref } from 'vue';
 import { apiRequest } from '@/api/client';
-import { flattenMenuLeaves, type FlattenedMenuItem } from '@/config/adminMenu';
+import { flattenMenuLeaves, normalizeLegacyMenuKey, type FlattenedMenuItem } from '@/config/adminMenu';
 import { getErrorMessage, reportClientIssue } from '@/utils/diagnostics';
 
 export const FAVORITE_STORAGE_KEY = 'alpharsix_favorite_menus_v1';
@@ -11,10 +11,10 @@ export const FAV_MENU_PREFIX = 'fav:';
 
 export const DEFAULT_FAVORITE_MENU_KEYS: readonly string[] = [
   '/chart',
-  '/matrix?tab=matrix',
-  '/mt5-trading?tab=control',
-  '/alerts?tab=history',
-  '/mt5-backtest?tab=archives',
+  '/matrix',
+  '/mt5-trading',
+  '/alerts',
+  '/mt5-backtest',
 ];
 
 interface CachedFavoriteState {
@@ -58,10 +58,12 @@ export function sanitizeFavoriteKeys(rawKeys: unknown): string[] {
   const seen = new Set<string>();
   for (const item of rawKeys) {
     if (typeof item !== 'string') continue;
-    const key = item.trim();
-    if (!key || seen.has(key) || !configurableLeafMap.has(key)) continue;
-    seen.add(key);
-    out.push(key);
+    const raw = item.trim();
+    if (!raw) continue;
+    const canonical = configurableLeafMap.has(raw) ? raw : normalizeLegacyMenuKey(raw);
+    if (!canonical || seen.has(canonical) || !configurableLeafMap.has(canonical)) continue;
+    seen.add(canonical);
+    out.push(canonical);
     if (out.length >= MAX_FAVORITE_MENUS) break;
   }
   return out;

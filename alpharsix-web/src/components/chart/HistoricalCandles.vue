@@ -2,7 +2,18 @@
   <div class="historic-chart">
     <p v-if="!bars.length">此归档窗口没有 K 线。</p>
     <template v-else>
-      <label class="ema-toggle"><input v-model="showEma" type="checkbox" /> 显示 EMA 9 / 21 / 55</label>
+      <div class="hist-toolbar">
+        <button
+          type="button"
+          class="hist-pill"
+          :class="{ on: showEma }"
+          :aria-pressed="showEma"
+          @click="showEma = !showEma"
+        >
+          EMA 9 / 21 / 55
+        </button>
+        <span class="hist-hint">默认 0 指标纯裸 K，按需叠加均线</span>
+      </div>
       <div ref="chartScroll" class="chart-scroll">
         <svg viewBox="0 0 820 246" role="img" aria-label="归档蜡烛图，上涨为绿、下跌为红、十字星为灰">
           <g v-for="line in grid" :key="line.y">
@@ -50,7 +61,7 @@ const COLORS = ['#ba7400', '#6279d9', '#a653ae'];
 const FIELDS = [['o', '开'], ['h', '高'], ['l', '低'], ['c', '收'], ['ema9', 'EMA 9'],
   ['ema21', 'EMA 21'], ['ema55', 'EMA 55'], ['rsi', 'RSI 14'], ['macd', 'MACD'], ['macdSig', 'MACD 信号']] as const;
 const selected = ref(0);
-const showEma = ref(true);
+const showEma = ref(false);
 const chartScroll = ref<HTMLDivElement>();
 watch(() => props.bars, async bars => {
   selected.value = Math.max(0, bars.length - 1);
@@ -92,6 +103,32 @@ function emaPath(key: typeof EMAS[number]) {
 </script>
 
 <style scoped>
+.hist-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+.hist-pill {
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-hairline);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  padding: 4px 10px;
+  border-radius: 7px;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+.hist-pill:hover { background: var(--bg-hover); color: var(--text-primary); }
+.hist-pill.on {
+  background: var(--tint-orange, rgba(245, 158, 11, 0.14));
+  border-color: var(--tint-orange-border, rgba(245, 158, 11, 0.4));
+  color: var(--apple-orange, #b47b00);
+  font-weight: 600;
+}
+.hist-hint { font-size: 11.5px; color: var(--text-tertiary); }
 .chart-scroll { overflow-x: auto; }
 svg { width: 100%; min-width: 650px; display: block; font-size: 11px; }
 [data-candle] { cursor: pointer; }

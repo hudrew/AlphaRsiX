@@ -208,6 +208,7 @@ final class LiveMarketRefreshService {
                     ? ctx.getCustomAlertService().evaluateAgainstSnapshots(latestBySym)
                     : List.of();
             dispatchLiveAlerts(indCfg, results, customTriggered);
+            persistLiveArtifactsQuietly(results, customTriggered);
         }
 
         long elapsed = System.currentTimeMillis() - t0;
@@ -313,10 +314,16 @@ final class LiveMarketRefreshService {
         ExternalDataSourceHub externalHub = ctx.getExternalDataSourceHub();
         if (customAlertService != null) {
             List<AlertSignal> customFired = customAlertService.evaluateAgainstSnapshots(lastLiveLatestSnapshots);
-            if (!customFired.isEmpty() && externalHub != null) {
-                IndicatorConfig indCfg = ctx.loadIndicatorConfigSafe();
-                for (AlertSignal sig : customFired) {
-                    externalHub.dispatchIndicatorAlertToChannels(sig, 0L, indCfg.getAlerts());
+            if (!customFired.isEmpty()) {
+                MarketDataPersistenceService persistence = ctx.getMarketDataPersistenceService();
+                if (persistence != null) {
+                    persistence.persistTriggeredAlerts(customFired);
+                }
+                if (externalHub != null) {
+                    IndicatorConfig indCfg = ctx.loadIndicatorConfigSafe();
+                    for (AlertSignal sig : customFired) {
+                        externalHub.dispatchIndicatorAlertToChannels(sig, 0L, indCfg.getAlerts());
+                    }
                 }
             }
         }
@@ -341,6 +348,42 @@ final class LiveMarketRefreshService {
             }
         }
         return latestBySym;
+    }
+
+    private void persistLiveArtifactsQuietly(
+            List<SymbolBacktestPipeline.SymbolRunResult> results,
+            List<AlertSignal> customTriggered
+    ) {
+        MarketDataPersistenceService persistence = ctx.getMarketDataPersistenceService();
+        if (persistence == null || !persistence.isAvailable()) {
+            return;
+        }
+        List<Bar> closedBars = new ArrayList<>();
+        List<AlertSignal> allAlerts = new ArrayList<>();
+        for (SymbolBacktestPipeline.SymbolRunResult r : results) {
+            if (r.barsByTf() != null) {
+                for (List<SymbolBacktestPipeline.BarWithFeatures> tfBars : r.barsByTf().values()) {
+                    if (tfBars == null) continue;
+                    for (SymbolBacktestPipeline.BarWithFeatures bwf : tfBars) {
+                        if (bwf != null && bwf.bar() != null && bwf.bar().closed()) {
+                            closedBars.add(bwf.bar());
+                        }
+                    }
+                }
+            }
+            if (r.indicatorAlerts() != null) {
+                allAlerts.addAll(r.indicatorAlerts());
+            }
+        }
+        if (customTriggered != null && !customTriggered.isEmpty()) {
+            allAlerts.addAll(customTriggered);
+        }
+        if (!closedBars.isEmpty()) {
+            persistence.persistClosedBars(closedBars);
+        }
+        if (!allAlerts.isEmpty()) {
+            persistence.persistTriggeredAlerts(allAlerts);
+        }
     }
 
     private void dispatchLiveAlerts(

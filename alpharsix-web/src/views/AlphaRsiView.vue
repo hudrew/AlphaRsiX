@@ -91,6 +91,7 @@
 </template>
 
 <script setup lang="ts">
+defineOptions({ name: 'AlphaRsiView' });
 import { computed, onMounted } from 'vue';
 import AdminPageHeader from '@/components/AdminPageHeader.vue';
 import AlphaRsiWorkflowGuide, { type AlphaRsiTabKey } from '@/components/alpha-rsi/AlphaRsiWorkflowGuide.vue';

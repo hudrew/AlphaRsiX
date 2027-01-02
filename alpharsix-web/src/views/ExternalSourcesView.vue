@@ -93,18 +93,15 @@
       </div>
     </el-card>
 
-    <!-- 4-DOMAIN UNIFIED TABS (AI MODELS SINGLE SOURCE OF TRUTH LIVES IN /ai-center) -->
+    <!-- UNIFIED TABS (AI MODELS SINGLE SOURCE OF TRUTH LIVES IN /ai-center) -->
     <el-tabs v-model="activeTab" type="border-card" class="hub-tabs">
-      <el-tab-pane label="新闻资讯源" name="news" lazy>
-        <NewsSourcesTab v-if="activeTab === 'news'" />
-      </el-tab-pane>
-      <!-- TAB 1: K-LINE DATA SOURCES -->
-      <el-tab-pane label="K 线数据源" name="kline">
+      <!-- TAB 1: K-LINE DATA SOURCES (DEFAULT) -->
+      <el-tab-pane label="K 线数据源" name="kline" lazy>
         <KlineSourcesTab />
       </el-tab-pane>
 
       <!-- TAB 2: MACRO & ECONOMIC CALENDAR SOURCES -->
-      <el-tab-pane label="宏观与日历源" name="macro-cal">
+      <el-tab-pane label="宏观与日历源" name="macro-cal" lazy>
         <MacroCalendarSourcesTab
           :macro-policy="macroPolicy"
           :calendar-policy="calendarPolicy"
@@ -132,8 +129,13 @@
         />
       </el-tab-pane>
 
-      <!-- TAB 3: MULTI-CHANNEL WEBHOOKS -->
-      <el-tab-pane label="Webhook 通道" name="webhooks">
+      <!-- TAB 3: NEWS SOURCES -->
+      <el-tab-pane label="新闻资讯源" name="news" lazy>
+        <NewsSourcesTab v-if="activeTab === 'news'" />
+      </el-tab-pane>
+
+      <!-- TAB 4: MULTI-CHANNEL WEBHOOKS -->
+      <el-tab-pane label="Webhook 通道" name="webhooks" lazy>
         <WebhookChannelsTab
           :channels="webhookChannels"
           :notify-on-data-source-failover="Boolean(overview?.webhooks?.notifyOnDataSourceFailover)"
@@ -147,8 +149,8 @@
         />
       </el-tab-pane>
 
-      <!-- TAB 6: GLOBAL OUTBOUND PROXY & NETWORK -->
-      <el-tab-pane label="出网代理" name="proxy">
+      <!-- TAB 5: GLOBAL OUTBOUND PROXY & NETWORK -->
+      <el-tab-pane label="出网代理" name="proxy" lazy>
         <ProxyConfigTab
           :proxy-form="proxyForm"
           :proxy-overview="overview?.proxy"

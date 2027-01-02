@@ -36,7 +36,12 @@
 
       <SessionBriefingPanel />
 
-      <ForecastAccuracyPanel />
+      <div class="accuracy-callout">
+        <span class="hint-text">预测方向准确率、校准诊断与三维评估红线已统一归口至「量化研究 → 评估与红线」，避免跨页重复展示。</span>
+        <el-button size="small" link type="primary" @click="router.push({ path: '/scorecard', query: { tab: 'overview' } })">
+          前往评估与红线 →
+        </el-button>
+      </div>
 
       <el-card shadow="never">
         <template #header>
@@ -174,7 +179,6 @@
 </template>
 
 <script setup lang="ts">
-import ForecastAccuracyPanel from '@/components/ForecastAccuracyPanel.vue';
 import { ref, reactive, computed, onMounted } from 'vue';
 import { useRouter } from 'vue-router';
 import { ElMessage } from 'element-plus';
@@ -345,4 +349,15 @@ onMounted(loadSchedStatus);
 .sn-lbl { font-size: 10.5px; color: var(--text-tertiary); }
 .sn-val { font-size: 12px; color: var(--apple-blue); font-weight: 600; }
 .hint-text { font-size: 12px; color: var(--text-tertiary); }
+.accuracy-callout {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 9px 14px;
+  border-radius: 10px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-hairline);
+}
 </style>

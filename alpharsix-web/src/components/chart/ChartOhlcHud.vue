@@ -54,12 +54,15 @@
           ⚡{{ displayBar.bombReason }}
         </span>
       </template>
-      <span class="hud-hint">滚轮缩放 · 拖拽平移 · 双击复位 · 单击锁K线</span>
+      <span v-if="!hasAnyOverlay && subMode === 'NONE'" class="hud-hint">
+        纯裸 K (0 指标) · 点击工具栏「指标 fx」按需叠加
+      </span>
+      <span v-else class="hud-hint">滚轮缩放 · 拖拽平移 · 双击复位 · 单击锁K线</span>
     </div>
   </div>
 
-  <!-- Sub-Chart Floating Label Strip -->
-  <div v-if="displayBar" class="sub-hud-bar mono">
+  <!-- Sub-Chart Floating Label Strip (hidden when subMode === 'NONE') -->
+  <div v-if="displayBar && subMode !== 'NONE'" class="sub-hud-bar mono">
     <template v-if="subMode === 'MACD'">
       <span class="sub-title">MACD(12,26,9)</span>
       <span :style="{ color: palette.accentGold }">DIF: {{ formatDec(displayBar.macd, 5) }}</span>
@@ -113,6 +116,7 @@
 </template>
 
 <script setup lang="ts">
+import { computed } from 'vue';
 import { ALPHARSIX_CN, DIR_ICON, formatBjt } from '@/api/client';
 import type { ChartVpData } from '@/components/chart/buildUnifiedChartOption';
 import type { ChartBarItem } from '@/components/chart/chartTypes';
@@ -142,6 +146,9 @@ const props = defineProps<{
   selectedTimeframe: string;
 }>();
 
+const hasAnyOverlay = computed(() =>
+  Object.values(props.visibleOverlays).some(Boolean)
+);
 const formatP = (v: number) => formatPrice(v, props.priceDecimals);
 const formatOpt = (v: number | null | undefined) => formatOptionalPrice(v, props.priceDecimals);
 const formatDec = (v: number | null | undefined, d: number) => formatDecimal(v, d);

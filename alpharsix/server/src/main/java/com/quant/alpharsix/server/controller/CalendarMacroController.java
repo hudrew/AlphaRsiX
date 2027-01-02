@@ -11,6 +11,7 @@ import com.quant.alpharsix.server.framework.aop.AuditLog;
 import com.quant.alpharsix.server.framework.util.JsonYamlUtils;
 import com.quant.alpharsix.server.framework.util.SafePathUtils;
 import com.quant.alpharsix.server.service.AlpharsixPortalContext;
+import com.quant.alpharsix.server.service.MarketDataPersistenceService;
 import com.quant.alpharsix.server.service.ResilientMarketOpsService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -42,6 +43,7 @@ public class CalendarMacroController {
     private final MacroFactorService macroFactorService;
     private final SessionBriefingService sessionBriefingService;
     private final ResilientMarketOpsService resilientOps;
+    private final MarketDataPersistenceService marketDataPersistence;
     private final ObjectMapper jsonMapper = JsonYamlUtils.jsonMapper();
 
     @Operation(summary = "查询财经日历事件（Caffeine 缓存 + 多维过滤）")
@@ -101,6 +103,7 @@ public class CalendarMacroController {
         EconomicCalendarService svc = ctx.createCalendarService();
         EconomicCalendarService.CalendarItem saved = svc.upsertEvent(req, ctx.loadRegistrySafe());
         resilientOps.evictCalendarCache();
+        marketDataPersistence.persistCalendarEvents(List.of(saved));
         return Map.of("saved", true, "event", saved);
     }
 
@@ -130,6 +133,7 @@ public class CalendarMacroController {
         EconomicCalendarService svc = ctx.createCalendarService();
         EconomicCalendarService.CalendarItem saved = svc.upsertEvent(merged, ctx.loadRegistrySafe());
         resilientOps.evictCalendarCache();
+        marketDataPersistence.persistCalendarEvents(List.of(saved));
         return Map.of("saved", true, "event", saved);
     }
 
@@ -144,6 +148,7 @@ public class CalendarMacroController {
             throw new IllegalArgumentException("Calendar event not found: " + safeId);
         }
         resilientOps.evictCalendarCache();
+        marketDataPersistence.deleteCalendarEvent(safeId);
         return Map.of("deleted", true, "eventId", safeId);
     }
 
@@ -152,7 +157,12 @@ public class CalendarMacroController {
     @AuditLog(module = "CALENDARMACRO", action = "syncCalendar")
     public Map<String, Object> syncCalendar(@RequestBody(required = false) ControlPlaneDtos.SyncCalendarRequest req) throws IOException {
         Boolean fallback = req != null ? req.fallbackToSeed() : null;
-        return resilientOps.syncCalendarWithFailover(fallback);
+        Map<String, Object> res = resilientOps.syncCalendarWithFailover(fallback);
+        if (marketDataPersistence.isAvailable()) {
+            EconomicCalendarService svc = ctx.createCalendarService();
+            marketDataPersistence.persistCalendarEvents(svc.listEvents(ctx.loadRegistrySafe(), false));
+        }
+        return res;
     }
 
     @Operation(summary = "生成标准宏观日历种子数据")
@@ -162,6 +172,9 @@ public class CalendarMacroController {
         EconomicCalendarService svc = ctx.createCalendarService();
         Map<String, Object> report = svc.seedStandardMacroSchedule(ctx.loadRegistrySafe(), Instant.now());
         resilientOps.evictCalendarCache();
+        if (marketDataPersistence.isAvailable()) {
+            marketDataPersistence.persistCalendarEvents(svc.listEvents(ctx.loadRegistrySafe(), false));
+        }
         return report;
     }
 
@@ -191,7 +204,9 @@ public class CalendarMacroController {
     @PostMapping("/api/macro/refresh")
     @AuditLog(module = "CALENDARMACRO", action = "refreshMacroContext")
     public Map<String, Object> refreshMacroContext() {
-        return resilientOps.refreshMacroContext();
+        Map<String, Object> snapshot = resilientOps.refreshMacroContext();
+        marketDataPersistence.recordMacroSnapshot(snapshot);
+        return snapshot;
     }
 
     @Operation(summary = "查询亚/欧/美三盘 AI 前瞻简报列表")

@@ -1,5 +1,11 @@
 <template>
   <div class="page-section">
+    <AdminPageHeader
+      title="预警中心"
+      subtitle="实时技术指标提醒流、自定义价位条件预警、规则胜率与监控配置"
+      icon="Bell"
+    />
+
     <!-- TOP KPI SUMMARY -->
     <div class="kpi-grid">
       <div class="kpi-box">
@@ -81,7 +87,7 @@
             </el-tag>
           </div>
           <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap">
-            <template v-if="activeTab === 'symbols' || activeTab === 'rules'">
+            <template v-if="activeTab === 'rules'">
               <el-switch
                 v-model="form.enabled"
                 active-text="启用消息提醒"
@@ -109,8 +115,45 @@
       </template>
 
       <el-tabs v-model="activeTab">
-        <!-- TAB 1: MONITORED SYMBOLS SCOPE -->
-        <el-tab-pane :label="`监控品种 (${enabledSymbolCount}/${allInstrumentRows.length})`" name="symbols">
+        <!-- TAB 1: ALERT MESSAGE LOG (DEFAULT) -->
+        <el-tab-pane :label="`实时消息流 (${filteredAlertLog.length})`" name="history" lazy>
+          <AlertHistoryLogTab
+            v-model:log-sym="logSym"
+            v-model:log-tf="logTf"
+            v-model:log-sev="logSev"
+            v-model:log-cat="logCat"
+            v-model:log-keyword="logKeyword"
+            v-model:log-only-monitored="logOnlyMonitored"
+            :alerts="filteredAlertLog"
+            :alert-states="store.alertStates"
+            :log-symbol-options="logSymbolOptions"
+            :unread-alert-count="store.unreadAlertCount"
+            @mark-all-read="store.markAlertsRead()"
+            @open-chart="openChart"
+            @set-lifecycle="setAlertLifecycle"
+          />
+        </el-tab-pane>
+
+        <!-- TAB 2: CUSTOM USER PRICE / CONDITION ALERTS -->
+        <el-tab-pane :label="`条件预警 (${store.customAlertRules.length})`" name="custom" lazy>
+          <AlertCustomRulesTab
+            :rules="customAlertRulesList"
+            @refresh="store.refreshCustomAlerts()"
+            @create="openCreateCustomRule"
+            @toggle="toggleCustomRule"
+            @edit="openEditCustomRule"
+            @remove="removeCustomRule"
+          />
+        </el-tab-pane>
+
+        <!-- TAB 3: ALERT RULE HISTORICAL QUALITY LEADERBOARD -->
+        <el-tab-pane label="规则胜率榜" name="quality" lazy>
+          <AlertQualityTab :quality-report="qualityReport" />
+        </el-tab-pane>
+
+        <!-- TAB 4: MERGED MONITORED SYMBOLS + RULES & QUIET HOURS -->
+        <el-tab-pane :label="`提醒配置 (${enabledSymbolCount}/${allInstrumentRows.length})`" name="rules" lazy>
+          <div class="cfg-section-hdr">1. 监控品种范围</div>
           <div class="scope-bar">
             <div class="scope-left">
               <span class="scope-lbl">提醒范围模式：</span>
@@ -256,10 +299,7 @@
               </template>
             </el-table-column>
           </el-table>
-        </el-tab-pane>
-
-        <!-- TAB 2: ALERT RULES, TIMEFRAMES & QUIET HOURS -->
-        <el-tab-pane label="规则与免打扰" name="rules">
+          <div class="cfg-section-hdr" style="margin-top: 18px">2. 触发规则、免打扰与通知渠道</div>
           <AlertRulesConfigTab
             v-model:alert-popup-enabled="store.alertPopupEnabled"
             v-model:alert-sound-enabled="store.alertSoundEnabled"
@@ -271,42 +311,6 @@
             @manage-webhooks="router.push({ path: '/external-sources', query: { tab: 'webhooks' } })"
           />
         </el-tab-pane>
-
-        <!-- TAB 3: ALERT MESSAGE LOG -->
-        <el-tab-pane :label="`实时消息流 (${filteredAlertLog.length})`" name="history">
-          <AlertHistoryLogTab
-            v-model:log-sym="logSym"
-            v-model:log-tf="logTf"
-            v-model:log-sev="logSev"
-            v-model:log-cat="logCat"
-            v-model:log-keyword="logKeyword"
-            v-model:log-only-monitored="logOnlyMonitored"
-            :alerts="filteredAlertLog"
-            :alert-states="store.alertStates"
-            :log-symbol-options="logSymbolOptions"
-            :unread-alert-count="store.unreadAlertCount"
-            @mark-all-read="store.markAlertsRead()"
-            @open-chart="openChart"
-            @set-lifecycle="setAlertLifecycle"
-          />
-        </el-tab-pane>
-
-        <!-- TAB 4: CUSTOM USER PRICE / CONDITION ALERTS -->
-        <el-tab-pane :label="`条件预警 (${store.customAlertRules.length})`" name="custom">
-          <AlertCustomRulesTab
-            :rules="customAlertRulesList"
-            @refresh="store.refreshCustomAlerts()"
-            @create="openCreateCustomRule"
-            @toggle="toggleCustomRule"
-            @edit="openEditCustomRule"
-            @remove="removeCustomRule"
-          />
-        </el-tab-pane>
-
-        <!-- TAB 5: ALERT RULE HISTORICAL QUALITY LEADERBOARD -->
-        <el-tab-pane label="规则胜率榜" name="quality">
-          <AlertQualityTab :quality-report="qualityReport" />
-        </el-tab-pane>
       </el-tabs>
     </el-card>
     <CustomAlertDialog ref="customAlertDialogRef" @saved="store.refreshCustomAlerts()" />
@@ -314,13 +318,14 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed, onMounted } from 'vue';
-import { useRouter } from 'vue-router';
+import { ref, reactive, computed, watch, onMounted } from 'vue';
+import { useRoute, useRouter } from 'vue-router';
 import { ElMessage } from 'element-plus';
 import { useAlpharsixStore } from '@/stores/alpharsixStore';
 import { apiRequest, formatBjt } from '@/api/client';
 import { useUrlTab } from '@/composables/useUrlTab';
 import type { AlertConfig, LiveAlert } from '@/types/alpharsix';
+import AdminPageHeader from '@/components/AdminPageHeader.vue';
 import CustomAlertDialog from '@/components/CustomAlertDialog.vue';
 import AlertRulesConfigTab from '@/components/alerts/AlertRulesConfigTab.vue';
 import AlertHistoryLogTab from '@/components/alerts/AlertHistoryLogTab.vue';
@@ -337,10 +342,21 @@ import {
   type WebhookChannelSummary
 } from '@/components/alerts/types';
 
+const route = useRoute();
 const router = useRouter();
 const store = useAlpharsixStore();
 
-const { activeTab } = useUrlTab(['history', 'custom', 'quality', 'symbols', 'rules'] as const, 'history');
+const { activeTab } = useUrlTab(['history', 'custom', 'quality', 'rules'] as const, 'history');
+watch(
+  () => route.query.tab,
+  (raw) => {
+    const val = Array.isArray(raw) ? raw[0] : raw;
+    if (val === 'symbols') {
+      activeTab.value = 'rules';
+    }
+  },
+  { immediate: true }
+);
 const webhookChannels = ref<WebhookChannelSummary[]>([]);
 const customAlertDialogRef = ref<InstanceType<typeof CustomAlertDialog> | null>(null);
 const qualityReport = computed<AlertQualityReport | null>(() => (store.alertQuality as AlertQualityReport | null) ?? null);
@@ -750,4 +766,10 @@ onMounted(async () => {
 }
 
 .latest-brief { display: flex; align-items: center; flex-wrap: wrap; font-size: 12px; }
+.cfg-section-hdr {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-primary);
+  margin-bottom: 10px;
+}
 </style>

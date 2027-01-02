@@ -200,8 +200,8 @@
         @change="(next: ChartDrawing[]) => $emit('drawings-change', next)"
         @capture="(val: boolean) => $emit('drawing-capture', val)"
       />
-      <div v-if="isGoldChart" class="study-meta">
-        原生双边报价：{{ nativeState.status === 'UNAVAILABLE' ? '未接入可验证的实时来源' : '不可用' }} · 点差 — · 5 秒位移 — · 10 秒位移 —
+      <div v-if="isGoldChart && nativeState.status !== 'UNAVAILABLE'" class="study-meta">
+        原生双边报价：点差 — · 5 秒位移 — · 10 秒位移 —
       </div>
     </div>
   </div>

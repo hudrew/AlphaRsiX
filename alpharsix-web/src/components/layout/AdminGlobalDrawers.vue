@@ -42,8 +42,8 @@
     </template>
   </el-dialog>
 
-  <!-- GLOBAL DRAWER: LIGHTWEIGHT REAL-TIME ALERTS INBOX (TOP 20) -->
-  <el-drawer v-model="store.alertDrawerOpen" title="实时提醒收件箱（最近 20 条）" size="440px">
+  <!-- GLOBAL DRAWER: LIGHTWEIGHT REAL-TIME ALERTS INBOX (TOP 10) -->
+  <el-drawer v-model="store.alertDrawerOpen" title="实时提醒速览（最近 10 条）" size="420px">
     <div class="alert-pref-bar">
       <el-switch v-model="store.alertSoundEnabled" size="small" active-text="提示音" />
       <el-switch
@@ -53,7 +53,7 @@
         @change="(v: string | number | boolean) => store.toggleDesktopNotify(Boolean(v))"
       />
       <el-button size="small" link type="primary" style="margin-left: auto" @click="goToAlertManager">
-        完整处置与胜率 →
+        查看全部与规则 →
       </el-button>
     </div>
     <div class="drawer-scope-note">
@@ -63,22 +63,10 @@
       </span>
       <span v-else>监控范围: 全部品种</span>
     </div>
-    <div class="drawer-filters">
-      <el-select v-model="alertSymFilter" size="small" style="flex: 1">
-        <el-option label="全部品种" value="ALL" />
-        <el-option v-for="s in store.activeSymbols" :key="s" :label="s" :value="s" />
-      </el-select>
-      <el-select v-model="alertSevFilter" size="small" style="width: 115px">
-        <el-option label="全部级别" value="ALL" />
-        <el-option label="高优先级" value="HIGH" />
-        <el-option label="中优先级" value="MEDIUM" />
-        <el-option label="一般提示" value="INFO" />
-      </el-select>
-    </div>
     <div class="drawer-list">
-      <el-empty v-if="filteredAlertList.length === 0" description="暂无符合条件的实时提醒" />
+      <el-empty v-if="recentAlerts.length === 0" description="暂无实时提醒" />
       <div
-        v-for="sig in filteredAlertList.slice(0, 20)"
+        v-for="sig in recentAlerts"
         :key="sig.alertId"
         class="alert-card"
         :class="`sev-${sig.severity}`"
@@ -105,8 +93,8 @@
     </div>
   </el-drawer>
 
-  <!-- GLOBAL DRAWER: LIGHTWEIGHT AI INSIGHTS INBOX (TOP 20) -->
-  <el-drawer v-model="store.aiDrawerOpen" title="AI 研判动态（最近 20 条）" size="440px">
+  <!-- GLOBAL DRAWER: LIGHTWEIGHT AI INSIGHTS INBOX (TOP 10) -->
+  <el-drawer v-model="store.aiDrawerOpen" title="AI 研判速览（最近 10 条）" size="420px">
     <CopilotPagePanel :route-name="route.name" :active="store.aiDrawerOpen" />
     <div class="alert-pref-bar">
       <span class="drawer-scope-note" style="margin: 0">快速预览近期 AI 灰区复核与结构结论</span>
@@ -114,20 +102,10 @@
         完整审计与归因 →
       </el-button>
     </div>
-    <div class="drawer-filters">
-      <el-select v-model="aiFilterSym" size="small" style="flex: 1">
-        <el-option label="全部品种" value="ALL" />
-        <el-option v-for="s in store.activeSymbols" :key="s" :label="s" :value="s" />
-      </el-select>
-      <el-select v-model="aiFilterTf" size="small" style="width: 120px">
-        <el-option label="全部周期" value="ALL" />
-        <el-option v-for="tf in TFS" :key="tf" :label="tfLabel(tf)" :value="tf" />
-      </el-select>
-    </div>
     <div class="drawer-list">
-      <el-empty v-if="filteredAiList.length === 0" description="暂无符合条件的 AI 研判记录" />
+      <el-empty v-if="recentAiList.length === 0" description="暂无 AI 研判记录" />
       <div
-        v-for="(item, idx) in filteredAiList.slice(0, 20)"
+        v-for="(item, idx) in recentAiList"
         :key="idx"
         class="ai-card"
         :class="{ veto: item.vetoRecommended }"
@@ -164,7 +142,7 @@ import { computed, reactive, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage } from 'element-plus';
 import { useAlpharsixStore } from '@/stores/alpharsixStore';
-import { apiRequest, TFS, tfLabel, DIR_ICON, formatUtc, formatBjt } from '@/api/client';
+import { apiRequest, tfLabel, DIR_ICON, formatUtc, formatBjt } from '@/api/client';
 import type { LiveAlert } from '@/types/alpharsix';
 import CopilotPagePanel from '@/components/CopilotPagePanel.vue';
 
@@ -173,10 +151,6 @@ const router = useRouter();
 const store = useAlpharsixStore();
 
 const submittingTask = ref(false);
-const aiFilterSym = ref('ALL');
-const aiFilterTf = ref('ALL');
-const alertSymFilter = ref('ALL');
-const alertSevFilter = ref('ALL');
 
 const taskForm = reactive({
   symbols: ['XAUUSD', 'EURUSD', 'USDJPY', 'GBPJPY'],
@@ -193,25 +167,16 @@ const allInstrumentSymbols = computed(() =>
     : ['XAUUSD', 'EURUSD', 'USDJPY', 'GBPJPY']
 );
 
-const filteredAlertList = computed(() =>
-  store.activeLiveAlerts.filter((a) => {
-    if (alertSymFilter.value !== 'ALL' && a.symbol !== alertSymFilter.value) return false;
-    if (alertSevFilter.value !== 'ALL' && a.severity !== alertSevFilter.value) return false;
-    return true;
-  })
-);
+const recentAlerts = computed(() => store.activeLiveAlerts.slice(0, 10));
 
-const filteredAiList = computed(() => {
-  let rows: Array<Record<string, unknown>> = [];
-  for (const [sym, list] of Object.entries(store.allAiAssessments)) {
-    if (aiFilterSym.value === 'ALL' || aiFilterSym.value === sym) {
-      rows = rows.concat(list);
-    }
+const recentAiList = computed(() => {
+  const rows: Array<Record<string, unknown>> = [];
+  for (const list of Object.values(store.allAiAssessments)) {
+    rows.push(...list);
   }
-  if (aiFilterTf.value !== 'ALL') {
-    rows = rows.filter((x) => x.timeframe === aiFilterTf.value);
-  }
-  return rows.sort((a, b) => Number(b.utcTimestampMs || 0) - Number(a.utcTimestampMs || 0));
+  return rows
+    .sort((a, b) => Number(b.utcTimestampMs || 0) - Number(a.utcTimestampMs || 0))
+    .slice(0, 10);
 });
 
 function goToAlertManager() {
@@ -254,7 +219,6 @@ async function submitTask() {
 
 <style scoped>
 .form-row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
-.drawer-filters { display: flex; gap: 8px; margin-bottom: 12px; }
 .drawer-list { display: flex; flex-direction: column; gap: 10px; }
 .text-danger { color: var(--apple-red); font-weight: 600; }
 

@@ -284,4 +284,37 @@ describe('stores/alpharsixStore', () => {
     expect(second).toBe(first);
     expect(mockFetchDataJson).toHaveBeenCalledTimes(1);
   });
+
+  it('throttles redundant manifest polling when SSE is healthy and resumes full cadence on disconnect', async () => {
+    vi.useFakeTimers();
+    const store = useAlpharsixStore();
+    let manifestCalls = 0;
+    mockFetchDataJson.mockImplementation(async (path: string) => {
+      if (path === 'manifest.json') {
+        manifestCalls++;
+        return { runId: 'run-1', updatedAtUtcMs: 1000, symbols: [] };
+      }
+      if (path === 'matrix_snapshots.json') return { runId: 'run-1', frames: [], latestBySymbol: {} };
+      return null;
+    });
+    try {
+      expect(await store.refreshActiveDataset()).toBe(true);
+      manifestCalls = 0;
+      store.sseConnected = true;
+      store.setLivePollSec(1);
+
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(manifestCalls).toBe(0);
+
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(manifestCalls).toBe(1);
+
+      store.sseConnected = false;
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(manifestCalls).toBe(3);
+    } finally {
+      store.dispose();
+      vi.useRealTimers();
+    }
+  });
 });

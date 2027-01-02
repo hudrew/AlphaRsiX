@@ -142,9 +142,29 @@ defineEmits<{
   align-items: center;
   gap: 10px;
   min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
 }
 
 .admin-breadcrumb {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.admin-breadcrumb :deep(.el-breadcrumb__item) {
+  display: inline-flex;
+  align-items: center;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.admin-breadcrumb :deep(.el-breadcrumb__item:last-child) {
+  flex-shrink: 1;
+  min-width: 0;
+}
+.admin-breadcrumb :deep(.el-breadcrumb__inner) {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -279,5 +299,11 @@ defineEmits<{
 @media (max-width: 1180px) {
   .cmd-trigger-text,
   .cmd-trigger-kbd { display: none; }
+}
+
+@media (max-width: 700px) {
+  .admin-breadcrumb :deep(.el-breadcrumb__item:not(:last-child)) {
+    display: none;
+  }
 }
 </style>

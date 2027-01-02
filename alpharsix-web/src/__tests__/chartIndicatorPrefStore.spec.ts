@@ -2,13 +2,13 @@
 import { createPinia, setActivePinia } from 'pinia';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { apiRequest } from '@/api/client';
-import { sanitizeChartIndicatorPrefs } from '@/config/chartIndicators';
+import { countActiveIndicators, sanitizeChartIndicatorPrefs } from '@/config/chartIndicators';
 import { CHART_INDICATOR_STORAGE_KEY, useChartIndicatorPrefStore } from '@/stores/chartIndicatorPrefStore';
 
 vi.mock('@/api/client', () => ({ apiRequest: vi.fn() }));
 
 const req = vi.mocked(apiRequest);
-const custom = { overlays: { ema: false, ribbon: false }, subMode: 'RSI', candleWindow: 0 };
+const custom = { overlays: { ema: true, ribbon: false }, subMode: 'RSI', candleWindow: 0 };
 
 beforeEach(() => {
   req.mockReset();
@@ -16,18 +16,23 @@ beforeEach(() => {
   setActivePinia(createPinia());
 });
 
-describe('chart indicator defaults', () => {
-  it('provides independent system defaults and sanitizes malformed input', () => {
+describe('chart indicator defaults and presets', () => {
+  it('provides 0-indicator system defaults and sanitizes malformed input', () => {
     const store = useChartIndicatorPrefStore();
-    expect(store.defaults).toMatchObject({ overlays: { ema: true, boll: false }, subMode: 'MACD', candleWindow: 60 });
+    expect(countActiveIndicators(store.defaults)).toBe(0);
+    expect(store.defaults.subMode).toBe('NONE');
+    expect(store.defaults.candleWindow).toBe(60);
     expect(Object.keys(store.defaults.overlays)).toHaveLength(10);
+    expect(Object.values(store.defaults.overlays).every((v) => v === false)).toBe(true);
+
     expect(sanitizeChartIndicatorPrefs({
       overlays: { ema: 'false', vwap: true, unknown: true }, subMode: 'invalid', candleWindow: 999,
     })).toEqual(sanitizeChartIndicatorPrefs({ overlays: { vwap: true } }));
     expect(sanitizeChartIndicatorPrefs({ candleWindow: '120' }).candleWindow).toBe(60);
+
     const fresh = store.resetToSystemDefaults();
-    fresh.overlays.ema = false;
-    expect(store.defaults.overlays.ema).toBe(true);
+    fresh.overlays.ema = true;
+    expect(store.defaults.overlays.ema).toBe(false);
   });
 
   it('uses its cache until GET responds, and clears obsolete cache after server rollback', async () => {
@@ -36,16 +41,17 @@ describe('chart indicator defaults', () => {
     }));
     const store = useChartIndicatorPrefStore();
     expect(store.defaults.candleWindow).toBe(240);
-    req.mockResolvedValueOnce({ chartIndicatorsConfigured: true, chartIndicators: custom });
+    req.mockResolvedValueOnce({ chartIndicatorsConfigured: true, chartIndicators: custom, chartPresets: [] });
     expect(await store.loadFromServer()).toBe(true);
     expect(store.defaults).toEqual(sanitizeChartIndicatorPrefs(custom));
     req.mockRejectedValueOnce(new Error('offline'));
     expect(await store.loadFromServer()).toBe(false);
     expect(store.defaults.candleWindow).toBe(0);
-    req.mockResolvedValueOnce({ chartIndicatorsConfigured: false });
+    req.mockResolvedValueOnce({ chartIndicatorsConfigured: false, chartPresets: [] });
     await store.loadFromServer();
     expect(store.configured).toBe(false);
     expect(store.defaults.candleWindow).toBe(60);
+    expect(store.defaults.subMode).toBe('NONE');
   });
 
   it('sends only the chart partition, and a rejected save never updates the known default', async () => {
@@ -58,6 +64,30 @@ describe('chart indicator defaults', () => {
     expect(await store.saveDefaults({ candleWindow: 240 })).toMatchObject({ savedToServer: false, error: expect.stringContaining('403') });
     expect(store.defaults.candleWindow).toBe(0);
     expect(localStorage.getItem(CHART_INDICATOR_STORAGE_KEY)).toBe(cached);
+  });
+
+  it('saves, hydrates, and deletes named chart presets with server confirmation', async () => {
+    const store = useChartIndicatorPrefStore();
+    req.mockImplementationOnce(async (_path, _method, body) => ({
+      saved: true,
+      chartPresets: (body as { chartPresets: unknown[] }).chartPresets,
+    }));
+    const saved = await store.savePreset('黄金早盘', sanitizeChartIndicatorPrefs(custom));
+    expect(saved.savedToServer).toBe(true);
+    expect(store.presets).toHaveLength(1);
+    expect(store.presets[0].name).toBe('黄金早盘');
+    expect(store.presets[0].prefs.subMode).toBe('RSI');
+
+    const id = store.presets[0].id;
+    req.mockRejectedValueOnce(new Error('HTTP 500'));
+    const failedDel = await store.deletePreset(id);
+    expect(failedDel.savedToServer).toBe(false);
+    expect(store.presets).toHaveLength(1);
+
+    req.mockResolvedValueOnce({ saved: true, chartPresets: [] });
+    const okDel = await store.deletePreset(id);
+    expect(okDel.savedToServer).toBe(true);
+    expect(store.presets).toHaveLength(0);
   });
 
   it('ignores a GET that began before the newer successful save', async () => {

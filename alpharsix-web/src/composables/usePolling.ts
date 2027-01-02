@@ -1,4 +1,4 @@
-import { onMounted, onUnmounted, ref } from 'vue';
+import { onActivated, onDeactivated, onMounted, onUnmounted, ref } from 'vue';
 import { reportClientIssue } from '@/utils/diagnostics';
 
 export interface UsePollingOptions {
@@ -38,6 +38,7 @@ export function usePolling(
   const lastError = ref<string | null>(null);
   let timer: number | null = null;
   let active = false;
+  let pausedByDeactivate = false;
   let visibilityBound = false;
 
   function isHidden(): boolean {
@@ -106,7 +107,23 @@ export function usePolling(
     if (autoStart) start();
   });
 
-  onUnmounted(stop);
+  onActivated(() => {
+    if (!pausedByDeactivate) return;
+    pausedByDeactivate = false;
+    start();
+    if (resumeImmediately) void runOnce();
+  });
+
+  onDeactivated(() => {
+    if (!active) return;
+    pausedByDeactivate = true;
+    stop();
+  });
+
+  onUnmounted(() => {
+    pausedByDeactivate = false;
+    stop();
+  });
 
   return {
     running,

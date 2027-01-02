@@ -22,7 +22,7 @@ vi.mock('vue-router', () => ({
   useRoute: () => ({ path: '/chart', query: {}, params: {}, fullPath: '/chart' }),
   useRouter: () => ({ push: vi.fn(), replace: vi.fn() })
 }));
-vi.mock('element-plus', () => ({ ElMessage: { success: vi.fn() } }));
+vi.mock('element-plus', () => ({ ElMessage: { success: vi.fn(), warning: vi.fn(), error: vi.fn() } }));
 vi.mock('@/stores/alpharsixStore', () => ({ useAlpharsixStore: () => state }));
 vi.mock('@/utils/echarts', () => ({
   init: () => ({
@@ -42,13 +42,14 @@ const state = reactive({
 const candles = (n: number, runId = state.manifest.runId) => ({
   runId, symbol: state.selectedChartSymbol, timeframe: state.selectedChartTf, slice: 'all',
   bars: Array.from({ length: n }, (_, i) => ({
-  t: 1_700_000_000_000 + i * 300000, o: 2000, h: 2002, l: 1999, c: 2001,
-})) });
+    t: 1_700_000_000_000 + i * 300000, o: 2000, h: 2002, l: 1999, c: 2001,
+  }))
+});
 function delayedRead() {
   let finish!: (value: object) => void;
   mocks.api.mockReturnValueOnce(new Promise<object>(resolve => { finish = resolve; }));
   return (values: unknown) => finish({
-    chartIndicatorsConfigured: true, chartIndicators: sanitizeChartIndicatorPrefs(values),
+    chartIndicatorsConfigured: true, chartIndicators: sanitizeChartIndicatorPrefs(values), chartPresets: [],
   });
 }
 const range = () => {
@@ -60,32 +61,53 @@ let pinia: ReturnType<typeof createPinia>;
 function open() {
   return mount(ChartView, { global: { plugins: [pinia], stubs: {
     MacroWindBar: true, GoldCrossAssetBar: true, CustomAlertDialog: true, MultiTfSplitModal: true,
-    ElDialog: { props: ['modelValue'], template: '<section v-if="modelValue"><slot /><slot name="footer" /></section>' },
+    ElDialog: { props: ['modelValue', 'title'], template: '<section v-if="modelValue" :data-dialog="title"><slot /><slot name="footer" /></section>' },
     ElButton: { template: '<button><slot /></button>' },
+    ElDropdown: { template: '<div><slot /><slot name="dropdown" /></div>' },
+    ElDropdownMenu: { template: '<div><slot /></div>' },
+    ElDropdownItem: { template: '<div><slot /></div>' },
     ElSelect: true, ElOption: true, ElIcon: true, ElTag: true,
     ElDrawer: true, ElInput: true, ElTooltip: true, ElCheckbox: true, ElPopover: true,
     ElAlert: { props: ['title'], template: '<div role="alert">{{ title }}</div>' }, ElEmpty: true,
   } } });
 }
 function button(label: string) {
-  const match = view!.findAll('button').find(b => b.text() === label);
+  const match = view!.findAll('button').find(b => b.text().trim() === label);
   if (!match) throw new Error('Missing button: ' + label);
   return match;
 }
+function buttonContaining(text: string) {
+  const match = view!.findAll('button').find(b => b.text().includes(text));
+  if (!match) throw new Error('Missing button containing: ' + text);
+  return match;
+}
 
-describe('chart preferences integration', () => {
+describe('chart preferences integration (0-indicator default)', () => {
   beforeEach(() => {
     localStorage.clear();
     vi.resetAllMocks();
     mocks.eventHandlers.clear();
-    Object.assign(state, { selectedChartSymbol: 'XAUUSD', selectedChartTf: 'M5', datasetVersion: 1,
+    Object.assign(state, {
+      selectedChartSymbol: 'XAUUSD', selectedChartTf: 'M5', datasetVersion: 1,
       apiOnline: false, calendarEvents: [], manifest: { runId: 'run-a' },
-      matrixData: { runId: 'run-a', latestBySymbol: { XAUUSD: { overallAlignmentScore: 37 } } } });
+      matrixData: { runId: 'run-a', latestBySymbol: { XAUUSD: { overallAlignmentScore: 37 } } }
+    });
     mocks.data.mockImplementation(async () => candles(300));
     pinia = createPinia();
     setActivePinia(pinia);
   });
   afterEach(() => { view?.unmount(); view = undefined; });
+
+  it('boots with 0 loaded indicators, single grid, and bare candlestick series', async () => {
+    view = open();
+    await flushPromises();
+    const option = mocks.setOption.mock.lastCall?.[0];
+    expect(option.grid).toHaveLength(1);
+    expect(option.series.map((s: { type: string }) => s.type)).toEqual(['candlestick']);
+    expect(view.find('.ribbon-strip').exists()).toBe(false);
+    expect(view.find('.sub-hud-bar').exists()).toBe(false);
+    expect(view.text()).toContain('纯裸 K (0 指标)');
+  });
 
   it('labels movement over the loaded dataset and shows no fake zero for unavailable candles', async () => {
     view = open();
@@ -103,22 +125,29 @@ describe('chart preferences integration', () => {
     expect(view.find('.range-time').exists()).toBe(false);
   });
 
-  it('restores overlays after clean chart without saving preferences or refetching candles', async () => {
+  it('opens fx picker to toggle overlays and sub-charts, and restores them after clean chart without refetching', async () => {
     view = open();
     await flushPromises();
+    await buttonContaining('指标').trigger('click');
+    const picker = view.get('[data-dialog="指标管理器 (fx)"]');
+    await picker.findAll('button').find(b => b.text().includes('EMA'))!.trigger('click');
+    await picker.findAll('button').find(b => b.text().includes('高周期带'))!.trigger('click');
+    await picker.findAll('button').find(b => b.text().includes('RSI'))!.trigger('click');
+    expect(mocks.setOption.mock.lastCall?.[0].grid).toHaveLength(2);
+    expect(view.find('.ribbon-strip').exists()).toBe(true);
+    expect(view.find('.sub-hud-bar').exists()).toBe(true);
+
     const before = range();
     mocks.data.mockClear();
     mocks.api.mockClear();
     await button('净图').trigger('click');
     expect(button('净图').attributes('aria-pressed')).toBe('true');
-    expect(button('EMA').attributes('disabled')).toBeDefined();
     expect(view.find('.ribbon-strip').exists()).toBe(false);
-    expect(mocks.setOption.mock.lastCall?.[0].series.filter((series: any) => series.xAxisIndex === 0)
-      .map((series: any) => series.type)).toEqual(['candlestick']);
+    expect(mocks.setOption.mock.lastCall?.[0].series.filter((series: { xAxisIndex: number }) => series.xAxisIndex === 0)
+      .map((series: { type: string }) => series.type)).toEqual(['candlestick']);
     expect(range()).toEqual(before);
     await button('净图').trigger('click');
     expect(button('净图').attributes('aria-pressed')).toBe('false');
-    expect(button('EMA').attributes('aria-pressed')).toBe('true');
     expect(view.find('.ribbon-strip').exists()).toBe(true);
     expect(mocks.data).not.toHaveBeenCalled();
     expect(mocks.api).not.toHaveBeenCalled();
@@ -148,12 +177,11 @@ describe('chart preferences integration', () => {
     view = open();
     await flushPromises();
     expect(range()).toEqual([180, 299]);
-    expect(button('RSI').attributes('aria-pressed')).toBe('true');
+    expect(view.get('.sub-hud-bar').text()).toContain('RSI(14)');
     resolve({ overlays: { ema: false }, subMode: 'KDJ', candleWindow: 0 });
     await flushPromises();
     expect(range()).toEqual([0, 299]);
-    expect(button('EMA').attributes('aria-pressed')).toBe('false');
-    expect(button('KDJ').attributes('aria-pressed')).toBe('true');
+    expect(view.get('.sub-hud-bar').text()).toContain('KDJ');
 
     mocks.data.mockResolvedValue(candles(320));
     state.datasetVersion++;
@@ -172,13 +200,15 @@ describe('chart preferences integration', () => {
     const resolve = delayedRead();
     view = open();
     await flushPromises();
-    await button('RSI').trigger('click');
-    await button('高周期带').trigger('click');
+    await buttonContaining('指标').trigger('click');
+    const picker = view.get('[data-dialog="指标管理器 (fx)"]');
+    await picker.findAll('button').find(b => b.text().includes('RSI'))!.trigger('click');
+    await picker.findAll('button').find(b => b.text().includes('高周期带'))!.trigger('click');
     mocks.eventHandlers.get('datazoom')?.({ startValue: 45, endValue: 90 });
-    resolve({ overlays: { ribbon: true }, subMode: 'KDJ', candleWindow: 240 });
+    resolve({ overlays: { ribbon: false }, subMode: 'KDJ', candleWindow: 240 });
     await flushPromises();
-    expect(button('RSI').attributes('aria-pressed')).toBe('true');
-    expect(button('高周期带').attributes('aria-pressed')).toBe('false');
+    expect(view.get('.sub-hud-bar').text()).toContain('RSI(14)');
+    expect(view.find('.ribbon-strip').exists()).toBe(true);
     expect(range()).toEqual([45, 90]);
     state.selectedChartTf = 'H1';
     await flushPromises();
@@ -196,7 +226,7 @@ describe('chart preferences integration', () => {
     await button('保存默认配置').trigger('click');
     await flushPromises();
     expect(range()).toEqual([240, 299]);
-    expect(button('MACD').attributes('aria-pressed')).toBe('true');
+    expect(view.find('.sub-hud-bar').exists()).toBe(false);
     expect(view.get('[role="alert"]').text()).toContain('403');
 
     const saved = sanitizeChartIndicatorPrefs({ subMode: 'VOL', candleWindow: 240 });
@@ -206,7 +236,7 @@ describe('chart preferences integration', () => {
     await flushPromises();
     expect(mocks.api).toHaveBeenLastCalledWith('/ui/preferences', 'PUT', { chartIndicators: saved });
     expect(range()).toEqual([60, 299]);
-    expect(button('VOL').attributes('aria-pressed')).toBe('true');
+    expect(view.get('.sub-hud-bar').text()).toContain('VOL');
     await button('60根').trigger('click');
     await view.get('.canvas-shell').trigger('dblclick');
     expect(mocks.dispatchAction.mock.lastCall?.[0].startValue).toBe(60);
@@ -272,8 +302,8 @@ describe('chart preferences integration', () => {
     view = open();
     await flushPromises();
     const option = mocks.setOption.mock.lastCall?.[0];
-    const chartNote = option.series.find((series: any) => series.type === 'candlestick')
-      .markPoint.data.find((marker: any) => marker.value === '📝');
+    const chartNote = option.series.find((series: { type: string }) => series.type === 'candlestick')
+      .markPoint.data.find((marker: { value: string }) => marker.value === '📝');
     expect(chartNote.name).toBe('📝 复盘标注');
     expect(option.tooltip.formatter()).toBe('');
     const tooltip = document.createElement('div');
@@ -308,7 +338,6 @@ describe('chart preferences integration', () => {
     expect(view.find('.diag-banner').exists()).toBe(false);
   });
 
-
   it('aborts an obsolete candle download on timeframe change and aborts on unmount', async () => {
     mocks.data.mockImplementation(() => new Promise(() => {}));
     view = open();
@@ -328,20 +357,20 @@ describe('chart preferences integration', () => {
     expect(current.aborted).toBe(true);
   });
 
-
   it('redraws updated calendar marks without downloading candles again', async () => {
     view = open();
     await flushPromises();
-    const cal = view.findAll('button').find(b => b.text().includes('财经事件'));
-    expect(cal).toBeDefined();
-    if (cal?.attributes('aria-pressed') !== 'true') await cal!.trigger('click');
+    await buttonContaining('指标').trigger('click');
+    const picker = view.get('[data-dialog="指标管理器 (fx)"]');
+    await picker.findAll('button').find(b => b.text().includes('财经事件'))!.trigger('click');
     const requests = mocks.data.mock.calls.length;
     const draws = mocks.setOption.mock.calls.length;
-    state.calendarEvents = [{ eventId: 'nfp', eventUtcMs: 1_700_000_300_000, importance: 'HIGH',
-      category: 'NFP', affectedSymbols: ['XAUUSD'], actual: '123K' }];
+    state.calendarEvents = [{
+      eventId: 'nfp', eventUtcMs: 1_700_000_300_000, importance: 'HIGH',
+      category: 'NFP', affectedSymbols: ['XAUUSD'], actual: '123K'
+    }];
     await flushPromises();
     expect(mocks.setOption.mock.calls.length).toBeGreaterThan(draws);
     expect(mocks.data).toHaveBeenCalledTimes(requests);
   });
-
 });

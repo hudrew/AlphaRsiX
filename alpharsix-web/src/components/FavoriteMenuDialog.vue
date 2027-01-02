@@ -9,10 +9,10 @@
     @open="initDraft"
   >
     <div class="fav-dialog-grid">
-      <!-- LEFT: ALL LEVEL-3 MENU CATALOG -->
+      <!-- LEFT: ALL MENU CATALOG -->
       <section class="fav-pane">
         <div class="fav-pane-hdr">
-          <span class="fav-pane-title">全部三级菜单目录</span>
+          <span class="fav-pane-title">全部功能菜单目录</span>
           <span class="fav-pane-sub">已排除工作台总览</span>
         </div>
 
@@ -28,7 +28,7 @@
         <div class="fav-catalog-scroll">
           <el-empty
             v-if="filteredCatalog.length === 0"
-            description="未找到匹配的三级菜单"
+            description="未找到匹配的菜单"
             :image-size="56"
           />
 
@@ -241,15 +241,30 @@ const leafLookup = new Map<string, FlattenedMenuItem>(
   flattenMenuLeaves().map((leaf) => [leaf.key, leaf])
 );
 
-const baseCatalog: CatalogDomain[] = ADMIN_MENU_TREE
-  .filter((domain) => !domain.leaf && ((domain.children?.length || 0) > 0 || (domain.branches?.length || 0) > 0))
-  .map((domain) => ({
-    key: domain.key,
-    label: domain.label,
-    icon: domain.icon,
-    children: domain.children || [],
-    branches: domain.branches || [],
-  }));
+const directLeaves: MenuLeaf[] = ADMIN_MENU_TREE
+  .filter((domain) => domain.leaf && !domain.leaf.pinned && domain.leaf.key !== '/dashboard')
+  .map((domain) => domain.leaf!);
+
+const baseCatalog: CatalogDomain[] = [
+  ...(directLeaves.length > 0
+    ? [{
+        key: 'domain-direct',
+        label: '一级直达',
+        icon: 'Compass',
+        children: directLeaves,
+        branches: [],
+      }]
+    : []),
+  ...ADMIN_MENU_TREE
+    .filter((domain) => !domain.leaf && ((domain.children?.length || 0) > 0 || (domain.branches?.length || 0) > 0))
+    .map((domain) => ({
+      key: domain.key,
+      label: domain.label,
+      icon: domain.icon,
+      children: domain.children || [],
+      branches: domain.branches || [],
+    })),
+];
 
 const draftKeySet = computed(() => new Set(draftKeys.value));
 const isLimitReached = computed(() => draftKeys.value.length >= MAX_FAVORITE_MENUS);

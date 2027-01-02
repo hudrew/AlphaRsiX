@@ -27,40 +27,89 @@
 
     <div class="divider-v" />
 
-    <!-- Main chart overlay toggles -->
-    <div class="toggle-grp">
-      <span class="grp-lbl">主图:</span>
+    <!-- Unified fx indicator picker trigger + active indicator removable chips -->
+    <div class="indicator-controls">
       <button
-        v-for="item in OVERLAY_ITEMS"
-        :key="item.key"
         type="button"
-        class="pill-toggle"
-        :class="{ on: visibleOverlays[item.key] }"
-        :aria-pressed="visibleOverlays[item.key]"
-        :disabled="cleanChart"
-        @click="$emit('toggle-overlay', item.key)"
-      >{{ item.label }}</button>
-    </div>
-
-    <div class="divider-v" />
-
-    <!-- Sub-chart Binance/OKX mode tabs -->
-    <div class="toggle-grp">
-      <span class="grp-lbl">副图:</span>
-      <button
-        v-for="tab in SUB_TABS"
-        :key="tab.key"
-        type="button"
-        class="pill-toggle sub"
-        :class="{ on: subMode === tab.key }"
-        :aria-pressed="subMode === tab.key"
-        @click="$emit('select-sub-mode', tab.key)"
+        class="range-btn fx-btn"
+        :class="{ active: activeIndicatorCount > 0 && !cleanChart }"
+        aria-haspopup="dialog"
+        @click="$emit('open-picker')"
       >
-        {{ tab.label }}
+        <span class="fx-mark">fx</span>
+        <span>{{ activeIndicatorCount > 0 ? `指标 (${activeIndicatorCount})` : '指标' }}</span>
       </button>
+
+      <el-dropdown trigger="click" size="small" @command="onPresetCommand">
+        <button type="button" class="range-btn preset-btn" aria-haspopup="menu">
+          模板 ▾
+        </button>
+        <template #dropdown>
+          <el-dropdown-menu>
+            <el-dropdown-item
+              v-for="preset in BUILTIN_CHART_PRESETS"
+              :key="preset.id"
+              :command="`apply:${preset.id}`"
+            >
+              <span>{{ preset.name }}</span>
+            </el-dropdown-item>
+            <el-dropdown-item
+              v-if="userPresets.length > 0"
+              divided
+              disabled
+            >
+              我的模板
+            </el-dropdown-item>
+            <el-dropdown-item
+              v-for="preset in userPresets"
+              :key="preset.id"
+              :command="`apply:${preset.id}`"
+            >
+              <span class="preset-menu-row">
+                <span>{{ preset.name }}</span>
+                <button
+                  type="button"
+                  class="preset-del-btn"
+                  title="删除模板"
+                  @click.stop="$emit('delete-preset', preset.id)"
+                >
+                  ×
+                </button>
+              </span>
+            </el-dropdown-item>
+            <el-dropdown-item divided command="open-picker">
+              + 另存当前为模板 / 管理
+            </el-dropdown-item>
+          </el-dropdown-menu>
+        </template>
+      </el-dropdown>
+
+      <template v-if="!cleanChart">
+        <button
+          v-for="item in activeOverlays"
+          :key="item.key"
+          type="button"
+          class="pill-toggle on active-chip"
+          :aria-pressed="true"
+          :title="`点击移除 ${item.label}`"
+          @click="$emit('toggle-overlay', item.key)"
+        >
+          {{ item.label }} <span class="chip-x" aria-hidden="true">×</span>
+        </button>
+        <button
+          v-if="activeSubTab"
+          type="button"
+          class="pill-toggle sub on active-chip"
+          :aria-pressed="true"
+          :title="`点击关闭副图 ${activeSubTab.label}`"
+          @click="$emit('select-sub-mode', 'NONE')"
+        >
+          {{ activeSubTab.label }} <span class="chip-x" aria-hidden="true">×</span>
+        </button>
+      </template>
     </div>
 
-    <!-- Zoom quick range presets -->
+    <!-- Zoom quick range presets & Option A default settings -->
     <div class="zoom-presets">
       <button
         v-for="option in CANDLE_WINDOW_OPTIONS"
@@ -83,7 +132,7 @@
         type="button"
         class="range-btn defaults-btn"
         :class="{ configured: defaultsConfigured }"
-        :title="defaultsConfigured ? '编辑已保存的默认指标和根数' : '设置重启后使用的默认指标和根数'"
+        :title="defaultsConfigured ? '编辑已保存的默认指标和根数' : '设置重启后使用的默认指标和根数（出厂默认 0 指标）'"
         aria-haspopup="dialog"
         @click="$emit('open-defaults')"
       >
@@ -95,18 +144,23 @@
 </template>
 
 <script setup lang="ts">
+import { computed } from 'vue';
 import { Setting } from '@element-plus/icons-vue';
 import { TFS, tfLabel } from '@/api/client';
 import {
+  BUILTIN_CHART_PRESETS,
   CANDLE_WINDOW_OPTIONS,
   OVERLAY_ITEMS,
   SUB_TABS,
+  countActiveIndicators,
   type CandleWindow,
+  type ChartIndicatorPrefs,
+  type ChartIndicatorPreset,
   type OverlayKey,
   type SubMode,
 } from '@/config/chartIndicators';
 
-defineProps<{
+const props = defineProps<{
   selectedTf: string;
   selectedSlice: string;
   microSlices: string[];
@@ -114,9 +168,10 @@ defineProps<{
   cleanChart: boolean;
   subMode: SubMode;
   defaultsConfigured: boolean;
+  presets?: ChartIndicatorPreset[];
 }>();
 
-defineEmits<{
+const emit = defineEmits<{
   'select-tf': [tf: string];
   'update:selectedSlice': [slice: string];
   'slice-change': [];
@@ -126,14 +181,35 @@ defineEmits<{
   'toggle-clean-chart': [];
   'reset-view': [];
   'open-defaults': [];
+  'open-picker': [];
+  'apply-preset': [prefs: ChartIndicatorPrefs];
+  'delete-preset': [id: string];
 }>();
+
+const userPresets = computed(() => props.presets ?? []);
+const activeOverlays = computed(() => OVERLAY_ITEMS.filter((item) => props.visibleOverlays[item.key]));
+const activeSubTab = computed(() => (props.subMode === 'NONE' ? null : SUB_TABS.find((tab) => tab.key === props.subMode) ?? null));
+const activeIndicatorCount = computed(() =>
+  countActiveIndicators({ overlays: props.visibleOverlays, subMode: props.subMode })
+);
+
+function onPresetCommand(command: string) {
+  if (command === 'open-picker') {
+    emit('open-picker');
+    return;
+  }
+  if (!command.startsWith('apply:')) return;
+  const id = command.slice('apply:'.length);
+  const found = [...BUILTIN_CHART_PRESETS, ...userPresets.value].find((p) => p.id === id);
+  if (found) emit('apply-preset', found.prefs);
+}
 </script>
 
 <style scoped>
 .tf-bar {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 8px;
   padding: 7px 14px;
   background: var(--ct-bar);
   border-bottom: 1px solid var(--ct-border);
@@ -166,8 +242,37 @@ defineEmits<{
 }
 
 .divider-v { width: 1px; height: 16px; background: var(--ct-border); }
-.toggle-grp { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
-.grp-lbl { font-size: 11px; color: var(--ct-muted); font-weight: 500; }
+.indicator-controls { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; min-width: 0; }
+.fx-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 600;
+}
+.fx-mark {
+  font-style: italic;
+  font-family: Georgia, serif;
+  font-size: 12.5px;
+  color: var(--ct-accent);
+}
+.preset-btn { white-space: nowrap; }
+.preset-menu-row {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+}
+.preset-del-btn {
+  border: 0;
+  background: transparent;
+  color: var(--text-tertiary);
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1;
+  padding: 0 2px;
+}
+.preset-del-btn:hover { color: var(--apple-red); }
 
 .pill-toggle {
   background: var(--ct-surface);
@@ -181,7 +286,6 @@ defineEmits<{
   transition: all 0.14s ease;
 }
 .pill-toggle:hover { background: var(--ct-surface-hover); color: var(--ct-text); }
-.pill-toggle:disabled { opacity: 0.55; cursor: default; }
 .pill-toggle.on {
   background: var(--ct-gold-bg);
   border-color: var(--ct-gold-border);
@@ -194,6 +298,13 @@ defineEmits<{
   color: var(--ct-accent);
   font-weight: 600;
 }
+.active-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.chip-x { opacity: 0.72; font-size: 12px; line-height: 1; }
+.active-chip:hover .chip-x { opacity: 1; }
 
 .zoom-presets { margin-left: auto; display: flex; align-items: center; justify-content: flex-end; gap: 4px; flex-wrap: wrap; }
 .range-btn {

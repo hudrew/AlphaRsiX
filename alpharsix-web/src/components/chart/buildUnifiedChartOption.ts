@@ -459,7 +459,7 @@ export function buildUnifiedChartOption(input: UnifiedChartOptionInput): Unified
       z: 5,
       data: ohlc,
       barWidth: cleanChart ? '54%' : '64%',
-      large: false,
+      large: list.length >= 600,
       itemStyle: {
         color: p.up,
         color0: p.down,
@@ -631,7 +631,8 @@ export function buildUnifiedChartOption(input: UnifiedChartOptionInput): Unified
     }
   }
 
-  // Sub-chart series
+  // Sub-chart series (skipped entirely when subMode === 'NONE' for true 0-indicator mode)
+  const hasSubChart = subMode !== 'NONE';
   let subYMin: number | undefined = undefined;
   let subYMax: number | undefined = undefined;
 
@@ -720,7 +721,7 @@ export function buildUnifiedChartOption(input: UnifiedChartOptionInput): Unified
     });
   } else if (subMode === 'ORDERFLOW') {
     series.push(...buildOrderFlowSubSeries(list, isDarkCanvas));
-  } else {
+  } else if (subMode === 'ALPHARSIX') {
     series.push(
       { name: 'R_ATR', type: 'line', xAxisIndex: 1, yAxisIndex: 1, showSymbol: false, lineStyle: { width: 1.3, color: p.accentBlue }, data: list.map((b) => b.atrRatio) },
       { name: 'ER', type: 'line', xAxisIndex: 1, yAxisIndex: 1, showSymbol: false, lineStyle: { width: 1.3, color: p.up }, data: list.map((b) => b.er) },
@@ -728,6 +729,90 @@ export function buildUnifiedChartOption(input: UnifiedChartOptionInput): Unified
       { name: 'CHOP/100', type: 'line', xAxisIndex: 1, yAxisIndex: 1, showSymbol: false, lineStyle: { width: 1.2, color: p.accentOrange }, data: list.map((b) => (b.chop == null ? null : +(b.chop / 100).toFixed(3))) }
     );
   }
+
+  const grid = hasSubChart
+    ? [
+        { left: 12, right: 76, top: 56, height: '59%', show: true, backgroundColor: p.canvasBg, borderWidth: 0 },
+        { left: 12, right: 76, top: '75%', height: '18%', show: true, backgroundColor: p.canvasBg, borderWidth: 0 }
+      ]
+    : [
+        { left: 12, right: 76, top: 48, bottom: 52, show: true, backgroundColor: p.canvasBg, borderWidth: 0 }
+      ];
+
+  const xAxis = hasSubChart
+    ? [
+        {
+          type: 'category',
+          gridIndex: 0,
+          data: times,
+          boundaryGap: true,
+          axisLine: { lineStyle: { color: p.axisLine } },
+          axisTick: { show: false },
+          axisLabel: { show: false },
+          splitLine: { show: false }
+        },
+        {
+          type: 'category',
+          gridIndex: 1,
+          data: times,
+          boundaryGap: true,
+          axisLine: { lineStyle: { color: p.axisLine } },
+          axisTick: { lineStyle: { color: p.axisLine } },
+          axisLabel: { color: p.axisLabel, fontSize: 10.5, fontFamily: MONO_FONT },
+          splitLine: { show: true, lineStyle: { color: p.splitLine, type: 'dashed' } }
+        }
+      ]
+    : [
+        {
+          type: 'category',
+          gridIndex: 0,
+          data: times,
+          boundaryGap: true,
+          axisLine: { lineStyle: { color: p.axisLine } },
+          axisTick: { lineStyle: { color: p.axisLine } },
+          axisLabel: { color: p.axisLabel, fontSize: 10.5, fontFamily: MONO_FONT },
+          splitLine: { show: false }
+        }
+      ];
+
+  const mainYAxis = {
+    scale: true,
+    gridIndex: 0,
+    position: 'right',
+    axisLine: { show: true, lineStyle: { color: p.axisLine } },
+    axisTick: { show: false },
+    splitLine: { show: true, lineStyle: { color: p.splitLine, type: 'dashed' } },
+    axisLabel: {
+      color: p.axisLabel,
+      fontSize: 11,
+      fontFamily: MONO_FONT,
+      formatter: (val: number) => val.toFixed(priceDecimals)
+    }
+  };
+
+  const yAxis = hasSubChart
+    ? [
+        mainYAxis,
+        {
+          scale: subYMin == null,
+          min: subYMin,
+          max: subYMax,
+          gridIndex: 1,
+          position: 'right',
+          splitNumber: 3,
+          axisLine: { show: true, lineStyle: { color: p.axisLine } },
+          axisTick: { show: false },
+          splitLine: { show: true, lineStyle: { color: p.splitLine, type: 'dashed' } },
+          axisLabel: {
+            color: p.axisLabel,
+            fontSize: 10,
+            fontFamily: MONO_FONT
+          }
+        }
+      ]
+    : [mainYAxis];
+
+  const zoomAxisIndices = hasSubChart ? [0, 1] : [0];
 
   return {
     animation: false,
@@ -752,69 +837,14 @@ export function buildUnifiedChartOption(input: UnifiedChartOptionInput): Unified
       borderWidth: 0,
       extraCssText: 'box-shadow: none; pointer-events: none;'
     },
-    axisPointer: { link: [{ xAxisIndex: 'all' }] },
-    grid: [
-      { left: 12, right: 76, top: 56, height: '59%', show: true, backgroundColor: p.canvasBg, borderWidth: 0 },
-      { left: 12, right: 76, top: '75%', height: '18%', show: true, backgroundColor: p.canvasBg, borderWidth: 0 }
-    ],
-    xAxis: [
-      {
-        type: 'category',
-        gridIndex: 0,
-        data: times,
-        boundaryGap: true,
-        axisLine: { lineStyle: { color: p.axisLine } },
-        axisTick: { show: false },
-        axisLabel: { show: false },
-        splitLine: { show: false }
-      },
-      {
-        type: 'category',
-        gridIndex: 1,
-        data: times,
-        boundaryGap: true,
-        axisLine: { lineStyle: { color: p.axisLine } },
-        axisTick: { lineStyle: { color: p.axisLine } },
-        axisLabel: { color: p.axisLabel, fontSize: 10.5, fontFamily: MONO_FONT },
-        splitLine: { show: true, lineStyle: { color: p.splitLine, type: 'dashed' } }
-      }
-    ],
-    yAxis: [
-      {
-        scale: true,
-        gridIndex: 0,
-        position: 'right',
-        axisLine: { show: true, lineStyle: { color: p.axisLine } },
-        axisTick: { show: false },
-        splitLine: { show: true, lineStyle: { color: p.splitLine, type: 'dashed' } },
-        axisLabel: {
-          color: p.axisLabel,
-          fontSize: 11,
-          fontFamily: MONO_FONT,
-          formatter: (val: number) => val.toFixed(priceDecimals)
-        }
-      },
-      {
-        scale: subYMin == null,
-        min: subYMin,
-        max: subYMax,
-        gridIndex: 1,
-        position: 'right',
-        splitNumber: 3,
-        axisLine: { show: true, lineStyle: { color: p.axisLine } },
-        axisTick: { show: false },
-        splitLine: { show: true, lineStyle: { color: p.splitLine, type: 'dashed' } },
-        axisLabel: {
-          color: p.axisLabel,
-          fontSize: 10,
-          fontFamily: MONO_FONT
-        }
-      }
-    ],
+    ...(hasSubChart ? { axisPointer: { link: [{ xAxisIndex: 'all' }] } } : {}),
+    grid,
+    xAxis,
+    yAxis,
     dataZoom: [
       {
         type: 'inside',
-        xAxisIndex: [0, 1],
+        xAxisIndex: zoomAxisIndices,
         startValue: zoomStartIdx,
         endValue: zoomEndIdx,
         zoomOnMouseWheel: true,
@@ -824,7 +854,7 @@ export function buildUnifiedChartOption(input: UnifiedChartOptionInput): Unified
       },
       {
         type: 'slider',
-        xAxisIndex: [0, 1],
+        xAxisIndex: zoomAxisIndices,
         startValue: zoomStartIdx,
         endValue: zoomEndIdx,
         bottom: 4,

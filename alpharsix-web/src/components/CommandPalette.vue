@@ -14,7 +14,7 @@
         v-model="query"
         type="text"
         class="cmd-input"
-        placeholder="搜索三级菜单、品种 K 线或快捷命令..."
+        placeholder="搜索页面、品种 K 线或快捷工作流..."
         @keydown.down.prevent="moveSelection(1)"
         @keydown.up.prevent="moveSelection(-1)"
         @keydown.enter.prevent="executeSelected"
@@ -115,6 +115,42 @@ const allItems = computed<CommandItem[]>(() => {
   }
 
   items.push(
+    {
+      id: 'wf:alpha-rsi-arena',
+      title: 'α-Rsi 自进化实验场',
+      subtitle: '快捷工作流 · α-Rsi 自进化 / ③ 自进化实验场',
+      icon: 'Cpu',
+      kind: '工作流',
+      searchText: 'α-rsi alpha-rsi 自进化 实验场 战役 harness arena'.toLowerCase(),
+      run: () => void router.push({ path: '/alpha-rsi', query: { tab: 'arena' } })
+    },
+    {
+      id: 'wf:mt5-archives',
+      title: 'MT5 回测存档库',
+      subtitle: '快捷工作流 · 策略回测 / 存档库与对比',
+      icon: 'Collection',
+      kind: '工作流',
+      searchText: 'mt5 回测 存档 库 archives report 报告'.toLowerCase(),
+      run: () => void router.push({ path: '/mt5-backtest', query: { tab: 'archives' } })
+    },
+    {
+      id: 'wf:ds-health',
+      title: '数据源全链路排查',
+      subtitle: '快捷工作流 · 系统设置 / 数据与通道',
+      icon: 'Connection',
+      kind: '工作流',
+      searchText: '数据源 排查 健康 k线 webhook 代理 external sources'.toLowerCase(),
+      run: () => void router.push({ path: '/external-sources', query: { tab: 'kline' } })
+    },
+    {
+      id: 'wf:gold-news',
+      title: '黄金资讯与财经日历',
+      subtitle: '快捷工作流 · 财经日历与资讯 / 黄金资讯',
+      icon: 'Document',
+      kind: '工作流',
+      searchText: '黄金 资讯 快讯 新闻 日历 gold news calendar'.toLowerCase(),
+      run: () => void router.push({ path: '/calendar', query: { tab: 'news' } })
+    },
     {
       id: 'act:favorite-menus',
       title: '配置常用菜单',

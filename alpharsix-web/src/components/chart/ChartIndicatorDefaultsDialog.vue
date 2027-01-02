@@ -9,7 +9,7 @@
     :close-on-press-escape="!store.saving"
     @update:model-value="emit('update:modelValue', $event)"
   >
-    <p class="description">保存成功后立即应用到当前图表。工具栏的临时切换不会修改默认配置。</p>
+    <p class="description">系统出厂默认：0 指标纯裸 K。保存成功后立即应用到当前图表，工具栏的临时切换与模板套用不会修改默认配置。</p>
     <fieldset :disabled="store.saving">
       <legend>主图默认指标</legend>
       <div class="choices">
@@ -38,7 +38,7 @@
     </fieldset>
     <div class="choices actions">
       <el-button :disabled="store.saving" @click="useCurrent">套用当前图表</el-button>
-      <el-button :disabled="store.saving" @click="draft = store.resetToSystemDefaults()">恢复系统默认</el-button>
+      <el-button :disabled="store.saving" @click="draft = store.resetToSystemDefaults()">恢复系统默认 (0 指标)</el-button>
     </div>
     <p v-if="error" role="alert" class="error">{{ error }}</p>
     <template #footer>

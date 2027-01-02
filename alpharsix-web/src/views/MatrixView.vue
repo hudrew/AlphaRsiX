@@ -187,6 +187,7 @@
 </template>
 
 <script setup lang="ts">
+defineOptions({ name: 'MatrixView' });
 import MarketFeedBadge from '@/components/MarketFeedBadge.vue';
 import { usePolling } from '@/composables/usePolling';
 import type { MarketFeedQuote } from '@/utils/marketFeed';

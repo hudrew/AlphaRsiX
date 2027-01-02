@@ -1,11 +1,24 @@
-import { mount } from '@vue/test-utils';
-import { defineComponent } from 'vue';
-import { describe, it, expect, afterEach } from 'vitest';
+import { flushPromises, mount } from '@vue/test-utils';
+import { createPinia, setActivePinia } from 'pinia';
+import { defineComponent, reactive } from 'vue';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import ChartDrawingToolbar from '@/components/chart/ChartDrawingToolbar.vue';
 import {
   chartDrawingStorageKey, drawingSegments, loadChartDrawings, saveChartDrawings, validChartDrawingPoint,
   type ChartDrawing,
 } from '@/utils/chartDrawings';
+
+const apiMocks = vi.hoisted(() => ({
+  apiRequest: vi.fn(),
+  storeState: { apiOnline: false },
+}));
+vi.mock('@/api/client', async importOriginal => ({
+  ...await importOriginal<typeof import('@/api/client')>(),
+  apiRequest: apiMocks.apiRequest,
+}));
+vi.mock('@/stores/alpharsixStore', () => ({
+  useAlpharsixStore: () => apiMocks.storeState,
+}));
 
 const from = { timeMs: 1_800_000_000_000, price: 3000 };
 const to = { timeMs: from.timeMs + 60_000, price: 3010 };
@@ -27,7 +40,12 @@ function toolbar() {
   });
 }
 
-afterEach(() => localStorage.clear());
+afterEach(() => {
+  localStorage.clear();
+  apiMocks.apiRequest.mockReset();
+  apiMocks.storeState.apiOnline = false;
+  setActivePinia(undefined);
+});
 
 describe('drawing geometry and scoped browser storage', () => {
   it('maps trend endpoints and only enabled Fib levels while retaining the swing direction', () => {
@@ -103,5 +121,53 @@ describe('chart drawing toolbar', () => {
       await click('撤销');
       expect(loadChartDrawings(localStorage, 'XAUUSD.s', 'MICRO')).toEqual([]);
     } finally { w.unmount(); }
+  });
+
+  it('syncs with server only when Pinia is active and apiOnline is true', async () => {
+    const storeState = reactive({ apiOnline: false });
+    apiMocks.storeState = storeState as { apiOnline: boolean };
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    apiMocks.apiRequest.mockResolvedValueOnce({
+      drawings: [trend],
+      storageBackend: 'POSTGRESQL',
+    });
+
+    const w = mount(ChartDrawingToolbar, {
+      props: { symbol: 'XAUUSD.s', timeframe: 'MICRO' },
+      global: {
+        plugins: [pinia],
+        stubs: { ElButton: Button, ElPopover: Popover, ElSelect: Placeholder, ElOption: true, ElCheckbox: Check },
+      },
+    });
+    try {
+      await flushPromises();
+      expect(apiMocks.apiRequest).not.toHaveBeenCalled();
+
+      storeState.apiOnline = true;
+      await flushPromises();
+      expect(apiMocks.apiRequest).toHaveBeenCalledWith(
+        '/chart/drawings?symbol=XAUUSD.s&timeframe=MICRO',
+        'GET',
+        undefined,
+        undefined,
+        expect.any(AbortSignal),
+      );
+      expect(loadChartDrawings(localStorage, 'XAUUSD.s', 'MICRO')).toEqual([trend]);
+      expect(w.text()).toContain('已同步数据库');
+
+      apiMocks.apiRequest.mockResolvedValueOnce({ storageBackend: 'POSTGRESQL' });
+      const click = (text: string) => w.findAll('button').find(b => b.text() === text)!.trigger('click');
+      await click('删除所选');
+      await flushPromises();
+      expect(apiMocks.apiRequest).toHaveBeenLastCalledWith('/chart/drawings', 'PUT', {
+        symbol: 'XAUUSD.s',
+        timeframe: 'MICRO',
+        drawings: [],
+      });
+      expect(w.text()).toContain('已同步至数据库');
+    } finally {
+      w.unmount();
+    }
   });
 });

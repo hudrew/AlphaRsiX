@@ -13,6 +13,7 @@ import com.quant.alpharsix.server.dto.ControlPlaneDtos;
 import com.quant.alpharsix.server.framework.aop.AuditLog;
 import com.quant.alpharsix.server.framework.util.JsonYamlUtils;
 import com.quant.alpharsix.server.service.AlpharsixPortalContext;
+import com.quant.alpharsix.server.service.MarketDataPersistenceService;
 import com.quant.alpharsix.server.service.NotificationConfigService;
 import com.quant.alpharsix.server.service.ResilientMarketOpsService;
 import io.swagger.v3.oas.annotations.Operation;
@@ -47,6 +48,7 @@ public class AlertController {
     private final CustomAlertService customAlertService;
     private final NotificationConfigService notificationConfigService;
     private final ResilientMarketOpsService resilientOps;
+    private final MarketDataPersistenceService marketDataPersistence;
     private final ObjectMapper jsonMapper = JsonYamlUtils.jsonMapper();
 
     @Operation(summary = "查询实时指标提醒规则配置")
@@ -160,6 +162,7 @@ public class AlertController {
         String status = req.status() != null && !req.status().isBlank() ? req.status() : "ACKNOWLEDGED";
         Map<String, CustomAlertService.AlertLifecycleState> states =
                 customAlertService.updateAlertStates(ids, status, req.note());
+        marketDataPersistence.updateAlertAckStates(states);
         return Map.of("updated", true, "alertStates", states);
     }
 

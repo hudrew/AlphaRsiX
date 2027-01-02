@@ -39,6 +39,9 @@
           <div class="cd-val">{{ countdownText }}</div>
         </div>
         <div class="hero-actions">
+          <el-button size="small" plain @click="guideDrawerOpen = true">
+            冲击规律手册
+          </el-button>
           <el-button size="small" type="success" :loading="syncingFeed" @click="syncPublicFeed">
             同步公网日历
           </el-button>
@@ -104,12 +107,31 @@
     <!-- 3. MAIN WORKSPACE TABS -->
     <el-card shadow="never" :class="{ 'news-calendar-card': activeTab === 'news' }">
       <el-tabs v-model="activeTab">
+        <!-- TAB 1: FULL ECONOMIC CALENDAR & MAJOR EVENTS TABLE (DEFAULT) -->
+        <el-tab-pane :label="`财经日历 (${filteredEvents.length})`" name="calendar" lazy>
+          <CalendarEventsTableTab
+            v-model:gold-only-filter="goldOnlyFilter"
+            v-model:time-scope="timeScope"
+            v-model:cat-filter="catFilter"
+            v-model:imp-filter="impFilter"
+            v-model:search-text="searchText"
+            :events="filteredEvents"
+            :now-ms="nowMs"
+            @quick-actual="openQuickActual"
+            @select-outlook="selectEventForOutlook"
+            @run-ai-impact="runAiNewsImpact"
+            @edit-event="openEditDialog"
+            @remove-event="removeEvent"
+          />
+        </el-tab-pane>
+
+        <!-- TAB 2: GOLD NEWS -->
         <el-tab-pane label="黄金资讯" name="news" lazy>
           <GoldNewsPanel v-if="activeTab === 'news'" />
         </el-tab-pane>
 
-        <!-- TAB 1: INDICATOR x CALENDAR LINKAGE & PRE-EVENT OUTLOOK -->
-        <el-tab-pane label="事件预判" name="outlook">
+        <!-- TAB 3: INDICATOR x CALENDAR LINKAGE & PRE-EVENT OUTLOOK -->
+        <el-tab-pane label="事件预判" name="outlook" lazy>
           <CalendarOutlookTab
             v-model:selected-symbol="selectedSymbol"
             v-model:selected-event-id="selectedEventId"
@@ -127,46 +149,32 @@
             @open-radar="router.push({ path: '/indicators', query: { tab: 'radar' } })"
           />
         </el-tab-pane>
-
-        <!-- TAB 2: FULL ECONOMIC CALENDAR & MAJOR EVENTS TABLE -->
-        <el-tab-pane :label="`财经日历 (${filteredEvents.length})`" name="calendar">
-          <CalendarEventsTableTab
-            v-model:gold-only-filter="goldOnlyFilter"
-            v-model:time-scope="timeScope"
-            v-model:cat-filter="catFilter"
-            v-model:imp-filter="impFilter"
-            v-model:search-text="searchText"
-            :events="filteredEvents"
-            :now-ms="nowMs"
-            @quick-actual="openQuickActual"
-            @select-outlook="selectEventForOutlook"
-            @run-ai-impact="runAiNewsImpact"
-            @edit-event="openEditDialog"
-            @remove-event="removeEvent"
-          />
-        </el-tab-pane>
-
-        <!-- TAB 3: MACRO PLAYBOOK & QUICK PRESETS -->
-        <el-tab-pane label="冲击模板" name="guide">
-          <div class="guide-grid">
-            <div v-for="p in CALENDAR_PRESETS" :key="p.key" class="guide-card">
-              <div class="guide-top">
-                <div>
-                  <span class="guide-name">{{ p.label }}</span>
-                  <el-tag size="small" effect="dark" type="danger" style="margin-left: 8px">{{ p.importance }}</el-tag>
-                </div>
-                <el-button size="small" type="primary" plain @click="openCreateDialog(p)">一键添加到日历</el-button>
-              </div>
-              <div class="guide-meta">
-                <span>常规时间：{{ p.scheduleHint }}</span>
-                <span>传导逻辑：{{ goldModeLabel(p.goldImpactMode) }}</span>
-              </div>
-              <div class="guide-desc">{{ p.notes }}</div>
-            </div>
-          </div>
-        </el-tab-pane>
       </el-tabs>
     </el-card>
+
+    <!-- IMPACT PLAYBOOK DRAWER (MOVED OUT OF PRIMARY TABS) -->
+    <el-drawer
+      v-model="guideDrawerOpen"
+      title="重大事件冲击规律手册"
+      size="min(680px, 92vw)"
+    >
+      <div class="guide-grid">
+        <div v-for="p in CALENDAR_PRESETS" :key="p.key" class="guide-card">
+          <div class="guide-top">
+            <div>
+              <span class="guide-name">{{ p.label }}</span>
+              <el-tag size="small" effect="dark" type="danger" style="margin-left: 8px">{{ p.importance }}</el-tag>
+            </div>
+            <el-button size="small" type="primary" plain @click="guideDrawerOpen = false; openCreateDialog(p)">一键添加到日历</el-button>
+          </div>
+          <div class="guide-meta">
+            <span>常规时间：{{ p.scheduleHint }}</span>
+            <span>传导逻辑：{{ goldModeLabel(p.goldImpactMode) }}</span>
+          </div>
+          <div class="guide-desc">{{ p.notes }}</div>
+        </div>
+      </div>
+    </el-drawer>
 
     <!-- CREATE / EDIT EVENT MODAL -->
     <CalendarEventDialog
@@ -183,7 +191,7 @@
 
 <script setup lang="ts">
 import { ref, reactive, computed, watch, onMounted, onUnmounted } from 'vue';
-import { useRouter } from 'vue-router';
+import { useRoute, useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { usePolling } from '@/composables/usePolling';
 import { createLatestRequestGuard } from '@/composables/latestRequest';
@@ -214,10 +222,23 @@ import {
   type ManualSimFormState
 } from '@/components/calendar/calendarHelpers';
 
+const route = useRoute();
 const router = useRouter();
 const store = useAlpharsixStore();
 
-const { activeTab } = useUrlTab(['calendar', 'outlook', 'guide', 'news'] as const, 'calendar');
+const guideDrawerOpen = ref(false);
+const { activeTab } = useUrlTab(['calendar', 'news', 'outlook'] as const, 'calendar');
+watch(
+  () => route.query.tab,
+  (raw) => {
+    const val = Array.isArray(raw) ? raw[0] : raw;
+    if (val === 'guide') {
+      guideDrawerOpen.value = true;
+      activeTab.value = 'calendar';
+    }
+  },
+  { immediate: true }
+);
 const selectedSymbol = ref('XAUUSD');
 const selectedEventId = ref('');
 const outlook = ref<CalendarOutlookData | null>(null);

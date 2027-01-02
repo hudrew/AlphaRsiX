@@ -12,6 +12,7 @@ import com.quant.alpharsix.server.framework.aop.AuditLog;
 import com.quant.alpharsix.server.framework.util.JsonYamlUtils;
 import com.quant.alpharsix.server.framework.util.SafePathUtils;
 import com.quant.alpharsix.server.service.AlpharsixPortalContext;
+import com.quant.alpharsix.server.service.MarketDataPersistenceService;
 import com.quant.alpharsix.server.service.ResilientMarketOpsService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -41,6 +42,7 @@ public class DataSourceController {
 
     private final AlpharsixPortalContext ctx;
     private final ResilientMarketOpsService resilientOps;
+    private final MarketDataPersistenceService marketDataPersistence;
 
     private final ObjectMapper jsonMapper = JsonYamlUtils.jsonMapper();
 
@@ -91,6 +93,7 @@ public class DataSourceController {
 
         Map<String, Object> switchRes = new LinkedHashMap<>(
                 ctx.getKlineDataSourceManager().switchActiveSource(sourceId, "MANUAL", reason));
+        marketDataPersistence.recordDataSourceHealth("KLINE", sourceId, "SWITCH", true, null, reason);
 
         if (triggerSync) {
             List<String> syms = new ArrayList<>();
@@ -125,6 +128,7 @@ public class DataSourceController {
     public Object healthCheckAllDataSources(@RequestBody(required = false) ControlPlaneDtos.HealthCheckRequest req) {
         boolean allowAutoSwitch = req == null || !Boolean.FALSE.equals(req.allowAutoSwitch());
         Map<String, Object> report = new LinkedHashMap<>(ctx.getKlineDataSourceManager().checkAllSourcesHealth(allowAutoSwitch));
+        recordHealthReport("KLINE", report);
         report.put("state", withHealthScheduler(ctx.getKlineDataSourceManager().getFullState()));
         return report;
     }
@@ -146,7 +150,12 @@ public class DataSourceController {
     @AuditLog(module = "DATASOURCE", action = "testDataSource")
     public Object testDataSource(@PathVariable String sourceId) {
         String safeId = SafePathUtils.sanitizeSegment(sourceId);
-        return resilientOps.testKlineSourceResilient(safeId);
+        Map<String, Object> result = resilientOps.testKlineSourceResilient(safeId);
+        Boolean ok = result != null && result.get("ok") instanceof Boolean b ? b : null;
+        Long latency = result != null && result.get("latencyMs") instanceof Number n ? n.longValue() : null;
+        String msg = result != null && result.get("message") != null ? String.valueOf(result.get("message")) : null;
+        marketDataPersistence.recordDataSourceHealth("KLINE", safeId, "TEST", ok, latency, msg);
+        return result;
     }
 
     @PutMapping("/api/datasources/{sourceId}")
@@ -231,9 +240,12 @@ public class DataSourceController {
         String sourceId = req.sourceId().trim();
         String reason = req.reason() != null && !req.reason().isBlank() ? req.reason().trim() : "管理员在统一外部数据源中心实时切换";
         Map<String, Object> res = new LinkedHashMap<>(ctx.getExternalDataSourceHub().switchMacroSource(sourceId, "MANUAL", reason));
+        marketDataPersistence.recordDataSourceHealth("MACRO", sourceId, "SWITCH", true, null, reason);
         resilientOps.evictMacroCache();
         if (Boolean.TRUE.equals(req.triggerRefresh())) {
-            res.put("macroContext", resilientOps.refreshMacroContext());
+            Map<String, Object> macroCtx = resilientOps.refreshMacroContext();
+            marketDataPersistence.recordMacroSnapshot(macroCtx);
+            res.put("macroContext", macroCtx);
         }
         return res;
     }
@@ -298,7 +310,9 @@ public class DataSourceController {
         String sourceId = req.sourceId().trim();
         String reason = req.reason() != null && !req.reason().isBlank() ? req.reason().trim() : "管理员在统一外部数据源中心实时切换";
         resilientOps.evictCalendarCache();
-        return ctx.getExternalDataSourceHub().switchCalendarSource(sourceId, "MANUAL", reason);
+        Map<String, Object> res = ctx.getExternalDataSourceHub().switchCalendarSource(sourceId, "MANUAL", reason);
+        marketDataPersistence.recordDataSourceHealth("CALENDAR", sourceId, "SWITCH", true, null, reason);
+        return res;
     }
 
     @PostMapping("/api/external-sources/calendar/sources")
@@ -428,6 +442,26 @@ public class DataSourceController {
         AiAdvisorConfig.saveYamlAtomic(ctx.getAiConfigPath(), aiCfg);
         ctx.publishEvent("CONFIG_CHANGED", Map.of("configKey", "ai"));
         return ctx.getExternalDataSourceHub().buildOverview(ctx.getKlineDataSourceManager(), klineSched, ctx.loadAiConfigSafe());
+    }
+
+    private void recordHealthReport(String domain, Map<String, Object> report) {
+        if (!marketDataPersistence.isAvailable() || report == null) {
+            return;
+        }
+        Object rawResults = report.get("results");
+        if (rawResults instanceof List<?> list) {
+            for (Object item : list) {
+                if (item instanceof Map<?, ?> m) {
+                    String id = m.get("sourceId") != null ? String.valueOf(m.get("sourceId"))
+                            : (m.get("id") != null ? String.valueOf(m.get("id")) : "unknown");
+                    Boolean ok = m.get("ok") instanceof Boolean b ? b
+                            : (m.get("healthy") instanceof Boolean h ? h : null);
+                    Long latency = m.get("latencyMs") instanceof Number n ? n.longValue() : null;
+                    String msg = m.get("message") != null ? String.valueOf(m.get("message")) : null;
+                    marketDataPersistence.recordDataSourceHealth(domain, id, "HEALTH_CHECK", ok, latency, msg);
+                }
+            }
+        }
     }
 
     private Map<String, Object> withHealthScheduler(Map<String, Object> base) {

@@ -13,6 +13,7 @@ import com.quant.alpharsix.server.framework.util.SecretMaskUtils;
 import com.quant.alpharsix.server.service.AlphaRsiService;
 import com.quant.alpharsix.server.service.AlpharsixPortalContext;
 import com.quant.alpharsix.server.service.ResilientMarketOpsService;
+import com.quant.alpharsix.server.service.UiPreferencesService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
@@ -55,10 +56,20 @@ public class SystemController {
             "t_instrument_spec", "t_engine_run", "t_market_bar", "t_alpharsix_segment",
             "t_alpharsix_event", "t_eval_metric", "t_calendar_event", "t_ai_assessment");
 
+    private static final List<String> PHASE4_TABLES = List.of(
+            "t_ui_preference", "t_chart_drawing", "t_chart_note",
+            "t_macro_factor_snapshot", "t_datasource_health_log", "t_alert_event");
+
     private final AlpharsixPortalContext ctx;
     private final ResilientMarketOpsService resilientOps;
     private final ObjectProvider<JdbcClient> jdbcClient;
     private final ObjectProvider<AlphaRsiService> alphaRsiService;
+    private volatile UiPreferencesService uiPreferencesService;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setUiPreferencesService(UiPreferencesService uiPreferencesService) {
+        this.uiPreferencesService = uiPreferencesService;
+    }
 
     @Value("${server.address:127.0.0.1}")
     private String bindHost;
@@ -116,6 +127,9 @@ public class SystemController {
         if ("alpha_rsi_harness".equals(configKey)) {
             alphaRsiService.ifAvailable(AlphaRsiService::reloadHarnessConfigFromDisk);
         }
+        if ("ui_preferences".equals(configKey) && uiPreferencesService != null) {
+            uiPreferencesService.syncAfterConfigRollback();
+        }
         ctx.invalidateLiveRefreshFingerprint();
         ctx.publishEvent("CONFIG_CHANGED", Map.of(
                 "configKey", configKey,
@@ -155,7 +169,7 @@ public class SystemController {
             try (Connection conn = DriverManager.getConnection(dbUrl, options);
                  Statement st = conn.createStatement()) {
                 List<Map<String, Object>> tableStats = new ArrayList<>();
-                for (String tbl : CORE_TABLES) {
+                for (String tbl : allProbedTables()) {
                     try (ResultSet rs = st.executeQuery("SELECT COUNT(*) FROM " + tbl)) {
                         long cnt = rs.next() ? rs.getLong(1) : 0L;
                         tableStats.add(Map.of("table", tbl, "exists", true, "rowCount", cnt));
@@ -172,10 +186,17 @@ public class SystemController {
         } catch (Exception err) {
             out.put("connected", false);
             out.put("latencyMs", System.currentTimeMillis() - t0);
-            out.put("tables", CORE_TABLES.stream().map(t -> Map.<String, Object>of("table", t, "exists", false, "rowCount", 0L)).toList());
+            out.put("tables", allProbedTables().stream().map(t -> Map.<String, Object>of("table", t, "exists", false, "rowCount", 0L)).toList());
             out.put("message", "未连接 PostgreSQL（默认零外部数据库模式正常；如需启用请运行 docker compose --profile db up -d postgres）");
         }
         return out;
+    }
+
+    private static List<String> allProbedTables() {
+        List<String> all = new ArrayList<>(CORE_TABLES.size() + PHASE4_TABLES.size());
+        all.addAll(CORE_TABLES);
+        all.addAll(PHASE4_TABLES);
+        return all;
     }
 
     private Map<String, Object> probeConfiguredDatabase(JdbcClient jdbc) {
@@ -183,9 +204,13 @@ public class SystemController {
         try {
             String version = jdbc.sql("SELECT version()").query(String.class).single();
             List<Map<String, Object>> tables = new ArrayList<>();
-            for (String table : CORE_TABLES) {
-                long count = jdbc.sql("SELECT COUNT(*) FROM " + table).query(Long.class).single();
-                tables.add(Map.of("table", table, "exists", true, "rowCount", count));
+            for (String table : allProbedTables()) {
+                try {
+                    long count = jdbc.sql("SELECT COUNT(*) FROM " + table).query(Long.class).single();
+                    tables.add(Map.of("table", table, "exists", true, "rowCount", count));
+                } catch (org.springframework.dao.DataAccessException missing) {
+                    tables.add(Map.of("table", table, "exists", false, "rowCount", 0L));
+                }
             }
             return Map.of("connected", true, "databaseProduct", version, "tables", tables,
                     "latencyMs", System.currentTimeMillis() - start, "message", "PostgreSQL 连接正常");

@@ -40,7 +40,7 @@ public class ApiAuthFilter extends OncePerRequestFilter {
             "/api/system/status", "/api/mt5/overview", "/api/mt5/backtest/overview",
             "/api/instruments", "/api/alerts", "/api/alerts/quality", "/api/runs",
             "/api/analytics/cross-symbol", "/api/calendar/events", "/api/calendar/outlook",
-            "/api/macro/context", "/api/briefings", "/api/ui/preferences", "/api/forecast/accuracy", "/api/news/items", "/api/cross-assets/snapshot",
+            "/api/macro/context", "/api/briefings", "/api/ui/preferences", "/api/chart/drawings", "/api/forecast/accuracy", "/api/news/items", "/api/cross-assets/snapshot",
             "/api/mt5/alpha-rsi/health", "/api/mt5/alpha-rsi/attribution/summary", "/api/mt5/alpha-rsi/diagnoses",
             "/api/mt5/alpha-rsi/profiles", "/api/mt5/alpha-rsi/harness-config", "/api/mt5/alpha-rsi/campaigns",
             "/api/mt5/alpha-rsi/candidates", "/api/mt5/alpha-rsi/holdout-slots", "/api/mt5/alpha-rsi/drift-snapshots");

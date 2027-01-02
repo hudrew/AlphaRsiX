@@ -52,7 +52,7 @@
         @toggle-fullscreen="toggleFullscreen"
       />
 
-      <!-- 2. TIMEFRAME, OVERLAY & SUB-CHART INDICATOR BAR -->
+      <!-- 2. TIMEFRAME, UNIFIED FX INDICATOR PICKER & TEMPLATES -->
       <ChartTimeframeBar
         :selected-tf="store.selectedChartTf"
         :selected-slice="selectedSlice"
@@ -61,6 +61,7 @@
         :clean-chart="cleanChart"
         :sub-mode="subMode"
         :defaults-configured="chartPrefs.configured"
+        :presets="chartPrefs.presets"
         @select-tf="selectTf"
         @update:selected-slice="(v) => (selectedSlice = v)"
         @slice-change="loadChartData"
@@ -69,8 +70,23 @@
         @select-window="selectWindowCount"
         @toggle-clean-chart="toggleCleanChart"
         @reset-view="resetView"
+        @open-picker="indicatorPickerOpen = true"
         @open-defaults="indicatorDefaultsOpen = true"
+        @apply-preset="applyPreset"
+        @delete-preset="handleDeletePreset"
       />
+
+    <ChartIndicatorPickerDialog
+      v-model="indicatorPickerOpen"
+      :visible-overlays="visibleOverlays"
+      :sub-mode="subMode"
+      :clean-chart="cleanChart"
+      :current-prefs="currentIndicatorPrefs"
+      @toggle-overlay="toggleOverlay"
+      @select-sub-mode="selectSubMode"
+      @clear-all="clearAllIndicators"
+      @open-defaults="indicatorDefaultsOpen = true"
+    />
 
     <ChartIndicatorDefaultsDialog
       v-model="indicatorDefaultsOpen"
@@ -153,7 +169,7 @@
             <span class="ribbon-tf mono">{{ htf }}</span>
             <div class="ribbon-track">
               <div
-                v-for="(seg, idx) in computeRibbonBlocks(htf)"
+                v-for="(seg, idx) in ribbonBlocksByTf[htf] || []"
                 :key="idx"
                 class="ribbon-seg"
                 :style="{ left: seg.leftPct + '%', width: seg.widthPct + '%', background: pal.alpharsixSolid[seg.alpharsix] }"
@@ -202,8 +218,9 @@
 </template>
 
 <script setup lang="ts">
+defineOptions({ name: 'ChartView' });
 import { useCopilotPageContext } from '@/composables/useCopilotPageContext';
-import { ref, reactive, computed, watch, onMounted, onUnmounted, nextTick } from 'vue';
+import { ref, reactive, computed, watch, onActivated, onDeactivated, onMounted, onUnmounted, nextTick } from 'vue';
 import MarketFeedBadge from '@/components/MarketFeedBadge.vue';
 import { usePolling } from '@/composables/usePolling';
 import { createLatestRequestGuard } from '@/composables/latestRequest';
@@ -250,6 +267,7 @@ import {
   resolveRsiColor
 } from '@/components/chart/chartViewHelpers';
 import ChartPeriodView from '@/components/chart/ChartPeriodView.vue';
+import ChartIndicatorPickerDialog from '@/components/chart/ChartIndicatorPickerDialog.vue';
 import ChartIndicatorDefaultsDialog from '@/components/chart/ChartIndicatorDefaultsDialog.vue';
 import { useChartIndicatorPrefStore } from '@/stores/chartIndicatorPrefStore';
 import { OVERLAY_ITEMS, CANDLE_WINDOW_OPTIONS } from '@/config/chartIndicators';
@@ -351,6 +369,7 @@ const cleanChart = ref(false);
 const hiddenOverlays = Object.fromEntries(OVERLAY_ITEMS.map(item => [item.key, false])) as Record<OverlayKey, boolean>;
 const visibleOverlays = computed(() => cleanChart.value ? hiddenOverlays : overlays);
 const subMode = ref<SubMode>(chartPrefs.defaults.subMode);
+const indicatorPickerOpen = ref(false);
 const indicatorDefaultsOpen = ref(false);
 let hasManualIndicatorOverride = false;
 let hasManualZoomOverride = false;
@@ -611,6 +630,31 @@ function applyIndicators(prefs: ChartIndicatorPrefs) {
   subMode.value = prefs.subMode;
 }
 
+function applyPreset(prefs: ChartIndicatorPrefs) {
+  hasManualIndicatorOverride = true;
+  cleanChart.value = false;
+  applyIndicators(prefs);
+  applyWindowCount(prefs.candleWindow);
+  renderUnifiedChart();
+}
+
+function clearAllIndicators() {
+  hasManualIndicatorOverride = true;
+  cleanChart.value = false;
+  for (const item of OVERLAY_ITEMS) overlays[item.key] = false;
+  subMode.value = 'NONE';
+  renderUnifiedChart();
+}
+
+async function handleDeletePreset(id: string) {
+  const res = await chartPrefs.deletePreset(id);
+  if (res.savedToServer) {
+    ElMessage.success('模板已删除');
+  } else {
+    ElMessage.error(res.error || '删除模板失败');
+  }
+}
+
 function applySavedDefaults(prefs: ChartIndicatorPrefs) {
   hasManualIndicatorOverride = true;
   hasManualZoomOverride = true;
@@ -665,23 +709,36 @@ function updateViewportForData(sameView: boolean, n: number, previousSize: numbe
       || selectedBarIdx.value >= n) selectedBarIdx.value = n - 1;
 }
 
-function computeRibbonBlocks(htf: string): ChartRibbonBlock[] {
+const RIBBON_TFS = ['M15', 'H1', 'H4'] as const;
+
+const ribbonBlocksByTf = computed<Record<string, ChartRibbonBlock[]>>(() => {
+  if (!visibleOverlays.value.ribbon) return {};
   const list = bars.value;
-  const segs = payload.value?.higherTfRibbon?.[htf] || [];
-  if (!list.length || !segs.length) return [];
+  const ribbonMap = payload.value?.higherTfRibbon;
+  if (!list.length || !ribbonMap) return {};
   const iStart = Math.max(0, Math.min(list.length - 1, zoomStartIdx.value));
   const iEnd = Math.max(iStart, Math.min(list.length - 1, zoomEndIdx.value));
   const tMin = list[iStart].t;
   const tMax = Math.max(list[iEnd].ct || list[iEnd].t + 60000, tMin + 1);
-  return segs
-    .filter((s) => s.endUtcMs >= tMin && s.startUtcMs <= tMax)
-    .map((s) => {
-      const l = Math.max(0, ((s.startUtcMs - tMin) / (tMax - tMin)) * 100);
-      const r = Math.min(100, ((s.endUtcMs - tMin) / (tMax - tMin)) * 100);
-      return { ...s, leftPct: l, widthPct: Math.max(0.4, r - l) };
-    })
-    .filter((b) => b.widthPct > 0);
-}
+  const span = tMax - tMin;
+  const out: Record<string, ChartRibbonBlock[]> = {};
+  for (const htf of RIBBON_TFS) {
+    const segs = ribbonMap[htf];
+    if (!segs?.length) {
+      out[htf] = [];
+      continue;
+    }
+    out[htf] = segs
+      .filter((s) => s.endUtcMs >= tMin && s.startUtcMs <= tMax)
+      .map((s) => {
+        const l = Math.max(0, ((s.startUtcMs - tMin) / span) * 100);
+        const r = Math.min(100, ((s.endUtcMs - tMin) / span) * 100);
+        return { ...s, leftPct: l, widthPct: Math.max(0.4, r - l) };
+      })
+      .filter((b) => b.widthPct > 0);
+  }
+  return out;
+});
 
 async function runOnDemandDiagnose() {
   const list = bars.value;
@@ -753,13 +810,12 @@ function renderUnifiedChart() {
     chart.on('updateAxisPointer', (rawEvt: unknown) => {
       const evt = rawEvt as ChartAxisPointerEvent | undefined;
       const axInfo = evt?.axesInfo?.[0];
-      if (axInfo && typeof axInfo.value === 'number') {
-        hoverIdx.value = axInfo.value;
-      }
+      if (!axInfo || typeof axInfo.value !== 'number') return;
+      scheduleHoverUpdate(axInfo.value);
     });
 
     chart.getZr().on('globalout', () => {
-      hoverIdx.value = -1;
+      scheduleHoverUpdate(-1);
     });
 
     chart.getZr().on('click', (event) => {
@@ -835,6 +891,33 @@ function renderUnifiedChart() {
 }
 
 let resizeRafId: number | null = null;
+let hoverRafId: number | null = null;
+let pendingHoverIdx: number | null = null;
+
+function cancelHoverRaf() {
+  if (hoverRafId !== null && typeof cancelAnimationFrame !== 'undefined') {
+    cancelAnimationFrame(hoverRafId);
+  }
+  hoverRafId = null;
+  pendingHoverIdx = null;
+}
+
+function scheduleHoverUpdate(nextIdx: number) {
+  if (typeof requestAnimationFrame === 'undefined') {
+    if (hoverIdx.value !== nextIdx) hoverIdx.value = nextIdx;
+    return;
+  }
+  pendingHoverIdx = nextIdx;
+  if (hoverRafId !== null) return;
+  hoverRafId = requestAnimationFrame(() => {
+    hoverRafId = null;
+    if (pendingHoverIdx !== null && hoverIdx.value !== pendingHoverIdx) {
+      hoverIdx.value = pendingHoverIdx;
+    }
+    pendingHoverIdx = null;
+  });
+}
+
 const onResize = () => {
   if (typeof requestAnimationFrame === 'undefined') {
     chart?.resize();
@@ -914,8 +997,17 @@ onMounted(() => {
   void loadChartNotes();
 });
 
+onActivated(() => {
+  void nextTick(() => chart?.resize());
+});
+
+onDeactivated(() => {
+  cancelHoverRaf();
+});
+
 onUnmounted(() => {
   mounted = false;
+  cancelHoverRaf();
   if (resizeRafId !== null && typeof cancelAnimationFrame !== 'undefined') {
     cancelAnimationFrame(resizeRafId);
     resizeRafId = null;
@@ -1068,6 +1160,7 @@ onUnmounted(() => {
   position: relative;
   background: var(--ct-bg);
   width: 100%;
+  contain: layout style;
 }
 
 .ribbon-strip {
@@ -1092,5 +1185,6 @@ onUnmounted(() => {
   width: 100%;
   min-height: 520px;
   background: var(--ct-bg);
+  contain: layout style;
 }
 </style>

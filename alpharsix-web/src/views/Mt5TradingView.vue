@@ -309,6 +309,7 @@
 </template>
 
 <script setup lang="ts">
+defineOptions({ name: 'Mt5TradingView' });
 import { reportClientIssue } from '@/utils/diagnostics';
 import { ref, reactive, computed, watch, onMounted, nextTick } from 'vue';
 import type * as echarts from '@/utils/echarts';

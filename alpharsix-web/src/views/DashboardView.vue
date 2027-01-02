@@ -276,37 +276,51 @@
       <el-card shadow="never">
         <template #header>
           <div class="card-hdr">
-            <span class="card-hdr-title">常用快捷入口</span>
+            <span class="card-hdr-title">α-Rsi 自进化与告警速览</span>
+            <div class="hdr-btn-group">
+              <el-button size="small" @click="router.push('/alerts')">全部提醒 →</el-button>
+              <el-button size="small" type="primary" plain @click="router.push('/alpha-rsi')">
+                进入自进化 →
+              </el-button>
+            </div>
           </div>
         </template>
-        <div class="quick-actions-grid">
-          <button type="button" class="qa-tile" @click="store.newTaskDialogOpen = true">
-            <el-icon class="qa-icon"><VideoPlay /></el-icon>
-            <div>
-              <div class="qa-title">新建引擎回测</div>
-              <div class="qa-desc">多品种全 8 周期三维评估</div>
-            </div>
-          </button>
-          <button type="button" class="qa-tile" @click="router.push({ path: '/mt5-backtest', query: { tab: 'runner' } })">
-            <el-icon class="qa-icon"><Cpu /></el-icon>
-            <div>
-              <div class="qa-title">新建 MT5 回测</div>
-              <div class="qa-desc">调度本机策略测试与归档</div>
-            </div>
-          </button>
-          <button type="button" class="qa-tile" @click="store.syncFreeApiNow()">
-            <el-icon class="qa-icon"><Refresh /></el-icon>
-            <div>
-              <div class="qa-title">立即同步行情</div>
-              <div class="qa-desc">刷新实时 K 线与状态快照</div>
-            </div>
-          </button>
-          <button type="button" class="qa-tile" @click="router.push({ path: '/system', query: { tab: 'history' } })">
-            <el-icon class="qa-icon"><RefreshLeft /></el-icon>
-            <div>
-              <div class="qa-title">查看配置回滚</div>
-              <div class="qa-desc">YAML 快照比对与一键还原</div>
-            </div>
+        <div class="rsi-summary-box">
+          <div class="rsi-summary-top">
+            <span class="rsi-summary-title">策略自进化引擎</span>
+            <el-tag
+              size="small"
+              :type="alphaRsiStore.health?.aiHarnessOnline ? 'success' : 'info'"
+              effect="plain"
+            >
+              AI Harness {{ alphaRsiStore.health?.aiHarnessOnline ? '在线' : '离线/待探测' }}
+            </el-tag>
+          </div>
+          <div class="rsi-summary-meta mono">
+            运行中战役 <b>{{ alphaRsiStore.health?.runningCampaigns ?? 0 }}</b> ·
+            待审批晋升 <b :class="{ 'pnl-neg': (alphaRsiStore.health?.pendingApprovals ?? 0) > 0 }">{{ alphaRsiStore.health?.pendingApprovals ?? 0 }}</b> ·
+            MT5 Worker {{ alphaRsiStore.health?.mt5WorkerOnline ? '在线' : '未连接' }}
+          </div>
+        </div>
+        <div class="recent-alert-list">
+          <div class="recent-alert-hdr">近期实时提醒 Top-3</div>
+          <div v-if="recentAlerts.length === 0" class="recent-alert-empty">当前无待处置提醒</div>
+          <button
+            v-for="sig in recentAlerts"
+            :key="sig.alertId"
+            type="button"
+            class="recent-alert-item"
+            @click="jumpChart(sig.symbol)"
+          >
+            <el-tag
+              size="small"
+              :type="sig.severity === 'HIGH' ? 'danger' : (sig.severity === 'MEDIUM' ? 'warning' : 'info')"
+              effect="plain"
+            >
+              {{ sig.severity }}
+            </el-tag>
+            <span class="recent-alert-text">{{ sig.symbol }} · {{ sig.title }}</span>
+            <span class="recent-alert-time mono">{{ formatBjt(sig.utcTimestampMs).slice(6, 14) }}</span>
           </button>
         </div>
       </el-card>
@@ -315,9 +329,11 @@
 </template>
 
 <script setup lang="ts">
+defineOptions({ name: 'DashboardView' });
 import { computed, onMounted, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { useAlpharsixStore } from '@/stores/alpharsixStore';
+import { useAlphaRsiStore } from '@/stores/alphaRsiStore';
 import { apiRequest, formatBjt } from '@/api/client';
 import { reportClientIssue } from '@/utils/diagnostics';
 import type { CalendarEvent, CrossSymbolOpportunity, ManifestSymbolEntry } from '@/types/alpharsix';
@@ -325,7 +341,21 @@ import AdminPageHeader from '@/components/AdminPageHeader.vue';
 
 const router = useRouter();
 const store = useAlpharsixStore();
-const topOpportunities = ref<CrossSymbolOpportunity[]>([]);
+const alphaRsiStore = useAlphaRsiStore();
+const fallbackOpportunities = ref<CrossSymbolOpportunity[]>([]);
+
+const topOpportunities = computed<CrossSymbolOpportunity[]>(() => {
+  const source = Array.isArray(store.crossAnalytics?.opportunities) && store.crossAnalytics.opportunities.length > 0
+    ? store.crossAnalytics.opportunities
+    : fallbackOpportunities.value;
+  return source.slice(0, 3).map((opp) => ({
+    ...opp,
+    direction: opp.forecastSynthesis?.bias ?? opp.bias,
+    executionHaltActive: opp.executionHaltActive || opp.forecastSynthesis?.status === 'HALT'
+  }));
+});
+
+const recentAlerts = computed(() => store.activeLiveAlerts.slice(0, 3));
 
 const symbols = computed<ManifestSymbolEntry[]>(() => store.manifest?.symbols || []);
 const activeDs = computed(() => store.dataSourcesState?.activeSource || store.sysStatus?.activeKlineSource || null);
@@ -386,17 +416,16 @@ function jumpScore(sym: string) {
 
 async function loadOverviewExtras() {
   await store.refreshLatestBriefing();
+  if (Array.isArray(store.crossAnalytics?.opportunities) && store.crossAnalytics.opportunities.length > 0) {
+    return;
+  }
+  if (!store.apiOnline) return;
   try {
     const res = await apiRequest<{ analytics?: { opportunities?: CrossSymbolOpportunity[] } }>('/analytics/cross-symbol');
-    const opps = Array.isArray(res?.analytics?.opportunities) ? res.analytics.opportunities : [];
-    topOpportunities.value = opps.slice(0, 3).map((opp) => ({
-      ...opp,
-      direction: opp.forecastSynthesis?.bias ?? opp.bias,
-      executionHaltActive: opp.executionHaltActive || opp.forecastSynthesis?.status === 'HALT'
-    }));
+    fallbackOpportunities.value = Array.isArray(res?.analytics?.opportunities) ? res.analytics.opportunities : [];
   } catch (err: unknown) {
     reportClientIssue('DashboardView:loadOverviewExtras', err);
-    topOpportunities.value = [];
+    fallbackOpportunities.value = [];
   }
 }
 
@@ -465,26 +494,41 @@ onMounted(() => void loadOverviewExtras());
 .bd-summary { font-size: 12.5px; color: var(--text-secondary); line-height: 1.55; }
 .forecast-val { color: var(--apple-orange); }
 
-.quick-actions-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
+.rsi-summary-box {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-hairline);
+  margin-bottom: 12px;
 }
-.qa-tile {
+.rsi-summary-top {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 12px;
-  border-radius: 10px;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+.rsi-summary-title { font-size: 13px; font-weight: 600; color: var(--text-primary); }
+.rsi-summary-meta { font-size: 11.5px; color: var(--text-secondary); }
+
+.recent-alert-list { display: flex; flex-direction: column; gap: 6px; }
+.recent-alert-hdr { font-size: 11.5px; font-weight: 600; color: var(--text-tertiary); }
+.recent-alert-empty { font-size: 12px; color: var(--text-tertiary); padding: 8px 0; }
+.recent-alert-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 8px;
   border: 1px solid var(--border-hairline);
   background: var(--bg-subtle);
+  color: var(--text-primary);
+  font-size: 12px;
   text-align: left;
   cursor: pointer;
-  color: var(--text-primary);
   transition: background-color 0.14s ease, border-color 0.14s ease;
 }
-.qa-tile:hover { background: var(--bg-hover); border-color: var(--border-strong); }
-.qa-icon { font-size: 18px; color: var(--apple-blue); flex-shrink: 0; }
-.qa-title { font-size: 13px; font-weight: 600; }
-.qa-desc { font-size: 11px; color: var(--text-tertiary); margin-top: 2px; }
+.recent-alert-item:hover { background: var(--bg-hover); border-color: var(--border-strong); }
+.recent-alert-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.recent-alert-time { font-size: 11px; color: var(--text-tertiary); flex-shrink: 0; }
 </style>

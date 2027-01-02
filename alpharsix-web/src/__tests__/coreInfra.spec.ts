@@ -1,4 +1,4 @@
-import { defineComponent, h, ref } from 'vue';
+import { KeepAlive, defineComponent, h, nextTick, ref } from 'vue';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
@@ -62,6 +62,42 @@ describe('core frontend infrastructure composables & error boundary', () => {
     expect(task).toHaveBeenCalledTimes(1);
 
     visibility = 'visible';
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(task).toHaveBeenCalledTimes(2);
+  });
+
+  it('pauses usePolling while parked in KeepAlive and resumes on activation', async () => {
+    vi.useFakeTimers();
+    const task = vi.fn().mockResolvedValue(undefined);
+
+    const Poller = defineComponent({
+      name: 'Poller',
+      setup() {
+        usePolling(task, 1000, { immediate: false, autoStart: true });
+        return {};
+      },
+      template: '<div class="poller" />'
+    });
+    const Other = defineComponent({ name: 'Other', template: '<div class="other" />' });
+
+    const active = ref(true);
+    const Host = defineComponent({
+      components: { KeepAlive, Poller, Other },
+      setup() { return { active }; },
+      template: '<KeepAlive><component :is="active ? \'Poller\' : \'Other\'" /></KeepAlive>'
+    });
+
+    mount(Host);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(task).toHaveBeenCalledTimes(1);
+
+    active.value = false;
+    await nextTick();
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(task).toHaveBeenCalledTimes(1);
+
+    active.value = true;
+    await nextTick();
     await vi.advanceTimersByTimeAsync(1000);
     expect(task).toHaveBeenCalledTimes(2);
   });

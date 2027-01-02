@@ -6,11 +6,33 @@
           <strong>{{ mode === 'intraday' ? '分时走势' : '黄金波段研究' }}</strong>
           <div class="period-muted">{{ symbol }} · {{ mode === 'intraday' ? 'UTC 交易日期切片 · 已收盘分钟价' : '仅显示同批已确认的 K 线 · 不参与线上评分' }}</div>
         </div>
-        <label v-if="mode === 'long'">研究周期
-          <select v-model="period" aria-label="研究周期">
-            <option v-for="item in PERIODS" :key="item" :value="item">{{ item }}</option>
-          </select>
-        </label>
+        <div v-if="mode === 'long'" class="period-controls">
+          <div class="period-toggles" role="group" aria-label="叠加指标">
+            <button
+              type="button"
+              class="period-pill"
+              :class="{ on: showEma }"
+              :aria-pressed="showEma"
+              @click="showEma = !showEma"
+            >
+              EMA 20/50/200
+            </button>
+            <button
+              type="button"
+              class="period-pill"
+              :class="{ on: showDonchian }"
+              :aria-pressed="showDonchian"
+              @click="showDonchian = !showDonchian"
+            >
+              Donchian 20/55
+            </button>
+          </div>
+          <label>研究周期
+            <select v-model="period" aria-label="研究周期">
+              <option v-for="item in PERIODS" :key="item" :value="item">{{ item }}</option>
+            </select>
+          </label>
+        </div>
         <button v-if="error" class="period-button" type="button" :disabled="loading" @click="read">重新读取</button>
       </div>
     </template>
@@ -64,6 +86,8 @@ interface PeriodSnapshotPayload {
 const props = defineProps<{ mode: 'intraday' | 'long'; symbol: string; manifest?: DashboardManifest | null; datasetVersion: number }>();
 const PERIODS = ['H1', 'H4', 'D1', 'W1', 'MN1'] as const;
 const period = ref<(typeof PERIODS)[number]>('H4');
+const showEma = ref(false);
+const showDonchian = ref(false);
 const theme = useThemeStore();
 const canvas = ref<HTMLElement>();
 type PeriodSnapshot = {
@@ -214,7 +238,9 @@ const longRows = computed(() => {
     return aggregateConfirmedD1(raw.value.rows, period.value, raw.value.asOfUtcMs, raw.value.closedDateKeys);
   return markObservedStudyBreaks(validClosed(raw.value.rows, raw.value.asOfUtcMs), period.value, raw.value.closedDateKeys);
 });
-const studies = computed(() => longPeriodStudies(longRows.value));
+const studies = computed(() =>
+  (showEma.value || showDonchian.value) ? longPeriodStudies(longRows.value) : []
+);
 const plotReady = computed(() => props.mode === 'intraday' ? !!intraday.value?.bars?.length : longRows.value.length > 0);
 const emptyText = computed(() => plotReady.value ? '' : props.mode === 'intraday'
   ? '当前 UTC 日期切片没有已确认分钟线。'
@@ -234,7 +260,8 @@ const details = computed(() => {
   const study = studies.value.at(-1);
   const breaks = longRows.value.filter(bar => bar.breakBefore).length;
   const gap = breaks ? ` · ${breaks} 处待核对间断，指标分段预热` : '';
-  return `${longRows.value.length} 根已确认 ${period.value} · 收盘 ${last.c.toFixed(2)} · ATR% ${study?.atr14Pct?.toFixed(2) ?? '—'} · ${utc(last.ct)} UTC${gap}`;
+  const atrText = study?.atr14Pct != null ? ` · ATR% ${study.atr14Pct.toFixed(2)}` : '';
+  return `${longRows.value.length} 根已确认 ${period.value} · 收盘 ${last.c.toFixed(2)}${atrText} · ${utc(last.ct)} UTC${gap}`;
 });
 
 async function render() {
@@ -281,13 +308,17 @@ async function render() {
     const zoom = chartRange(key,times);
     viewport = {key,times};
     const lines = [
-      { name: 'EMA20', data: studies.value.map(r => r.ema20), color: p.accentGold },
-      { name: 'EMA50', data: studies.value.map(r => r.ema50), color: p.accentBlue },
-      { name: 'EMA200', data: studies.value.map(r => r.ema200), color: p.accentPurple },
-      { name: 'Donchian 20 上沿', data: studies.value.map(r => r.donchian20?.upper ?? null), color: p.accentGray },
-      { name: 'Donchian 20 下沿', data: studies.value.map(r => r.donchian20?.lower ?? null), color: p.accentGray },
-      { name: 'Donchian 55 上沿', data: studies.value.map(r => r.donchian55?.upper ?? null), color: p.accentTeal },
-      { name: 'Donchian 55 下沿', data: studies.value.map(r => r.donchian55?.lower ?? null), color: p.accentTeal },
+      ...(showEma.value ? [
+        { name: 'EMA20', data: studies.value.map(r => r.ema20), color: p.accentGold },
+        { name: 'EMA50', data: studies.value.map(r => r.ema50), color: p.accentBlue },
+        { name: 'EMA200', data: studies.value.map(r => r.ema200), color: p.accentPurple },
+      ] : []),
+      ...(showDonchian.value ? [
+        { name: 'Donchian 20 上沿', data: studies.value.map(r => r.donchian20?.upper ?? null), color: p.accentGray },
+        { name: 'Donchian 20 下沿', data: studies.value.map(r => r.donchian20?.lower ?? null), color: p.accentGray },
+        { name: 'Donchian 55 上沿', data: studies.value.map(r => r.donchian55?.upper ?? null), color: p.accentTeal },
+        { name: 'Donchian 55 下沿', data: studies.value.map(r => r.donchian55?.lower ?? null), color: p.accentTeal },
+      ] : []),
     ].filter(line => line.data.some(x => x != null));
     chart.setOption({ ...base, xAxis: { ...axis, type: 'category', data: rows.map(b => utc(b.t)) },
       dataZoom: [{ type: 'inside', ...zoom }, { type: 'slider', ...zoom, height: 14, bottom: 5 }],
@@ -298,7 +329,7 @@ async function render() {
   }
 }
 watch(() => [props.mode, props.symbol, props.manifest?.runId, props.manifest?.generation, props.datasetVersion, source.value], () => { void read(); }, { immediate: true });
-watch([raw, () => props.mode, period, () => theme.chartCanvasDark], () => { void render(); }, { flush:'post' });
+watch([raw, () => props.mode, period, showEma, showDonchian, () => theme.chartCanvasDark], () => { void render(); }, { flush:'post' });
 onUnmounted(() => {
   disposed = true;
   if (resizeRafId !== null && typeof cancelAnimationFrame !== 'undefined') {
@@ -316,6 +347,26 @@ onUnmounted(() => {
 <style scoped>
 .period-view { margin-block: 8px; min-width: 0; }
 .period-heading { display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap; justify-content: space-between; }
+.period-controls { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.period-toggles { display: inline-flex; align-items: center; gap: 6px; }
+.period-pill {
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-hairline);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  padding: 4px 9px;
+  border-radius: 7px;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+.period-pill:hover { background: var(--bg-hover); color: var(--text-primary); }
+.period-pill.on {
+  background: var(--tint-orange, rgba(245, 158, 11, 0.14));
+  border-color: var(--tint-orange-border, rgba(245, 158, 11, 0.4));
+  color: var(--apple-orange, #b47b00);
+  font-weight: 600;
+}
 .period-heading select, .period-button { margin-left: 6px; color: var(--el-text-color-primary); background: var(--el-bg-color); border: 1px solid var(--el-border-color); border-radius: 6px; padding: 4px 7px; }
 .period-muted { color: var(--text-secondary); font-size: 12px; }
 .period-details { font-size: 13px; margin: 4px 0; }

@@ -61,7 +61,7 @@ describe('chart defaults dialog', () => {
 
     const saved = sanitizeChartIndicatorPrefs();
     api.mockResolvedValueOnce({ saved: true, chartIndicatorsConfigured: true, chartIndicators: saved });
-    await button('恢复系统默认').trigger('click');
+    await button('恢复系统默认 (0 指标)').trigger('click');
     await button('保存默认配置').trigger('click');
     await flushPromises();
     expect(dialog.emitted('saved')).toEqual([[saved]]);

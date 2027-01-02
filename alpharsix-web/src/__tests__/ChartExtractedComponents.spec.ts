@@ -127,10 +127,40 @@ describe('ChartOhlcHud', () => {
     expect(wrapper.text()).toContain('Wilder ATR(14)');
     expect(wrapper.text()).toContain('USD／盎司');
   });
+
+  it('hides sub-chart floating HUD strip when subMode is NONE', () => {
+    const wrapper = mount(ChartOhlcHud, {
+      props: {
+        displayBar: sampleBar,
+        visibleOverlays: {
+          ema: false,
+          boll: false,
+          vwap: false,
+          vpvr: false,
+          keyLevels: false,
+          bombs: false,
+          bands: false,
+          signals: false,
+          calendar: false,
+          ribbon: false
+        },
+        subMode: 'NONE',
+        palette: getChartPalette(true),
+        priceDecimals: 2,
+        vpData: null,
+        keyLevelsData: null,
+        isGoldChart: true,
+        selectedTimeframe: 'M15'
+      }
+    });
+
+    expect(wrapper.find('.sub-hud-bar').exists()).toBe(false);
+    expect(wrapper.text()).toContain('纯裸 K (0 指标)');
+  });
 });
 
 describe('ChartStudyToolsPanel', () => {
-  it('toggles study options, respects cleanChart disable state, and renders gold native quote status', async () => {
+  it('toggles study options, respects cleanChart disable state, and hides unavailable gold native quote placeholder', async () => {
     const wrapper = mount(ChartStudyToolsPanel, {
       props: {
         open: true,
@@ -197,7 +227,7 @@ describe('ChartStudyToolsPanel', () => {
     expect(wrapper.text()).toContain('暂无所选口径的核验量');
     expect(wrapper.text()).toContain('数据未覆盖锚点');
     expect(wrapper.text()).toContain('1.65× 前 20 根中位数');
-    expect(wrapper.text()).toContain('原生双边报价：未接入可验证的实时来源');
+    expect(wrapper.text()).not.toContain('原生双边报价：未接入可验证的实时来源');
 
     await wrapper.findAll('button').find((b) => b.text() === '前日高低收')!.trigger('click');
     await wrapper.findAll('button').find((b) => b.text() === 'Supertrend')!.trigger('click');

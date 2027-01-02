@@ -53,7 +53,7 @@
     <el-card shadow="never">
       <el-tabs v-model="activeTab">
         <!-- TAB 1: RUNTIME ENV, POSTGRESQL 8-TABLE PROBE & DDL -->
-        <el-tab-pane label="运行与数据库" name="env">
+        <el-tab-pane label="运行与数据库" name="env" lazy>
           <div class="grid-2">
             <el-card shadow="never" class="sub-card">
               <template #header>
@@ -82,7 +82,7 @@
             <el-card shadow="never" class="sub-card">
               <template #header>
                 <div class="card-hdr">
-                  <span class="card-hdr-title">PostgreSQL 16 连接探活 &amp; 8 张核心表记录数</span>
+                  <span class="card-hdr-title">PostgreSQL 16 连接探活 &amp; 数据库表记录数（{{ dbProbe?.tables?.length || 14 }} 张）</span>
                   <el-button size="small" type="primary" :loading="probingDb" @click="probeDb">立即探测连接</el-button>
                 </div>
               </template>
@@ -127,7 +127,7 @@
         </el-tab-pane>
 
         <!-- TAB 2: CONFIG SNAPSHOT HISTORY & ONE-CLICK ROLLBACK -->
-        <el-tab-pane label="配置快照" name="history">
+        <el-tab-pane label="配置快照" name="history" lazy>
           <div class="ops-bar">
             <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap">
               <span class="lbl">筛选配置文件:</span>
@@ -167,7 +167,7 @@
         </el-tab-pane>
 
         <!-- TAB 3: LIVE IN-MEMORY LOG STREAM -->
-        <el-tab-pane :label="`系统日志 (${logCounts.TOTAL || 0})`" name="logs">
+        <el-tab-pane :label="`系统日志 (${logCounts.TOTAL || 0})`" name="logs" lazy>
           <div class="ops-bar">
             <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap">
               <el-select v-model="logLevel" size="small" style="width: 135px" @change="loadLogs">

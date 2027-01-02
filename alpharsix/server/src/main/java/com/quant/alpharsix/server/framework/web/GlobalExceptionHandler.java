@@ -20,6 +20,7 @@ import org.springframework.web.multipart.support.MissingServletRequestPartExcept
 import org.springframework.web.method.annotation.HandlerMethodValidationException;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.context.request.async.AsyncRequestNotUsableException;
 import org.springframework.web.multipart.MaxUploadSizeExceededException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
@@ -122,6 +123,12 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(NoResourceFoundException.class)
     public ResponseEntity<Object> handleNotFound(NoResourceFoundException ex, HttpServletRequest req) {
         return buildErrorResponse(req, ErrorCode.NOT_FOUND, "Not found: " + req.getMethod() + " " + req.getRequestURI(), null);
+    }
+
+    @ExceptionHandler(AsyncRequestNotUsableException.class)
+    public ResponseEntity<Object> handleClientDisconnect(AsyncRequestNotUsableException ex, HttpServletRequest req) {
+        log.debug("Client disconnected during async response [{} {}]: {}", req.getMethod(), req.getRequestURI(), ex.getMessage());
+        return null;
     }
 
     @ExceptionHandler(Exception.class)
