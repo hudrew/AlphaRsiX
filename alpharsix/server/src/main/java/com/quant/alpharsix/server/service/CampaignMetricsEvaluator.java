@@ -165,6 +165,7 @@ final class CampaignMetricsEvaluator {
         double compPenalty = 1.0 / (1.0 + 0.05 * Math.max(0, ruleComplexityCount - 3));
         double raw = Math.max(0.0, req.oosCalmar()) * Math.min(Math.max(0.0, req.oosPf()), 3.0)
                 * Math.max(0.0, req.wfaProfitableFoldRatio()) * ddPen * pathSmoothness * corrPenalty * compPenalty;
+        double rawFitness = Math.round(raw * 1_000_000.0) / 1_000_000.0;
         double fitness = rejectCode == null ? Math.round(raw * deflated * 1_000_000.0) / 1_000_000.0 : 0.0;
 
         Map<String, Object> out = new LinkedHashMap<>();
@@ -172,6 +173,7 @@ final class CampaignMetricsEvaluator {
         out.put("reject_code", rejectCode);
         out.put("reject_detail", rejectDetail);
         out.put("fitness_score", fitness);
+        out.put("raw_fitness_score", rejectCode == null ? rawFitness : 0.0);
         out.put("deflated_penalty", deflated);
         out.put("corr_penalty", corrPenalty);
         out.put("path_smoothness", pathSmoothness);

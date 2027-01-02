@@ -56,4 +56,4 @@ Return ONLY a valid JSON object matching:
   }
 }
 ```
-Include `l2_dsl` ONLY when `evolution_level == "L2_DSL"` and `l3_exit` ONLY when `evolution_level == "L3_SLOT_CODE"`. For `L1_SET`, explicitly name the target `param_bounds` parameter keys inside `proposed_change`.
+Include `l2_dsl` ONLY when `evolution_level == "L2_DSL"` and `l3_exit` ONLY when `evolution_level == "L3_SLOT_CODE"`. For `L1_SET`, explicitly name the target `param_bounds` parameter keys inside `proposed_change` and optionally include `"l1_param_targets": {"ParamKey": 0.25}` containing finite bounded target values strictly within the declared `param_bounds` / `target_param_keys`.

@@ -21,7 +21,7 @@ int OnInit()
    string mode = MQLInfoInteger(MQL_TESTER) ? "BACKTEST"
                : (AccountInfoInteger(ACCOUNT_TRADE_MODE) == ACCOUNT_TRADE_MODE_DEMO ? "DEMO" : "LIVE");
    g_feat.Init(_Symbol, 0.1, 0); // XAUUSD pipSize=0.1，按券商时钟传入 UTC 偏移秒数
-   g_snap.Open("alpharsix_rsi_snapshots.csv", mode, IntegerToString(AccountInfoInteger(ACCOUNT_LOGIN)), MagicNumber);
+   g_snap.Open("alpha_rsi_snapshots_" + _Symbol + ".csv", mode, IntegerToString(AccountInfoInteger(ACCOUNT_LOGIN)), MagicNumber);
    return INIT_SUCCEEDED;
 }
 
@@ -38,6 +38,11 @@ void OnTick()
    // }
 }
 ```
+
+## 压力测试参数与快照命名约定
+
+- 特征快照 CSV 默认命名应为 `"alpha_rsi_snapshots_" + _Symbol + ".csv"`（写入 `FILE_COMMON`），与 Java 编排器派发路径一致；`mt5_tester_agent.py` 亦保留对旧文件名 `"alpharsix_rsi_snapshots.csv"` 的兼容回退。
+- `Slots/AlphaParams.mqh` 中的 `AlphaStressSlippageMult` 默认值为 `1.0`（实盘），隔离 MT5 Strategy Tester 在 Stage B 压力测试阶段会自动改写为压力倍乘系数（如 `1.5`）；除 `AlphaEntryFilter.mqh` 已内置点差比加压拦截外，建议宿主 EA 在模拟/回测成交时按该倍乘叠加额外滑点/点差成本以获得真实的压力测试结果。
 
 ## 开平仓配对与 MFE/MAE 跟踪（`OnTradeTransaction` 示例）
 

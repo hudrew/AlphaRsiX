@@ -81,6 +81,63 @@ public class AlphaRsiCampaignOrchestrator {
                 store, sidecarClient, policyGuard, this.snapshotImporter, this.metricsEvaluator);
         this.executionCoordinator = new CampaignExecutionCoordinator(
                 store, portalContext, sidecarClient, policyGuard, this.candidatePlanner);
+        if (portalContext != null && portalContext.getEventBus() != null) {
+            portalContext.getEventBus().addPublishListener((eventType, payload) -> {
+                if (!"MT5_BT_STATUS".equals(eventType) || payload == null) {
+                    return;
+                }
+                if (!"ALPHA_RSI_EVOLUTION".equals(String.valueOf(payload.getOrDefault("jobType", "")))) {
+                    return;
+                }
+                String jobStatus = String.valueOf(payload.getOrDefault("status", "")).toUpperCase(Locale.ROOT);
+                if (!"FAILED".equals(jobStatus) && !"CANCELLED".equals(jobStatus)) {
+                    return;
+                }
+                String cid = String.valueOf(payload.getOrDefault("campaignId", "")).trim();
+                String jid = String.valueOf(payload.getOrDefault("jobId", "")).trim();
+                String err = payload.get("error") != null ? String.valueOf(payload.get("error")) : "";
+                if (!cid.isEmpty() && !jid.isEmpty()) {
+                    handleMt5EvolutionJobTerminal(cid, jid, jobStatus, err);
+                }
+            });
+        }
+    }
+
+    void handleMt5EvolutionJobTerminal(String campaignId, String jobId, String jobStatus, String errorMessage) {
+        if (campaignId == null || campaignId.isBlank() || jobId == null || jobId.isBlank()) {
+            return;
+        }
+        String targetStatus = null;
+        String reason = null;
+        long now = System.currentTimeMillis();
+        Object lock = campaignLocks.computeIfAbsent(campaignId, k -> new Object());
+        synchronized (lock) {
+            AlphaRsiDtos.CampaignRecord latest = store.getCampaign(campaignId);
+            if (latest == null || !"RUNNING".equals(latest.status())) {
+                return;
+            }
+            if (!jobId.equals(latest.activeMt5JobId())) {
+                return;
+            }
+            if (store.findTrialByMt5JobId(campaignId, jobId) != null) {
+                return;
+            }
+            targetStatus = "CANCELLED".equalsIgnoreCase(jobStatus) ? "STOPPED" : "FAILED";
+            String detail = (errorMessage != null && !errorMessage.isBlank())
+                    ? errorMessage.replaceAll("[\\r\\n]+", " ")
+                    : ("MT5 任务终态: " + jobStatus);
+            if (detail.length() > 260) {
+                detail = detail.substring(0, 260) + "...";
+            }
+            reason = "MT5 回测任务 " + jobId + " " + ("CANCELLED".equalsIgnoreCase(jobStatus) ? "已取消" : "执行失败")
+                    + ": " + detail;
+            store.upsertCampaign(latest.withRuntimeState(
+                    latest.currentGeneration(), latest.totalTrialsN(), latest.tokenUsageTotal(),
+                    latest.bestTrialId(), latest.bestFitnessScore(), targetStatus, reason, now, null
+            ));
+            cleanupCampaignMemoryState(campaignId);
+        }
+        broadcastCampaignState(campaignId, targetStatus, reason, now);
     }
 
     @PostConstruct
@@ -391,6 +448,12 @@ public class AlphaRsiCampaignOrchestrator {
         budgetMap.put("maxTotalTokens", capTokens);
         budgetMap.put("earlyStopPatience", capPatience);
         budgetMap.put("maxWallTimeMin", capWallMin);
+        if (Boolean.TRUE.equals(reqBudget.get("requireBaselineAnchor"))) {
+            budgetMap.put("requireBaselineAnchor", true);
+        }
+        if (reqBudget.get("minExploreGenerations") instanceof Number n) {
+            budgetMap.put("minExploreGenerations", Math.min(15, Math.max(0, n.intValue())));
+        }
 
         long now = System.currentTimeMillis();
         AlphaRsiDtos.StrategyVersionRecord boundVersion;

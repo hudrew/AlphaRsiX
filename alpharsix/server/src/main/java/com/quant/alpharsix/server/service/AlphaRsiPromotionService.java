@@ -40,6 +40,148 @@ public class AlphaRsiPromotionService {
         this.store = store;
         this.portalContext = portalContext;
         this.sidecarClient = sidecarClient;
+        if (portalContext != null && portalContext.getEventBus() != null) {
+            portalContext.getEventBus().addPublishListener((eventType, payload) -> {
+                if (!"MT5_BT_STATUS".equals(eventType) || payload == null) {
+                    return;
+                }
+                if (!"ALPHA_RSI_HOLDOUT".equals(String.valueOf(payload.getOrDefault("jobType", "")))) {
+                    return;
+                }
+                if (!"COMPLETED".equalsIgnoreCase(String.valueOf(payload.getOrDefault("status", "")))) {
+                    return;
+                }
+                String promoId = String.valueOf(payload.getOrDefault("promotionId", "")).trim();
+                String archId = String.valueOf(payload.getOrDefault("archiveId", "")).trim();
+                if (!promoId.isEmpty() && !archId.isEmpty()) {
+                    try {
+                        onHoldoutArchiveCompleted(promoId, archId);
+                    } catch (Exception ex) {
+                        log.warn("Auto HOLDOUT verification failed for promotion {} / archive {}: {}",
+                                promoId, archId, ex.getMessage());
+                    }
+                }
+            });
+        }
+    }
+
+    void onHoldoutArchiveCompleted(String promotionId, String archiveId) {
+        if (promotionId == null || promotionId.isBlank() || archiveId == null || archiveId.isBlank()) {
+            return;
+        }
+        AlphaRsiDtos.CandidatePromotionRecord cur = store.getPromotion(promotionId.trim());
+        if (cur == null || !"OOS_REQUESTED".equals(cur.stage())) {
+            return;
+        }
+        if (portalContext == null || portalContext.getMt5BacktestService() == null) {
+            return;
+        }
+        var summary = portalContext.getMt5BacktestService().getArchiveSummary(archiveId.trim());
+        if (summary == null || summary.metrics == null
+                || summary.contentSha256 == null
+                || !summary.contentSha256.matches("^[0-9a-fA-F]{64}$")) {
+            log.warn("HOLDOUT archive {} missing metrics or valid SHA-256; leaving promotion {} in OOS_REQUESTED",
+                    archiveId, promotionId);
+            return;
+        }
+
+        int minOosTrades = 100;
+        double minStressPf = 1.15;
+        AlphaRsiDtos.TrialRecord trial = store.getTrial(cur.trialId());
+        if (trial != null && trial.campaignId() != null && !trial.campaignId().isBlank()) {
+            AlphaRsiDtos.CampaignRecord camp = store.getCampaign(trial.campaignId());
+            if (camp != null && camp.harnessPolicy() != null) {
+                minOosTrades = intVal(camp.harnessPolicy(), "min_oos_trades", minOosTrades);
+                Double pfCfg = nullableDouble(camp.harnessPolicy(), "min_stress_pf");
+                if (pfCfg != null && Double.isFinite(pfCfg) && pfCfg > 0.0) {
+                    minStressPf = pfCfg;
+                }
+            }
+        }
+        int minHoldoutTrades = Math.max(10, minOosTrades / 3);
+        double minHoldoutPf = Math.max(1.05, Math.round(minStressPf * 0.90 * 100.0) / 100.0);
+
+        var m = summary.metrics;
+        boolean passed = m.totalTrades() >= minHoldoutTrades
+                && m.netProfit() > 0.0
+                && m.expectedPayoff() > 0.0
+                && m.profitFactor() >= minHoldoutPf;
+
+        Map<String, Object> holdoutSummary = new LinkedHashMap<>();
+        holdoutSummary.put("archiveId", archiveId.trim());
+        holdoutSummary.put("jobId", summary.jobId != null ? summary.jobId : "");
+        holdoutSummary.put("symbol", summary.symbol != null ? summary.symbol : cur.symbol());
+        holdoutSummary.put("timeframe", summary.timeframe != null ? summary.timeframe : "");
+        holdoutSummary.put("totalTrades", m.totalTrades());
+        holdoutSummary.put("netProfit", m.netProfit());
+        holdoutSummary.put("expectedPayoff", m.expectedPayoff());
+        holdoutSummary.put("profitFactor", m.profitFactor());
+        holdoutSummary.put("maxEquityDrawdownPct", m.maxEquityDrawdownPct());
+        holdoutSummary.put("winRatePct", m.winRatePct());
+        holdoutSummary.put("sharpeRatio", m.sharpeRatio());
+        holdoutSummary.put("minHoldoutTrades", minHoldoutTrades);
+        holdoutSummary.put("minHoldoutPf", minHoldoutPf);
+        holdoutSummary.put("evaluatedBy", "mt5-holdout-auto-verifier");
+
+        String targetStage = passed ? "OOS_PASS" : "OOS_FAILED";
+        String note = passed
+                ? String.format(Locale.ROOT,
+                        "一次性 HOLDOUT 盲测自动核验通过 (trades=%d>=%d, net=%.2f, pf=%.2f>=%.2f)，待人工推进至 DEMO_OBSERVE",
+                        m.totalTrades(), minHoldoutTrades, m.netProfit(), m.profitFactor(), minHoldoutPf)
+                : String.format(Locale.ROOT,
+                        "一次性 HOLDOUT 盲测自动核验未通过 (trades=%d/%d, net=%.2f, payoff=%.2f, pf=%.2f/%.2f)",
+                        m.totalTrades(), minHoldoutTrades, m.netProfit(), m.expectedPayoff(), m.profitFactor(), minHoldoutPf);
+
+        transitionCandidate(
+                cur.promotionId(),
+                new AlphaRsiDtos.TransitionCandidateRequest(
+                        targetStage, null, passed, holdoutSummary,
+                        null, null, null, note,
+                        null, summary.contentSha256.toLowerCase(Locale.ROOT), null),
+                "mt5-holdout-verifier"
+        );
+    }
+
+    void onLiveOrDemoSnapshotsImported(String runMode) {
+        String mode = "LIVE".equalsIgnoreCase(runMode) ? "LIVE"
+                : ("DEMO".equalsIgnoreCase(runMode) ? "DEMO" : null);
+        if (mode == null) {
+            return;
+        }
+        String targetStage = "DEMO".equals(mode) ? "DEMO_OBSERVE" : "APPROVED_EXPORT";
+        long now = System.currentTimeMillis();
+        for (AlphaRsiDtos.CandidatePromotionRecord promo : store.listPromotions()) {
+            if (!targetStage.equals(promo.stage())) {
+                continue;
+            }
+            try {
+                AlphaRsiDtos.EaProfileRecord profile = store.getProfile(promo.profileId());
+                Long magic = profile != null ? profile.magicNumber() : null;
+                List<AlphaRsiDtos.SnapshotRecord> snaps = store.querySnapshots(
+                        promo.symbol(), mode, magic, "EXECUTED", null, null);
+                if ("DEMO".equals(mode) && snaps.size() > promo.demoTradesCount()) {
+                    store.upsertPromotion(new AlphaRsiDtos.CandidatePromotionRecord(
+                            promo.promotionId(), promo.trialId(), promo.profileId(), promo.symbol(),
+                            promo.stage(), promo.holdoutPreregId(), promo.holdoutPass(), promo.holdoutSummary(),
+                            promo.demoAccountId(), promo.demoStartUtcMs(), snaps.size(),
+                            promo.exportBundleSha256(), promo.reviewerNote(), promo.approvedBy(), promo.approvedAtUtcMs(),
+                            promo.createdAtUtcMs(), now, promo.holdoutSlotId(), promo.exportManifestJson(),
+                            promo.strategyVersionId()
+                    ));
+                }
+                if (snaps.size() >= 10) {
+                    String accountId = (promo.demoAccountId() != null && !promo.demoAccountId().isBlank())
+                            ? promo.demoAccountId()
+                            : (mode.toLowerCase(Locale.ROOT) + "_auto");
+                    evaluateAndSaveDrift(new AlphaRsiDtos.EvaluateDriftRequest(
+                            promo.promotionId(), mode, accountId,
+                            0.0, List.of(), List.of(), List.of(), null, null));
+                }
+            } catch (Exception ex) {
+                log.warn("Auto drift evaluation skipped for promotion {} ({}): {}",
+                        promo.promotionId(), mode, ex.getMessage());
+            }
+        }
     }
 
     public List<AlphaRsiDtos.HoldoutSlotRecord> listHoldoutSlots(String symbol) {
@@ -152,6 +294,15 @@ public class AlphaRsiPromotionService {
                     } else {
                         holdoutSetContent = dispatchTrial.artifactContent();
                     }
+                    String holdoutTimeframe = "M15";
+                    if (dispatchTrial.campaignId() != null && !dispatchTrial.campaignId().isBlank()) {
+                        AlphaRsiDtos.CampaignRecord srcCamp = store.getCampaign(dispatchTrial.campaignId());
+                        if (srcCamp != null && srcCamp.timeframe() != null && !srcCamp.timeframe().isBlank()) {
+                            holdoutTimeframe = srcCamp.timeframe().trim().toUpperCase(Locale.ROOT);
+                        }
+                    } else if (dispatchProfile.defaultTimeframe() != null && !dispatchProfile.defaultTimeframe().isBlank()) {
+                        holdoutTimeframe = dispatchProfile.defaultTimeframe().trim().toUpperCase(Locale.ROOT);
+                    }
                     portalContext.getMt5BacktestService().enqueueAlphaRsiHoldoutJob(
                             promo.promotionId(),
                             trimmedSlotId,
@@ -163,7 +314,8 @@ public class AlphaRsiPromotionService {
                             dispatchProfile.coreFiles(),
                             holdoutSetContent,
                             holdoutSlotRel,
-                            holdoutSlotSource
+                            holdoutSlotSource,
+                            holdoutTimeframe
                     );
                 }
             }
@@ -280,9 +432,36 @@ public class AlphaRsiPromotionService {
                 }
             }
             AlphaRsiDtos.TrialRecord trial = store.getTrial(promo.trialId());
-            if (Math.abs(oosBaselineExp) < 1e-9 && trial != null && trial.oosMetrics() != null) {
-                Double expVal = nullableDouble(trial.oosMetrics(), "expectancy");
-                if (expVal != null) oosBaselineExp = expVal;
+            if (Math.abs(oosBaselineExp) < 1e-9) {
+                Double expRVal = null;
+                if (trial != null && trial.oosMetrics() != null) {
+                    expRVal = nullableDouble(trial.oosMetrics(), "expectancy_r");
+                    if (expRVal == null && trial.oosMetrics().get("trade_returns_pct") instanceof List<?> rawRet && !rawRet.isEmpty()) {
+                        double sum = 0.0;
+                        int cnt = 0;
+                        for (Object item : rawRet) {
+                            if (item instanceof Number n && Double.isFinite(n.doubleValue())) {
+                                sum += n.doubleValue();
+                                cnt++;
+                            }
+                        }
+                        if (cnt > 0) {
+                            expRVal = round4(sum / cnt);
+                        }
+                    }
+                }
+                if (expRVal == null && !btSnaps.isEmpty()) {
+                    var btRs = btSnaps.stream()
+                            .map(AlphaRsiDtos.SnapshotRecord::rMultiple)
+                            .filter(v -> v != null && Double.isFinite(v))
+                            .toList();
+                    if (!btRs.isEmpty()) {
+                        expRVal = round4(btRs.stream().mapToDouble(Double::doubleValue).average().orElse(0.0));
+                    }
+                }
+                if (expRVal != null) {
+                    oosBaselineExp = expRVal;
+                }
             }
         }
 

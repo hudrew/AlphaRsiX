@@ -143,7 +143,16 @@ public class AlphaRsiService {
     }
 
     public AlphaRsiDtos.ImportSnapshotsResult importSnapshots(AlphaRsiDtos.ImportSnapshotsRequest req) {
-        return attributionService.importSnapshots(req);
+        var res = attributionService.importSnapshots(req);
+        if (res.inserted() > 0 && req != null
+                && ("DEMO".equalsIgnoreCase(req.runMode()) || "LIVE".equalsIgnoreCase(req.runMode()))) {
+            try {
+                promotionService.onLiveOrDemoSnapshotsImported(req.runMode());
+            } catch (Exception ex) {
+                log.warn("Post-import {} drift feedback hook failed: {}", req.runMode(), ex.getMessage());
+            }
+        }
+        return res;
     }
 
     public AlphaRsiDtos.ImportSnapshotsResult importSyntheticFixture() {

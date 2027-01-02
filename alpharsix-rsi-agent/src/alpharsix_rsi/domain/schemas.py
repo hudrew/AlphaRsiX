@@ -298,6 +298,7 @@ class GatesVerdict(BaseModel):
     reject_detail: str | None = None
     checks: list[GateCheckResult]
     fitness_score: float
+    raw_fitness_score: float = 0.0
     deflated_penalty: float
     oos_t_stat: float | None = None
     deflated_sharpe_ratio: float | None = None
@@ -347,6 +348,7 @@ class L1MutationProposalRequest(BaseModel):
     timeframe: str | None = Field(default=None, max_length=16)
     target_param_keys: list[str] = Field(default_factory=list)
     research_prompt: str | None = Field(default=None, max_length=1000)
+    l1_param_targets: dict[str, float] = Field(default_factory=dict)
 
 
 class L1MutationProposalResponse(BaseModel):

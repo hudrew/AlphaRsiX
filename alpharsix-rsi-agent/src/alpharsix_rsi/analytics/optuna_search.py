@@ -39,17 +39,53 @@ def _safe_finite(val: Any, default: float = 0.0) -> float:
 
 
 def _effective_trial_objective(trial: dict[str, Any]) -> float | None:
-    """Distinguish passing fitness (>0) from rejected trap zones (<0) for rejection-aware search."""
+    """Continuous rejection-aware objective:
+    - PASSED trials use un-deflated raw_fitness_score when available (else fitness_score).
+    - REJECTED_GATES trials with OOS metrics get a continuous progress score in [-0.95, -0.01].
+    - Hard failures (compile/guardrail/causal leakage) return -1.0.
+    """
     verdict = str(trial.get("final_verdict") or "").upper()
     reject_code = str(trial.get("reject_code") or "").upper()
-    if verdict in ("REJECTED_GATES", "REJECTED_GUARDRAIL", "FAILED_COMPILE"):
-        if reject_code in ("GATE_PLATEAU", "GATE_STRESS_COST", "CAUSAL_LEAKAGE_DETECTED", "GATE_CORRELATION"):
+    if verdict in ("FAILED_COMPILE", "REJECTED_GUARDRAIL") or reject_code == "CAUSAL_LEAKAGE_DETECTED":
+        return -1.0
+    if verdict == "REJECTED_GATES":
+        raw_oos = trial.get("oos_metrics")
+        oos_m: dict[str, Any] = raw_oos if isinstance(raw_oos, dict) else {}
+        has_pf = isinstance(oos_m.get("pf"), (int, float)) and not isinstance(oos_m.get("pf"), bool) and math.isfinite(float(oos_m["pf"]))
+        has_calmar = isinstance(oos_m.get("calmar"), (int, float)) and not isinstance(oos_m.get("calmar"), bool) and math.isfinite(float(oos_m["calmar"]))
+        has_wfa = isinstance(oos_m.get("wfa_profitable_fold_ratio"), (int, float)) and not isinstance(oos_m.get("wfa_profitable_fold_ratio"), bool) and math.isfinite(float(oos_m["wfa_profitable_fold_ratio"]))
+        if has_pf or has_calmar or has_wfa:
+            oos_pf = float(oos_m["pf"]) if has_pf else 1.0
+            oos_calmar = float(oos_m["calmar"]) if has_calmar else 0.0
+            wfa_ratio = float(oos_m["wfa_profitable_fold_ratio"]) if has_wfa else 0.5
+            raw_signal = 0.45 * (oos_pf - 1.0) + 0.25 * oos_calmar + 0.50 * (wfa_ratio - 0.50)
+            base_neg = -0.41 + 0.39 * math.tanh(raw_signal)
+            if reject_code in ("GATE_PLATEAU", "GATE_STRESS_COST", "GATE_CORRELATION"):
+                penalty = 0.10
+            elif reject_code in (
+                "GATE_MIN_TRADES",
+                "GATE_WFA_DECAY",
+                "GATE_TRIMMED_EXPECTANCY",
+                "GATE_NO_BASELINE_IMPROVEMENT",
+            ):
+                penalty = 0.05
+            elif reject_code == "GATE_PLATEAU_SKIPPED":
+                penalty = 0.02
+            else:
+                penalty = 0.0
+            return round(max(-0.95, min(-0.01, base_neg - penalty)), 6)
+        if reject_code in ("GATE_PLATEAU", "GATE_STRESS_COST", "GATE_CORRELATION"):
             return -0.25
         if reject_code in ("GATE_MIN_TRADES", "GATE_WFA_DECAY", "GATE_TRIMMED_EXPECTANCY"):
             return -0.15
         return -0.10
+    raw_gv = trial.get("gates_verdict")
+    if isinstance(raw_gv, dict):
+        rf = raw_gv.get("raw_fitness_score")
+        if isinstance(rf, (int, float)) and not isinstance(rf, bool) and math.isfinite(float(rf)) and float(rf) > 0.0:
+            return float(rf)
     score = trial.get("fitness_score")
-    if isinstance(score, (int, float)) and math.isfinite(float(score)):
+    if isinstance(score, (int, float)) and not isinstance(score, bool) and math.isfinite(float(score)):
         return float(score)
     return None
 
@@ -173,9 +209,6 @@ def suggest_l1_params_with_engine(
         import optuna  # type: ignore[import-not-found]
 
         optuna.logging.set_verbosity(optuna.logging.WARNING)
-        sampler = optuna.samplers.TPESampler(seed=seed)
-        study = optuna.create_study(direction="maximize", sampler=sampler)
-
         distributions: dict[str, Any] = {}
         for k in keys:
             b = param_bounds.get(k, {})
@@ -197,6 +230,10 @@ def suggest_l1_params_with_engine(
                 distributions[k] = optuna.distributions.FloatDistribution(
                     lo, hi, step=step_val if step_val and step_val > 0 else None
                 )
+
+        n_startup = min(6, max(3, len(distributions) * 2)) if distributions else 5
+        sampler = optuna.samplers.TPESampler(seed=seed, n_startup_trials=n_startup)
+        study = optuna.create_study(direction="maximize", sampler=sampler)
 
         if distributions:
             for t in past_trials:
@@ -243,7 +280,7 @@ def suggest_l1_params_with_engine(
     if pareto_indices:
         best_trial = past_trials[pareto_indices[len(past_trials) % len(pareto_indices)]]
     else:
-        best_score = -1e18
+        best_score = -0.95
         for t in past_trials:
             obj = _effective_trial_objective(t)
             if obj is not None and obj > best_score:
@@ -253,7 +290,7 @@ def suggest_l1_params_with_engine(
     failed_param_sets: list[dict[str, float]] = []
     for t in past_trials:
         obj = _effective_trial_objective(t)
-        if obj is not None and obj < 0.0:
+        if obj is not None and obj < 0.0 and (best_trial is None or t is not best_trial):
             fp = _extract_trial_params(t)
             if fp:
                 failed_param_sets.append({k: float(v) for k, v in fp.items() if isinstance(v, (int, float))})

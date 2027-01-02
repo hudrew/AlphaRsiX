@@ -75,8 +75,15 @@ def build_wfa_folds(
     embargo_sec: int = 3600,
     *,
     align_to_mt5_day: bool = False,
+    train_end_utc_ms: int | None = None,
+    valid_start_utc_ms: int | None = None,
 ) -> list[WfaFoldWindow]:
-    """Split [train_start, valid_end] into rolling WFA folds with mandatory Purge/Embargo gap.
+    """Split [train_start, valid_end] into WFA folds with mandatory Purge/Embargo gap.
+
+    When both train_end_utc_ms and valid_start_utc_ms are provided and define a valid
+    gap-separated split, anchors every fold's IS window to [train_start, train_end]
+    and partitions [valid_start, valid_end] into non-overlapping OOS sub-windows.
+    Otherwise falls back to equal-split rolling folds across [train_start, valid_end].
 
     When align_to_mt5_day=True, enforces strict UTC calendar-day separation between train_end
     and valid_start whenever embargo_sec > 0 so MT5 INI YYYY.MM.DD dates never overlap on the same day.
@@ -85,9 +92,38 @@ def build_wfa_folds(
         raise ValueError("folds must be >= 1")
     if embargo_sec < 0:
         raise ValueError("embargo_sec must be >= 0")
-    total_span = valid_end_utc_ms - train_start_utc_ms
     embargo_ms = embargo_sec * 1000
     effective_gap_ms = max(embargo_ms, _MS_PER_DAY) if (align_to_mt5_day and embargo_sec > 0) else embargo_ms
+
+    if train_end_utc_ms is not None and valid_start_utc_ms is not None:
+        t_start = train_start_utc_ms
+        t_end = _floor_utc_day_ms(train_end_utc_ms) if align_to_mt5_day else train_end_utc_ms
+        v_start_base = _ceil_utc_day_ms(valid_start_utc_ms) if align_to_mt5_day else valid_start_utc_ms
+        if (
+            t_start < t_end
+            and v_start_base < valid_end_utc_ms
+            and v_start_base >= t_end + effective_gap_ms
+        ):
+            oos_span = valid_end_utc_ms - v_start_base
+            oos_step = oos_span // folds
+            if oos_step > 0:
+                anchored: list[WfaFoldWindow] = []
+                valid_anchored = True
+                for i in range(folds):
+                    vs = v_start_base + oos_step * i
+                    ve = valid_end_utc_ms if i == folds - 1 else (v_start_base + oos_step * (i + 1))
+                    if align_to_mt5_day:
+                        vs = _floor_utc_day_ms(vs) if i > 0 else v_start_base
+                        if i < folds - 1:
+                            ve = _floor_utc_day_ms(ve)
+                    if ve <= vs:
+                        valid_anchored = False
+                        break
+                    anchored.append(WfaFoldWindow(i + 1, t_start, t_end, vs, ve))
+                if valid_anchored:
+                    return anchored
+
+    total_span = valid_end_utc_ms - train_start_utc_ms
     if total_span <= effective_gap_ms * (folds + 1):
         raise ValueError("Time range too narrow for requested WFA folds and embargo_sec")
 
@@ -545,6 +581,8 @@ def execute_alpha_rsi_funnel(
     slot_source: str = "",
     compile_slot_fn=None,
     run_causal_check: bool = False,
+    train_end_utc_ms: int | None = None,
+    valid_start_utc_ms: int | None = None,
 ) -> dict:
     """Execute isolated 3-stage MT5 Model=4 funnel:
     Stage A: IS + OOS WFA (with fast early-exit on insufficient trades or non-positive OOS expectancy)
@@ -575,6 +613,8 @@ def execute_alpha_rsi_funnel(
         max(1, int(wfa_folds)),
         embargo_sec=max(0, int(embargo_sec)),
         align_to_mt5_day=True,
+        train_end_utc_ms=train_end_utc_ms,
+        valid_start_utc_ms=valid_start_utc_ms,
     )
 
     is_fold_metrics: list[dict[str, float | int]] = []
@@ -583,31 +623,45 @@ def execute_alpha_rsi_funnel(
     stage_report_hashes: dict[str, str] = {}
     last_report_path: Path | None = None
     last_snapshot_path: Path | None = None
+    cached_is_windows: dict[tuple[int, int], tuple[str, dict[str, float | int] | None]] = {}
 
-    # Stage A: IS + OOS WFA
+    # Stage A: IS + OOS WFA (deduplicate identical anchored IS windows to avoid redundant runs)
     for f in folds:
-        is_report_name = f"{report_prefix}_is_fold{f.fold_index}"
-        is_ini = render_tester_ini(
-            expert_rel_path=expert_rel_path,
-            symbol=symbol,
-            period=period,
-            from_utc_ms=f.train_start_utc_ms,
-            to_utc_ms=f.train_end_utc_ms,
-            set_filename=set_filename,
-            report_name=is_report_name,
-            deposit=int(deposit),
-            execution_mode_ms=base_execution_mode_ms,
-        )
-        t_is = time.perf_counter()
-        is_rep, _ = run_tester_fn(is_ini, set_content, is_report_name, f"IS_FOLD_{f.fold_index}")
-        stage_timings_ms["isBacktestMs"] += int(round((time.perf_counter() - t_is) * 1000))
-        if is_rep and is_rep.is_file():
-            t_parse = time.perf_counter()
-            stage_report_hashes[f"is_fold_{f.fold_index}"] = sha256_file(is_rep)
-            parsed_is = parse_mt5_html_report_metrics(is_rep, deposit=deposit)
-            stage_timings_ms["reportParseMs"] += int(round((time.perf_counter() - t_parse) * 1000))
-            if parsed_is:
-                is_fold_metrics.append(parsed_is)
+        is_window = (f.train_start_utc_ms, f.train_end_utc_ms)
+        if is_window in cached_is_windows:
+            cached_hash, cached_parsed_is = cached_is_windows[is_window]
+            if cached_hash:
+                stage_report_hashes[f"is_fold_{f.fold_index}"] = cached_hash
+            if cached_parsed_is:
+                is_fold_metrics.append(cached_parsed_is)
+        else:
+            is_report_name = f"{report_prefix}_is_fold{f.fold_index}"
+            is_ini = render_tester_ini(
+                expert_rel_path=expert_rel_path,
+                symbol=symbol,
+                period=period,
+                from_utc_ms=f.train_start_utc_ms,
+                to_utc_ms=f.train_end_utc_ms,
+                set_filename=set_filename,
+                report_name=is_report_name,
+                deposit=int(deposit),
+                execution_mode_ms=base_execution_mode_ms,
+            )
+            t_is = time.perf_counter()
+            is_rep, _ = run_tester_fn(is_ini, set_content, is_report_name, f"IS_FOLD_{f.fold_index}")
+            stage_timings_ms["isBacktestMs"] += int(round((time.perf_counter() - t_is) * 1000))
+            is_hash = ""
+            parsed_is_opt: dict[str, float | int] | None = None
+            if is_rep and is_rep.is_file():
+                t_parse = time.perf_counter()
+                is_hash = sha256_file(is_rep)
+                stage_report_hashes[f"is_fold_{f.fold_index}"] = is_hash
+                parsed_is = parse_mt5_html_report_metrics(is_rep, deposit=deposit)
+                stage_timings_ms["reportParseMs"] += int(round((time.perf_counter() - t_parse) * 1000))
+                if parsed_is:
+                    parsed_is_opt = parsed_is
+                    is_fold_metrics.append(parsed_is)
+            cached_is_windows[is_window] = (is_hash, parsed_is_opt)
 
         oos_report_name = f"{report_prefix}_oos_fold{f.fold_index}"
         oos_ini = render_tester_ini(

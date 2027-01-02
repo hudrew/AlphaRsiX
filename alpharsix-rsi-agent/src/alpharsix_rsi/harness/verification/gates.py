@@ -383,6 +383,18 @@ def evaluate_four_gates(
         if path_smoothness is not None
         else compute_path_smoothness(oos_trade_returns)
     )
+    corr_penalty = compute_correlation_penalty(max_corr_existing, p.max_correlation_existing)
+    comp_penalty = compute_complexity_penalty(rule_complexity_count)
+    raw_fitness = round(
+        max(0.0, oos_calmar)
+        * min(max(0.0, oos_pf), 3.0)
+        * max(0.0, wfa_profitable_fold_ratio)
+        * max(0.0, dd_penalty)
+        * max(0.0, resolved_smoothness)
+        * corr_penalty
+        * comp_penalty,
+        6,
+    )
     fitness, deflated = compute_fitness_score(
         oos_calmar=oos_calmar,
         oos_pf=oos_pf,
@@ -402,6 +414,7 @@ def evaluate_four_gates(
         reject_detail=reject_detail,
         checks=checks,
         fitness_score=fitness if reject_code is None else 0.0,
+        raw_fitness_score=raw_fitness if reject_code is None else 0.0,
         deflated_penalty=deflated,
         oos_t_stat=oos_t_stat,
         deflated_sharpe_ratio=dsr,

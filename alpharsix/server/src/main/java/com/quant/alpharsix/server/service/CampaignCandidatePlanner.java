@@ -235,6 +235,21 @@ final class CampaignCandidatePlanner {
                 && a.embargoSec() == b.embargoSec();
     }
 
+    static boolean isBaselineTrial(AlphaRsiDtos.TrialRecord t) {
+        return t != null && t.hypothesis() != null && Boolean.TRUE.equals(t.hypothesis().get("isBaseline"));
+    }
+
+    static double extractRankingFitness(AlphaRsiDtos.TrialRecord t) {
+        if (t == null) return 0.0;
+        if (t.gatesVerdict() != null) {
+            Double raw = nullableDouble(t.gatesVerdict(), "raw_fitness_score");
+            if (raw != null && Double.isFinite(raw) && raw > 0.0) {
+                return raw;
+            }
+        }
+        return (t.fitnessScore() != null && Double.isFinite(t.fitnessScore())) ? t.fitnessScore() : 0.0;
+    }
+
     AlphaRsiDtos.TrialRecord selectEliteParentTrial(
             AlphaRsiDtos.CampaignRecord campaign,
             List<AlphaRsiDtos.TrialRecord> historyTrials,
@@ -242,7 +257,7 @@ final class CampaignCandidatePlanner {
         List<AlphaRsiDtos.TrialRecord> passed = historyTrials.stream()
                 .filter(t -> "PASSED".equals(t.finalVerdict())
                         && t.artifactContent() != null && !t.artifactContent().isBlank()
-                        && t.fitnessScore() != null && Double.isFinite(t.fitnessScore()) && t.fitnessScore() > 0.0)
+                        && extractRankingFitness(t) > 0.0)
                 .toList();
         if (!passed.isEmpty()) {
             List<AlphaRsiDtos.TrialRecord> paretoFront = computeParetoFront(passed);
@@ -254,7 +269,7 @@ final class CampaignCandidatePlanner {
                 return diverse.get(idx);
             }
             return pool.stream()
-                    .max(Comparator.comparingDouble(t -> t.fitnessScore() != null ? t.fitnessScore() : 0.0))
+                    .max(Comparator.comparingDouble(CampaignCandidatePlanner::extractRankingFitness))
                     .orElse(pool.get(0));
         }
         return (campaign.bestTrialId() != null && !campaign.bestTrialId().isBlank())
@@ -324,7 +339,7 @@ final class CampaignCandidatePlanner {
     }
 
     private static double[] extractObjectives3d(AlphaRsiDtos.TrialRecord t) {
-        double fit = (t.fitnessScore() != null && Double.isFinite(t.fitnessScore())) ? t.fitnessScore() : 0.0;
+        double fit = extractRankingFitness(t);
         Double wfaVal = t.oosMetrics() != null ? nullableDouble(t.oosMetrics(), "wfa_profitable_fold_ratio") : null;
         double wfa = (wfaVal != null && Double.isFinite(wfaVal)) ? wfaVal : 0.0;
         Double spfVal = t.stressMetrics() != null ? nullableDouble(t.stressMetrics(), "pf") : null;
@@ -336,6 +351,9 @@ final class CampaignCandidatePlanner {
         if (trialsDesc == null || trialsDesc.isEmpty()) return 0;
         int count = 0;
         for (AlphaRsiDtos.TrialRecord t : trialsDesc) {
+            if (isBaselineTrial(t)) {
+                continue;
+            }
             if (bestTrialId != null && bestTrialId.equals(t.trialId())) {
                 break;
             }

@@ -122,13 +122,24 @@ def propose_l1_set_mutation(req: L1MutationProposalRequest) -> L1MutationProposa
     step_factors = [-0.15, 0.15, -0.30, 0.30, -0.10, 0.10]
     factor = step_factors[(generation - 1) % len(step_factors)]
 
+    llm_targets: dict[str, float] = {
+        k.strip(): float(v)
+        for k, v in (req.l1_param_targets or {}).items()
+        if isinstance(k, str)
+        and k.strip() in effective_bounds
+        and isinstance(v, (int, float))
+        and not isinstance(v, bool)
+        and math.isfinite(float(v))
+    }
     priority_keys = _extract_hypothesis_priority_keys(req.hypothesis, effective_bounds, req.research_prompt)
     base_keys = list(guided.keys()) if guided else sorted(effective_bounds.keys())
     candidate_keys: list[str] = []
-    for k in [*priority_keys, *base_keys, *sorted(effective_bounds.keys())]:
+    for k in [*sorted(llm_targets.keys()), *priority_keys, *base_keys, *sorted(effective_bounds.keys())]:
         if k not in candidate_keys and k in effective_bounds:
             candidate_keys.append(k)
-    if priority_keys and search_engine == "deterministic-sweep":
+    if llm_targets:
+        search_engine = f"{search_engine}+llm" if guided else "llm-guided-l1"
+    elif priority_keys and search_engine == "deterministic-sweep":
         search_engine = "hypothesis-guided-sweep"
     for key in candidate_keys:
         if len(changes) >= max_changes:
@@ -183,7 +194,12 @@ def propose_l1_set_mutation(req: L1MutationProposalRequest) -> L1MutationProposa
         old_raw = index[key][1] if key in index else _format_value((lo + hi) * 0.5, is_int)
         cur_val = _coerce_numeric(old_raw, (lo + hi) * 0.5)
         span = hi - lo
-        proposed = guided[key] if key in guided else (cur_val + factor * span)
+        if key in llm_targets and (not guided or key not in guided or len(req.past_trials) < 6):
+            proposed = llm_targets[key]
+        elif key in guided:
+            proposed = guided[key]
+        else:
+            proposed = cur_val + factor * span
         snapped = lo + round((proposed - lo) / step) * step
         clamped = max(lo, min(hi, snapped))
         if abs(clamped - cur_val) < 1e-9:
@@ -269,8 +285,15 @@ class L1SetMutator:
                 timeframe=ctx.timeframe,
                 target_param_keys=list(ctx.target_param_keys),
                 research_prompt=ctx.research_prompt,
+                l1_param_targets=dict(ctx.l1_param_targets),
             )
         )
+        valid_llm_targets = [
+            k for k in ctx.l1_param_targets
+            if isinstance(k, str) and k.strip() in effective_bounds
+        ]
+        if valid_llm_targets:
+            search_engine = f"{search_engine}+llm" if (ctx.past_trials and effective_bounds) else "llm-guided-l1"
         mutated_params_map: dict[str, Any] = {}
         for ch in mut.mutated_params:
             mutated_params_map[ch.param] = _coerce_numeric(ch.new_value, 0.0)

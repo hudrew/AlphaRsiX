@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from alpharsix_rsi.agents.nodes.candidate_selector import l2_fingerprint as _l2_fingerprint
@@ -62,6 +62,7 @@ class StrategistOutput:
     llm_error_kind: LlmErrorKind = "NONE"
     fallback_reason: str | None = None
     prompt_version: str = PROMPT_VERSION
+    l1_param_targets: dict[str, float] = field(default_factory=dict)
 
 
 def _build_deterministic_hypothesis(
@@ -161,6 +162,7 @@ def propose_strategy_hypothesis(
     llm_hyp: HypothesisSpec | None = None
     llm_l2: L2DslRenderRequest | None = None
     llm_l3: L3SlotRenderRequest | None = None
+    llm_l1_targets: dict[str, float] = {}
     llm_tokens = 0
     used_provider = "mock"
     used_model = "deterministic-strategist-v1"
@@ -194,9 +196,13 @@ def propose_strategy_hypothesis(
                     "falsification_criteria",
                 ],
                 "optional_slot_payload": (
-                    "l2_dsl"
-                    if evolution_level == "L2_DSL"
-                    else ("l3_exit" if evolution_level == "L3_SLOT_CODE" else None)
+                    "l1_param_targets"
+                    if evolution_level == "L1_SET"
+                    else (
+                        "l2_dsl"
+                        if evolution_level == "L2_DSL"
+                        else ("l3_exit" if evolution_level == "L3_SLOT_CODE" else None)
+                    )
                 ),
             },
         }
@@ -211,6 +217,7 @@ def propose_strategy_hypothesis(
         llm_hyp = llm_res.hypothesis
         llm_l2 = llm_res.l2_dsl
         llm_l3 = llm_res.l3_exit
+        llm_l1_targets = dict(llm_res.l1_param_targets)
         llm_tokens = llm_res.token_usage
         used_provider = llm_res.provider
         used_model = llm_res.model
@@ -289,4 +296,5 @@ def propose_strategy_hypothesis(
         llm_error_kind=llm_error_kind,
         fallback_reason=fallback_reason,
         prompt_version=PROMPT_VERSION,
+        l1_param_targets=llm_l1_targets,
     )

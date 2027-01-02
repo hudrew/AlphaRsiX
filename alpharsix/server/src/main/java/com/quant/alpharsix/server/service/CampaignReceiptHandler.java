@@ -148,6 +148,17 @@ final class CampaignReceiptHandler {
         oosMetrics.put("wfa_profitable_fold_ratio", req.wfaProfitableFoldRatio());
         if (req.oosTradeReturns() != null && !req.oosTradeReturns().isEmpty()) {
             oosMetrics.put("trade_returns_pct", req.oosTradeReturns());
+            double sumR = 0.0;
+            int cntR = 0;
+            for (Double rObj : req.oosTradeReturns()) {
+                if (rObj != null && Double.isFinite(rObj)) {
+                    sumR += rObj;
+                    cntR++;
+                }
+            }
+            if (cntR > 0) {
+                oosMetrics.put("expectancy_r", round4(sumR / cntR));
+            }
         }
         Map<String, Object> stressMetrics = Map.of(
                 "expectancy", req.stressExpectancy(),
@@ -205,6 +216,12 @@ final class CampaignReceiptHandler {
         }
         double extraCostR = metricsEvaluator.estimateExtraSlippageCostR(campaign.symbol(), profile.magicNumber());
         int ruleComplexity = Math.max(1, resolvedMutatedParams.size());
+        boolean isBaselineReceipt = resolvedHypothesis != null && Boolean.TRUE.equals(resolvedHypothesis.get("isBaseline"));
+        boolean plateauSkipped = Boolean.TRUE.equals(req.skipPlateau());
+        double newRawFitness = 0.0;
+        if (isBaselineReceipt) {
+            oosMetrics.put("is_baseline", true);
+        }
 
         if (!req.compilePassed()) {
             finalVerdict = "FAILED_COMPILE";
@@ -218,6 +235,22 @@ final class CampaignReceiptHandler {
             rejectCode = "CAUSAL_LEAKAGE_DETECTED";
             rejectDetail = "动态因果前缀自检未通过：截断点前历史信号在截断窗口回测中出现漂移（疑似未来函数/重绘指标）。";
             gatesVerdictMap = Map.of("passed", false, "reject_code", rejectCode, "reject_detail", rejectDetail);
+        } else if (isBaselineReceipt) {
+            double baseRawFit = Math.round(Math.max(0.0, req.oosCalmar())
+                    * Math.min(Math.max(0.0, req.oosPf()), 3.0)
+                    * Math.max(0.0, req.wfaProfitableFoldRatio()) * 1_000_000.0) / 1_000_000.0;
+            finalVerdict = "REJECTED_GATES";
+            rejectCode = "BASELINE_ANCHOR";
+            rejectDetail = "基线锚点评测完成（仅作为收益增量参照，不自动晋升）";
+            Map<String, Object> baseGv = new LinkedHashMap<>();
+            baseGv.put("passed", false);
+            baseGv.put("is_baseline", true);
+            baseGv.put("raw_fitness_score", baseRawFit);
+            baseGv.put("fitness_score", 0.0);
+            baseGv.put("reject_code", rejectCode);
+            baseGv.put("reject_detail", rejectDetail);
+            gatesVerdictMap = baseGv;
+            fitnessScore = 0.0;
         } else {
             AlphaRsiDtos.StepCampaignRequest evalReq = new AlphaRsiDtos.StepCampaignRequest(
                     resolvedParentTrialId, null, normalizedJobId,
@@ -232,7 +265,74 @@ final class CampaignReceiptHandler {
             boolean passed = Boolean.TRUE.equals(gatesVerdictMap.get("passed"));
             fitnessScore = gatesVerdictMap.get("fitness_score") instanceof Number n ? n.doubleValue() : 0.0;
             deflatedPenalty = gatesVerdictMap.get("deflated_penalty") instanceof Number n ? n.doubleValue() : deflatedPenalty;
-            if (passed) {
+            newRawFitness = gatesVerdictMap.get("raw_fitness_score") instanceof Number n
+                    ? n.doubleValue()
+                    : (deflatedPenalty > 1e-9 ? round4(fitnessScore / deflatedPenalty) : fitnessScore);
+
+            // Compute baseline-relative deltas when a verified baseline anchor exists in this campaign
+            AlphaRsiDtos.TrialRecord baselineTrial = store.listTrials(campaignId).stream()
+                    .filter(t -> CampaignCandidatePlanner.isBaselineTrial(t) && Boolean.TRUE.equals(t.compilePassed()))
+                    .findFirst()
+                    .orElse(null);
+            boolean requireBaseline = campaign.budgetConfig() != null
+                    && Boolean.TRUE.equals(campaign.budgetConfig().get("requireBaselineAnchor"));
+            boolean beatsBaseline = true;
+            if (baselineTrial != null && baselineTrial.oosMetrics() != null) {
+                Double baseExp = AlphaRsiPolicyGuard.nullableDouble(baselineTrial.oosMetrics(), "expectancy");
+                Double baseExpR = AlphaRsiPolicyGuard.nullableDouble(baselineTrial.oosMetrics(), "expectancy_r");
+                Double basePf = AlphaRsiPolicyGuard.nullableDouble(baselineTrial.oosMetrics(), "pf");
+                Double baseCalmar = AlphaRsiPolicyGuard.nullableDouble(baselineTrial.oosMetrics(), "calmar");
+                Double candExpR = AlphaRsiPolicyGuard.nullableDouble(oosMetrics, "expectancy_r");
+                if (baseExp != null) {
+                    oosMetrics.put("baseline_oos_expectancy", baseExp);
+                    oosMetrics.put("oos_expectancy_delta", round4(req.oosExpectancy() - baseExp));
+                }
+                if (baseExpR != null && candExpR != null) {
+                    oosMetrics.put("baseline_oos_expectancy_r", baseExpR);
+                    oosMetrics.put("oos_expectancy_r_delta", round4(candExpR - baseExpR));
+                }
+                if (basePf != null) {
+                    oosMetrics.put("baseline_oos_pf", basePf);
+                    oosMetrics.put("oos_pf_delta", round4(req.oosPf() - basePf));
+                }
+                if (baseCalmar != null) {
+                    oosMetrics.put("baseline_oos_calmar", baseCalmar);
+                    oosMetrics.put("oos_calmar_delta", round4(req.oosCalmar() - baseCalmar));
+                }
+                boolean expImproved = (baseExpR != null && candExpR != null)
+                        ? candExpR > baseExpR + 1e-6
+                        : (baseExp != null && req.oosExpectancy() > baseExp + 1e-6);
+                boolean riskAdjImproved = baseCalmar != null && basePf != null
+                        && req.oosCalmar() > baseCalmar + 1e-6 && req.oosPf() >= basePf;
+                beatsBaseline = expImproved || riskAdjImproved;
+            }
+
+            if (passed && plateauSkipped) {
+                finalVerdict = "REJECTED_GATES";
+                rejectCode = "GATE_PLATEAU_SKIPPED";
+                rejectDetail = "跳过 Stage C 参数高原测试（未达冠军门槛或显式跳过），禁止晋升 BACKTEST_PASS。";
+                Map<String, Object> overrideGv = new LinkedHashMap<>(gatesVerdictMap);
+                overrideGv.put("raw_fitness_score", newRawFitness);
+                overrideGv.put("passed", false);
+                overrideGv.put("plateau_skipped", true);
+                overrideGv.put("reject_code", rejectCode);
+                overrideGv.put("reject_detail", rejectDetail);
+                gatesVerdictMap = overrideGv;
+                fitnessScore = 0.0;
+                newRawFitness = 0.0;
+            } else if (passed && requireBaseline && baselineTrial != null && !beatsBaseline) {
+                finalVerdict = "REJECTED_GATES";
+                rejectCode = "GATE_NO_BASELINE_IMPROVEMENT";
+                rejectDetail = "候选未能相对基线实现正收益/风险调整收益提升，禁止晋升。";
+                Map<String, Object> overrideGv = new LinkedHashMap<>(gatesVerdictMap);
+                overrideGv.put("raw_fitness_score", newRawFitness);
+                overrideGv.put("passed", false);
+                overrideGv.put("reject_code", rejectCode);
+                overrideGv.put("reject_detail", rejectDetail);
+                gatesVerdictMap = overrideGv;
+                fitnessScore = 0.0;
+                newRawFitness = 0.0;
+            } else if (passed) {
                 finalVerdict = "PASSED";
             } else {
                 finalVerdict = "REJECTED_GATES";
@@ -244,6 +344,11 @@ final class CampaignReceiptHandler {
         Map<String, Object> guardrailReport = new LinkedHashMap<>();
         guardrailReport.put("passed", req.compilePassed());
         guardrailReport.put("core_manifest_sha256", coreSha);
+        if (req.compilePassed() && (req.oosTradeReturns() == null || req.oosTradeReturns().isEmpty())) {
+            guardrailReport.put("snapshot_csv_missing", true);
+            guardrailReport.put("skipped_checks", List.of(
+                    "GATE_TRIMMED_EXPECTANCY", "GATE_CORRELATION", "GATE_OOS_SIGNIFICANCE", "PATH_SMOOTHNESS_EXACT"));
+        }
         long measuredDurationMs = Math.max(1L, System.currentTimeMillis() - startedMs);
         if (req.stageTimingsMs() != null && !req.stageTimingsMs().isEmpty()) {
             guardrailReport.put("stage_timings_ms", new LinkedHashMap<>(req.stageTimingsMs()));
@@ -302,7 +407,18 @@ final class CampaignReceiptHandler {
         String bestTrialId = campaign.bestTrialId();
         Double bestFitnessObj = campaign.bestFitnessScore();
         double prevBestFitness = bestFitnessObj != null ? bestFitnessObj : 0.0;
-        boolean improved = "PASSED".equals(finalVerdict) && (bestFitnessObj == null || fitnessScore > prevBestFitness);
+        double prevBestRawFitness = 0.0;
+        if (bestTrialId != null && !bestTrialId.isBlank()) {
+            AlphaRsiDtos.TrialRecord prevBestTrial = store.getTrial(bestTrialId);
+            if (prevBestTrial != null) {
+                prevBestRawFitness = CampaignCandidatePlanner.extractRankingFitness(prevBestTrial);
+            }
+        }
+        boolean useRawCompare = newRawFitness > 0.0 && prevBestRawFitness > 0.0;
+        boolean improved = "PASSED".equals(finalVerdict) && !isBaselineReceipt && (
+                bestTrialId == null || bestFitnessObj == null
+                        || (useRawCompare ? newRawFitness > prevBestRawFitness : fitnessScore > prevBestFitness)
+        );
         if (improved) {
             bestTrialId = trialId;
             bestFitnessObj = fitnessScore;
@@ -320,11 +436,13 @@ final class CampaignReceiptHandler {
                 store.consumePendingDispatch(normalizedJobId);
             }
             store.appendTrial(trial);
-            store.incrementProfileCumulativeTrials(profile.profileId(), now);
+            if (!isBaselineReceipt) {
+                store.incrementProfileCumulativeTrials(profile.profileId(), now);
+            }
             store.appendMemory(memory);
 
             // WP-2.3: Automatically create/idempotently reuse BACKTEST_PASS candidate for real MT5 Tester PASSED receipts
-            if ("PASSED".equals(finalVerdict) && normalizedJobId != null) {
+            if ("PASSED".equals(finalVerdict) && normalizedJobId != null && !plateauSkipped && !isBaselineReceipt) {
                 if (store.findPromotionByTrialId(trialId) == null) {
                     String promoId = "promo_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
                     store.upsertPromotion(new AlphaRsiDtos.CandidatePromotionRecord(
@@ -354,6 +472,7 @@ final class CampaignReceiptHandler {
 
             Map<String, Object> budget = campaign.budgetConfig() != null ? campaign.budgetConfig() : Map.of();
             int patience = intVal(budget, "earlyStopPatience", cfg.earlyStopPatience());
+            int minExplore = intVal(budget, "minExploreGenerations", 0);
             int maxTokens = intVal(budget, "maxTotalTokens", cfg.maxTotalTokens());
             int maxWallMin = intVal(budget, "maxWallTimeMin", cfg.maxWallTimeMin() != null ? cfg.maxWallTimeMin() : 120);
             int consecutiveNoImprove = CampaignCandidatePlanner.computeConsecutiveNoImprove(store.listTrials(campaignId), resolvedBestTrialId);
@@ -362,7 +481,8 @@ final class CampaignReceiptHandler {
             boolean stopped = stopFlag.get();
             boolean tokenExceeded = campaign.tokenUsageTotal() >= maxTokens;
             boolean wallExceeded = maxWallMin > 0 && elapsedMin >= maxWallMin;
-            boolean earlyStopped = !resolvedImproved && consecutiveNoImprove >= patience;
+            boolean earlyStopped = !isBaselineReceipt && !resolvedImproved
+                    && nextGen >= minExplore && consecutiveNoImprove >= patience;
             boolean reachedMax = nextGen >= campaign.maxGenerations();
 
             String nextStatus;

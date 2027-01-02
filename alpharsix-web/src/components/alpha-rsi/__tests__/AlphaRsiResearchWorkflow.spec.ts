@@ -262,7 +262,11 @@ describe('α-Rsi 5-step research workflow & AI dual-mode copilot', () => {
       strategyVersionId: 'ver-1',
       timeframe: 'M5',
       targetParamKeys: ['InpStopLossAtr', 'InpMaxSpreadPips'],
-      researchPrompt: '聚焦美盘高点差过滤'
+      researchPrompt: '聚焦美盘高点差过滤',
+      budgetConfig: {
+        requireBaselineAnchor: true,
+        minExploreGenerations: 6
+      }
     });
     expect(mocks.createCampaign.mock.calls[1][0]).toMatchObject({
       timeframe: 'M15',

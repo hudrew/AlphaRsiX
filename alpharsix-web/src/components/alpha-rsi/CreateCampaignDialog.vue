@@ -212,6 +212,15 @@
         <el-form-item label="早停耐心值">
           <el-input-number v-model="form.earlyStopPatience" :min="2" :max="20" />
         </el-form-item>
+        <el-form-item label="基线正收益门禁">
+          <div class="inline-hint">
+            <el-switch v-model="form.requireBaselineAnchor" />
+            <span class="hint-txt">首轮评测未变异基线，候选须相对基线正收益提升</span>
+          </div>
+        </el-form-item>
+        <el-form-item label="最小探索代数">
+          <el-input-number v-model="form.minExploreGenerations" :min="0" :max="15" />
+        </el-form-item>
       </div>
     </el-form>
     <template #footer>
@@ -305,7 +314,9 @@ const form = reactive({
   wfaFolds: 4,
   maxGenerations: 20,
   maxTotalTokens: 200_000,
-  earlyStopPatience: 5
+  earlyStopPatience: 5,
+  requireBaselineAnchor: true,
+  minExploreGenerations: 6
 });
 
 function categoryTone(cat?: ParamCategory): 'primary' | 'success' | 'warning' | 'danger' | 'info' {
@@ -538,7 +549,9 @@ async function submitCreate(): Promise<void> {
         budgetConfig: {
           maxTotalTokens: form.maxTotalTokens,
           earlyStopPatience: form.earlyStopPatience,
-          maxWallTimeMin: store.harnessConfig?.maxWallTimeMin ?? 120
+          maxWallTimeMin: store.harnessConfig?.maxWallTimeMin ?? 120,
+          requireBaselineAnchor: form.requireBaselineAnchor,
+          minExploreGenerations: form.minExploreGenerations
         }
       });
     }

@@ -484,3 +484,74 @@ def test_dynamic_causal_prefix_invariance_passes_and_catches_leakage(tmp_path: P
     bad, bad_msg = verify_causal_prefix_invariance(full_csv, trunc_leak, cutoff)
     assert bad is False
     assert "Causal leakage" in bad_msg
+
+
+def test_build_wfa_folds_anchored_respects_train_end_and_valid_start_and_dedups_is(tmp_path: Path) -> None:
+    from alpha_rsi_harness import _fmt_mt5_date, execute_alpha_rsi_funnel
+
+    day = 86_400_000
+    t0 = 1_750_000_000_000
+    t_end = t0 + 60 * day
+    v_start = t0 + 62 * day
+    v_end = t0 + 122 * day
+    folds = build_wfa_folds(
+        t0,
+        v_end,
+        folds=3,
+        embargo_sec=3600,
+        align_to_mt5_day=True,
+        train_end_utc_ms=t_end,
+        valid_start_utc_ms=v_start,
+    )
+    assert len(folds) == 3
+    for i, f in enumerate(folds):
+        assert f.train_start_utc_ms == t0
+        assert _fmt_mt5_date(f.valid_start_utc_ms) > _fmt_mt5_date(f.train_end_utc_ms)
+        if i > 0:
+            assert f.valid_start_utc_ms >= folds[i - 1].valid_end_utc_ms
+
+    # Verify execute_alpha_rsi_funnel runs the shared anchored IS window ONLY ONCE
+    live_dir = tmp_path / "mt5_live"
+    tester_dir = tmp_path / "mt5_tester"
+    ea_root = tester_dir / "MQL5" / "Experts" / "AlphaRsi"
+    core_dir = ea_root / "Core"
+    live_dir.mkdir(parents=True)
+    core_dir.mkdir(parents=True)
+    (core_dir / "FeatureExtractor.mqh").write_text("// core v1\n", encoding="utf-8")
+
+    is_runs = 0
+    oos_runs = 0
+
+    def _run(ini_text: str, stage_set: str, report_name: str, stage_tag: str):
+        nonlocal is_runs, oos_runs
+        if stage_tag.startswith("IS_FOLD_"):
+            is_runs += 1
+        elif stage_tag.startswith("OOS_FOLD_"):
+            oos_runs += 1
+        rep = _write_mt5_html(tester_dir / f"{report_name}.htm", trades=40, pf=1.45, exp=8.0, net=320.0, dd_pct=3.0)
+        return rep, None
+
+    execute_alpha_rsi_funnel(
+        tester_dir=tester_dir,
+        live_dirs=[live_dir],
+        ea_root=ea_root,
+        core_rel_paths=["Core/FeatureExtractor.mqh"],
+        expert_rel_path="AlphaRsi\\Core\\AlphaRsiMain.ex5",
+        symbol="XAUUSD",
+        period="M15",
+        train_start_utc_ms=t0,
+        train_end_utc_ms=t_end,
+        valid_start_utc_ms=v_start,
+        valid_end_utc_ms=v_end,
+        wfa_folds=3,
+        embargo_sec=3600,
+        set_content="InpFast=10\n",
+        set_filename="cand.set",
+        report_prefix="rep_anc",
+        run_tester_fn=_run,
+        min_oos_trades=100,
+        skip_plateau=True,
+        require_live_dir_guards=True,
+    )
+    assert is_runs == 1
+    assert oos_runs == 3

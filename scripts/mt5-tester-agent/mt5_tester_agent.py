@@ -245,7 +245,7 @@ def _resolve_alpha_rsi_ea_root(tester_dir: Path, job: dict, core_rel_paths: List
 
 
 def _resolve_snapshot_csv_path(tester_dir: Path, snapshot_csv_rel: str) -> Optional[Path]:
-    """Locate FeatureSnapshot CSV in tester_dir or MT5 Common\\Files (used by FILE_COMMON)."""
+    """Locate FeatureSnapshot CSV in tester_dir or MT5 Common\\Files, with legacy filename fallback."""
     if not snapshot_csv_rel:
         return None
     if os.path.isabs(snapshot_csv_rel):
@@ -259,6 +259,14 @@ def _resolve_snapshot_csv_path(tester_dir: Path, snapshot_csv_rel: str) -> Optio
         common_cand = common_dir / Path(snapshot_csv_rel).name
         if common_cand.is_file():
             return common_cand
+    legacy_name = "alpharsix_rsi_snapshots.csv"
+    legacy_local = tester_dir / "MQL5" / "Files" / legacy_name
+    if legacy_local.is_file():
+        return legacy_local
+    if common_dir is not None:
+        legacy_common = common_dir / legacy_name
+        if legacy_common.is_file():
+            return legacy_common
     return None
 
 
@@ -392,6 +400,8 @@ def run_alpha_rsi_compile_and_backtest_job(
             period=MT5_PERIOD_MAP.get(str(job.get("timeframe", "M1")).upper(), "M1"),
             train_start_utc_ms=int(job.get("trainStartUtcMs", 0)),
             valid_end_utc_ms=int(job.get("validEndUtcMs", 0)),
+            train_end_utc_ms=(int(job["trainEndUtcMs"]) if job.get("trainEndUtcMs") else None),
+            valid_start_utc_ms=(int(job["validStartUtcMs"]) if job.get("validStartUtcMs") else None),
             wfa_folds=max(1, int(job.get("wfaFolds", 3))),
             embargo_sec=max(0, int(job.get("embargoSec", 3600))),
             set_content=effective_set,
@@ -436,8 +446,12 @@ def run_alpha_rsi_compile_and_backtest_job(
     stage_timings: dict = {}
     if isinstance(funnel_result.get("stageTimingsMs"), dict):
         stage_timings.update(funnel_result["stageTimingsMs"])
+    snapshot_csv_found = bool(snapshot_csv_path and snapshot_csv_path.is_file())
+    if bool(job.get("executeBacktest", True)) and compile_passed and not snapshot_csv_found:
+        log(f"WARNING: FeatureSnapshot CSV not found for job {job_id} (expected={snapshot_csv_rel})")
     stage_timings["compileMs"] = compile_ms
     stage_timings["totalJobMs"] = total_job_ms
+    stage_timings["snapshotCsvFound"] = 1 if snapshot_csv_found else 0
     payload = {
         "jobId": job_id,
         "trialId": job.get("trialId"),
@@ -479,20 +493,28 @@ def run_alpha_rsi_compile_and_backtest_job(
             log(f"Snapshot CSV attach warning: {exc}")
     if isinstance(job.get("metrics"), dict):
         payload.update(job["metrics"])
+    receipt_ok = True
+    receipt_err = ""
     if receipt_endpoint:
         try:
             api.post_json(receipt_endpoint, payload, timeout=30)
         except Exception as exc:
+            receipt_ok = False
+            receipt_err = str(exc)
             log(f"Receipt upload error ({receipt_endpoint}): {exc}")
-    api.post_json(f"{job_endpoint}/progress", {
+    final_ok = compile_passed and receipt_ok
+    progress_body: dict = {
         "agentId": agent_id,
-        "status": "COMPLETED" if compile_passed else "FAILED",
+        "status": "COMPLETED" if final_ok else "FAILED",
         "progressPct": 100,
         "log": (
             f"α-Rsi funnel receipt generated (stage={funnel_result.get('stageReached', 'COMPILE')}, "
-            f"sha={candidate_artifact_sha256[:12]}, total={total_job_ms}ms)"
+            f"sha={candidate_artifact_sha256[:12]}, total={total_job_ms}ms, snap={snapshot_csv_found})"
         ),
-    })
+    }
+    if not receipt_ok:
+        progress_body["error"] = f"Receipt upload failed: {receipt_err}"
+    api.post_json(f"{job_endpoint}/progress", progress_body)
 
 
 def run_mt5_backtest_job(

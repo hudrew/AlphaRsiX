@@ -732,7 +732,8 @@ class AlphaRsiServiceTest {
                 org.mockito.ArgumentMatchers.anyList(),
                 org.mockito.ArgumentMatchers.eq(gen1Set),
                 org.mockito.ArgumentMatchers.eq(""),
-                org.mockito.ArgumentMatchers.eq("")
+                org.mockito.ArgumentMatchers.eq(""),
+                org.mockito.ArgumentMatchers.eq("M15")
         );
         orch.shutdownOrchestrator();
     }
@@ -1110,7 +1111,8 @@ class AlphaRsiServiceTest {
                 org.mockito.ArgumentMatchers.anyList(),
                 org.mockito.ArgumentMatchers.eq(validArt),
                 org.mockito.ArgumentMatchers.eq(""),
-                org.mockito.ArgumentMatchers.eq("")
+                org.mockito.ArgumentMatchers.eq(""),
+                org.mockito.ArgumentMatchers.eq("M15")
         );
 
         // 10. LEGACY_UNVERIFIED campaign must fail-closed on execution (read-only audit only)
@@ -1122,5 +1124,342 @@ class AlphaRsiServiceTest {
         assertThrows(BizException.class, () -> service.stepCampaign("camp_legacy_1", new AlphaRsiDtos.StepCampaignRequest(
                 null, null, "j_leg", 140, 0.4, 0.3, 0.75, 0.2, 1.35, 1.2, 0.95, false,
                 2.0, 1.55, 0.9, null, null, false, null), "admin"));
+    }
+
+    @Test
+    void shouldBlockSkipPlateauPromotionMarkMissingSnapshotsAndUseRMultipleForDrift() {
+        String coreSha = "a".repeat(64);
+        var profile = service.saveProfile(new AlphaRsiDtos.EaProfileRequest(
+                "ea_p0_gates", "GateEA", "XAUUSD", 333L, "AlphaRsi/Core/AlphaRsiMain.mq5",
+                List.of("Core/FeatureExtractor.mqh"), List.of("Slots/AlphaParams.mqh"),
+                Map.of("InpFast", Map.of("min", 4, "max", 20, "step", 2)),
+                "InpFast=10\n", "ACTIVE", coreSha, List.of("H1"), "H1"));
+
+        long t0 = 1_750_000_000_000L;
+        long day = 86_400_000L;
+        var camp = service.createCampaign(new AlphaRsiDtos.CreateCampaignRequest(
+                "P0 Gate Integrity", profile.profileId(), null, "XAUUSD", "L1_SET", "TRAIN_VALID",
+                t0, t0 + 10 * day, t0 + 11 * day, t0 + 20 * day, 2, 10, Map.of(), 3600, null, null, false,
+                profile.activeVersionId(), "H1", List.of("InpFast"), null, null, "AUTO"), "admin");
+
+        // 1. skipPlateau=true MUST NOT pass or auto-create BACKTEST_PASS promotion
+        var skipped = service.ingestTesterReceiptAndAdvance(
+                camp.campaignId(),
+                new AlphaRsiDtos.TesterReceiptRequest(
+                        "job_skip_plateau", null, null, "b".repeat(64), coreSha, "c".repeat(64),
+                        true, "", 2, 140, 20.0, 18.0, 0.80, 12.0, 1.40, 2.0, 0.0, false,
+                        1.8, 1.60, 1.0, null, null, true, Map.of("title", "Skipped Plateau")),
+                "mt5-tester-agent");
+        assertEquals("REJECTED_GATES", skipped.trial().finalVerdict());
+        assertEquals("GATE_PLATEAU_SKIPPED", skipped.trial().rejectCode());
+        assertEquals(0.0, skipped.trial().fitnessScore());
+        assertEquals(Boolean.TRUE, skipped.trial().guardrailReport().get("snapshot_csv_missing"));
+        assertNull(store.findPromotionByTrialId(skipped.trial().trialId()));
+
+        // 2. Full valid receipt with USD expectancy=25.0 but R-multiple mean=+0.25R -> drift radar MUST use R (not USD)
+        List<Double> rReturns = List.of(0.5, 0.0, 0.4, 0.1, 0.5, 0.0, 0.4, 0.1, 0.5, 0.0); // mean = +0.25R
+        var passed = service.ingestTesterReceiptAndAdvance(
+                camp.campaignId(),
+                new AlphaRsiDtos.TesterReceiptRequest(
+                        "job_r_unit", null, null, "d".repeat(64), coreSha, "e".repeat(64),
+                        true, "", 2, 140, 30.0, 25.0, 0.80, 12.0, 1.40, 2.0, 1.70, false,
+                        1.8, 1.60, 1.0, rReturns, 0.2, false, Map.of("title", "Real R Unit")),
+                "mt5-tester-agent");
+        assertEquals("PASSED", passed.trial().finalVerdict());
+        assertEquals(0.25, ((Number) passed.trial().oosMetrics().get("expectancy_r")).doubleValue(), 1e-4);
+
+        var promo = store.findPromotionByTrialId(passed.trial().trialId());
+        assertNotNull(promo);
+        // Seed live DEMO snapshots around +0.22R (slightly below +0.25R baseline, healthy!)
+        StringBuilder demoCsv = new StringBuilder(
+                "schema_version,run_mode,source_ref_id,signal_uid,deal_ticket,magic_number,symbol,direction,signal_action,open_time_utc_ms,session_bucket,hour_utc,weekday_utc,r_multiple,expected_slippage_pips\n");
+        for (int i = 0; i < 12; i++) {
+            demoCsv.append("v1,DEMO,acc_1,dm_").append(i).append(",").append(i).append(",333,XAUUSD,BUY,EXECUTED,")
+                    .append(t0 + i * 60_000L).append(",LONDON_CORE,10,2,0.22,0.5\n");
+        }
+        service.importSnapshots(new AlphaRsiDtos.ImportSnapshotsRequest("DEMO", "LIVE_OBS", "acc_1", "p", "CSV", demoCsv.toString()));
+        var drift = service.evaluateAndSaveDrift(new AlphaRsiDtos.EvaluateDriftRequest(
+                promo.promotionId(), "DEMO", "acc_1", 0.0, List.of(), List.of(), List.of(), 0.5, 0.5));
+        assertEquals(0.25, drift.oosBaselineExpectancyR(), 1e-4, "Drift baseline must use R-multiple, not USD payoff");
+        assertEquals("HEALTHY", drift.driftState(), "Healthy +0.22R live vs +0.25R baseline must not trigger false alarm");
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void shouldHandleMt5JobFailureEventEnforceBaselineAnchorAndRankByRawFitness() throws Exception {
+        var mockSidecar = mock(AlphaRsiSidecarClient.class);
+        var mockMt5 = mock(com.quant.alpharsix.backtest.admin.Mt5BacktestService.class);
+        var bus = new com.quant.alpharsix.backtest.admin.AdminEventBus();
+        when(portalCtx.getMt5BacktestService()).thenReturn(mockMt5);
+        when(portalCtx.getEventBus()).thenReturn(bus);
+
+        java.util.List<Map<String, Object>> dualPayloads = new java.util.concurrent.CopyOnWriteArrayList<>();
+        java.util.concurrent.atomic.AtomicInteger jobSeq = new java.util.concurrent.atomic.AtomicInteger(0);
+        java.util.concurrent.CountDownLatch baseDispatched = new java.util.concurrent.CountDownLatch(1);
+        java.util.List<com.quant.alpharsix.backtest.admin.Mt5BacktestService.AlphaRsiBacktestJobSpec> dispatchedSpecs =
+                new java.util.concurrent.CopyOnWriteArrayList<>();
+
+        String baseSet = "InpFast=10\nInpSlow=30\n";
+        String candSet = "InpFast=8\nInpSlow=30\n";
+
+        when(mockSidecar.runDualLoopStrict(org.mockito.ArgumentMatchers.anyMap())).thenAnswer(inv -> {
+            dualPayloads.add(new java.util.LinkedHashMap<>(inv.getArgument(0)));
+            Map<String, Object> resp = new java.util.LinkedHashMap<>();
+            resp.put("proposed_mutation_type", "L1_SET");
+            resp.put("proposed_artifact_content", candSet);
+            resp.put("proposed_diff_text", "-InpFast=10\n+InpFast=8");
+            resp.put("artifact_sha256", AlphaRsiPolicyGuard.sha256Hex(candSet));
+            resp.put("mutated_param_keys", List.of("InpFast"));
+            resp.put("mutated_params", Map.of("InpFast", 8));
+            resp.put("hypothesis", Map.of("title", "Adjust InpFast", "proposed_change", "InpFast=8"));
+            resp.put("llm_trace_sha256", "8".repeat(64));
+            resp.put("token_usage", 50);
+            return resp;
+        });
+        when(mockSidecar.evaluateGates(org.mockito.ArgumentMatchers.anyMap())).thenReturn(java.util.Optional.empty());
+        when(mockSidecar.reflectTrial(org.mockito.ArgumentMatchers.anyMap())).thenReturn(java.util.Optional.empty());
+        when(mockMt5.enqueueAlphaRsiJob(org.mockito.ArgumentMatchers.any(
+                com.quant.alpharsix.backtest.admin.Mt5BacktestService.AlphaRsiBacktestJobSpec.class))).thenAnswer(inv -> {
+            dispatchedSpecs.add(inv.getArgument(0));
+            int n = jobSeq.incrementAndGet();
+            var j = new com.quant.alpharsix.backtest.admin.Mt5BacktestService.BacktestJob();
+            j.jobId = "mt5rsi_base_" + n;
+            j.status = "QUEUED";
+            if (n == 1) baseDispatched.countDown();
+            return j;
+        });
+
+        var guard = new AlphaRsiPolicyGuard(store, props, portalCtx, mockSidecar);
+        var orch = new AlphaRsiCampaignOrchestrator(store, portalCtx, mockSidecar,
+                (com.quant.alpharsix.server.framework.web.SseEventGateway) null, guard);
+        try {
+            var profile = guard.saveProfile(new AlphaRsiDtos.EaProfileRequest(
+                    "ea_base_anchor", "BaseEA", "XAUUSD", 555L, "AlphaRsi/Core/AlphaRsiMain.mq5",
+                    List.of("Core/FeatureExtractor.mqh"), List.of("Slots/AlphaParams.mqh"),
+                    Map.of("InpFast", Map.of("min", 4, "max", 20, "step", 2),
+                            "InpSlow", Map.of("min", 20, "max", 60, "step", 5)),
+                    baseSet, "ACTIVE", "f".repeat(64), List.of("H1"), "H1"));
+            long t0 = 1_750_000_000_000L;
+            long day = 86_400_000L;
+
+            // A. MT5 FAILED event transitions stuck RUNNING campaign to FAILED
+            var stuckCamp = orch.createCampaign(new AlphaRsiDtos.CreateCampaignRequest(
+                    "Zombie Guard", profile.profileId(), null, "XAUUSD", "L1_SET", "TRAIN_VALID",
+                    t0, t0 + 10 * day, t0 + 11 * day, t0 + 20 * day, 2, 5, Map.of(), 3600), "admin");
+            store.upsertCampaign(stuckCamp.withRuntimeState(0, 0, 0L, null, null, "RUNNING", "waiting", t0, "mt5_dead_1"));
+            bus.publish("MT5_BT_STATUS", Map.of(
+                    "jobId", "mt5_dead_1", "jobType", "ALPHA_RSI_EVOLUTION",
+                    "campaignId", stuckCamp.campaignId(), "status", "FAILED", "error", "terminal crashed"));
+            var afterFail = store.getCampaign(stuckCamp.campaignId());
+            assertEquals("FAILED", afterFail.status());
+            assertNull(afterFail.activeMt5JobId());
+
+            // B. requireBaselineAnchor dispatches unmutated baseSet as Gen 1, blocks worse candidate, passes better one
+            var camp = orch.createCampaign(new AlphaRsiDtos.CreateCampaignRequest(
+                    "Baseline Anchor Flow", profile.profileId(), null, "XAUUSD", "L1_SET", "TRAIN_VALID",
+                    t0, t0 + 10 * day, t0 + 11 * day, t0 + 20 * day, 2, 8,
+                    Map.of("requireBaselineAnchor", true, "earlyStopPatience", 5), 3600), "admin");
+            orch.startCampaign(camp.campaignId(), "admin");
+            assertTrue(baseDispatched.await(5, java.util.concurrent.TimeUnit.SECONDS), "Baseline job should dispatch first");
+            assertEquals(baseSet, dispatchedSpecs.get(0).rawSetContent());
+            assertTrue(dispatchedSpecs.get(0).skipPlateau());
+            assertEquals(0, dualPayloads.size(), "Baseline anchor must not call Python mutation");
+
+            // Wait for activeMt5JobId to be persisted
+            long deadline = System.currentTimeMillis() + 3000;
+            while (System.currentTimeMillis() < deadline) {
+                if ("mt5rsi_base_1".equals(store.getCampaign(camp.campaignId()).activeMt5JobId())) break;
+                Thread.sleep(10);
+            }
+
+            // Ingest baseline receipt: must record BASELINE_ANCHOR without incrementing N or promoting
+            var baseResp = orch.ingestTesterReceiptAndAdvance(
+                    camp.campaignId(),
+                    new AlphaRsiDtos.TesterReceiptRequest(
+                            "mt5rsi_base_1", null, null, AlphaRsiPolicyGuard.sha256Hex(baseSet), "f".repeat(64), "1".repeat(64),
+                            true, "", 2, 130, 0.30, 0.25, 0.75, 0.15, 1.30, 1.8, 0.0, false,
+                            1.5, 1.50, 1.0, List.of(0.5, 0.0, 0.4, 0.1, 0.5, 0.0, 0.4, 0.1, 0.5, 0.0),
+                            0.2, true, null),
+                    "mt5-tester-agent");
+            assertEquals("BASELINE_ANCHOR", baseResp.trial().rejectCode());
+            assertEquals(0, store.countProfileCumulativeTrials(profile.profileId()));
+            assertNull(store.findPromotionByTrialId(baseResp.trial().trialId()));
+
+            // Wait for Gen 2 dispatch & verify full bounded param vector passed to sidecar
+            deadline = System.currentTimeMillis() + 3000;
+            while (System.currentTimeMillis() < deadline && dualPayloads.isEmpty()) {
+                Thread.sleep(10);
+            }
+            assertFalse(dualPayloads.isEmpty());
+            List<Map<String, Object>> past = (List<Map<String, Object>>) dualPayloads.get(0).get("past_trials");
+            assertNotNull(past);
+            Map<String, Object> basePastParams = (Map<String, Object>) past.get(0).get("params");
+            assertEquals(10.0, ((Number) basePastParams.get("InpFast")).doubleValue(), 1e-6);
+            assertEquals(30.0, ((Number) basePastParams.get("InpSlow")).doubleValue(), 1e-6);
+
+            // Worse candidate (exp=0.10R, calmar=1.0, pf=1.25 vs baseline 0.25R, 1.5, 1.5) -> GATE_NO_BASELINE_IMPROVEMENT
+            var worseResp = orch.ingestTesterReceiptAndAdvance(
+                    camp.campaignId(),
+                    new AlphaRsiDtos.TesterReceiptRequest(
+                            "mt5rsi_base_2", null, null, AlphaRsiPolicyGuard.sha256Hex(candSet), "f".repeat(64), "2".repeat(64),
+                            true, "", 2, 130, 0.15, 0.10, 0.70, 0.08, 1.20, 1.0, 0.9, false,
+                            1.0, 1.25, 1.0, List.of(0.3, -0.1, 0.2, 0.0, 0.3, -0.1, 0.2, 0.0, 0.3, -0.1),
+                            0.2, false, null),
+                    "mt5-tester-agent");
+            assertEquals("GATE_NO_BASELINE_IMPROVEMENT", worseResp.trial().rejectCode());
+            assertNull(store.findPromotionByTrialId(worseResp.trial().trialId()));
+
+            // Better candidate (exp=0.35R, calmar=2.0, pf=1.70) -> PASSED & promoted
+            var win1 = orch.ingestTesterReceiptAndAdvance(
+                    camp.campaignId(),
+                    new AlphaRsiDtos.TesterReceiptRequest(
+                            "mt5rsi_win_1", null, null, AlphaRsiPolicyGuard.sha256Hex(candSet), "f".repeat(64), "3".repeat(64),
+                            true, "", 2, 140, 0.40, 0.35, 0.75, 0.20, 1.35, 2.0, 1.8, false,
+                            2.0, 1.70, 1.0, List.of(0.7, 0.0, 0.6, 0.1, 0.7, 0.0, 0.6, 0.1, 0.7, 0.0),
+                            0.2, false, null),
+                    "mt5-tester-agent");
+            assertEquals("PASSED", win1.trial().finalVerdict());
+            assertNotNull(store.findPromotionByTrialId(win1.trial().trialId()));
+            assertTrue(((Number) win1.trial().oosMetrics().get("oos_expectancy_r_delta")).doubleValue() > 0.0);
+
+            // C. Late-gen candidate with HIGHER raw_fitness_score beats earlier champion even after N grows large
+            for (int k = 0; k < 25; k++) {
+                store.incrementProfileCumulativeTrials(profile.profileId(), t0);
+            }
+            var win2 = orch.ingestTesterReceiptAndAdvance(
+                    camp.campaignId(),
+                    new AlphaRsiDtos.TesterReceiptRequest(
+                            "mt5rsi_win_2", null, null, AlphaRsiPolicyGuard.sha256Hex(candSet), "f".repeat(64), "4".repeat(64),
+                            true, "", 2, 140, 0.45, 0.40, 0.80, 0.22, 1.40, 2.2, 2.0, false,
+                            2.2, 1.75, 1.0, List.of(0.8, 0.0, 0.7, 0.1, 0.8, 0.0, 0.7, 0.1, 0.8, 0.0),
+                            0.2, false, null),
+                    "mt5-tester-agent");
+            assertEquals("PASSED", win2.trial().finalVerdict());
+            assertEquals(win2.trial().trialId(), store.getCampaign(camp.campaignId()).bestTrialId(),
+                    "Higher raw_fitness_score must beat earlier champion despite higher cumulative N");
+        } finally {
+            orch.shutdownOrchestrator();
+            bus.close();
+        }
+    }
+
+    @Test
+    void shouldAutoVerifyHoldoutArchiveCompletionAndSyncDemoDriftLoop() {
+        var mockSidecar = mock(AlphaRsiSidecarClient.class);
+        var mockMt5 = mock(com.quant.alpharsix.backtest.admin.Mt5BacktestService.class);
+        var bus = new com.quant.alpharsix.backtest.admin.AdminEventBus();
+        when(portalCtx.getMt5BacktestService()).thenReturn(mockMt5);
+        when(portalCtx.getEventBus()).thenReturn(bus);
+
+        var promoSvc = new AlphaRsiPromotionService(store, portalCtx, mockSidecar);
+        var guard = new AlphaRsiPolicyGuard(store, props, portalCtx, mockSidecar);
+        var attr = new AlphaRsiAttributionService(store, portalCtx, mockSidecar, guard);
+        var orch = new AlphaRsiCampaignOrchestrator(store, portalCtx, mockSidecar,
+                (com.quant.alpharsix.server.framework.web.SseEventGateway) null, guard);
+        var fullSvc = new AlphaRsiService(store, portalCtx, mockSidecar, guard, attr, orch, promoSvc);
+
+        try {
+            String coreSha = "c".repeat(64);
+            var profile = fullSvc.saveProfile(new AlphaRsiDtos.EaProfileRequest(
+                    "ea_ho_auto", "HoldoutAutoEA", "XAUUSD", 888L, "AlphaRsi/Core/AlphaRsiMain.mq5",
+                    List.of("Core/FeatureExtractor.mqh"), List.of("Slots/AlphaParams.mqh"),
+                    Map.of("InpFast", Map.of("min", 4, "max", 20, "step", 2)),
+                    "InpFast=10\n", "ACTIVE", coreSha, List.of("H1"), "H1"));
+
+            long t0 = 1_750_000_000_000L;
+            long day = 86_400_000L;
+            var camp = fullSvc.createCampaign(new AlphaRsiDtos.CreateCampaignRequest(
+                    "Holdout Auto Closure", profile.profileId(), null, "XAUUSD", "L1_SET", "TRAIN_VALID",
+                    t0, t0 + 10 * day, t0 + 11 * day, t0 + 20 * day, 2, 5, Map.of(), 3600, null, null, false,
+                    profile.activeVersionId(), "H1", List.of("InpFast"), null, null, "AUTO"), "admin");
+
+            String art = "InpFast=8\n";
+            store.savePendingDispatch(new AlphaRsiDtos.PendingDispatchRecord(
+                    "job_ho_src", camp.campaignId(), null,
+                    Map.of("title", "Holdout candidate"), "-InpFast=10\n+InpFast=8",
+                    Map.of("InpFast", 8), art, "", null, 0, t0,
+                    camp.strategyVersionId(), camp.manifestSha256(), AlphaRsiPolicyGuard.sha256Hex(art)));
+            var passRec = fullSvc.ingestTesterReceiptAndAdvance(
+                    camp.campaignId(),
+                    new AlphaRsiDtos.TesterReceiptRequest(
+                            "job_ho_src", null, null, AlphaRsiPolicyGuard.sha256Hex(art), coreSha, "1".repeat(64),
+                            true, "", 2, 120, 20.0, 15.0, 0.75, 10.0, 1.35, 1.8, 1.6, false,
+                            1.8, 1.55, 1.0, List.of(0.6, 0.0, 0.5, 0.1, 0.6, 0.0, 0.5, 0.1, 0.6, 0.0),
+                            0.2, false, null),
+                    "mt5-tester-agent");
+            var savedTrial = passRec.trial();
+
+            var promo = store.findPromotionByTrialId(savedTrial.trialId());
+            assertNotNull(promo);
+
+            // 1. Passing HOLDOUT archive auto-transitions OOS_REQUESTED -> OOS_PASS (never skips DEMO_OBSERVE)
+            var slotPass = promoSvc.registerHoldoutSlot(new AlphaRsiDtos.CreateHoldoutSlotRequest(
+                    "XAUUSD", t0 + 25 * day, t0 + 40 * day, "9".repeat(64)));
+            promoSvc.consumeHoldoutSlot(slotPass.holdoutSlotId(), promo.promotionId());
+            assertEquals("OOS_REQUESTED", store.getPromotion(promo.promotionId()).stage());
+
+            var passArchive = new com.quant.alpharsix.backtest.admin.Mt5BacktestService.ArchiveSummary();
+            passArchive.archiveId = "arch_ho_pass";
+            passArchive.symbol = "XAUUSD";
+            passArchive.timeframe = "H1";
+            passArchive.contentSha256 = "a".repeat(64);
+            passArchive.metrics = new com.quant.alpharsix.backtest.admin.Mt5BacktestReportParser.BacktestMetrics(
+                    10000, 1200, 2600, -1400, 1.85, 25.0, 2.1, 1.6, 400, 4.0, 450, 4.5,
+                    48, 28, 20, 58.3, 92.8, -70.0, 1.32, 300, -120, 5, 3, -1.2, 0.91);
+            when(mockMt5.getArchiveSummary("arch_ho_pass")).thenReturn(passArchive);
+
+            bus.publish("MT5_BT_STATUS", Map.of(
+                    "jobId", "mt5ho_1", "jobType", "ALPHA_RSI_HOLDOUT", "status", "COMPLETED",
+                    "promotionId", promo.promotionId(), "archiveId", "arch_ho_pass"));
+
+            var afterPass = store.getPromotion(promo.promotionId());
+            assertEquals("OOS_PASS", afterPass.stage());
+            assertEquals(Boolean.TRUE, afterPass.holdoutPass());
+            assertEquals("a".repeat(64), afterPass.holdoutSummary().get("holdoutReportSha256"));
+
+            // 2. Failing HOLDOUT archive auto-transitions OOS_REQUESTED -> OOS_FAILED
+            store.upsertPromotion(new AlphaRsiDtos.CandidatePromotionRecord(
+                    "promo_ho_fail", savedTrial.trialId(), profile.profileId(), "XAUUSD", "OOS_REQUESTED",
+                    "prereg_f", null, Map.of(), null, null, 0, null, "req", null, null, t0, t0, null, null,
+                    camp.strategyVersionId()));
+            var failArchive = new com.quant.alpharsix.backtest.admin.Mt5BacktestService.ArchiveSummary();
+            failArchive.archiveId = "arch_ho_fail";
+            failArchive.symbol = "XAUUSD";
+            failArchive.timeframe = "H1";
+            failArchive.contentSha256 = "b".repeat(64);
+            failArchive.metrics = new com.quant.alpharsix.backtest.admin.Mt5BacktestReportParser.BacktestMetrics(
+                    10000, -250, 800, -1050, 0.76, -5.2, -0.5, -0.8, 500, 5.0, 550, 5.5,
+                    48, 18, 30, 37.5, 44.4, -35.0, 1.27, 150, -110, 3, 6, 0.2, -0.4);
+            when(mockMt5.getArchiveSummary("arch_ho_fail")).thenReturn(failArchive);
+
+            bus.publish("MT5_BT_STATUS", Map.of(
+                    "jobId", "mt5ho_2", "jobType", "ALPHA_RSI_HOLDOUT", "status", "COMPLETED",
+                    "promotionId", "promo_ho_fail", "archiveId", "arch_ho_fail"));
+            assertEquals("OOS_FAILED", store.getPromotion("promo_ho_fail").stage());
+            assertEquals(Boolean.FALSE, store.getPromotion("promo_ho_fail").holdoutPass());
+
+            // 3. DEMO snapshot import auto-updates demoTradesCount and triggers drift evaluation (+ auto-retrain on decay)
+            promoSvc.transitionCandidate(promo.promotionId(), new AlphaRsiDtos.TransitionCandidateRequest(
+                    "DEMO_OBSERVE", null, null, null, "DEMO_ACC_99", 0, null, "start demo", null, null, t0), "admin");
+
+            StringBuilder demoCsv = new StringBuilder(
+                    "schema_version,run_mode,source_ref_id,signal_uid,deal_ticket,magic_number,symbol,direction,signal_action,open_time_utc_ms,session_bucket,hour_utc,weekday_utc,r_multiple,expected_slippage_pips\n");
+            for (int i = 0; i < 12; i++) {
+                demoCsv.append("v1,DEMO,DEMO_ACC_99,dm_auto_").append(i).append(",").append(i).append(",888,XAUUSD,BUY,EXECUTED,")
+                        .append(t0 + i * 60_000L).append(",NY_OVERLAP,14,2,-0.85,0.6\n");
+            }
+            fullSvc.importSnapshots(new AlphaRsiDtos.ImportSnapshotsRequest(
+                    "DEMO", "LIVE_OBS", "DEMO_ACC_99", profile.profileId(), "CSV", demoCsv.toString()));
+
+            assertEquals(12, store.getPromotion(promo.promotionId()).demoTradesCount());
+            var drifts = promoSvc.listDriftSnapshots(promo.promotionId(), 5);
+            assertFalse(drifts.isEmpty(), "DEMO import must automatically evaluate and persist drift snapshot");
+            assertEquals("RETIRE_SUGGESTED", drifts.get(0).driftState());
+            assertTrue(store.listCampaigns().stream()
+                    .anyMatch(c -> "CREATED".equals(c.status()) && c.campaignName().startsWith("[Auto-Retrain]")));
+        } finally {
+            orch.shutdownOrchestrator();
+            bus.close();
+        }
     }
 }

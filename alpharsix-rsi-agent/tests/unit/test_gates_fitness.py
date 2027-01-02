@@ -188,3 +188,43 @@ def test_oos_t_stat_dsr_and_optional_significance_gate() -> None:
     assert verdict.reject_code == "GATE_OOS_SIGNIFICANCE"
     assert verdict.oos_t_stat is not None and verdict.oos_t_stat < 1.50
     assert verdict.deflated_sharpe_ratio is not None
+
+
+def test_raw_fitness_score_decoupled_from_cumulative_trials_penalty() -> None:
+    low_n = evaluate_four_gates(
+        oos_trades=130,
+        is_expectancy=0.25,
+        oos_expectancy=0.20,
+        wfa_profitable_fold_ratio=0.75,
+        stress_expectancy=0.10,
+        stress_pf=1.30,
+        center_fitness=2.0,
+        plateau_neighbor_avg_fitness=1.7,
+        plateau_has_cliff_loss=False,
+        oos_calmar=1.6,
+        oos_pf=1.5,
+        dd_penalty=1.0,
+        total_trials_n=1,
+        profile_cumulative_trials_n=1,
+    )
+    high_n = evaluate_four_gates(
+        oos_trades=130,
+        is_expectancy=0.25,
+        oos_expectancy=0.20,
+        wfa_profitable_fold_ratio=0.75,
+        stress_expectancy=0.10,
+        stress_pf=1.30,
+        center_fitness=2.0,
+        plateau_neighbor_avg_fitness=1.7,
+        plateau_has_cliff_loss=False,
+        oos_calmar=1.6,
+        oos_pf=1.5,
+        dd_penalty=1.0,
+        total_trials_n=50,
+        profile_cumulative_trials_n=50,
+    )
+    assert low_n.passed is True and high_n.passed is True
+    assert low_n.raw_fitness_score > 0.0
+    assert low_n.raw_fitness_score == high_n.raw_fitness_score
+    assert high_n.fitness_score < low_n.fitness_score
+    assert high_n.deflated_penalty < low_n.deflated_penalty

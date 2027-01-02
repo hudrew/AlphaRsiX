@@ -281,7 +281,9 @@ public final class Mt5BacktestService implements AutoCloseable {
             }
             String previousStatus = job.status;
             String st = str(body.get("status"), "").toUpperCase(Locale.ROOT);
-            if (!st.isBlank() && List.of("RUNNING", "PARSING", "FAILED", "CANCELLED").contains(st)) {
+            boolean allowCompleted = "ALPHA_RSI_EVOLUTION".equals(job.jobType);
+            if (!st.isBlank() && (List.of("RUNNING", "PARSING", "FAILED", "CANCELLED").contains(st)
+                    || (allowCompleted && "COMPLETED".equals(st)))) {
                 job.status = st;
             }
             if (body.get("progressPct") instanceof Number n) {
@@ -295,6 +297,8 @@ public final class Mt5BacktestService implements AutoCloseable {
             if (!err.isBlank()) {
                 job.errorMessage = err;
                 job.status = "FAILED";
+            }
+            if (jobTerminal(job) && job.finishedAtUtcMs <= 0L) {
                 job.finishedAtUtcMs = System.currentTimeMillis();
             }
             AgentState agent = agents.get(job.agentId);
@@ -304,7 +308,20 @@ public final class Mt5BacktestService implements AutoCloseable {
             }
             if (!logLine.isBlank() || !err.isBlank() || body.containsKey("progressPct") || !job.status.equals(previousStatus)) {
                 persistJobsHistoryLocked();
-                broadcast("MT5_BT_STATUS", Map.of("jobId", job.jobId, "status", job.status, "progressPct", job.progressPct));
+                Map<String, Object> evt = new LinkedHashMap<>();
+                evt.put("jobId", job.jobId);
+                evt.put("status", job.status);
+                evt.put("progressPct", job.progressPct);
+                if (job.jobType != null && !job.jobType.isBlank()) {
+                    evt.put("jobType", job.jobType);
+                }
+                if (job.campaignId != null && !job.campaignId.isBlank()) {
+                    evt.put("campaignId", job.campaignId);
+                }
+                if (job.errorMessage != null && !job.errorMessage.isBlank()) {
+                    evt.put("error", job.errorMessage);
+                }
+                broadcast("MT5_BT_STATUS", evt);
             }
             return job;
         }
@@ -380,7 +397,20 @@ public final class Mt5BacktestService implements AutoCloseable {
                 }
                 persistJobsHistoryLocked();
             }
-            broadcast("MT5_BT_STATUS", Map.of("jobId", job.jobId, "status", "COMPLETED", "archiveId", archiveId));
+            Map<String, Object> okEvt = new LinkedHashMap<>();
+            okEvt.put("jobId", job.jobId);
+            okEvt.put("status", "COMPLETED");
+            okEvt.put("archiveId", archiveId);
+            if (job.jobType != null && !job.jobType.isBlank()) {
+                okEvt.put("jobType", job.jobType);
+            }
+            if (job.promotionId != null && !job.promotionId.isBlank()) {
+                okEvt.put("promotionId", job.promotionId);
+            }
+            if (job.holdoutSlotId != null && !job.holdoutSlotId.isBlank()) {
+                okEvt.put("holdoutSlotId", job.holdoutSlotId);
+            }
+            broadcast("MT5_BT_STATUS", okEvt);
             return Map.of("ok", true, "job", job, "archive", archived);
         } catch (Exception ex) {
             synchronized (stateLock) {
@@ -392,7 +422,22 @@ public final class Mt5BacktestService implements AutoCloseable {
                 if (agent != null && jobId.equals(agent.runningJobId)) agent.runningJobId = "";
                 persistJobsHistoryLocked();
             }
-            broadcast("MT5_BT_STATUS", Map.of("jobId", job.jobId, "status", "FAILED", "error", ex.getMessage()));
+            Map<String, Object> failEvt = new LinkedHashMap<>();
+            failEvt.put("jobId", job.jobId);
+            failEvt.put("status", "FAILED");
+            if (ex.getMessage() != null && !ex.getMessage().isBlank()) {
+                failEvt.put("error", ex.getMessage());
+            }
+            if (job.jobType != null && !job.jobType.isBlank()) {
+                failEvt.put("jobType", job.jobType);
+            }
+            if (job.promotionId != null && !job.promotionId.isBlank()) {
+                failEvt.put("promotionId", job.promotionId);
+            }
+            if (job.holdoutSlotId != null && !job.holdoutSlotId.isBlank()) {
+                failEvt.put("holdoutSlotId", job.holdoutSlotId);
+            }
+            broadcast("MT5_BT_STATUS", failEvt);
             throw ex;
         }
     }
@@ -862,17 +907,42 @@ public final class Mt5BacktestService implements AutoCloseable {
             String rawSetContent,
             String slotRelPath,
             String slotSource) {
+        return enqueueAlphaRsiHoldoutJob(
+                promotionId, holdoutSlotId, eaName, eaPath, symbol,
+                windowStartUtcMs, windowEndUtcMs, coreFiles, rawSetContent, slotRelPath, slotSource, "M1");
+    }
+
+    public BacktestJob enqueueAlphaRsiHoldoutJob(
+            String promotionId,
+            String holdoutSlotId,
+            String eaName,
+            String eaPath,
+            String symbol,
+            long windowStartUtcMs,
+            long windowEndUtcMs,
+            List<String> coreFiles,
+            String rawSetContent,
+            String slotRelPath,
+            String slotSource,
+            String timeframe) {
+        String normalizedTf = "M15";
+        if (timeframe != null && !timeframe.isBlank()) {
+            String cand = timeframe.trim().toUpperCase(Locale.ROOT);
+            if (Set.of("M1", "M5", "M10", "M15", "M30", "H1", "H4", "D1").contains(cand)) {
+                normalizedTf = cand;
+            }
+        }
         BacktestJob job = new BacktestJob();
         job.jobId = "mt5ho_" + Long.toString(System.currentTimeMillis(), 36) + "_" + UUID.randomUUID().toString().substring(0, 4);
         job.jobType = "ALPHA_RSI_HOLDOUT";
         job.promotionId = promotionId != null ? promotionId : "";
         job.holdoutSlotId = holdoutSlotId != null ? holdoutSlotId : "";
-        job.name = "α-Rsi 一次性 HOLDOUT 盲测 · " + (eaName != null ? eaName : "EA") + " (" + symbol + ")";
+        job.name = "α-Rsi 一次性 HOLDOUT 盲测 · " + (eaName != null ? eaName : "EA") + " (" + symbol + " " + normalizedTf + ")";
         job.eaName = eaName != null ? eaName : "AlphaRsiEA";
         job.eaPath = (eaPath != null && !eaPath.isBlank()) ? eaPath : "AlphaRsi\\Core\\AlphaRsiMain.ex5";
         job.strategyId = promotionId != null ? promotionId : "";
         job.symbol = normalizeBrokerSymbol(symbol);
-        job.timeframe = "M1";
+        job.timeframe = normalizedTf;
         job.fromDate = Instant.ofEpochMilli(windowStartUtcMs).atZone(ZoneOffset.UTC).toLocalDate().toString();
         job.toDate = Instant.ofEpochMilli(windowEndUtcMs).atZone(ZoneOffset.UTC).toLocalDate().toString();
         job.model = 4;
@@ -924,7 +994,16 @@ public final class Mt5BacktestService implements AutoCloseable {
             AgentState agent = agents.get(job.agentId);
             if (agent != null && jobId.equals(agent.runningJobId)) agent.runningJobId = "";
             persistJobsHistoryLocked();
-            broadcast("MT5_BT_STATUS", Map.of("jobId", job.jobId, "status", "CANCELLED"));
+            Map<String, Object> evt = new LinkedHashMap<>();
+            evt.put("jobId", job.jobId);
+            evt.put("status", job.status);
+            if (job.jobType != null && !job.jobType.isBlank()) {
+                evt.put("jobType", job.jobType);
+            }
+            if (job.campaignId != null && !job.campaignId.isBlank()) {
+                evt.put("campaignId", job.campaignId);
+            }
+            broadcast("MT5_BT_STATUS", evt);
             return job;
         }
     }

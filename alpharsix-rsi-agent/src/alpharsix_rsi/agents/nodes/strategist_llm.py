@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+import math
+from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from pydantic import ValidationError
@@ -30,6 +31,7 @@ class LlmStrategistResult:
     hypothesis: HypothesisSpec | None = None
     l2_dsl: L2DslRenderRequest | None = None
     l3_exit: L3SlotRenderRequest | None = None
+    l1_param_targets: dict[str, float] = field(default_factory=dict)
     token_usage: int = 0
     provider: str = "mock"
     model: str = "deterministic-strategist-v1"
@@ -98,12 +100,23 @@ def invoke_structured_strategist_llm(
     hyp: HypothesisSpec | None = None
     l2_req: L2DslRenderRequest | None = None
     l3_req: L3SlotRenderRequest | None = None
+    l1_targets: dict[str, float] = {}
     try:
         raw_hyp = parsed.get("hypothesis", parsed)
         if isinstance(raw_hyp, dict):
             raw_hyp_copy = dict(raw_hyp)
             raw_hyp_copy["target_slot"] = evolution_level
             hyp = HypothesisSpec.model_validate(raw_hyp_copy)
+        if evolution_level == "L1_SET" and isinstance(parsed.get("l1_param_targets"), dict):
+            for k, v in parsed["l1_param_targets"].items():
+                if (
+                    isinstance(k, str)
+                    and k.strip()
+                    and isinstance(v, (int, float))
+                    and not isinstance(v, bool)
+                    and math.isfinite(float(v))
+                ):
+                    l1_targets[k.strip()] = float(v)
         if evolution_level == "L2_DSL" and isinstance(parsed.get("l2_dsl"), dict):
             l2_req = L2DslRenderRequest.model_validate(parsed["l2_dsl"])
         if evolution_level == "L3_SLOT_CODE" and isinstance(parsed.get("l3_exit"), dict):
@@ -131,6 +144,7 @@ def invoke_structured_strategist_llm(
         hypothesis=hyp,
         l2_dsl=l2_req,
         l3_exit=l3_req,
+        l1_param_targets=l1_targets,
         token_usage=res.token_usage,
         provider=res.provider,
         model=res.model,

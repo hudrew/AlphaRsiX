@@ -325,5 +325,27 @@ class Mt5BacktestServiceTest {
     private static Map<String, String> original(String kind, String filename, byte[] bytes) {
         return Map.of("kind", kind, "filename", filename, "base64", Base64.getEncoder().encodeToString(bytes));
     }
+
+    @Test
+    void alphaRsiEvolutionAcceptsCompletedProgressAndHoldoutPreservesTimeframe(@TempDir Path dir) {
+        try (var service = new Mt5BacktestService(dir.resolve("mt5.yaml"), dir.resolve("output"), null, null)) {
+            var evo = service.enqueueAlphaRsiJob(
+                    "camp_1", "TestEA", "AlphaRsi/Core/AlphaRsiMain.mq5", "XAUUSD",
+                    1_750_000_000_000L, 1_755_000_000_000L, 2, 3600,
+                    List.of("Core/FeatureExtractor.mqh"), "", "", "InpA=1\n", 1);
+            service.pollNextJobForAgent("agent-evo");
+            var done = service.updateJobProgress(evo.jobId, Map.of(
+                    "agentId", "agent-evo", "status", "COMPLETED", "progressPct", 100));
+            assertEquals("COMPLETED", done.status);
+            assertTrue(done.finishedAtUtcMs > 0L);
+
+            var ho = service.enqueueAlphaRsiHoldoutJob(
+                    "promo_1", "slot_1", "TestEA", "AlphaRsi/Core/AlphaRsiMain.mq5", "XAUUSD",
+                    1_756_000_000_000L, 1_759_000_000_000L, List.of("Core/FeatureExtractor.mqh"),
+                    "InpA=1\n", "", "", "H1");
+            assertEquals("H1", ho.timeframe);
+            assertTrue(ho.name.contains("H1"));
+        }
+    }
 }
 

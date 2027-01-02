@@ -15,7 +15,7 @@ bool AlphaAllowEntry(const AlphaMarketFeatures &f, const string direction)
       return false;
    if(f.atr_pct_rank_60m < InpMinAtrPctRank60m || f.atr_pct_rank_60m > InpMaxAtrPctRank60m)
       return false;
-   if(f.spread_atr_ratio > InpMaxSpreadAtrRatio)
+   if((f.spread_atr_ratio * MathMax(1.0, AlphaStressSlippageMult)) > InpMaxSpreadAtrRatio)
       return false;
    if(MathAbs(f.move_5s_atr_ratio) > InpMaxMove5sAtrRatio)
       return false;

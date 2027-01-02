@@ -31,8 +31,31 @@
       <div class="hash-row mono">
         制品 SHA-256: {{ trial.artifactSha256?.slice(0, 24) || '--' }}...
         · Fitness: {{ trial.fitnessScore != null ? trial.fitnessScore.toFixed(4) : '--' }}
+        <span v-if="rawFitnessScore != null"> · Raw: {{ rawFitnessScore.toFixed(4) }}</span>
         · Deflated: {{ trial.deflatedPenalty != null ? trial.deflatedPenalty.toFixed(4) : '--' }}
         <span v-if="trial.durationMs"> · 耗时: {{ trial.durationMs >= 1000 ? `${(trial.durationMs / 1000).toFixed(1)}s` : `${trial.durationMs}ms` }}</span>
+      </div>
+
+      <el-alert
+        v-if="snapshotCsvMissing"
+        type="warning"
+        show-icon
+        :closable="false"
+        title="未采集到逐笔 FeatureSnapshot CSV，部分统计门禁已降级跳过"
+        :description="skippedChecksText"
+      />
+
+      <div v-if="baselineDeltaTags.length" class="meta-tags">
+        <el-tag
+          v-for="item in baselineDeltaTags"
+          :key="item.label"
+          size="small"
+          :type="item.positive ? 'success' : 'danger'"
+          effect="plain"
+          class="mono"
+        >
+          {{ item.label }}: {{ item.value }}
+        </el-tag>
       </div>
 
       <el-card shadow="never" class="sec-card">
@@ -188,6 +211,39 @@ const guardrailViolations = computed<string[]>(() => {
 });
 
 const isCacheHit = computed(() => Boolean((props.trial?.guardrailReport as Record<string, unknown> | undefined)?.cache_hit === true));
+
+const rawFitnessScore = computed<number | null>(() => {
+  const val = (props.trial?.gatesVerdict as Record<string, unknown> | undefined)?.raw_fitness_score;
+  return typeof val === 'number' && Number.isFinite(val) ? val : null;
+});
+
+const snapshotCsvMissing = computed(() =>
+  Boolean((props.trial?.guardrailReport as Record<string, unknown> | undefined)?.snapshot_csv_missing === true)
+);
+
+const skippedChecksText = computed(() => {
+  const raw = (props.trial?.guardrailReport as Record<string, unknown> | undefined)?.skipped_checks;
+  if (Array.isArray(raw) && raw.length > 0) {
+    return `降级跳过项：${raw.map(String).join('、')}`;
+  }
+  return '建议核对宿主 EA 的 g_snap.Open("alpha_rsi_snapshots_" + _Symbol + ".csv", ...) 埋点。';
+});
+
+const baselineDeltaTags = computed(() => {
+  const oos = (props.trial?.oosMetrics ?? {}) as Record<string, unknown>;
+  const items: Array<{ label: string; value: string; positive: boolean }> = [];
+  const pushNum = (key: string, label: string, suffix: string, digits: number) => {
+    const v = oos[key];
+    if (typeof v === 'number' && Number.isFinite(v)) {
+      items.push({ label, value: `${v >= 0 ? '+' : ''}${v.toFixed(digits)}${suffix}`, positive: v > 0 });
+    }
+  };
+  pushNum('oos_expectancy_r_delta', 'ΔExpR', 'R', 4);
+  pushNum('oos_expectancy_delta', 'ΔExp(USD)', '', 2);
+  pushNum('oos_pf_delta', 'ΔPF', '', 3);
+  pushNum('oos_calmar_delta', 'ΔCalmar', '', 3);
+  return items;
+});
 
 const stageTimingEntries = computed(() => {
   const gr = props.trial?.guardrailReport as Record<string, unknown> | undefined;

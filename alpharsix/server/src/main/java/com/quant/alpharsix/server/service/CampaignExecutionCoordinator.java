@@ -113,6 +113,37 @@ final class CampaignExecutionCoordinator {
 
             AlphaRsiDtos.TrialRecord parentBestTrial = candidatePlanner.selectEliteParentTrial(c, historyTrials, consecutiveNoImprove);
             String effectiveBaseSet = profile.baseSetContent() != null ? profile.baseSetContent() : "";
+
+            // P1-3: Optional unmutated baseline anchor (runs as Gen 1 with isBaseline=true; never mutates or promotes)
+            boolean requireBaseline = Boolean.TRUE.equals(budgetCfg.get("requireBaselineAnchor"));
+            boolean hasBaseline = historyTrials.stream().anyMatch(CampaignCandidatePlanner::isBaselineTrial);
+            if (requireBaseline && !hasBaseline) {
+                Map<String, Object> baseHyp = Map.of(
+                        "isBaseline", true,
+                        "title", "Baseline Anchor (Unmutated Base)",
+                        "proposed_change", "Evaluate unmutated base.set as OOS improvement reference"
+                );
+                String baseJobId = dispatchToMt5Tester(
+                        campaignId, c, profile, cfg, null, "L1_SET", effectiveBaseSet,
+                        "; Baseline Anchor (unmutated base.set)", Map.of(), baseHyp, null,
+                        List.of(), 0L, true);
+                String baseMsg = "正在执行未变异基线锚点评测 (Baseline Anchor)"
+                        + (baseJobId != null ? " · Job=" + baseJobId : "");
+                final long baseTs = System.currentTimeMillis();
+                final String finalBaseJobId = baseJobId;
+                callbacks.updateCampaignLocked(campaignId, latest -> {
+                    if (stopFlag.get() || "STOPPED".equals(latest.status())) {
+                        return null;
+                    }
+                    return latest.withRuntimeState(
+                            latest.currentGeneration(), latest.totalTrialsN(), latest.tokenUsageTotal(),
+                            latest.bestTrialId(), latest.bestFitnessScore(), "RUNNING", baseMsg, baseTs, finalBaseJobId
+                    );
+                }, false);
+                callbacks.broadcastCampaignState(campaignId, "RUNNING", baseMsg, baseTs);
+                return;
+            }
+
             if ("L1_SET".equals(canonicalLevel)
                     && parentBestTrial != null
                     && parentBestTrial.artifactContent() != null
@@ -197,7 +228,7 @@ final class CampaignExecutionCoordinator {
             String activeJobId = dispatchToMt5Tester(
                     campaignId, c, profile, cfg, parentBestTrial, proposedMutationType, proposedArtifact,
                     proposedDiffText, proposedMutatedParams, proposedHypothesis, proposedTraceSha,
-                    mutatedParamKeys, addedTokens);
+                    mutatedParamKeys, addedTokens, false);
             if (activeJobId != null) {
                 statusMsg = statusMsg + " · Job=" + activeJobId;
             }
@@ -321,8 +352,22 @@ final class CampaignExecutionCoordinator {
             if (tr.stressMetrics() != null && !tr.stressMetrics().isEmpty()) {
                 item.put("stress_metrics", tr.stressMetrics());
             }
+            if (tr.gatesVerdict() != null && !tr.gatesVerdict().isEmpty()) {
+                item.put("gates_verdict", tr.gatesVerdict());
+            }
+            Map<String, Object> mergedParams = new LinkedHashMap<>();
+            if ("L1_SET".equals(canonicalLevel)
+                    && tr.artifactContent() != null
+                    && !tr.artifactContent().isBlank()
+                    && profile.paramBounds() != null
+                    && !profile.paramBounds().isEmpty()) {
+                mergedParams.putAll(parseFullBoundedParams(tr.artifactContent(), profile.paramBounds()));
+            }
             if (tr.mutatedParams() != null && !tr.mutatedParams().isEmpty()) {
-                item.put("params", tr.mutatedParams());
+                mergedParams.putAll(tr.mutatedParams());
+            }
+            if (!mergedParams.isEmpty()) {
+                item.put("params", mergedParams);
             }
             pastTrialsPayload.add(item);
         }
@@ -651,6 +696,41 @@ final class CampaignExecutionCoordinator {
         }
     }
 
+    static Map<String, Object> parseFullBoundedParams(String setContent, Map<String, Object> paramBounds) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        if (setContent == null || setContent.isBlank() || paramBounds == null || paramBounds.isEmpty()) {
+            return out;
+        }
+        for (String rawLine : setContent.split("\\r?\\n")) {
+            String line = rawLine.trim();
+            if (line.isEmpty() || line.startsWith(";") || !line.contains("=")) {
+                continue;
+            }
+            int eq = line.indexOf('=');
+            String key = line.substring(0, eq).trim();
+            if (!paramBounds.containsKey(key)) {
+                continue;
+            }
+            String rawVal = line.substring(eq + 1).trim();
+            int bar = rawVal.indexOf("||");
+            if (bar >= 0) {
+                rawVal = rawVal.substring(0, bar).trim();
+            }
+            if (rawVal.isEmpty()) {
+                continue;
+            }
+            try {
+                double parsed = Double.parseDouble(rawVal);
+                if (Double.isFinite(parsed)) {
+                    out.put(key, parsed);
+                }
+            } catch (NumberFormatException ignored) {
+                // Skip non-numeric values (booleans/enums handled via mutatedParams overlay)
+            }
+        }
+        return out;
+    }
+
     private String dispatchToMt5Tester(
             String campaignId,
             AlphaRsiDtos.CampaignRecord c,
@@ -664,10 +744,11 @@ final class CampaignExecutionCoordinator {
             Map<String, Object> proposedHypothesis,
             String proposedTraceSha,
             List<String> mutatedParamKeys,
-            long addedTokens) {
-        String slotRel = "L2_DSL".equals(proposedMutationType)
+            long addedTokens,
+            boolean isBaselineAnchor) {
+        String slotRel = isBaselineAnchor ? "" : ("L2_DSL".equals(proposedMutationType)
                 ? "Slots/AlphaEntryFilter.mqh"
-                : ("L3_SLOT_CODE".equals(proposedMutationType) ? "Slots/AlphaExitRule.mqh" : "");
+                : ("L3_SLOT_CODE".equals(proposedMutationType) ? "Slots/AlphaExitRule.mqh" : ""));
         if (!slotRel.isEmpty()) {
             Map<String, Object> boundaryReq = new LinkedHashMap<>();
             boundaryReq.put("modified_files", List.of(slotRel));
@@ -687,6 +768,13 @@ final class CampaignExecutionCoordinator {
         String setContent = slotRel.isEmpty() ? proposedArtifact : (profile.baseSetContent() != null ? profile.baseSetContent() : "");
         double stressMult = cfg.slippageStressMultiplier() != null ? cfg.slippageStressMultiplier() : 1.5;
         double plateauRatio = cfg.plateauPerturbRatio() != null ? cfg.plateauPerturbRatio() : 0.10;
+        Double plateauFloor = null;
+        if (!isBaselineAnchor && parentBestTrial != null && parentBestTrial.plateauMetrics() != null) {
+            Double rawCenter = AlphaRsiPolicyGuard.nullableDouble(parentBestTrial.plateauMetrics(), "center_fitness");
+            if (rawCenter != null && Double.isFinite(rawCenter) && rawCenter > 0.0) {
+                plateauFloor = Math.round(rawCenter * 0.90 * 1_000_000.0) / 1_000_000.0;
+            }
+        }
         var queuedJob = portalContext.getMt5BacktestService().enqueueAlphaRsiJob(
                 new Mt5BacktestService.AlphaRsiBacktestJobSpec(
                         c.campaignId(),
@@ -710,8 +798,8 @@ final class CampaignExecutionCoordinator {
                         profile.paramBounds(),
                         "MQL5/Files/alpha_rsi_snapshots_" + c.symbol() + ".csv",
                         c.currentGeneration() + 1,
-                        c.bestFitnessScore(),
-                        false,
+                        plateauFloor,
+                        isBaselineAnchor,
                         c.timeframe() != null && !c.timeframe().isBlank() ? c.timeframe() : "M15"
                 )
         );

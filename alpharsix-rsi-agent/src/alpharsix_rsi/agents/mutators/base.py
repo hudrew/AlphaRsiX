@@ -27,6 +27,7 @@ class MutationContext:
     timeframe: str | None = None
     target_param_keys: list[str] = field(default_factory=list)
     research_prompt: str | None = None
+    l1_param_targets: dict[str, float] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)

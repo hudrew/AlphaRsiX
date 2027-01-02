@@ -143,6 +143,14 @@
           五态专项: {{ selectedCampaign.regimeFilter }}
         </el-tag>
         <el-tag
+          v-if="selectedCampaign.budgetConfig?.requireBaselineAnchor === true"
+          size="small"
+          type="success"
+          effect="plain"
+        >
+          基线正收益门禁: 已启用
+        </el-tag>
+        <el-tag
           v-for="item in frozenPolicyTags"
           :key="item.label"
           size="small"
@@ -246,10 +254,22 @@
             <span class="mono">{{ formatTrialGeneSummary(row) }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="结果" width="215">
+        <el-table-column label="结果" width="245">
           <template #default="{ row }">
-            <el-tag size="small" :type="row.finalVerdict === 'PASSED' ? 'success' : 'danger'">
-              {{ row.finalVerdict }}
+            <el-tag
+              size="small"
+              :type="row.finalVerdict === 'PASSED' ? 'success' : (row.rejectCode === 'BASELINE_ANCHOR' ? 'info' : 'danger')"
+            >
+              {{ row.rejectCode === 'BASELINE_ANCHOR' ? 'BASELINE' : row.finalVerdict }}
+            </el-tag>
+            <el-tag
+              v-if="isSnapshotMissing(row)"
+              size="small"
+              type="warning"
+              effect="plain"
+              style="margin-left: 4px"
+            >
+              缺快照
             </el-tag>
             <el-tag
               v-if="isCacheHitTrial(row)"
@@ -278,6 +298,11 @@
         </el-table-column>
         <el-table-column label="Fitness" width="90">
           <template #default="{ row }">{{ row.fitnessScore != null ? row.fitnessScore.toFixed(4) : '-' }}</template>
+        </el-table-column>
+        <el-table-column label="相对基线" width="110">
+          <template #default="{ row }">
+            <span class="mono">{{ formatBaselineDelta(row) }}</span>
+          </template>
         </el-table-column>
         <el-table-column label="OOS t / DSR" width="115">
           <template #default="{ row }">
@@ -631,6 +656,23 @@ const frozenPolicyTags = computed(() => {
   if (p.max_correlation_existing != null) entries.push({ label: '最大相关性', value: String(p.max_correlation_existing) });
   return entries;
 });
+
+function isSnapshotMissing(row: TrialRecord): boolean {
+  return Boolean((row.guardrailReport as Record<string, unknown> | undefined)?.snapshot_csv_missing === true);
+}
+
+function formatBaselineDelta(row: TrialRecord): string {
+  const oos = (row.oosMetrics ?? {}) as Record<string, unknown>;
+  const dR = oos.oos_expectancy_r_delta;
+  if (typeof dR === 'number' && Number.isFinite(dR)) {
+    return `${dR >= 0 ? '+' : ''}${dR.toFixed(3)}R`;
+  }
+  const dUsd = oos.oos_expectancy_delta;
+  if (typeof dUsd === 'number' && Number.isFinite(dUsd)) {
+    return `${dUsd >= 0 ? '+' : ''}${dUsd.toFixed(2)}`;
+  }
+  return '-';
+}
 
 function fmtDate(utcMs: number): string {
   if (!utcMs) return '-';

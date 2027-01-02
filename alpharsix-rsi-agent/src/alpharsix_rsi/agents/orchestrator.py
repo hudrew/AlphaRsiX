@@ -161,6 +161,7 @@ def execute_dual_loop_request(
                 timeframe=req.timeframe,
                 target_param_keys=list(req.target_param_keys),
                 research_prompt=req.research_prompt,
+                l1_param_targets=dict(strat.l1_param_targets),
             )
         )
         state.mutation_ms += (time.perf_counter() - t1) * 1000.0

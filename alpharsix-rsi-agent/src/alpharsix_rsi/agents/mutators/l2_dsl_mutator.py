@@ -86,7 +86,7 @@ def render_l2_entry_filter_mqh(req: L2DslRenderRequest) -> L2DslRenderResponse:
     if req.preserve_base_params:
         clauses.append("   if(InpBlockRolloverSession && f.session_bucket == \"ROLLOVER\") return false;")
         clauses.append("   if(f.atr_pct_rank_60m < InpMinAtrPctRank60m || f.atr_pct_rank_60m > InpMaxAtrPctRank60m) return false;")
-        clauses.append("   if(f.spread_atr_ratio > InpMaxSpreadAtrRatio) return false;")
+        clauses.append("   if((f.spread_atr_ratio * MathMax(1.0, AlphaStressSlippageMult)) > InpMaxSpreadAtrRatio) return false;")
         clauses.append("   if(MathAbs(f.move_5s_atr_ratio) > InpMaxMove5sAtrRatio) return false;")
         clauses.append("   if(MathAbs(f.dist_ema20_atr) > InpMaxDistEma20Atr) return false;")
 

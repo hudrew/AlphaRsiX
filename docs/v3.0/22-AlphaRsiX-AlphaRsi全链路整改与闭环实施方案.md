@@ -413,3 +413,42 @@ sequenceDiagram
 3. **合入 `main`**：经评审并合入主分支，工作区干净无遗留冲突。
 4. **环境部署**：完成服务端、前端构建产物、`alpharsix-rsi-agent` 及 Windows MT5 Portable Worker 的受控部署。
 5. **真实验收**：在物理隔离 Windows Portable MT5 实例上以真实 Tick（`Model=4`）完成至少 1 轮完整四阶段回测、1 次真实不可逆 HOLDOUT 盲测与 DEMO 实盘观察期核验——**本项须独立走授权验收流程，不得由离线单测或合成数据替代**。
+
+---
+
+## 7. 2027-01-02 闭环防漏洞与寻优强化补充（P0/P1 + 全链路闭环收口）
+
+本轮针对「α-Rsi 自进化是否真正闭环、能否稳定产出相对基线正收益改进」进行全链路排查与加固，严格遵循零破坏性迁移与零自动实盘红线。
+
+### 7.1 已落地改动清单
+
+1. **P0 闭环漏洞与生命周期修复**：
+   - **阻断跳过高原检测绕过晋升**：`CampaignReceiptHandler` 在 `skipPlateau=true` 时拦截自动通过，落为 `REJECTED_GATES` / `GATE_PLATEAU_SKIPPED`（`fitnessScore=0.0`）。
+   - **高原底线尺度修正**：`CampaignExecutionCoordinator` 改用父代原始 `plateauMetrics.center_fitness * 0.90` 作为高原底线，避免误用被累计试验次数 `N` 折损后的 `bestFitnessScore`。
+   - **快照 CSV 命名与压力滑点联动**：`scripts/mql5/AlphaRsi/README.md` 对齐 `alpha_rsi_snapshots_<Symbol>.csv`（`mt5_tester_agent.py` 保留旧名 `alpharsix_rsi_snapshots.csv` 回退与 `snapshotCsvFound` 遥测）；`CampaignReceiptHandler` 在编译通过但缺少 `oosTradeReturns` 时写入 `snapshot_csv_missing=true` 与 `skipped_checks`；`AlphaEntryFilter.mqh` 与 `l2_dsl_mutator.py` 接入 `AlphaStressSlippageMult`。
+   - **漂移雷达量纲对齐**：`CampaignReceiptHandler` 落库 `oosMetrics.expectancy_r`；`AlphaRsiPromotionService` 严格按 R 倍数解析漂移基线（`expectancy_r` → `trade_returns_pct` 均值 → `BACKTEST` 快照 `rMultiple` 均值），不再误读 USD 绝对 `expectancy`。
+   - **`HOLDOUT` 周期透传**：`Mt5BacktestService` 新增 12 参 `enqueueAlphaRsiHoldoutJob(..., timeframe)`（保留 11 参兼容重载），`AlphaRsiPromotionService` 透传战役/档案周期。
+   - **MT5 作业终态与僵尸 `RUNNING` 收敛**：`Mt5BacktestService` 放行 `ALPHA_RSI_EVOLUTION` 的 `COMPLETED` 进度更新并增强 `MT5_BT_STATUS` 广播字段；`AlphaRsiCampaignOrchestrator` 监听失败/取消事件自动收敛无回执的僵尸 `RUNNING` 战役；`mt5_tester_agent.py` 在 `/receipt` 上报异常时回写 `FAILED`。
+
+2. **P1 寻优有效性与正收益门禁**：
+   - **完整边界参数向量与门禁反馈**：`CampaignExecutionCoordinator` 从 `artifactContent` 解析完整有界参数向量填充 `past_trials[].params` 并透传 `gates_verdict`。
+   - **Optuna 连续拒绝惩罚与预热加速**：`optuna_search.py` 采用基于 `tanh` 的连续拒绝目标 `[-0.95, -0.01]`，在 `PASSED` 试验上优先使用 `raw_fitness_score`，并将 `TPESampler` 预热轮次降至 `min(6, max(3, len(distributions) * 2))`。
+   - **战役内排序与累计 `N` 惩罚解耦**：`schemas.py`、`gates.py`、`CampaignMetricsEvaluator`、`CampaignCandidatePlanner`、`CampaignReceiptHandler` 新增 `raw_fitness_score`，保留 `fitness_score` 向后兼容。
+   - **零 DB 迁移的基线锚点与正收益门禁**：通过 `budgetConfig` 支持 `requireBaselineAnchor` 与 `minExploreGenerations`，自动运行未变异的 `BASELINE_ANCHOR`（`generation >= 1`，不累加 `N`、永不晋升），记录相对基线增益并在 `CampaignReceiptHandler` 执行 `GATE_NO_BASELINE_IMPROVEMENT` 硬闸门。
+   - **Anchored WFA 与 IS 去重**：`alpha_rsi_harness.py` 与 `mt5_tester_agent.py` 支持显式 `train_end_utc_ms` / `valid_start_utc_ms` 的锚定 IS + 分区 OOS 切分，并对完全相同的 IS 运行做去重复用。
+
+3. **全链路闭环收口**：
+   - **`HOLDOUT` 完成态自动核验**：`AlphaRsiPromotionService` 监听 `ALPHA_RSI_HOLDOUT` 的 `COMPLETED` 广播，对照冻结战役阈值核验档案指标与 SHA-256 并推进 `OOS_REQUESTED → OOS_PASS | OOS_FAILED`（不跳过 `DEMO_OBSERVE` 与人工 `APPROVED_EXPORT` 签发）。
+   - **`DEMO/LIVE` 快照驱动漂移反馈**：`AlphaRsiService.importSnapshots` 在 `DEMO`/`LIVE` 入库后以异常隔离方式触发 `demoTradesCount` 同步与漂移雷达自动巡检；`RETIRE_SUGGESTED` 仅自动排队 `CREATED` 离线再进化任务，严禁热改实盘。
+   - **LLM 结构化 L1 数值目标**：`strategist_v1.md`、`strategist_llm.py`、`strategist.py`、`mutators/base.py`、`schemas.py`、`orchestrator.py` 与 `l1_set_mutator.py` 支持可选 `l1_param_targets: dict[str, float]`，并在 `effective_bounds` / `target_param_keys` 内硬裁剪与步长对齐。
+   - **前端可观测性补齐**：`CreateCampaignDialog.vue` 暴露 `requireBaselineAnchor` 与 `minExploreGenerations`；`AlphaRsiArenaPane.vue` 展示基线门禁、`BASELINE` / `缺快照` 标签及 `ΔExpR` / `ΔExp` 增益列；`TrialDiffDrawer.vue` 展示 `Raw Fitness`、缺快照告警与 `skipped_checks` 及基线差值标签。
+
+### 7.2 验收状态分层（按 §6.3 口径）
+
+| 层级 | 状态 | 证据 / 备注 |
+|---|---|---|
+| **代码实现** | ✅ 已完成 | 涉及 32 个代码/测试文件与 4 份关联文档（零破坏性 DB 迁移，零自动实盘干预） |
+| **离线测试通过** | ✅ 已完成 | `alpharsix-rsi-agent`：`uv run pytest` **121 passed**、`ruff check` 0 错、`mypy src` 0 错；`scripts/mt5-tester-agent`：`pytest` **25 passed**；Java：`alpharsix-server` **118/118**（5 个 PG IT 跳过）、`alpharsix-backtest` **108/108**（排除受本地未提交 `config/kline-datasources.yaml` 影响的 `KlineDataSourceManagerTest`）；`alpharsix-web`：`npm run typecheck` 0 错、Vitest **49 文件 / 199 passed**、`vite build` 成功 |
+| **合入 `main`** | 🔄 本次提交推送 | 仅精确暂存本任务文件，不触碰工作区既有未提交 `config/` 文件 |
+| **环境部署** | ⏳ 待执行 | 须按受控发布流程部署服务端、前端静态产物与 `alpharsix-rsi-agent` |
+| **真实验收** | ⏳ 待执行 | 未跑项：`AlphaRsiStorePgIT` 等 5 个 PostgreSQL 集成测试、物理隔离 Windows Portable MT5 `Model=4` 实机全链路验证、真实一次性 `HOLDOUT` 盲测与 `DEMO`/实盘人工签发 |

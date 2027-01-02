@@ -338,6 +338,51 @@ class AlphaRsiP0CContractTest(unittest.TestCase):
             self.assertEqual(1, len(receipt_calls))
             self.assertFalse(receipt_calls[0].args[1]["compilePassed"])
 
+    def test_snapshot_csv_legacy_fallback_and_receipt_upload_failure_posts_failed_progress(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            tester_dir = root / "portable"
+            files_dir = tester_dir / "MQL5" / "Files"
+            files_dir.mkdir(parents=True)
+            legacy_csv = files_dir / "alpharsix_rsi_snapshots.csv"
+            legacy_csv.write_text("signal_action,r_multiple\nEXECUTED,0.5\n", encoding="utf-8")
+            with patch.object(agent, "get_mt5_common_files_dir", return_value=None):
+                resolved = agent._resolve_snapshot_csv_path(tester_dir, "MQL5/Files/alpha_rsi_snapshots_XAUUSD.csv")
+            self.assertEqual(legacy_csv, resolved)
+
+            ea_root = tester_dir / "MQL5" / "Experts" / "AlphaRsi"
+            (ea_root / "Core").mkdir(parents=True)
+            terminal = tester_dir / "terminal64.exe"
+            terminal.touch()
+            (ea_root / "Core" / "AlphaRsiMain.mq5").write_text("// core\n", encoding="utf-8")
+
+            api = Mock()
+
+            def _post(path, payload, timeout=30):
+                if path.endswith("/receipt"):
+                    raise RuntimeError("server 500")
+                return {"ok": True}
+
+            api.post_json.side_effect = _post
+            job = {
+                "jobId": "job-rcpt-fail",
+                "agentId": "agent-p0",
+                "campaignId": "camp-p0",
+                "eaPath": "AlphaRsi/Core/AlphaRsiMain.mq5",
+                "coreFiles": ["Core/AlphaRsiMain.mq5"],
+                "symbol": "XAUUSD",
+                "timeframe": "M15",
+                "executeBacktest": False,
+            }
+            with patch.object(agent, "log"):
+                agent.run_alpha_rsi_compile_and_backtest_job(api, job, "InpA=1\n", terminal, tester_dir)
+
+            progress_calls = [c for c in api.post_json.call_args_list if c.args[0].endswith("/progress")]
+            self.assertEqual(1, len(progress_calls))
+            body = progress_calls[0].args[1]
+            self.assertEqual("FAILED", body["status"])
+            self.assertIn("Receipt upload failed", body["error"])
+
 
 if __name__ == "__main__":
     unittest.main()
